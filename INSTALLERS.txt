@@ -1,0 +1,44 @@
+Installer builds
+================
+
+Windows MSI
+-----------
+
+1. Build the Windows application with `build_windows.ps1`.
+2. Install WiX Toolset CLI 5.0.2 with `dotnet tool install --global wix --version 5.0.2`.
+3. Run `build_msi.ps1`.
+
+The MSI is written to `dist\7ZLAF-Studio-v0.0.5.31b-x64.msi`. Its numeric Windows
+Installer ProductVersion is `0.5.32` because MSI versions cannot include suffixes.
+It installs the complete PyInstaller one-directory application into the current user's
+LocalAppData folder and creates a Start Menu shortcut. Installing a newer MSI upgrades
+the same per-user product.
+
+Linux Flatpak
+-------------
+
+The Flatpak build targets x86_64 and the Freedesktop 26.08 runtime. Build it on an
+x86_64 Linux machine (or WSL2 Ubuntu) with Flatpak, flatpak-builder, Python 3.15,
+Python venv/pip, a C/C++ toolchain, and X11/OpenGL development headers installed.
+The script installs the pinned Python dependencies into an isolated build venv.
+
+On WSL2 Ubuntu, install the system tools with:
+
+  sudo apt update
+  sudo apt install flatpak flatpak-builder build-essential libx11-dev libgl-dev libxext-dev libxrender-dev libxft-dev
+  flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+  flatpak install flathub org.freedesktop.Sdk//26.08 org.freedesktop.Platform//26.08
+
+Install Python 3.15.2, for example with uv:
+
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  ~/.local/bin/uv python install 3.15.2
+
+Then run `bash build_linux_flatpak.sh` from the repository. The bundle is written to
+`dist\7ZLAF-Studio-v0.0.5.31b-x86_64.flatpak` (under the repository on Windows, or
+`dist/` on Linux).
+
+The Flatpak grants access to the user's home files, audio output, network, GPU,
+optical devices, and removable-media mount points so file browsing, audio playback,
+CD ripping, and metadata lookups work in the sandbox. Flatpak users must have the
+Freedesktop 26.08 runtime installed to install/run the application bundle.

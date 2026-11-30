@@ -7676,6 +7676,9 @@ class AeroGPURenderer:
                 rname = str(cand.info.get("GL_RENDERER", "OpenGL GPU"))
                 if "llvmpipe" in rname.lower() and kwargs:
                     ctx = cand
+                    if os.environ.get("FLATPAK_ID"):
+                        # Avoid a fatal GLX probe on Flatpak's restricted X server.
+                        break
                     continue
                 if ctx is not None and ctx is not cand:
                     ctx.release()
@@ -8875,7 +8878,20 @@ class SevenZLAFStudioApp:
 
     def __init__(self, root: tk.Tk, initial_files=None):
         self.root = root
-        self.root.title("7ZLAF v5.30 Studio — Self-Contained VSync Aero Player, 7ZART-JPEG & C2+CTDB")
+        icon_path = os.path.join(_BUNDLE_ROOT, "7zlaf-studio-icon.png")
+        self._window_icon = None
+        if os.path.isfile(icon_path):
+            try:
+                if HAS_IMAGETK:
+                    with Image.open(icon_path) as icon_image:
+                        icon_image.thumbnail((256, 256), PIL_LANCZOS)
+                        self._window_icon = ImageTk.PhotoImage(icon_image.copy())
+                else:
+                    self._window_icon = tk.PhotoImage(file=icon_path)
+                self.root.iconphoto(True, self._window_icon)
+            except (OSError, tk.TclError) as exc:
+                _v_log("player", "WARN", f"Could not set application icon: {exc}")
+        self.root.title("7ZLAF v5.31 Studio — Self-Contained VSync Aero Player, 7ZART-JPEG & C2+CTDB")
         self.root.geometry("920x860")
         self.root.minsize(820, 680)
 
@@ -9989,6 +10005,14 @@ class SevenZLAFStudioApp:
     # -----------------------------------------------------------------------
 
     CHANGELOG_DATA = (
+        {
+            "version": "v5.31",
+            "title": "Updated 7ZLAF Studio Icon Artwork",
+            "benchmark": "44.50 MB (unchanged)  |  New Windows executable and application icon",
+            "changes": (
+                "Replaced the application and Windows executable icon with the supplied 7ZLAF lossless-audio artwork.",
+            ),
+        },
         {
             "version": "v5.30",
             "title": "Full Self-Contained Compression & Codec Runtime Bundling (liblzma, FFmpeg, 7-Zip, C-SIMD)",
