@@ -76,17 +76,24 @@ _BUNDLE_LIBS = os.path.join(_BUNDLE_ROOT, "libs")
 _BUNDLE_BIN = os.path.join(_BUNDLE_ROOT, "bin")
 _RUNNING_BUNDLED = os.path.isdir(_BUNDLE_VENDOR) or getattr(sys, "frozen", False)
 
-if os.path.isdir(_BUNDLE_VENDOR) and _BUNDLE_VENDOR not in sys.path:
+# vendor/ holds Linux-only wheels; putting it on sys.path elsewhere breaks numpy and friends
+if sys.platform.startswith("linux") and os.path.isdir(_BUNDLE_VENDOR) and _BUNDLE_VENDOR not in sys.path:
     sys.path.insert(0, _BUNDLE_VENDOR)
 
-if os.path.isdir(_BUNDLE_BIN):
+# bin/ in the portable folder holds Linux ELF binaries; only a frozen Windows build ships usable .exe files there
+if os.path.isdir(_BUNDLE_BIN) and (os.name != "nt" or getattr(sys, "frozen", False)):
     os.environ["PATH"] = _BUNDLE_BIN + os.pathsep + os.environ.get("PATH", "")
 
 
 def _find_bundled_bin(*names: str):
     for name in names:
         for base in (_BUNDLE_BIN, os.path.join(_BUNDLE_ROOT, "usr", "bin"), _BUNDLE_ROOT):
-            cand = os.path.join(base, name)
+            if os.name == "nt":
+                if not getattr(sys, "frozen", False):
+                    continue
+                cand = os.path.join(base, name + ".exe")
+            else:
+                cand = os.path.join(base, name)
             if os.path.isfile(cand) and os.access(cand, os.X_OK):
                 return cand
     for name in names:
@@ -644,7 +651,15 @@ def sanitize_filename(name: str) -> str:
 
 
 def detect_optical_drives() -> list[str]:
-    """Find available optical disc drives on Linux (/dev/sr0, /dev/cdrom, etc.)."""
+    """Find available optical disc drives (Linux /dev/sr0, /dev/cdrom, etc.; drive letters on Windows)."""
+    if os.name == "nt":
+        try:
+            mask = ctypes.windll.kernel32.GetLogicalDrives()
+            letters = [f"{chr(65 + i)}:" for i in range(26)
+                       if mask & (1 << i) and ctypes.windll.kernel32.GetDriveTypeW(f"{chr(65 + i)}:\\") == 5]
+        except Exception:
+            letters = []
+        return letters
     found = []
     seen_real = set()
     candidates = sorted(glob.glob("/dev/sr*")) + ["/dev/cdrom", "/dev/dvd", "/dev/scd0"]
@@ -946,6 +961,9 @@ def compute_musicbrainz_discid(*args, **kwargs):
 
 def read_cd_toc(device: str) -> dict:
     """Read Audio CD Table of Contents via native Linux ioctl (fallback: cdparanoia -Q), including CTDB TOC."""
+    if os.name == "nt":
+        raise RuntimeError("Reading Audio CDs is not supported on Windows yet (Linux/Flatpak only). "
+                           "Use the Batch Album Folder or Single Track tabs to convert existing audio files.")
     if HAS_FCNTL and os.path.exists(device):
         try:
             fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
