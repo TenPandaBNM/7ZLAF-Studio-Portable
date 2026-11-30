@@ -1,0 +1,92 @@
+# 7ZLAF Studio
+
+7ZLAF Studio is a desktop music player, audio CD ripper, and lossless audio encoder built around the custom `.7ZLAF` format. It combines a playlist, spectrum visualizer, equalizer, album-art and tag tools, and single-track and album-folder conversion in one application.
+
+The current packaged release is **v0.0.5.31b**. Download the Windows x64 MSI or Linux x86_64 Flatpak from the [release page](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.5.31b).
+
+## Screenshots
+
+Captured from the v0.0.5.31b Linux Flatpak in an isolated virtual display with software OpenGL; no music files or CD were loaded. Appearance and available devices depend on your system.
+
+### Music player and visualizer
+
+![Linux music player with spectrum visualizer and equalizer](docs/screenshots/linux-player.png)
+
+### Audio CD ripper
+
+![Linux CD ripper with drive selection, metadata and error-correction options](docs/screenshots/linux-cd-ripper.png)
+
+### Batch album conversion
+
+![Linux batch album converter with input, output, metadata and conversion settings](docs/screenshots/linux-batch-converter.png)
+
+## Features
+
+- **Playback and queue:** open individual files or folders, play a playlist, seek, shuffle, loop, mute, adjust volume, and export the current track to WAV. Folder Queue can automatically load sibling tracks.
+- **Supported audio:** plays `.7ZLAF` versions 1 through 5, WAV, FLAC, MP3, M4A, OGG, Opus, AIFF, and other formats where the necessary decoder is available. Single-track and batch conversion accept common audio inputs, including WAV, FLAC, AIFF, MP3, M4A and OGG.
+- **Lossless encoding:** convert audio into `.7ZLAF` v5 with selectable profiles. The encoder decodes its result and compares SHA-256 hashes of the decoded PCM. Encoding an already-lossy input preserves its decoded PCM; it cannot restore audio lost in the original encoding. `.7ZLAF` is an application-specific format, not a standard `.7z` archive.
+- **CD ripping:** scan audio CDs, choose tracks, edit metadata, select a ripping engine and error-correction mode, and encode to `.7ZLAF`. Options include drive read offsets, C2 error-pointer probing where supported, CUETools Database (CTDB) verification/repair where data is available, a rip log, and loading results into the player.
+- **Tags and artwork:** use local or embedded artwork, edit track/album information, save cover art, or search iTunes and MusicBrainz/Cover Art Archive online. Lookup requires an internet connection and availability of the external services.
+- **Sound and appearance:** a 10-band equalizer with presets, output-device selection, an exclusive/bit-perfect mode where supported, a real-time spectrum visualizer, and configurable Aero-style effects. OpenGL is used when available, with a CPU rendering fallback.
+- **Diagnostics:** each tab includes a collapsible verbose terminal. Press `F12` to show or hide it.
+
+## Install and run
+
+### Windows x64
+
+1. Download `7ZLAF-Studio-v0.0.5.31b-x64.msi` from the [release page](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.5.31b).
+2. Open the MSI to install for the current Windows user, then launch **7ZLAF Studio** from the Start menu.
+3. Uninstall through Windows Settings under installed apps.
+
+The current MSI installs to `%LOCALAPPDATA%\Programs\7ZLAF Studio`. It does **not** currently offer an installer menu for selecting the installation or output folders. CD and batch output folders can be chosen in the application; single-track encoding opens a save dialog. The earlier [v0.0.5.31 release](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.5.31) also has a portable Windows ZIP: extract it and keep the executable and its accompanying files together.
+
+### Linux x86_64 Flatpak
+
+Install Flatpak for your distribution, download `7ZLAF-Studio-v0.0.5.31b-x86_64.flatpak` from the [release page](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.5.31b), and run the following from the download directory:
+
+```sh
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user flathub org.freedesktop.Platform//26.08
+flatpak install --user ./7ZLAF-Studio-v0.0.5.31b-x86_64.flatpak
+flatpak run com.github.TenPandaBNM.ZLAFStudio
+```
+
+To remove the app, run `flatpak uninstall --user com.github.TenPandaBNM.ZLAFStudio`. The Flatpak requests network, home-directory, audio, X11/Wayland, GPU and device access, plus read-only access to `/media` and `/run/media`. Optical-drive access still depends on host permissions and hardware. See [INSTALLERS.txt](INSTALLERS.txt) for the full build and runtime details.
+
+### macOS and other environments
+
+The source contains platform-specific paths for Windows, Linux and macOS, but this release supplies packaged installers only for Windows x64 and Linux x86_64. The macOS CD path relies on `drutil` and `cdparanoia`; it is not a packaged or verified macOS release.
+
+## Getting started
+
+### Play music
+
+1. Open **Music Player & Visualizer** and select **Add Audio Files** or **Add Folder**.
+2. Double-click a queue entry, then use the playback controls and seek bar. Choose an output device if needed.
+3. Use **EQ: Show/Hide** for the equalizer and the Aero toolbar to adjust the visual effects. Exclusive mode bypasses the equalizer and software volume controls when supported.
+4. Use **Online Art & Tags**, **Set Art**, or **Save Art** to manage artwork and metadata.
+
+Shortcuts outside text fields: `Space` plays/pauses, Left/Right seek, Up/Down adjust volume, `M` toggles mute, `L` cycles loop modes, and `F12` toggles the terminal.
+
+### Rip an audio CD
+
+1. Insert an audio CD, open **CD Ripper**, refresh/select the optical drive, and choose **Scan Audio CD**.
+2. Select tracks, adjust titles and album metadata, and optionally look up the disc or artwork online.
+3. Choose **Save To**, a profile, and the desired correction, C2, CTDB, and logging options.
+4. Choose **Rip Selected CD Tracks → .7ZLAF v5** and review the progress and rip log.
+
+A physical drive and disc are required. Drive detection, raw CD reads, C2 reporting, and secure-rip behavior vary by OS, drive, driver, permissions, and disc condition. Online verification and repair depend on a matching CTDB entry and available parity data; they are not guaranteed. Back up important discs and inspect the log.
+
+### Convert audio
+
+- **Single Track:** select a source, profile, tags and optional artwork, then choose **Encode to .7ZLAF v5** and pick the destination in the save dialog.
+- **Batch Album Folder:** select an album folder and output folder, choose whether to include subfolders, skip existing files, embed art, look up missing metadata, or load results in the player, then start conversion.
+
+By default, the app uses the system Music folder (including the configured XDG Music folder on Linux) as a starting point for rip and conversion output. The batch converter suggests an album subfolder. Choose another destination in the relevant tab when needed; the installer does not set these locations.
+
+## Build from source
+
+- **Windows:** run `build_windows.ps1` with Python, Visual Studio C++ build tools and the Windows SDK installed, and a BtbN static LGPL FFmpeg build available. Then build the MSI using WiX CLI 5.0.2 and `build_msi.ps1`. See [WINDOWS_BUILD.txt](WINDOWS_BUILD.txt) and [INSTALLERS.txt](INSTALLERS.txt).
+- **Linux:** `build_linux_flatpak.sh` builds an x86_64 PyInstaller bundle and Flatpak using Python 3.15, Flatpak/flatpak-builder, the Freedesktop 26.08 SDK/runtime, and the Linux development dependencies listed in [INSTALLERS.txt](INSTALLERS.txt). Run `bash build_linux_flatpak.sh` on Linux or WSL2 after installing the prerequisites.
+
+The primary source is [7zlaf_player.py](7ZLAF_Studio_Portable/7zlaf_player.py); [HOW_IT_WORKS.txt](7ZLAF_Studio_Portable/HOW_IT_WORKS.txt) provides deeper implementation notes, although some historical version and platform details may be outdated. Build dependencies are listed in `requirements-windows.txt` and `requirements-linux.txt`.
