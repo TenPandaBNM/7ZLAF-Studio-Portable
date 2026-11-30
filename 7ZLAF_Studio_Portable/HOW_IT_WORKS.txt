@@ -1,0 +1,301 @@
+================================================================================
+                        7ZLAF STUDIO (v5.17) — HOW EVERYTHING WORKS
+================================================================================
+
+7ZLAF Studio is a self-contained lossless audio compressor, universal desktop
+music player, real-time GPU visualizer, 10-band equalizer, and secure Audio CD
+ripper built around the custom .7ZLAF (7-Zip Lossless Audio Format) container.
+
+
+--------------------------------------------------------------------------------
+1. PROJECT STRUCTURE
+--------------------------------------------------------------------------------
+  7zlaf_player.py            Main application (codec, player, EQ, CD ripper,
+                             Aero GPU shaders, batch converter, terminals).
+  _7zlaf_fast.c              Zero-dependency C + pthreads SIMD decoder source.
+  _7zlaf_fast.so             Compiled native decoder library loaded via ctypes.
+  7ZLAF_Studio_Portable/     Self-contained offline bundle created by v5.15:
+      7ZLAF_Studio             Portable launcher script (sets PATH/PYTHONPATH).
+      7zlaf_player.py          Bundled copy of the player.
+      _7zlaf_fast.so           Bundled C-SIMD decoder.
+      vendor/                  Vendored Python wheels (numpy, sounddevice, PIL,
+                               moderngl, glcontext, mutagen, soundfile, cffi).
+      libs/                    Bundled native audio libs (libportaudio, libsndfile).
+      bin/                     Bundled CLI helpers (cdparanoia, jpegtran, etc.).
+      bundle_manifest.json     Inventory of bundled packages and versions.
+  install_bazzite_shortcut.sh Installs the Bazzite application menu launcher,
+                             SVG icon, and .7ZLAF double-click MIME association.
+  upgrade_to_v5_*.py         Incremental patch scripts used to build each version.
+  *.bak                      Automatic pre-patch backups of 7zlaf_player.py.
+
+
+--------------------------------------------------------------------------------
+2. THE .7ZLAF v5 LOSSLESS AUDIO CODEC & CONTAINER
+--------------------------------------------------------------------------------
+Goal: Beat FLAC compression on uncompressed PCM audio while remaining 100%
+bit-for-bit lossless (verified automatically with SHA-256 on every encode).
+
+Benchmark progression on the 59.11 MB test WAV:
+  Original WAV  : 59.11 MB
+  .7ZLAF v1     : 53.82 MB  (Raw Delta + LZMA2)
+  .7ZLAF v3     : 45.18 MB  (Variable blocks + Rice splitting)
+  .7ZLAF v2     : 45.08 MB  (Multi-core Order-32 LPC + Byte-Planes LZMA2)
+  Reference FLAC: 44.90 MB
+  .7ZLAF v4     : 44.58 MB  (Exact Covariance LPC + 13-tap Cross + 1-stage LMS)
+  .7ZLAF v5     : 44.50 MB  (-24.72% vs WAV; 400 KB smaller than FLAC)
+
+Encoding Pipeline (Multi-Process across all CPU threads):
+  1. Source Decoding
+     Reads 8/16/24/32-bit PCM from WAV natively, or decodes FLAC, MP3, M4A,
+     AAC, OGG, Opus, AIFF, WV, APE, and WMA via FFmpeg / SoundFile.
+
+  2. Recursive Variable Block Splitting (16384 -> 8192 -> 4096 -> 2048)
+     Splits long sustained passages into 16,384-sample blocks for high model
+     efficiency, while subdividing sharp transients down to 2,048 samples.
+
+  3. Joint Stereo Decorrelation + Order-64 Regularized Covariance LPC
+     For stereo blocks, evaluates three exact integer-reversible channel pairs:
+       - Mode 1: Left + (Right predicted from Left)
+       - Mode 2: Right + (Left predicted from Right)
+       - Mode 3: Mid + (Side predicted from Mid), using exact integer lifting:
+                 S = L - R,  M = R + (S >> 1)
+     Fits unwindowed least-squares Covariance LPC up to Order 64 with L2 ridge
+     regularization, plus up to 25 cross-channel taps (t-12 .. t+12) on the
+     second channel to cancel stereo panning, delay, and phase shifts.
+     Quantizes coefficients into exact int16 fixed-point arithmetic.
+
+  4. 7-Mode Single & 2-Stage Cascaded Adaptive Sign-LMS Post-Filter
+     Tests 7 integer adaptive Sign-LMS configurations per channel-block
+     (16-tap, 32-tap, 64-tap, and cascaded 16+64-tap filters). Enabled only
+     when it strictly shrinks estimated residual entropy.
+
+  5. Channel-Separated Residuals & Parallel LZMA2 Extreme Entropy Race
+     Concatenates residuals channel-by-channel so LZMA2's range coder never
+     mixes Mid and Side statistics, ZigZag-maps signed residuals to unsigned
+     integers, and races multiple LZMA2 Extreme layouts in parallel:
+       - Crumb-Rice (2-bit quotients packed 4/byte, lc=2) + LEB128 escapes
+       - Nibble-Rice (4-bit quotients packed 2/byte, lc=4) + LEB128 escapes
+       - Byte-Rice (8-bit quotients, lc=0) + LEB128 escapes
+       - Byte-Planes (separate LZMA2 streams per byte plane)
+     Also tests whether bit-packed Rice remainders compress further with LZMA2.
+     The smallest layout wins automatically.
+
+  6. SHA-256 Bit-Exact Verification
+     Immediately decodes the newly written .7ZLAF v5 file back to PCM and
+     compares its SHA-256 hash against the original PCM before reporting success.
+
+Binary File Layout (.7ZLAF v5):
+  [6 bytes]   Magic: "7ZLAF\x05"
+  [30 bytes]  Header (<HHIQIHBBBBII): channels, sample_width, sample_rate,
+              num_frames, num_blocks, part_size, entropy_mode, cross_radius,
+              flags_byte, reserved, tag_len, art_len
+  [tag_len]   UTF-8 JSON metadata (title, artist, album, year, art_codec, etc.)
+  [art_len]   Embedded cover art (raw or 7ZART losslessly compressed)
+  [6 blobs]   Each prefixed by uint32 length (<I):
+              1. meta_blob   (block lengths, stereo modes, orders, flags, coeffs)
+              2. k_blob      (delta-coded Rice k parameters)
+              3. warmup_blob (LPC warmup samples)
+              4. q_main_blob (packed Rice quotients or Byte-Planes payload)
+              5. q_esc_blob  (LEB128 overflow quotients)
+              6. rem_blob    (bit-packed Rice remainders)
+
+Backwards Compatibility:
+  The unified decoder transparently plays .7ZLAF v1, v2, v3, v4, and v5 files.
+
+
+--------------------------------------------------------------------------------
+3. LOSSLESS ARTWORK COMPRESSION (7ZART) & METADATA
+--------------------------------------------------------------------------------
+When embedding album art into .7ZLAF v5 (Single Track, Batch Album, CD Ripper,
+Set Art, or Online Lookup), compress_artwork_lossless() races 100% lossless
+methods and stores whichever is smallest:
+  - JPEG covers: Never re-encoded to pixels. Strips non-rendering EXIF/XMP/COM
+    bloat while keeping JFIF & ICC profiles, runs lossless Huffman/progressive
+    optimization via jpegtran (if present), and races wrapping in LZMA2 Extreme
+    (7ZART\x01).
+  - PNG / BMP / WebP / non-animated GIF covers: Races Lossless WebP, Optimized
+    PNG-9, 7ZART\x01 (LZMA2 raw wrapper), and 7ZART\x02 (a custom pixel-exact
+    planar image codec using reversible SubtractGreen [G, R-G, B-G, A] + 2D
+    spatial prediction [Sub/Up/Sub+Up] compressed with LZMA2 Extreme).
+
+Decoding transparently restores 7ZART\x01 and 7ZART\x02 back to standard image
+bytes for display and Save Art export (with a pure-Python PNG fallback if
+Pillow is absent).
+
+Tag & Art Editing:
+  - .7ZLAF v5: Rewrites only the header, JSON tags, and artwork slice in place
+    with zero audio re-encoding.
+  - MP3 / FLAC / M4A / OGG / Opus: Writes tags and cover art directly via
+    Mutagen (or saves a sidecar cover.jpg/.png if Mutagen is unavailable).
+
+Online Lookup (No API Key Required):
+  - iTunes Search API: Fast fuzzy track/album lookup with 1200x1200 cover art.
+  - MusicBrainz API v2 + Cover Art Archive: Open metadata & /front-1200 covers.
+
+
+--------------------------------------------------------------------------------
+4. FAST C-SIMD DECODING & DYNAMIC ALBUM RAM CACHE
+--------------------------------------------------------------------------------
+_7zlaf_fast.so (C + pthreads):
+  Replaces slow pure-Python sample loops while staying 100% bit-exact:
+  - fast_unpack_rice_to_res(): Fuses Crumb/Nibble/Byte quotient unpacking,
+    inline LEB128 escape decoding, bit-packed remainder extraction, and inverse
+    ZigZag into a single C pass (saving ~540 MB of temporary arrays per track).
+  - fast_decode_v5_all(): Splits blocks across up to 16 pthreads; inside each
+    block runs SIMD int16 2-stage LMS, forward-stride reversed-coeff Order-64
+    LPC, padded branchless 25-tap Cross-Stereo, stereo inverse, and direct
+    interleaved PCM output.
+  - Atomic cancel_flag: Both C loops and 256 KB chunked LZMA2 decompression
+    check a per-decode cancel flag every few milliseconds so rapid track skips
+    abort stale decodes almost immediately.
+
+Dynamic Album-Sized Cache:
+  - Reads live system RAM from /proc/meminfo (MemTotal / MemAvailable).
+  - Estimates the uncompressed PCM footprint of the loaded playlist/album and
+    scales the RAM cache budget dynamically to fit the album while capping
+    safely at 45% of available RAM (minimum 256 MB).
+  - Uses 2 background prefetch workers (4 C threads each) to pre-decode tracks
+    outward from the active track (+1, +2, +3, -1, +4, +5...).
+  - Clicking an already-cached track plays in 0.00s; clicking a track currently
+    mid-decode joins that worker instead of restarting it.
+
+
+--------------------------------------------------------------------------------
+5. AUDIO ENGINE, 10-BAND EQUALIZER & BIT-PERFECT EXCLUSIVE MODE
+--------------------------------------------------------------------------------
+GIL-Free Blocking Writer Thread:
+  Instead of a Python callback on PipeWire's real-time thread (which can stutter
+  if Tkinter or GC briefly holds the GIL), a dedicated AudioWriter thread pushes
+  2048-frame blocks into a 250 ms PortAudio/PipeWire C ring buffer.
+  AudioEngine reads raw PCM slices zero-copy (avoiding 120 MB float32 track
+  allocations) and keeps the audio sink warm for 2.5s across track transitions.
+
+10-Band Linear-Phase Graphic Equalizer (31 Hz - 16 kHz + Preamp):
+  - Pure-NumPy overlap-save 2048-tap Hann-windowed linear-phase FIR filter
+    (4096-point FFT) with 9 built-in presets and smooth crossfading on slider
+    moves to prevent clicks.
+  - Automatically bypassed with zero CPU overhead when flat or disabled.
+  - Feeds post-EQ audio to the visualizer ring buffer so EQ changes show live.
+
+Exclusive (Bit-Perfect) Mode:
+  When "Exclusive (Bit-Perfect)" is ticked:
+  - Switches from float32 OutputStream to integer RawOutputStream.
+  - Completely bypasses the 10-band EQ, software volume scaling (locks to 100%),
+    and startup fade-in so untouched integer PCM goes directly to the DAC.
+  - Automatically applies lossless zero-padding (e.g. int16 << 16 -> S32_LE)
+    only if the DAC requires a wider integer hardware container.
+  - Direct ALSA Hardware ([ALSA HW] hw:X,Y): Suspends the matching PipeWire
+    ALSA sink via pactl, takes exclusive hardware ownership at the track's exact
+    sample rate, and restores the PipeWire sink when paused (>2.5s), stopped,
+    switched back to Shared, or closed.
+  - System Default (PipeWire): Locks PipeWire's hardware clock via
+    `pw-metadata -n settings 0 clock.force-rate <rate>` and resets to 0 on exit.
+  - Windows: Uses PortAudio WASAPI Exclusive automatically if run on Windows.
+
+
+--------------------------------------------------------------------------------
+6. OPTICAL DISC / AUDIO CD RIPPER (C2 POINTERS + CTDB VERIFICATION & REPAIR)
+--------------------------------------------------------------------------------
+Drive & Disc Handling:
+  - Auto-detects Linux optical drives (/dev/sr*, /dev/cdrom) and supports Eject.
+  - Reads the physical CD Table of Contents via Linux CDROMREADTOCHDR/ENTRY
+    ioctls (with cdparanoia -Q fallback), skips trailing data sessions on
+    Enhanced CDs (trimming the 11,400-sector session gap), and computes both the
+    exact MusicBrainz DiscID and the colon-separated CTDB TOC.
+  - Auto-queries MusicBrainz DiscID for exact pressing artist, album, year,
+    tracklist, and Cover Art Archive artwork.
+
+Hardware C2 Error Pointers & Error Correction:
+  - Probes the drive via SCSI MODE SENSE (0x5A Page 0x2A) and live Linux SG_IO
+    SCSI READ CD (0xBE) across MMC C2 flags (0x12, 0xFA, 0x14, 0xFC) for 294B
+    or 296B hardware C2 error masks (1 error bit per audio byte).
+  - Three Error Correction tiers:
+      * Burst (Fast): Single pass, minimal retries.
+      * Secure (2-Pass + Cache-Defeat): Hardware cache-defeat seeks (>=12,000
+        sectors away) force the laser to physically re-read instead of returning
+        buffered RAM; up to 12 single-sector retries.
+      * Paranoid (3-Pass + Jitter + Deep): Multi-pass verification, 2-sector
+        overlap cross-correlation jitter alignment, up to 24 retries.
+  - Per-Byte C2 Stitching & Recovery: Stitches clean bytes from C2-clean passes
+    even when no single pass of a scratched sector is 100% clean. Any bytes
+    C2-dirty in every pass fall back to per-sample majority/median voting and
+    are recorded as erasure coordinates for CTDB repair. Unrecoverable physical
+    gouges (hard EIO) are smoothly interpolated instead of aborting the rip.
+  - Also supports cdparanoia (with live stderr fixup/readerr parsing & Paranoid
+    2-pass CRC verify) and icedax/cdda2wav.
+
+CUETools Database (CTDB) Verification & GF(2^16) Reed-Solomon Repair:
+  - Queries db.cuetools.net (lookup2.php v3) for matching pressings, confidence
+    scores, disc/track CRC32s, and parity URLs.
+  - Uses GF(2) crc32_combine matrix shifting to scan drive read offsets from
+    -1200 to +1200 samples in fractions of a second, verifying every track even
+    when your drive's read offset isn't configured yet.
+  - If tracks mismatch and CTDB has parity data, downloads the parity and runs
+    GF(2^16) (polynomial 0x1100B) Reed-Solomon recovery using unresolved C2
+    sector coordinates as known erasures (Vandermonde solver) plus blind
+    Berlekamp-Massey / Chien search.
+  - Strict Proof Gate: Repaired audio is ONLY written if the post-repair CRC32
+    mathematically matches CTDB. Full C2, offset, CTDB, and SHA-256 stats are
+    written to rip_log.txt in the album output folder.
+
+
+--------------------------------------------------------------------------------
+7. WINDOWS 7 AERO GLASS UI & GPU-ACCELERATED RENDERER
+--------------------------------------------------------------------------------
+OpenGL 3.3 Core GLSL Engine (ModernGL / Mesa EGL):
+  - Runs directly on the GPU (e.g. AMD Radeon 8060S) using spec-safe RGBA8
+    textures and framebuffers (with automatic Pillow/NumPy CPU fallback).
+  - Uploads full album art (or generates a procedural Win7 Aurora backdrop) and
+    precomputes a 4-pass separable GPU Gaussian blur for creamy frosted glass.
+  - Implements Windows 7 DWM / AeroThemePlasma AeroGlassBlur colorization and
+    afterglow blending with 8 tint presets (Auto Album, Sky, Frost, Twilight,
+    Sea, Leaf, Graphite, Ruby), Blur slider, and Color Intensity slider.
+  - Screen-space parallax reflections tie specular diagonal glass streaks to
+    window screen coordinates (rootx, rooty) so glare glides as you drag the
+    window.
+  - Continuous uv_rect mapping lets the full album art flow seamlessly across
+    the full-tab backdrop, the frosted Hero Banner (Aero Jewel Case + white-
+    haloed Aero text + interactive Win7 Aqua Seek Bar), and the GPU 48-band
+    logarithmic Spectrum Visualizer (20 Hz - 22 kHz, glass bars with mirrored
+    floor reflections or glowing ribbon curve).
+  - Glossy 9-slice Windows 7 split-gradient buttons and tabs with cyan hover
+    glows; Full-Art Stage mode expands the GPU album art & visualizer across
+    the entire player. All Aero effects and the Win7 theme are toggleable live.
+
+
+--------------------------------------------------------------------------------
+8. PER-TAB VERBOSE TERMINALS & KEYBOARD SHORTCUTS
+--------------------------------------------------------------------------------
+Every tab (Player, CD Ripper, Batch Album, Single Track, Changelog) has a
+collapsible Verbose Terminal dock fed by a thread-safe VerboseLogBus that tees
+stdout/stderr plus live AUDIO, CACHE, GPU, CD, CTDB, ENC, BATCH, and NET logs.
+
+  - Click the [>_ Hide Terminal / Show Terminal] button (or press F12) to fold
+    a terminal into a slim 26px strip with a 1-line live preview.
+  - Built-in console commands:
+      help | status | cache | audio | gpu | drives | clear | copy
+
+Global Keyboard Shortcuts (when not typing in a text box):
+  Space       Play / Pause
+  Left/Right  Seek -5s / +5s
+  Up/Down     Volume +5% / -5%
+  M           Mute / Unmute
+  L           Cycle Loop Mode (Off -> Gapless Track -> Playlist All)
+  F12         Hide / Show current tab's Verbose Terminal
+
+
+--------------------------------------------------------------------------------
+9. SELF-CONTAINED PORTABLE BUNDLE & BAZZITE INTEGRATION
+--------------------------------------------------------------------------------
+At startup, 7zlaf_player.py checks for bundled vendor/, libs/, and bin/ folders
+alongside the script (or PyInstaller _MEIPASS / AppImage APPDIR), loading its
+own vendored Python packages, _7zlaf_fast.so, libportaudio, and libsndfile
+without needing external downloads—while keeping host Mesa OpenGL/EGL, PipeWire,
+and glibc native so Bazzite OS updates never break GPU shaders or audio.
+
+Launching:
+  - Portable bundle:  ./7ZLAF_Studio_Portable/7ZLAF_Studio
+  - Direct script:    python 7zlaf_player.py
+  - Desktop menu:     Search "7ZLAF Studio" in Bazzite's Application Menu, or
+                      double-click any .7ZLAF file to open and play directly.
+================================================================================

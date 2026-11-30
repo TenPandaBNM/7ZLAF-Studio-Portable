@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+export LD_LIBRARY_PATH="$HERE/libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PATH="$HERE/bin:$PATH"
+export PYTHONPATH="$HERE/vendor${PYTHONPATH:+:$PYTHONPATH}"
+
+if command -v python3.15 >/dev/null 2>&1; then
+  PY_CMD="python3.15"
+elif [ -x "/usr/bin/python" ]; then
+  PY_CMD="/usr/bin/python"
+else
+  PY_CMD="python3"
+fi
+
+exec "$PY_CMD" "$HERE/7zlaf_player.py" "$@"

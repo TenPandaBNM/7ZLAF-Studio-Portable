@@ -1,0 +1,83 @@
+{
+  "version": "5.30",
+  "python_abi": "3.15",
+  "packages": [
+    {
+      "package": "numpy",
+      "module": "numpy",
+      "version": "2.5.5",
+      "files": 926
+    },
+    {
+      "package": "sounddevice",
+      "module": "sounddevice",
+      "version": "0.5.6",
+      "files": 10
+    },
+    {
+      "package": "cffi",
+      "module": "cffi",
+      "version": "2.1.1",
+      "files": 24
+    },
+    {
+      "package": "cffi-backend",
+      "module": "_cffi_backend",
+      "version": "installed",
+      "files": 1
+    },
+    {
+      "package": "pycparser",
+      "module": "pycparser",
+      "version": "3.0",
+      "files": 8
+    },
+    {
+      "package": "Pillow",
+      "module": "PIL",
+      "version": "12.3.0",
+      "files": 108
+    },
+    {
+      "package": "moderngl",
+      "module": "moderngl",
+      "version": "5.13.0",
+      "files": 11
+    },
+    {
+      "package": "glcontext",
+      "module": "glcontext",
+      "version": "3.1.0",
+      "files": 10
+    },
+    {
+      "package": "mutagen",
+      "module": "mutagen",
+      "version": "1.48.1",
+      "files": 66
+    },
+    {
+      "package": "soundfile",
+      "module": "soundfile",
+      "version": "0.14.0",
+      "files": 13
+    }
+  ],
+  "native_libs": [
+    "_7zlaf_fast.so",
+    "libs/liblzma.so.5",
+    "libs/libportaudio.so.2",
+    "libs/libsndfile.so.1",
+    "libs/libcdio.so.19",
+    "libs/libcdio_cdda.so.2",
+    "libs/libcdio_paranoia.so.2",
+    "libs/ffmpeg/* (347 codec .so libs)"
+  ],
+  "binaries": [
+    "bin/7z",
+    "bin/7za",
+    "bin/cd-paranoia",
+    "bin/ffmpeg (self-contained)",
+    "bin/ffprobe (self-contained)"
+  ]
+}
