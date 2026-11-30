@@ -14,7 +14,7 @@ For macOS, install `cdparanoia` and ensure `drutil status` can identify the opti
 drive. Windows CD reading depends on the drive and device driver supporting raw
 CDDA reads; it cannot be verified without a physical audio CD drive and disc.
 
-The executable is written to:
+The executable and Tk window use the supplied 7ZLAF Studio icon artwork. The executable is written to:
   dist\7ZLAF Studio\7ZLAF Studio.exe
 
 This is a PyInstaller one-directory build. Keep the entire `dist\7ZLAF Studio`
