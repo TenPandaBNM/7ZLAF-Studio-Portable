@@ -16,7 +16,7 @@ if (-not (Test-Path -LiteralPath $wix)) {
 }
 
 if (-not $OutputPath) {
-	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-v0.0.5.31b-x64.msi'
+	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-v0.0.5.37-x64.msi'
 }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)
 New-Item -ItemType Directory -Path (Split-Path -Parent $OutputPath) -Force | Out-Null

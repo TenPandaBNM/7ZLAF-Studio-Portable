@@ -2,11 +2,11 @@
 
 7ZLAF Studio is a desktop music player, audio CD ripper, and lossless audio encoder built around the custom `.7ZLAF` format. It combines a playlist, spectrum visualizer, equalizer, album-art and tag tools, and single-track and album-folder conversion in one application.
 
-The current packaged release is **v0.0.5.31b**. Download the Windows x64 MSI or Linux x86_64 Flatpak from the [release page](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.5.31b).
+The current packaged release is **v0.0.5.37**. Download the Windows x64 MSI or Linux x86_64 Flatpak from the [release page](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.5.37-r2).
 
 ## Screenshots
 
-Captured from the v0.0.5.31b Linux Flatpak in an isolated virtual display with software OpenGL; no music files or CD were loaded. Appearance and available devices depend on your system.
+Captured from the v0.0.5.37 Linux Flatpak in an isolated virtual display with software OpenGL; no music files or CD were loaded. Appearance and available devices depend on your system.
 
 ### Music player and visualizer
 
@@ -34,7 +34,7 @@ Captured from the v0.0.5.31b Linux Flatpak in an isolated virtual display with s
 
 ### Windows x64
 
-1. Download `7ZLAF-Studio-v0.0.5.31b-x64.msi` from the [release page](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.5.31b).
+1. Download `7ZLAF-Studio-v0.0.5.37-x64.msi` from the [release page](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.5.37-r2).
 2. Open the MSI to install for the current Windows user, then launch **7ZLAF Studio** from the Start menu.
 3. Uninstall through Windows Settings under installed apps.
 
@@ -42,12 +42,12 @@ The current MSI installs to `%LOCALAPPDATA%\Programs\7ZLAF Studio`. It does **no
 
 ### Linux x86_64 Flatpak
 
-Install Flatpak for your distribution, download `7ZLAF-Studio-v0.0.5.31b-x86_64.flatpak` from the [release page](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.5.31b), and run the following from the download directory:
+Install Flatpak for your distribution, download `7ZLAF-Studio-v0.0.5.37-x86_64.flatpak` from the [release page](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.5.37-r2), and run the following from the download directory:
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak install --user flathub org.freedesktop.Platform//26.08
-flatpak install --user ./7ZLAF-Studio-v0.0.5.31b-x86_64.flatpak
+flatpak install --user ./7ZLAF-Studio-v0.0.5.37-x86_64.flatpak
 flatpak run com.github.TenPandaBNM.ZLAFStudio
 ```
 

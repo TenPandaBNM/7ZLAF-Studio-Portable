@@ -78,7 +78,7 @@ STATE_DIR="$BUILD_ROOT/flatpak-state"
 flatpak-builder --force-clean --default-branch="$BRANCH" --state-dir="$STATE_DIR" --repo="$REPO" "$BUILD_DIR" "$ROOT/linux-flatpak.yaml"
 
 mkdir -p "$ROOT/dist"
-OUTPUT="$ROOT/dist/7ZLAF-Studio-v0.0.5.31b-x86_64.flatpak"
+OUTPUT="$ROOT/dist/7ZLAF-Studio-v0.0.5.37-x86_64.flatpak"
 flatpak build-bundle "$REPO" "$OUTPUT" "$APP_ID" "$BRANCH"
 flatpak build-update-repo "$REPO"
 printf 'Built: %s\n' "$OUTPUT"

@@ -7373,6 +7373,8 @@ class AeroGPURenderer:
                 rname = str(cand.info.get("GL_RENDERER", "OpenGL GPU"))
                 if "llvmpipe" in rname.lower() and kwargs:
                     ctx = cand
+                    if os.environ.get("FLATPAK_ID"):
+                        break  # GLX probing can abort the process under Flatpak/WSLg
                     continue
                 if ctx is not None and ctx is not cand:
                     ctx.release()

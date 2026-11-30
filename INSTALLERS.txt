@@ -8,8 +8,8 @@ Windows MSI
 2. Install WiX Toolset CLI 5.0.2 with `dotnet tool install --global wix --version 5.0.2`.
 3. Run `build_msi.ps1`.
 
-The MSI is written to `dist\7ZLAF-Studio-v0.0.5.31b-x64.msi`. Its numeric Windows
-Installer ProductVersion is `0.5.32` because MSI versions cannot include suffixes.
+The MSI is written to `dist\7ZLAF-Studio-v0.0.5.37-x64.msi`. Its numeric Windows
+Installer ProductVersion is `0.5.37` because MSI versions cannot include suffixes.
 It installs the complete PyInstaller one-directory application into the current user's
 LocalAppData folder and creates a Start Menu shortcut. Installing a newer MSI upgrades
 the same per-user product.
@@ -21,6 +21,14 @@ The Flatpak build targets x86_64 and the Freedesktop 26.08 runtime. Build it on 
 x86_64 Linux machine (or WSL2 Ubuntu) with Flatpak, flatpak-builder, Python 3.15,
 Python venv/pip, a C/C++ toolchain, and X11/OpenGL development headers installed.
 The script installs the pinned Python dependencies into an isolated build venv.
+
+Future Linux release requirement: use native Wayland, not X11 or XWayland, with the
+latest stable compatible Wayland stack available when the release is built. Verify
+startup, rendering, dialogs, clipboard, and input on a Wayland compositor with X11
+access disabled before publishing. This requirement is not yet enforced by the build:
+the current Tk-based application uses X11, including on Wayland desktops, and must
+first be ported to a reliable native Wayland UI backend. The existing v0.0.5.37
+build and its X11 permissions remain unchanged.
 
 On WSL2 Ubuntu, install the system tools with:
 
@@ -35,7 +43,7 @@ Install Python 3.15.2, for example with uv:
   ~/.local/bin/uv python install 3.15.2
 
 Then run `bash build_linux_flatpak.sh` from the repository. The bundle is written to
-`dist\7ZLAF-Studio-v0.0.5.31b-x86_64.flatpak` (under the repository on Windows, or
+`dist\7ZLAF-Studio-v0.0.5.37-x86_64.flatpak` (under the repository on Windows, or
 `dist/` on Linux).
 
 The Flatpak grants access to the user's home files, audio output, network, GPU,

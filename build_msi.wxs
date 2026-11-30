@@ -2,9 +2,9 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <?define PublishDir = "dist\7ZLAF Studio" ?>
   <?define AppIcon = "7ZLAF_Studio_Portable\7zlaf-studio.ico" ?>
-  <Package Name="7ZLAF Studio 0.0.5.31b"
+  <Package Name="7ZLAF Studio 0.0.5.37"
 		   Manufacturer="TenPandaBNM"
-		   Version="0.5.32"
+		   Version="0.5.37"
 		   UpgradeCode="6C9F0F19-76AF-4B10-8AE5-14654E2CB56C"
 		   Scope="perUser"
 		   InstallerVersion="500">
