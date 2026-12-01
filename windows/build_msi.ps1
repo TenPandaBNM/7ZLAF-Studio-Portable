@@ -23,6 +23,11 @@ $previewChangelog = Join-Path $PreviewDir '_internal\full-changelog.html'
 if (-not (Test-Path -LiteralPath $previewChangelog -PathType Leaf)) {
 	throw "Full master change log not found: $previewChangelog. Rebuild the Qt preview before packaging the MSI."
 }
+foreach ($resource in @('hardware\zlaf-hwinfo.exe', 'hardware\licenses\lfreist-hwinfo-MIT.txt', 'hardware\licenses\PCI-IDS-LICENSE.txt', 'hardware\licenses\pci.ids-source.txt')) {
+	if (-not (Test-Path -LiteralPath (Join-Path $PreviewDir "_internal\$resource") -PathType Leaf)) {
+		throw "Required bundled hardware detector resource missing: $resource. Rebuild the Qt preview."
+	}
+}
 if (-not (Test-Path -LiteralPath $wix)) {
 	throw "WiX CLI not found: $wix. Install it with 'dotnet tool install --global wix'."
 }

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 from system_info import SystemInfoWorker
 
 
-PREVIEW_VERSION = "0.0.5.38 UI review 4 (Wayland alpha, system info)"
+PREVIEW_VERSION = "0.0.5.38 UI review 5 (Wayland alpha, bundled hwinfo)"
 PREVIEW_CHANGES = (
     "Experimental Qt interface with player, queue, CD ripper and conversion previews.\n"
     "Mini player and full-screen example views.\n"
@@ -26,7 +26,7 @@ PREVIEW_CHANGES = (
     "Windows installer folder and output-folder choices.\n"
     "Full master change log available offline on Windows and Linux.\n"
     "Categorized legacy placeholder toggles and reset all preview settings.\n"
-    "On-demand system/GPU inventory with HWiNFO or native OS fallback diagnostics."
+    "On-demand system/GPU inventory with bundled MIT-licensed lfreist/hwinfo and native OS fallbacks."
 )
 
 LEGACY_TOGGLES = (
@@ -807,7 +807,7 @@ class PreviewWindow(QMainWindow):
 
     def create_system_info_tab(self):
         layout = self.create_settings_tab("System info")
-        note = QLabel("Detect system and GPU hardware locally. Windows uses an installed HWiNFO report provider (Pro required for automation), then Windows CIM if unavailable. Linux uses hwinfo, then /proc, lspci and PCI sysfs. No downloads or automatic elevation.")
+        note = QLabel("Detect system and GPU hardware locally using the bundled MIT-licensed lfreist/hwinfo library on Windows and Linux. No separate HWiNFO application, Pro licence, downloads or elevation required. Native OS diagnostics remain available if the helper fails or device access is restricted.")
         note.setWordWrap(True)
         layout.addWidget(note)
         renderer = QLabel("Rendering diagnostics: Qt Widgets / QPainter simulated glass. A detected GPU is hardware inventory, not proof the preview uses that GPU or has hardware-accelerated playback.")

@@ -17,6 +17,10 @@ modules:
   - name: zlaf-studio
     buildsystem: simple
     build-commands:
+      - test -x qt-preview/_internal/hardware/zlaf-hwinfo
+      - test -f qt-preview/_internal/hardware/licenses/lfreist-hwinfo-MIT.txt
+      - test -f qt-preview/_internal/hardware/licenses/PCI-IDS-LICENSE.txt
+      - test -f qt-preview/_internal/hardware/licenses/pci.ids-source.txt
       - install -d /app/lib/zlaf-studio /app/lib/zlaf-qt-preview /app/bin /app/share/applications /app/share/icons/hicolor/512x512/apps
       - cp -a app/. /app/lib/zlaf-studio/
       - cp -a qt-preview/. /app/lib/zlaf-qt-preview/

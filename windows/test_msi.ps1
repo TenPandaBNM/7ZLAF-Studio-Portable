@@ -59,6 +59,9 @@ $files = @(Rows 'SELECT `FileName` FROM `File`' 1 | ForEach-Object { $_[0] })
 Check ([bool]($files -match '\|7ZLAF Studio\.exe$')) 'Missing production executable'
 Check ([bool]($files -match '\|7ZLAF Qt Preview\.exe$')) 'Missing preview executable'
 Check ([bool]($files -match '(^|\|)full-changelog\.html$')) 'Missing full master change log in Windows installer'
+foreach ($name in @('zlaf-hwinfo.exe', 'lfreist-hwinfo-MIT.txt', 'PCI-IDS-LICENSE.txt', 'pci.ids-source.txt')) {
+    Check ([bool]($files -match ('(^|\|)' + [regex]::Escape($name) + '$'))) "Missing hardware detector or attribution: $name"
+}
 $registry = @(Rows 'SELECT `Name`, `Value` FROM `Registry`' 2 | ForEach-Object { $_ -join '|' })
 Check ($registry -contains 'InstallDirectory|[INSTALLFOLDER]') 'Install directory not persisted'
 Check ($registry -contains 'OutputDirectory|[OUTPUTFOLDER]') 'Output directory not persisted'

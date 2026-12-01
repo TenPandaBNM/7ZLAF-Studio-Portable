@@ -13,8 +13,15 @@ foreach ($path in @($python, $icon, $artwork, $changelog, $source)) {
 	}
 }
 
+$hardware = Join-Path $build 'hardware'
+& $python (Join-Path $PSScriptRoot 'build_hwinfo.py') --build-dir (Join-Path $build 'native-hwinfo') --output-dir $hardware
+if ($LASTEXITCODE -ne 0) { throw 'Failed to build required lfreist/hwinfo helper.' }
+$helper = Join-Path $hardware 'zlaf-hwinfo.exe'
+$licenses = Join-Path $hardware 'licenses'
+
 & $python -m PyInstaller --noconfirm --clean --onedir --windowed `
 	--name '7ZLAF Qt Preview' --icon $icon --add-data "${icon};." --add-data "${artwork};." --add-data "${changelog};." `
+	--add-binary "${helper};hardware" --add-data "${licenses};hardware/licenses" `
 	--distpath (Join-Path $build 'dist') --workpath (Join-Path $build 'work') `
 	--specpath $build $source
 if ($LASTEXITCODE -ne 0) {

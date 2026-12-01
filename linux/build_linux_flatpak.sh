@@ -64,12 +64,15 @@ mkdir -p "$BUILD_ROOT/pyinstaller"
   "$APP_ROOT/7zlaf_player.py"
 
 PREVIEW_ROOT="$ROOT/../UI-Overhaul preview"
+"$VENV/bin/python" "$PREVIEW_ROOT/build_hwinfo.py" --build-dir "$BUILD_ROOT/native-hwinfo" --output-dir "$BUILD_ROOT/hardware"
 "$VENV/bin/python" -m PyInstaller \
   --noconfirm --clean --onedir --windowed --name '7ZLAF Qt Preview' \
   --specpath "$BUILD_ROOT/pyinstaller" \
   --add-data "$APP_ROOT/7zlaf-studio.ico:." \
   --add-data "$PREVIEW_ROOT/default-album-art.png:." \
   --add-data "$PREVIEW_ROOT/full-changelog.html:." \
+  --add-binary "$BUILD_ROOT/hardware/zlaf-hwinfo:hardware" \
+  --add-data "$BUILD_ROOT/hardware/licenses:hardware/licenses" \
   --distpath "$BUILD_ROOT/pyinstaller/dist" \
   --workpath "$BUILD_ROOT/pyinstaller/work" \
   "$PREVIEW_ROOT/qt_preview.py"

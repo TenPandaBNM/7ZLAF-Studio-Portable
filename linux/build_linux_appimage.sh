@@ -14,7 +14,11 @@ if ! command -v "$APPIMAGETOOL" >/dev/null 2>&1; then
   echo "appimagetool not found; set APPIMAGETOOL to its executable path." >&2
   exit 1
 fi
-for file in "$INPUT/app/7ZLAF Studio" "$INPUT/qt-preview/7ZLAF Qt Preview" "$INPUT/zlaf-studio-icon.png"; do
+for file in "$INPUT/app/7ZLAF Studio" "$INPUT/qt-preview/7ZLAF Qt Preview" "$INPUT/zlaf-studio-icon.png" \
+  "$INPUT/qt-preview/_internal/hardware/zlaf-hwinfo" \
+  "$INPUT/qt-preview/_internal/hardware/licenses/lfreist-hwinfo-MIT.txt" \
+  "$INPUT/qt-preview/_internal/hardware/licenses/PCI-IDS-LICENSE.txt" \
+  "$INPUT/qt-preview/_internal/hardware/licenses/pci.ids-source.txt"; do
   if [[ ! -f "$file" ]]; then
 	echo "Missing $file. Build the Flatpak first to prepare current application bundles." >&2
 	exit 1

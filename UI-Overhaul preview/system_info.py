@@ -8,7 +8,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 
 from PySide6.QtCore import QThread, Signal
@@ -63,55 +62,28 @@ def run_command(args, diagnostics, cancelled, timeout=20):
 
 
 def find_hwinfo():
-    if sys.platform != "win32":
-        return shutil.which("hwinfo")
-    for name in ("HWiNFO64.exe", "HWiNFOARM64.exe", "HWiNFO32.exe"):
-        executable = shutil.which(name)
-        if executable:
-            return executable
-        for variable in ("ProgramFiles", "ProgramFiles(x86)"):
-            base = os.environ.get(variable)
-            if base:
-                for folder in ("HWiNFO", Path(name).stem):
-                    candidate = Path(base) / folder / name
-                    if candidate.is_file():
-                        return str(candidate)
-    return None
+    name = "zlaf-hwinfo.exe" if sys.platform == "win32" else "zlaf-hwinfo"
+    helper = Path(__file__).resolve().parent / "hardware" / name
+    return str(helper) if helper.is_file() else None
 
 
 def parse_hwinfo_report(text):
-    fields = re.findall(
-        r"^[ \t]*(CPU Brand Name|CPU Name|Processor Name|Total Memory Size|Total Memory|"
-        r"Computer Brand Name|Computer Model|Motherboard Model|Video Chipset|Video Card|"
-        r"Video Card Description|Video Memory|Driver Version)[ \t]*:[ \t]*(\S[^\r\n]*)\r?$",
-        text, re.MULTILINE | re.IGNORECASE,
-    )
-    if not any(key.lower().startswith("video ") and key.lower() != "video memory" for key, value in fields):
-        raise ValueError("HWiNFO report did not expose a recognized GPU field")
-    return "\n".join(dict.fromkeys(f"{key}: {value.strip()}" for key, value in fields))
+    lines = text.splitlines()
+    if not lines or lines[0] != "7ZLAF-HWINFO/1":
+        raise ValueError("Bundled hwinfo returned an unsupported report format")
+    if not any(line.startswith("GPU: ") and line[5:].strip() for line in lines):
+        raise ValueError("Bundled hwinfo did not expose any GPU entries")
+    return "\n".join(lines[1:])
 
 
 def hwinfo_inventory(executable, diagnostics, cancelled):
-    if sys.platform != "win32":
-        text = run_command([executable, "--cpu", "--memory", "--gfxcard", "--short"], diagnostics, cancelled)
-        if text and re.search(r"^[ \t]*graphics card:[ \t]*\r?\n[ \t]+\S", text, re.IGNORECASE | re.MULTILINE):
-            return text.strip()
-        diagnostics.append("hwinfo did not return a usable graphics-card summary; using Linux defaults.")
+    text = run_command([executable], diagnostics, cancelled)
+    if text is None:
         return None
     try:
-        with tempfile.TemporaryDirectory(prefix="7zlaf-hardware-") as folder:
-            report = Path(folder) / "hardware.txt"
-            result = run_command([executable, f"-r{report}", "-utf8"], diagnostics, cancelled, timeout=30)
-            if result is None:
-                return None
-            if not report.is_file():
-                diagnostics.append("HWiNFO produced no report. Automated reports require HWiNFO Pro; using Windows CIM.")
-                return None
-            if report.stat().st_size > 8 * 1024 * 1024:
-                raise ValueError("HWiNFO report exceeds the 8 MiB safety limit")
-            return parse_hwinfo_report(report.read_text(encoding="utf-8-sig"))
-    except (OSError, UnicodeError, ValueError) as error:
-        diagnostics.append(f"HWiNFO report unavailable: {error}. Using Windows CIM.")
+        return parse_hwinfo_report(text)
+    except ValueError as error:
+        diagnostics.append(f"Bundled lfreist/hwinfo report unavailable: {error}. Using OS fallback.")
         return None
 
 
@@ -200,11 +172,11 @@ def collect_system_info(cancelled=lambda: False):
             f"Logical CPUs: {os.cpu_count()}"]
     executable = find_hwinfo()
     inventory = None
-    source = "HWiNFO Pro report" if sys.platform == "win32" else "hwinfo"
+    source = "Bundled lfreist/hwinfo (MIT, native OS helper)"
     if executable and not cancelled():
         inventory = hwinfo_inventory(executable, diagnostics, cancelled)
     else:
-        diagnostics.append("HWiNFO/hwinfo not found; using operating-system defaults.")
+        diagnostics.append("Bundled lfreist/hwinfo helper not found; using operating-system defaults. Rebuild/install the current preview to include it.")
     if cancelled():
         return "Hardware detection cancelled."
     if not inventory:

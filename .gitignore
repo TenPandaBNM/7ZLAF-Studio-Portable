@@ -9,5 +9,6 @@
 /.flatpak-builder/
 /build/
 /dist/
+/UI-Overhaul preview/hardware/
 __pycache__/
 *.py[cod]

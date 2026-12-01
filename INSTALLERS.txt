@@ -15,6 +15,8 @@ Windows MSI (run from the windows\ folder)
 
 1. Build the Windows application with `build_windows.ps1`.
 2. Build the separate Qt preview with `UI-Overhaul preview\build_qt_preview.ps1`.
+   This requires Git, CMake >= 3.22 and a C++23 compiler (Visual Studio 2026 tested).
+   The script can locate Visual Studio's bundled CMake automatically.
 3. Install WiX Toolset CLI 5.0.2 with `dotnet tool install --global wix --version 5.0.2`,
    then run `wix extension add WixToolset.UI.wixext/5.0.2` in the windows directory.
 4. Run `build_msi.ps1`.
@@ -31,8 +33,13 @@ Linux Flatpak (run from the linux/ folder)
 
 The Flatpak build targets x86_64 and the Freedesktop 26.08 runtime. Build it on an
 x86_64 Linux machine (or WSL2 Ubuntu) with Flatpak, flatpak-builder, Python 3.15,
-Python venv/pip, a C/C++ toolchain, and X11/OpenGL development headers installed.
+Python venv/pip, Git, CMake >= 3.22, a C++23 compiler (GCC 15 tested), and
+X11/OpenGL development headers for the bundled classic player installed.
 The script installs the pinned Python dependencies into an isolated build venv.
+Both platform builders compile a pinned MIT-licensed lfreist/hwinfo helper and
+bundle its executable and MIT/PCI ID BSD notices with the Qt preview. End users
+need no separate HWiNFO application, licence or package installation. Hardware
+detection is on demand and retains native OS fallbacks; see README.md.
 
 The Linux review packages launch the Qt preview on native Wayland only, with no X11
 permission in the Flatpak. The classic Tk application still needs an X11-to-Wayland
@@ -43,7 +50,7 @@ compositor with X11 access disabled before a production release.
 On WSL2 Ubuntu, install the system tools with:
 
   sudo apt update
-  sudo apt install flatpak flatpak-builder build-essential libx11-dev libgl-dev libxext-dev libxrender-dev libxft-dev
+  sudo apt install flatpak flatpak-builder build-essential g++-15 cmake git libx11-dev libgl-dev libxext-dev libxrender-dev libxft-dev
   flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
   flatpak install flathub org.freedesktop.Sdk//26.08 org.freedesktop.Platform//26.08
 

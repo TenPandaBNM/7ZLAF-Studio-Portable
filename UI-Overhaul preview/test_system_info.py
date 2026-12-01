@@ -14,45 +14,29 @@ from system_info import (
 
 
 class SystemInfoTests(unittest.TestCase):
-    def test_hwinfo_report_keeps_hardware_not_serials(self):
-        text = "CPU Brand Name: Test CPU\r\nTotal Memory Size: 32 GB\r\nVideo Chipset: Adapter A\r\nVideo Card: Adapter B\r\nSerial Number: PRIVATE\r\nCPU Name:\r\nMachine ID: PRIVATE\r\n"
+    def test_bundled_hwinfo_protocol_retains_cpu_ram_and_all_gpus(self):
+        text = "7ZLAF-HWINFO/1\r\nProvider: lfreist/hwinfo\r\nCPU: Test CPU\r\nRAM: 32 GiB\r\nGPU: Adapter A\r\nGPU: Adapter B\r\n"
         report = parse_hwinfo_report(text)
-        self.assertIn("Test CPU", report)
-        self.assertIn("32 GB", report)
-        self.assertIn("Adapter A", report)
-        self.assertIn("Adapter B", report)
-        self.assertNotIn("PRIVATE", report)
-        with self.assertRaises(ValueError):
-            parse_hwinfo_report("CPU Brand Name: Test CPU\n")
+        for value in ("lfreist/hwinfo", "Test CPU", "32 GiB", "Adapter A", "Adapter B"):
+            self.assertIn(value, report)
+        self.assertNotIn("7ZLAF-HWINFO/1", report)
 
-    def test_windows_hwinfo_report_arguments_and_temporary_cleanup(self):
-        reports = []
-        def write_report(args, diagnostics, cancelled, timeout):
-            self.assertEqual(args[0], "HWiNFO64.exe")
-            self.assertEqual(args[2], "-utf8")
-            self.assertEqual(timeout, 30)
-            report = Path(args[1][2:])
-            report.write_text("Video Chipset: Example GPU\n", encoding="utf-8")
-            reports.append(report)
-            return ""
-        with patch("system_info.sys.platform", "win32"), patch("system_info.run_command", side_effect=write_report):
-            result = hwinfo_inventory("HWiNFO64.exe", [], lambda: False)
-        self.assertIn("Example GPU", result)
-        self.assertFalse(reports[0].exists())
+    def test_bundled_hwinfo_rejects_malformed_or_gpu_less_reports(self):
+        for text in ("", "7ZLAF-HWINFO/2\nGPU: Test", "GPU: No protocol", "7ZLAF-HWINFO/1\nCPU: Test", "7ZLAF-HWINFO/1\nGPU:   "):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                parse_hwinfo_report(text)
+            diagnostics = []
+            with patch("system_info.run_command", return_value=text):
+                self.assertIsNone(hwinfo_inventory("helper", diagnostics, lambda: False))
+            self.assertIn("Using OS fallback", " ".join(diagnostics))
 
-    def test_free_or_invalid_hwinfo_explains_fallback(self):
-        diagnostics = []
-        with patch("system_info.sys.platform", "win32"), patch("system_info.run_command", return_value=""):
-            self.assertIsNone(hwinfo_inventory("HWiNFO64.exe", diagnostics, lambda: False))
-        self.assertIn("Pro", " ".join(diagnostics))
-
-    def test_linux_hwinfo_queries_only_cpu_memory_and_gpu(self):
-        with patch("system_info.sys.platform", "linux"), patch("system_info.run_command", return_value="graphics card:\n  Example GPU\n") as run:
-            result = hwinfo_inventory("/usr/sbin/hwinfo", [], lambda: False)
-        self.assertIn("Example GPU", result)
-        self.assertEqual(run.call_args.args[0], ["/usr/sbin/hwinfo", "--cpu", "--memory", "--gfxcard", "--short"])
-        with patch("system_info.sys.platform", "linux"), patch("system_info.run_command", return_value="graphics card:\nmemory:\n  Main Memory\n"):
-            self.assertIsNone(hwinfo_inventory("hwinfo", [], lambda: False))
+    def test_both_platforms_invoke_only_bundled_helper_without_commercial_arguments(self):
+        for os_name in ("win32", "linux"):
+            with self.subTest(os=os_name), patch("system_info.sys.platform", os_name), patch("system_info.run_command", return_value="7ZLAF-HWINFO/1\nGPU: Example GPU\n") as run:
+                self.assertIn("Example GPU", hwinfo_inventory("bundled-helper", [], lambda: False))
+                self.assertEqual(run.call_args.args[0], ["bundled-helper"])
+        with patch("system_info.run_command", return_value=None):
+            self.assertIsNone(hwinfo_inventory("helper", [], lambda: False))
 
     def test_windows_native_inventory_includes_all_gpus_and_drivers(self):
         data = {"Manufacturer": "Example", "Model": "Test PC", "Memory": 32 * 1024**3,
@@ -115,13 +99,17 @@ class SystemInfoTests(unittest.TestCase):
             windows.assert_not_called()
             linux.assert_not_called()
 
-    def test_windows_discovers_installed_hwinfo_in_program_files(self):
+    def test_discovers_only_bundle_relative_helper_not_path_or_program_files(self):
         with tempfile.TemporaryDirectory() as folder:
-            executable = Path(folder) / "HWiNFO64" / "HWiNFO64.exe"
-            executable.parent.mkdir()
-            executable.touch()
-            with patch("system_info.sys.platform", "win32"), patch("system_info.shutil.which", return_value=None), patch.dict(os.environ, {"ProgramFiles": folder, "ProgramFiles(x86)": ""}):
-                self.assertEqual(find_hwinfo(), str(executable))
+            root = Path(folder).resolve()
+            (root / "hardware").mkdir()
+            for os_name, name in (("win32", "zlaf-hwinfo.exe"), ("linux", "zlaf-hwinfo")):
+                executable = root / "hardware" / name
+                with self.subTest(os=os_name), patch("system_info.__file__", str(root / "system_info.py")), patch("system_info.sys.platform", os_name), patch("system_info.shutil.which") as which:
+                    self.assertIsNone(find_hwinfo())
+                    executable.touch()
+                    self.assertEqual(find_hwinfo(), str(executable))
+                    which.assert_not_called()
 
     def test_commands_timeout_cancel_and_report_failure(self):
         for timeout, cancelled, expected in ((0.15, lambda: False, "Timed out"), (10, lambda: True, "cancelled")):
