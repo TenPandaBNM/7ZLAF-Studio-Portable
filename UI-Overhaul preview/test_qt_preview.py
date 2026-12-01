@@ -367,6 +367,23 @@ class PreviewTests(unittest.TestCase):
         self.assertIn("0.0.5.38 UI review", dialog.findChild(QLabel, "aboutVersion").text())
         self.assertIn("Wayland", dialog.findChild(QLabel, "aboutChanges").text())
         self.assertIn("not connected", dialog.findChild(QLabel, "aboutNotice").text())
+        for theme in ("light", "dark"):
+            self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData(theme))
+            self.app.processEvents()
+            image = dialog.grab().toImage()
+            ratio = image.devicePixelRatio()
+            background = image.pixelColor(2, 2)
+            for name in ("aboutVersion", "aboutNotice", "aboutChanges"):
+                label = dialog.findChild(QLabel, name)
+                point = label.mapTo(dialog, label.rect().topLeft())
+                left, top = round(point.x() * ratio), round(point.y() * ratio)
+                right = min(image.width(), round((point.x() + label.width()) * ratio))
+                bottom = min(image.height(), round((point.y() + label.height()) * ratio))
+                contrast = sum(
+                    1 for y in range(max(0, top), bottom) for x in range(max(0, left), right)
+                    if abs(image.pixelColor(x, y).lightness() - background.lightness()) > 60
+                )
+                self.assertGreater(contrast, 30, f"{name} text lacks contrast in {theme} mode")
         dialog.accept()
         self.assertFalse(dialog.isVisible())
 

@@ -26,6 +26,7 @@ STYLE = """
 QMainWindow, QWidget { color: #1d3445; font-family: 'Segoe UI'; font-size: 13px; }
 QMainWindow { background: #8eb6ce; }
 QDialog#appearanceDialog, QWidget#settingsContent, QScrollArea#settingsScroll { background: #f3faff; }
+QDialog#aboutDialog, QScrollArea#aboutScroll, QLabel#aboutChanges { background: #f3faff; }
 QComboBox { color: #1d3445; background: #ffffff; border: 1px solid #8dabbc; border-radius: 2px; padding: 4px 6px; }
 QComboBox:hover, QComboBox:focus { border: 1px solid #3c96c4; background: #f4fcff; }
 QComboBox QAbstractItemView { color: #1d3445; background: #ffffff; selection-background-color: #b2ddf1; selection-color: #173f58; }
@@ -80,6 +81,7 @@ DARK_STYLE = """
 QMainWindow, QWidget { color: #e4f0f7; }
 QMainWindow { background: #243f51; }
 QDialog#appearanceDialog, QWidget#settingsContent, QScrollArea#settingsScroll { background: #1d303e; }
+QDialog#aboutDialog, QScrollArea#aboutScroll, QLabel#aboutChanges { background: #1d303e; }
 QComboBox { color: #e4f0f7; background: #263d4c; border: 1px solid #668da3; }
 QComboBox:hover, QComboBox:focus { color: #f4fbff; background: #304c5d; border: 1px solid #91c8e1; }
 QComboBox QAbstractItemView { color: #e4f0f7; background: #263d4c; selection-background-color: #356a86; selection-color: white; }
@@ -735,6 +737,7 @@ class PreviewWindow(QMainWindow):
         changes.setObjectName("aboutChanges")
         changes.setWordWrap(True)
         scroll = QScrollArea(dialog)
+        scroll.setObjectName("aboutScroll")
         scroll.setWidgetResizable(True)
         scroll.setWidget(changes)
         layout.addWidget(scroll, 1)
