@@ -1,0 +1,289 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>7ZLAF Studio - Full change log</title></head><body>
+<h1>7ZLAF Studio - Full change log</h1>
+<p>Master build source: 79ef4837140c107c9d426cb7375aaf4bec9a1ced<br>Commit date: 2026-12-01T01:22:49Z</p>
+<p>Release notes and benchmarks reproduced from master. These describe the production player, not features connected in the experimental Qt preview.</p>
+<h2>Windows and Linux release history</h2>
+<h3>v5.37 - Bit-Perfect S16_LE 44.1kHz Audio CD Playback Unified Into Main File Player UI</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Bit-exact int16 optical streaming + single unified Player UI</p><ul>
+<li>Upgraded DirectCDStreamEngine to keep Red Book CD audio in native 16-bit signed integer (S16_LE) at 44.1 kHz end-to-end with PortAudio dither_off=True &amp; clip_off=True and complete software volume/EQ bypass (toggled via &#x27;Bit-Perfect CD&#x27;, ON by default).</li>
+<li>Removed the redundant Direct Audio CD Deck panel and unified CD tracks directly into the main Player tab&#x27;s playlist, Play/Pause/Stop/Prev/Next transport controls, seek slider, cover art display, and metadata labels.</li>
+<li>Preserved automatic CD loading into both the main Player playlist and CD Ripper plus background MusicBrainz/CAA/CTDB/GnuDB/iTunes/Deezer metadata and cover art updates.</li>
+</ul>
+<h3>v5.36 - Auto-Load Audio CD (Player + Ripper) &amp; Automatic CD Playback Art/Metadata Cascade</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Hands-free CD detection + MusicBrainz/CAA/CTDB/GnuDB/iTunes/Deezer</p><ul>
+<li>Added a non-blocking background CD watcher (CDROM_DRIVE_STATUS + TOC signature) that automatically loads inserted Audio CDs into both the Player&#x27;s Direct Audio CD Deck and the CD Ripper tab on startup and disc insertion/tray close.</li>
+<li>Added a synchronized &#x27;Auto-Load CD&#x27; toggle (ON by default) to both the Player and CD Ripper tabs, automatically pausing disc polling while ripping or playing so /dev/sr0 is never contended.</li>
+<li>Added full pure-Python MusicBrainz DiscID + fuzzy TOC lookup, Cover Art Archive (release &amp; release-group), CTDB extensive XML, GnuDB, iTunes (1200x1200), and Deezer (1000x1000) cover art &amp; metadata pulling automatically on CD load and playback.</li>
+</ul>
+<h3>v5.35 - Direct Audio CD Playback Engine (Real-Time Optical Streaming &amp; LBA Seeking)</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  &lt;0.5s direct Audio CD startup via ioctl/SG_IO streaming</p><ul>
+<li>Added DirectCDStreamEngine with native Linux CDROMREADAUDIO (0x530E), SCSI SG_IO READ CD (0xBE), and cdparanoia -Z -r fallback streaming into a 4.5s read-ahead sounddevice ring buffer.</li>
+<li>Added a &#x27;💿 Play CD&#x27; button to the Player tab and a &#x27;▶ Play CD&#x27; button to the CD Ripper tab, opening a docked Direct Audio CD Deck with Cover Art, Track Selector, Prev/Play-Pause/Stop/Next, Eject, Volume, and sector-accurate LBA Seek Bar.</li>
+<li>Added automatic CD metadata reuse from CD Ripper plus non-blocking background CTDB/GnuDB/iTunes/Deezer metadata &amp; artwork lookup while playback is already running.</li>
+<li>Added automatic drive-release handoff so starting file playback, CD ripping, tray eject, or app close cleanly stops CD streaming and releases /dev/sr0.</li>
+</ul>
+<h3>v5.34 - Single-Button Hardware-Aware Disc Tray Open/Close Toggle</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Eject button toggles Open &amp; Close automatically</p><ul>
+<li>Added get_optical_tray_state() (Linux CDROM_DRIVE_STATUS ioctl) and toggle_optical_tray() with automatic state fallback for USB optical bridges.</li>
+<li>Unified the CD Ripper eject control into a single toggle button (&#x27;⏏ Eject&#x27; &lt;-&gt; &#x27;⏶ Close Tray&#x27;) that opens the tray on first click and closes it when clicked again.</li>
+<li>Synced Auto-Eject on Finish with the toggle button state and added a busy lock to prevent overlapping tray commands.</li>
+</ul>
+<h3>v5.33 - Native Hardware Disc Tray Engine (Unlock + ioctl + SCSI SG_IO) &amp; Open/Close Buttons</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Reliable Auto-Eject + Open Tray / Close Tray controls</p><ul>
+<li>Replaced silent CLI-only eject with control_optical_tray(): unlocks the drive door first (CDROM_LOCKDOOR=0 + SCSI PREVENT ALLOW MEDIUM REMOVAL), then issues native Linux ioctl (CDROMEJECT / CDROMCLOSETRAY) with automatic SCSI SG_IO START STOP UNIT (0x1B) and eject CLI fallbacks (plus Win32 DeviceIoControl/MCI on Windows).</li>
+<li>Fixed CD Ripper Auto-Eject on Finish with a 0.45s post-rip handle-release settle delay, device-path normalization, and real Verbose Terminal / status bar confirmation.</li>
+<li>Added non-blocking &#x27;Open Tray&#x27; and &#x27;Close Tray&#x27; buttons directly in the CD Ripper tab.</li>
+</ul>
+<h3>v5.32 - 1 Track at a Time Across All Tabs + Resilient MusicBrainz/CAA Art Transport</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Strict 1-by-1 track option + HTTP 503 art/DiscID resilience</p><ul>
+<li>Added a synchronized &#x27;1 Track at a Time&#x27; toggle to the CD Ripper, Batch Album Folder, and Single Track tabs with serialized track executors and per-track PCM memory release.</li>
+<li>Added safe transport-level urllib middleware for musicbrainz.org and coverartarchive.org enforcing compliant User-Agent headers, 1.15s rate limiting, and Retry-After backoff on HTTP 503/429.</li>
+<li>Upgraded cover art fallback to iTunes (1200x1200) and Deezer (1000x1000) so missing or 503-blocked Cover Art Archive artwork still loads cleanly.</li>
+</ul>
+<h3>v5.31 - MusicBrainz Contact User-Agent + 1.15s Rate Limiter &amp; Extensive CTDB XML Fallback</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Eliminates MusicBrainz 503 rate-limit blocks &amp; enables full CTDB metadata</p><ul>
+<li>Updated urllib User-Agent to include a contact URL (&#x27;7ZLAF-Studio/5.31 ( https://github.com/7zlaf-project/7zlaf-studio )&#x27;) and added a 1.15s per-host rate limiter to comply with MusicBrainz&#x27;s API rules.</li>
+<li>Added &#x27;&amp;metadata=extensive&#x27; to the CUETools Database fallback URL so artist, album, year, and track titles are returned when MusicBrainz is overloaded.</li>
+<li>Upgraded _extract_toc_variants() to extract offsets from list, integer, dict, and string TOC arguments.</li>
+</ul>
+<h3>v5.30 - Full Self-Contained Compression &amp; Codec Runtime Bundling (liblzma, FFmpeg, 7-Zip, C-SIMD)</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  100% offline encoding &amp; decoding inside 7ZLAF_Studio_Portable/</p><ul>
+<li>Bundled native liblzma.so.5 (from Python&#x27;s _lzma extension), libsndfile.so.1, libportaudio.so.2, libjpeg.so, and _7zlaf_fast.so directly into 7ZLAF_Studio_Portable/libs/ with RTLD_GLOBAL startup preloading.</li>
+<li>Bundled local 7zz/7z/7za (including p7zip 7z.so), jpegtran, cdparanoia, and self-contained ffmpeg/ffprobe (isolating FFmpeg codec .so files in libs/ffmpeg/ so host OpenGL/PipeWire never collide).</li>
+<li>Updated the 7ZLAF_Studio portable launcher to export PYTHONPATH and LD_LIBRARY_PATH so multi-process encoder workers inherit vendored packages and native compression libraries automatically.</li>
+<li>Added the &#x27;bundle-check&#x27; Verbose Terminal command and automated offline compression self-test.</li>
+</ul>
+<h3>v5.29 - Automatic CTDB &amp; GnuDB CD Metadata Fallbacks When MusicBrainz Returns HTTP 503</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Automatic CD tracklist &amp; cover art recovery during MB 503 outages</p><ul>
+<li>Added _extract_toc_variants() to automatically derive the colon-separated CUETools Database TOC and CDDB frame offsets directly from the MusicBrainz DiscID lookup arguments.</li>
+<li>Added dual automatic fallbacks (CUETools Database XML + GnuDB CDDB over HTTPS + iTunes cover art lookup) whenever musicbrainz.org returns HTTP 503 Service Temporarily Unavailable.</li>
+<li>Added HTTP Retry-After header support for transient MusicBrainz 503/429 responses.</li>
+</ul>
+<h3>v5.28 - Resilient MusicBrainz DiscID Lookup (User-Agent, Retries &amp; CTDB Metadata Fallback)</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Eliminates Python-urllib Errno 104 resets &amp; read timeouts</p><ul>
+<li>Installed a descriptive 7ZLAF-Studio/5.28 urllib User-Agent header so MusicBrainz and Cover Art Archive no longer rate-limit or reset connections with Errno 104.</li>
+<li>Added automatic 3-attempt retry with exponential backoff (1.2s, 2.4s) for transient socket read timeouts, connection resets, and HTTP 429/503 responses.</li>
+<li>Added automatic CUETools Database (db.cuetools.net) XML metadata fallback to populate artist, album, year, and track titles if MusicBrainz is unreachable.</li>
+</ul>
+<h3>v5.27 - CD Ripper Auto-Eject Drive on Completion</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Automatic non-blocking disc eject after successful rip</p><ul>
+<li>Added an &#x27;Auto-Eject on Finish&#x27; toggle (enabled by default) in the CD Ripper tab.</li>
+<li>Automatically ejects the optical drive on a background thread once all selected tracks finish ripping and encoding, while keeping the disc inserted if cancelled or if zero tracks succeeded.</li>
+<li>Added Verbose Terminal logging and status bar confirmation when the drive auto-ejects, plus Distrobox host-exec eject fallback for Bazzite containers.</li>
+</ul>
+<h3>v5.26 - Fix Python Exception Closure NameError in CD DiscID &amp; Background Callbacks</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  AST-verified exception binding across all worker callbacks</p><ul>
+<li>Fixed NameError (&#x27;cannot access free variable exc&#x27;) in CD Ripper MusicBrainz DiscID lookup callbacks where Python 3 deleted the exception variable before Tkinter&#x27;s root.after() lambda executed.</li>
+<li>Applied AST-wide closure binding (exc=str(exc)) to every lambda inside except blocks across CD Ripper, Online Lookup, Batch Album, and Single Track workers.</li>
+<li>Added Verbose Terminal warning logging when a DiscID lookup fails or returns no MusicBrainz match.</li>
+</ul>
+<h3>v5.25 - Single-Instance Window Handoff &amp; Unload-on-New-Folder Double-Click Behavior</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  1-instance IPC socket + clean folder replacement</p><ul>
+<li>Enforced single-instance execution via a per-user Unix domain socket (/tmp/7zlaf_studio_&lt;uid&gt;.sock) so double-clicking audio files in Dolphin forwards them to the already-open window instead of spawning duplicate players.</li>
+<li>Updated _open_cli_paths() so double-clicking a track in a different folder unloads the current playlist (and prunes orphaned RAM cache entries) before loading and playing the new folder&#x27;s tracks.</li>
+<li>Added smart same-album detection: double-clicking another track in the already-loaded folder jumps straight to that track without re-decoding the album.</li>
+<li>Added automatic window deiconify, raise, focus, and Player-tab switch when external files arrive.</li>
+</ul>
+<h3>v5.24 - Auto-Load Sibling Album Tracks When Double-Clicking Any Audio File</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Natural-sorted folder queuing on file open</p><ul>
+<li>Added resolve_cli_audio_queue() so double-clicking any single audio file in Dolphin/file manager automatically scans its parent folder (in natural track order), queues all supported audio tracks, and starts playback on the exact clicked track.</li>
+<li>Added support for both plain filesystem paths and file:// URIs passed by desktop launchers.</li>
+<li>Added a &#x27;Folder Queue&#x27; toggle in the Playlist Queue bar so automatic sibling-folder loading can be toggled anytime.</li>
+</ul>
+<h3>v5.23 - Native Bazzite/KDE Folder Picker &amp; Recursive Symlink-Safe Folder Loading</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Native Dolphin folder picker + full subfolder scanning</p><ul>
+<li>Added choose_directory_native() using Bazzite&#x27;s native KDE Plasma kdialog (or zenity, with Distrobox host-exec and Tk fallback) so all folders, symlinks, and special-character album names display properly.</li>
+<li>Upgraded Player &#x27;Add Folder&#x27; to open directly in Bazzite&#x27;s Music folder and recursively scan all album subfolders (followlinks=True with circular-symlink protection).</li>
+<li>Upgraded Batch Album and CD Ripper folder pickers to use the native dialog and enabled symlink following in Batch Album scans.</li>
+</ul>
+<h3>v5.22 - Fix Playlist Clear Breaking Subsequent Album Loads</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Clean queue clear &amp; self-healing foreground loader</p><ul>
+<li>Fixed a v5.21 patch regression where pressing Clear in the Playlist Queue triggered _fg_closed=True and terminated the foreground audio loader thread.</li>
+<li>Moved _fg_closed shutdown strictly into _on_close() and added automatic thread respawn + outer exception recovery to _fg_loader_loop().</li>
+<li>Upgraded _clear_playlist() to cancel pending debounces, advance load_gen, and cleanly reset Hero Banner metadata, artwork, and compression metrics.</li>
+<li>Skipped redundant pre-load background prefetch when adding an album to an empty playlist so Track 1 starts immediately at full speed.</li>
+</ul>
+<h3>v5.21 - Overload-Proof Rapid Track Skipping &amp; Live Audio/Artwork Compression Metrics</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Zero thread pile-up on rapid skips + live size metrics</p><ul>
+<li>Replaced per-click foreground decode thread spawning with a single-slot persistent loader thread and adaptive rapid-skip debounce (0ms single cached click, 135ms rapid-mash settle) so spamming Next can never overwhelm loading.</li>
+<li>Upgraded cancellable LZMA2 decompression to 32 KB input / 256 KB output slices (&lt;0.5ms abort) and added cancellable FFmpeg subprocess decoding.</li>
+<li>Added O(1) two-row playlist selection updates, cached file keys, and same-album cover-art SHA-256 short-circuiting to eliminate redundant GPU blur/Jewel Case rebuilds when skipping tracks.</li>
+<li>Added live Uncompressed vs Compressed size metrics for both Audio (PCM vs compressed) and Artwork (raw bitmap / source vs stored compressed bytes &amp; codec) directly in the Hero Banner and Verbose Terminal.</li>
+</ul>
+<h3>v5.20 - Tear-Free Unified Aero Compositor &amp; Native Display Refresh-Rate Sync</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Seamless lockstep reflections at 60-240 Hz</p><ul>
+<li>Eliminated Aero glass tearing during window dragging by coalescing all &lt;Configure&gt; events into a single atomic frame compositor that renders Backdrop, Hero Glass, and Visualizer together from one shared window-position snapshot.</li>
+<li>Switched widget uv_rect mapping to parent-relative coordinates (winfo_x/winfo_y), preventing XWayland/X11 Coordinate jitter seams between panels.</li>
+<li>Added automatic multi-monitor display refresh-rate detection (kscreen-doctor / xrandr / wlr-randr) with drift-compensated frame pacing and an Hz selector (Auto, 60-240 Hz) on the Aero toolbar.</li>
+<li>Converted 48-band spectrum bar smoothing and peak gravity to dt-independent physics and added zero-copy RGBA-&gt;RGBX blitting for fluid high-refresh-rate performance.</li>
+</ul>
+<h3>v5.19 - Bit-Exact Lossless JPEG Recompression (7ZART-JPEG) &amp; In-Place Art Recompressor</h3>
+<p><b>Benchmark:</b> 44.50 MB audio (unchanged)  |  10-22% lossless compression on Baseline &amp; Progressive JPEGs</p><ul>
+<li>Added 7ZART v3 (7ZART-JPEG): pure-Python bit-exact lossless JPEG recompressor unpacking Baseline (SOF0) and Progressive (SOF2) Huffman DCT bitstreams into per-component DC/AC symbol + sign-normalized magnitude streams compressed with LZMA2 Extreme.</li>
+<li>Enforced a strict byte-for-byte round-trip proof gate before storing 7ZART-JPEG (zero external tools required; works offline inside 7ZLAF_Studio_Portable).</li>
+<li>Upgraded lossless JPEG metadata stripping to remove EXIF/XMP/IPTC/COM, non-ICC APP2 thumbnails (MPF), and post-EOI padding while preserving JFIF, ICC_PROFILE, and Adobe markers.</li>
+<li>Added SHA-256 artwork race caching for fast album conversion and a &#x27;recompress-art&#x27; Verbose Terminal command to shrink already-embedded Raw covers inside existing .7ZLAF v5 files without re-encoding audio.</li>
+</ul>
+<h3>v5.18 - Fix Stale Metadata/Art Between Rips &amp; Converts + Bazzite XDG Music Default Folder</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Clean state reset across CD, Batch &amp; Single tabs</p><ul>
+<li>Fixed Batch Album, Single Track, and CD Ripper tabs retaining the previous track/album&#x27;s metadata, cover art, and output folder on subsequent conversions or rips.</li>
+<li>Added automatic form state reset on new folder/track/disc selection, disc eject, and after completed rips or conversions (while keeping summary logs and stats visible).</li>
+<li>Added get_user_music_dir() resolving Bazzite&#x27;s XDG Music directory (xdg-user-dir MUSIC / ~/.config/user-dirs.dirs -&gt; ~/Music) as the default output location for CD Ripper, Batch Album, and Single Track saves.</li>
+<li>Auto-organizes CD rips and Batch Album conversions into clean album subfolders inside Bazzite&#x27;s Music folder.</li>
+</ul>
+<h3>v5.17 - Album Art Rendering Fix (Spec-Safe RGBA8 GPU FBOs &amp; ImageTk-Free Fallback)</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Reliable GPU Aero &amp; Jewel Case cover art rendering</p><ul>
+<li>Switched all OpenGL album art textures and 4-pass blur framebuffers from GL_RGB8 to spec-guaranteed RGBA8 (components=4, alignment=1) so Radeon/Mesa EGL FBOs never silently reject cover art.</li>
+<li>Decoupled PIL.Image from PIL.ImageTk with a native Tk PNG/PPM fallback (and FFmpeg image decode fallback) so cover art renders cleanly even if python3-pillow-tk is missing.</li>
+<li>Upgraded FFmpeg embedded art extraction (stream-copy + PNG fallback) and folder cover art discovery (matches any cover image in the album folder).</li>
+<li>Added live [GPU] album art upload diagnostics in the Verbose Terminal.</li>
+</ul>
+<h3>v5.16 - Per-Tab Verbose Terminal Docks with Terminal Icon Hide/Show Toggle</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Live color-coded verbose console in every tab</p><ul>
+<li>Added a collapsible Verbose Terminal dock to every tab (Player, CD Ripper, Batch Album, Single Track, and Changelog) with a custom &#x27;&gt;_ &#x27; terminal icon Hide/Show toggle button (and F12 shortcut).</li>
+<li>Collapsing a terminal folds it into a slim 26px bar showing the terminal icon toggle plus a live 1-line preview of the latest log message.</li>
+<li>Added thread-safe VerboseLogBus teeing stdout/stderr alongside live Audio/Exclusive, C-SIMD/Cache, Aero GPU, CD/C2/CTDB, Batch, Encoder, and Online Lookup telemetry.</li>
+<li>Added All-Tabs filter, Tall/Compact height toggle, Clear/Copy buttons, and built-in diagnostic commands (help, status, cache, audio, gpu, drives).</li>
+</ul>
+<h3>v5.15 - Self-Contained Portable App Bundle (All Dependencies Inside App, Zero Downloads)</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Offline vendored libs, C-SIMD &amp; audio runtimes</p><ul>
+<li>Added self-contained startup bootstrap loading bundled Python wheels (vendor/), native audio/C-SIMD libraries (libs/), and CLI tools (bin/) before checking external system paths.</li>
+<li>Bundled numpy, sounddevice, cffi, Pillow, moderngl, glcontext, mutagen, soundfile, _7zlaf_fast.so, libportaudio, and libsndfile directly from the local environment into 7ZLAF_Studio_Portable/ with zero external downloads.</li>
+<li>Hooked ctypes.util.find_library and preloaded bundled audio runtimes while keeping host Mesa OpenGL and PipeWire native for Bazzite stability.</li>
+<li>Added full PyInstaller _MEIPASS / APPDIR resolution and an optional --freeze mode for single-binary builds.</li>
+</ul>
+<h3>v5.14 - AeroThemePlasma-Grade Windows 7 Aero Glass, Parallax Reflections &amp; Glossy 9-Slice Controls</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Seamless GPU AeroGlassBlur Hero + glossy Win7 chrome</p><ul>
+<li>Upgraded GLSL shader to authentic Windows 7 DWM / AeroThemePlasma AeroGlassBlur colorization + afterglow math with 4-pass wide-radius GPU blur and 8 Win7 color presets + Color Intensity slider.</li>
+<li>Added real screen-space parallax reflection streaks tied to window position so Aero glass glare glides naturally as you drag the window.</li>
+<li>Replaced the solid opaque Now Playing panel with a seamless GPU Frosted Glass Hero Stage displaying full-bleed album art, a glossy Aero Jewel Case frame, white-haloed Aero text, and an interactive Win7 Aqua Seek Bar.</li>
+<li>Generated authentic 9-slice Windows 7 Aero glossy split-gradient textures (normal, SMOD-style cyan hover glow, pressed, and sapphire accent) for all ttk buttons and tabs across the entire studio.</li>
+</ul>
+<h3>v5.13 - Windows 7 Aero Glass UI &amp; GPU-Accelerated Full Album Art Backdrop (OpenGL 3.3)</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Hardware GLSL multi-pass frosted glass &amp; spectrum</p><ul>
+<li>Added GPU-accelerated OpenGL 3.3 Core GLSL shader engine (ModernGL / Mesa EGL) rendering full-bleed album art behind the player with multi-pass frosted Gaussian blur, Windows 7 diagonal glass streaks, glossy top dome reflections, and audio-reactive shimmer.</li>
+<li>Upgraded the 48-band logarithmic Spectrum Visualizer to render directly inside the GPU fragment shader with Aero glass bars, glossy highlights, mirrored floor reflection, and glowing ribbon curve mode.</li>
+<li>Added top Aero Glass toolbar with instant live toggles for Win7 Aero Theme vs Dark Studio, Full Album Art BG, Aero Glass FX, Blur intensity slider, Window Glass translucency, Full-Art Stage mode, and live GPU renderer readout.</li>
+<li>Includes automatic Pillow/NumPy CPU fallback if moderngl is not installed yet.</li>
+</ul>
+<h3>v5.12 - Bit-Perfect Exclusive Hardware Audio Mode (ALSA hw:X,Y, PipeWire Clock-Lock &amp; WASAPI)</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Untouched integer PCM direct to DAC</p><ul>
+<li>Added Exclusive (Bit-Perfect) mode and Output Device selector in the Music Player with live hardware signal-path badge.</li>
+<li>Streams untouched raw integer PCM via PortAudio RawOutputStream, completely bypassing the 10-band EQ, software volume scaling, and fade-in while keeping the real-time visualizer active.</li>
+<li>Added direct Linux ALSA hardware exclusive takeover (hw:X,Y) with automatic PipeWire sink suspend/restore via pactl, plus automatic PipeWire clock-rate locking (pw-metadata) on System Default.</li>
+<li>Added lossless zero-padded integer container packing (16/24-bit -&gt; S32_LE) for USB DACs and HDMI outputs, plus Windows WASAPI Exclusive support.</li>
+</ul>
+<h3>v5.11 - Dynamic Album-Sized RAM Cache, Full-Album Pre-Caching &amp; Zero-Copy Audio Playback</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  0.00s random jumps across full albums &amp; &lt;5ms cancel</p><ul>
+<li>Added dynamic RAM cache sizing based on actual album/playlist PCM footprint and live available system RAM (/proc/meminfo, safely capped at 45% of MemAvailable).</li>
+<li>Upgraded background pre-caching from 3 tracks to outward full-album pre-caching (+1, +2, +3, -1, +4...) with 2 background workers and in-flight join so skipping Track 1-&gt;4 is instant.</li>
+<li>Added 256 KB chunked cancellable LZMA2 decompression so stale background decodes yield in &lt;5ms instead of stalling foreground track skips.</li>
+<li>Switched AudioEngine to zero-copy raw PCM slice streaming (eliminates 120 MB float32 allocation spikes on track changes) and added live RAM cache counter in the playlist bar.</li>
+</ul>
+<h3>v5.10 - GIL-Free Blocking Audio Writer, SIMD Fused C Decoder &amp; Unlimited-Playlist Caching</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Eliminates playback pauses &amp; multi-skip slowdowns</p><ul>
+<li>Replaced real-time Python PortAudio callback with a GIL-free blocking writer thread and 250ms PipeWire C ring buffer so UI/visualizer/GC/prefetch can never pause audio.</li>
+<li>Upgraded _7zlaf_fast.so with fused Crumb/Nibble/Byte Rice + LEB128 + ZigZag unpacking (saving ~540 MB of temp RAM per decode), forward-stride AVX2/AVX-512 LPC, padded branchless Cross-Stereo, and SIMD int16 LMS.</li>
+<li>Added &lt;1ms atomic C decode cancellation and 90ms rapid-skip debounce so skipping multiple tracks never piles up background threads.</li>
+<li>Upgraded RAM cache to a 1.5 GB budget (~24 full lossless tracks) with bidirectional sliding-window prefetch (Next+1, Next+2, Prev-1) for 0.00s skips at any playlist size.</li>
+</ul>
+<h3>v5.9 - Glitch-Free Playback Startup, High-Headroom Audio Buffering &amp; Deferred Prefetch</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged)  |  Eliminates first-few-seconds startup crunchiness on PipeWire</p><ul>
+<li>Increased PortAudio/PipeWire stream buffer (blocksize=2048, latency=160ms) and reused active audio streams between matching tracks to prevent startup XRUNs.</li>
+<li>Added clean 160ms silent pre-roll + 10ms fade-in on stream startup and moved UI/album-art drawing and garbage collection ahead of audio start.</li>
+<li>Deferred background next-track prefetch by 3.5 seconds and capped background C decode to 2 threads so live playback never stutters.</li>
+<li>Verified full C decoder (LMS + LPC + Cross-Stereo + Mid-Side) bit-for-bit against the pure-Python reference.</li>
+</ul>
+<h3>v5.8 - Native C + pthreads Fast-Load Accelerator &amp; Instant Playlist Prefetch</h3>
+<p><b>Benchmark:</b> 44.50 MB (unchanged compression)  |  ~20-40x faster .7ZLAF v5 load times</p><ul>
+<li>Added zero-dependency compiled C + pthreads decoder (_7zlaf_fast.so) fusing LEB128 escapes, bit-packed Rice unpacking, 2-stage LMS, Order-64 LPC + 25-tap cross-channel stereo, and direct PCM output.</li>
+<li>Eliminated redundant int64 allocations in pcm_to_float32 for faster audio-stream startup.</li>
+<li>Added background next-track pre-decoding and a 3-track LRU RAM cache for instant 0 ms playlist switching.</li>
+<li>Maintains 100% bit-exact backwards compatibility with all existing .7ZLAF v1-v5 files with zero compression tradeoff.</li>
+</ul>
+<h3>v5.7 - Hardware C2 Error Pointers (SG_IO) &amp; CUETools Database (CTDB) Verification / RS Repair</h3>
+<p><b>Benchmark:</b> SCSI READ CD (0xBE) C2 pointers + GF(2^16) CTDB Reed-Solomon verification &amp; repair</p><ul>
+<li>Added direct Linux SG_IO SCSI READ CD (0xBE) hardware C2 error pointer extraction with Mode Sense 0x2A + live drive probing (294B &amp; 296B C2 layouts).</li>
+<li>Added per-byte C2-clean sector stitching across cache-defeated re-reads and exact tracking of unresolved C2 erasure coordinates.</li>
+<li>Added CUETools Database (db.cuetools.net) lookup, fast GF(2) crc32_combine drive-offset detection (-1200..+1200 samples), and per-track/whole-disc verification.</li>
+<li>Added GF(2^16) (0x1100B) Reed-Solomon repair engine combining C2 erasure coordinates + Berlekamp-Massey/Chien search with a strict CRC32 proof gate before modifying audio.</li>
+</ul>
+<h3>v5.6 - Hardware Error-Correcting CD Ripper &amp; Lossless Artwork Compression (7ZART)</h3>
+<p><b>Benchmark:</b> Multi-pass cache-defeating CD recovery + transparent lossless cover art compression</p><ul>
+<li>Upgraded CD Ripper with 3 error-correction tiers: Burst, Secure (2-pass + drive cache-defeat), and Paranoid (3-pass + sample-level jitter overlap alignment + 16x single-sector retries).</li>
+<li>Added per-sample majority/median consensus voting for scratched sectors, smooth linear interpolation concealment for hard physical gouges, Paranoid cdparanoia telemetry/verify, and rip_log.txt generation.</li>
+<li>Added transparent lossless artwork compression inside .7ZLAF v5 racing Lossless JPEG optimization/metadata stripping, Lossless WebP, Optimized PNG-9, LZMA2-wrapped raw (7ZART v1), and 7-Zip LZMA2 Extreme SubtractGreen 2D-filtered pixel planes (7ZART v2).</li>
+<li>Player automatically decompresses compressed embedded artwork for instant display and clean Save Art export (with Pillow-free pure-Python PNG fallback).</li>
+</ul>
+<h3>v5.5 - Optical Disc Drive Support &amp; Direct Audio CD -&gt; .7ZLAF v5 Ripper</h3>
+<p><b>Benchmark:</b> Full 44.1 kHz / 16-bit bit-exact Audio CD ripping to .7ZLAF v5</p><ul>
+<li>Added CD Ripper tab with automatic Linux optical drive detection (/dev/sr0, /dev/cdrom), TOC scanning, and Eject support.</li>
+<li>Added automatic MusicBrainz DiscID calculation and exact-release lookup for album tags, tracklists, and Cover Art Archive artwork.</li>
+<li>Built multi-backend ripping: auto-uses cdparanoia/icedax when installed, plus a zero-dependency Native Linux Kernel CDDA (CDROMREADAUDIO) ripper with 2-pass sector verification.</li>
+<li>Handles multi-session Enhanced CDs (skips trailing data tracks), per-track title editing, selective track ripping, and auto-loading ripped albums into the player.</li>
+</ul>
+<h3>v5.4 - Real-Time 10-Band Linear-Phase Graphic Equalizer &amp; CLI File Opening</h3>
+<p><b>Benchmark:</b> 44.50 MB audio (zero-overhead EQ bypass when flat)</p><ul>
+<li>Added collapsible 10-Band Graphic Equalizer (31 Hz - 16 kHz) + Preamp right under the Spectrum Visualizer.</li>
+<li>Implemented click-free pure-NumPy linear-phase overlap-save FIR filtering with 9 built-in EQ presets.</li>
+<li>Routed post-EQ live speaker audio into the 48-band Spectrum Visualizer so EQ boosts/cuts appear in real time.</li>
+<li>Added command-line file arguments (sys.argv) so double-clicking .7ZLAF files via a desktop shortcut opens and plays immediately.</li>
+</ul>
+<h3>v5.3 - In-App Changelog &amp; Benchmark History Tab</h3>
+<p><b>Benchmark:</b> 44.50 MB (-24.72% vs 59.11 MB WAV  |  0.40 MB smaller than FLAC)</p><ul>
+<li>Added this dedicated Changelog tab documenting every .7ZLAF format and player milestone.</li>
+<li>Added version filter dropdown, live keyword search, and one-click Copy Changelog button.</li>
+<li>Included compression progression banner tracking WAV vs FLAC vs .7ZLAF v1-v5.</li>
+</ul>
+<h3>v5.2 - Batch Album Folder Converter &amp; Real-Time Frequency Visualizer</h3>
+<p><b>Benchmark:</b> 44.50 MB audio (same v5 codec engine)</p><ul>
+<li>Added Batch Album Folder tab to convert entire albums or nested artist folders into .7ZLAF v5 at once.</li>
+<li>Added shared album art/tag overrides, online album lookup, skip-existing resume, cancel support, and album-wide totals.</li>
+<li>Added real-time 20 Hz - 22 kHz logarithmic FFT Spectrum Visualizer (48 bands) inside the Music Player.</li>
+<li>Added falling peak-hold caps and 3 visualizer display modes: Bars + Peaks, Filled Curve, and Off.</li>
+</ul>
+<h3>v5.1 - Universal Format Playback &amp; Online Metadata / Cover Art Lookup</h3>
+<p><b>Benchmark:</b> 44.50 MB audio (plays &amp; encodes all major formats)</p><ul>
+<li>Expanded player &amp; encoder to decode WAV, FLAC, MP3, M4A, AAC, OGG, Opus, AIFF, WV, APE, and WMA via FFmpeg / SoundFile.</li>
+<li>Added Online Album Art &amp; Metadata Lookup dialog powered by iTunes Search API (up to 1200x1200 covers) and MusicBrainz + Cover Art Archive.</li>
+<li>Added direct tag/art persistence for .7ZLAF v5 (zero re-encode) and MP3/FLAC/M4A/OGG/Opus via Mutagen.</li>
+</ul>
+<h3>v5.0 - Order-64 Covariance LPC, 25-Tap Cross-Stereo, 2-Stage LMS &amp; Full Music Player</h3>
+<p><b>Benchmark:</b> 44.50 MB (-24.72% vs WAV  |  400 KB smaller than 44.90 MB FLAC)</p><ul>
+<li>Upgraded .7ZLAF container to v5 with Order-64 regularized Covariance LPC and up to 16,384-sample variable blocks.</li>
+<li>Widened joint stereo cross-channel prediction from 13 to 25 taps (t-12 .. t+12).</li>
+<li>Added 7-mode single &amp; 2-stage cascaded adaptive integer LMS post-filters (16+64 taps).</li>
+<li>Separated residual streams per channel and added 2-bit Crumb-Rice (lc=2) to the parallel LZMA2 Extreme race.</li>
+<li>Overhauled GUI to dark-themed Music Player with embedded &amp; folder album art, UTF-8 tags, playlists, gapless Track/All looping, shuffle, mute, and keyboard shortcuts.</li>
+</ul>
+<h3>v4.0 - Exact Covariance LPC, 13-Tap Cross-Stereo &amp; Sign-LMS (First to Beat FLAC)</h3>
+<p><b>Benchmark:</b> 44.58 MB (-24.58% vs WAV  |  320 KB smaller than 44.90 MB FLAC)</p><ul>
+<li>Replaced windowed autocorrelation with exact unwindowed least-squares Covariance (Cholesky) LPC up to Order 32.</li>
+<li>Added joint 13-tap cross-channel stereo prediction (L-&gt;R, R-&gt;L, M-&gt;S) to cancel panning and phase shifts.</li>
+<li>Added vectorized 16-tap cascaded adaptive Sign-LMS post-filter enabled per channel-block.</li>
+<li>Added Nibble-Packed Rice (lc=4) vs Byte-Planes parallel LZMA2 Extreme race.</li>
+</ul>
+<h3>v3.0 - Variable Block Sizes &amp; Adaptive Rice Splitting</h3>
+<p><b>Benchmark:</b> 45.18 MB (-23.57% vs WAV)</p><ul>
+<li>Added recursive variable block splitting (8192 -&gt; 4096 -&gt; 2048 -&gt; 1024) for transients vs sustained notes.</li>
+<li>Added 6-mode adaptive scaled stereo decorrelation and 5-window LPC with MDL screening.</li>
+<li>Separated LPC warm-up samples from residuals and introduced adaptive Rice quotient/remainder splitting.</li>
+</ul>
+<h3>v2.0 - Multi-Core High-Order LPC &amp; Byte-Plane LZMA2 Extreme</h3>
+<p><b>Benchmark:</b> 45.08 MB (-23.74% vs WAV  |  8.74 MB smaller than v1)</p><ul>
+<li>Added 4-mode per-block stereo decorrelation (L/R, M/S, L/S, S/R) with exact integer lifting.</li>
+<li>Added multi-window Levinson-Durbin fixed-point LPC up to Order 32 parallelized across all CPU threads (Ryzen AI Max+ 395).</li>
+<li>Replaced raw Delta filter with ZigZag + Byte-Plane splitting into parallel LZMA2 Extreme (nice_len=273, depth=1000).</li>
+</ul>
+<h3>v1.5 - Real 7-Zip CLI Max Engine &amp; Bazzite AppImage Packaging</h3>
+<p><b>Benchmark:</b> True .7z archive container (playable &amp; extractable in 7-Zip)</p><ul>
+<li>Added direct 7-Zip CLI driver racing Delta+LZMA, Delta+LZMA2, Raw LZMA, Delta+PPMd, and Ultra (-mx=9) with fb=273 and mc=1000.</li>
+<li>Created Podman and Distrobox build scripts for packaging a standalone Bazzite Linux .AppImage with bundled 7zz and miniaudio.</li>
+</ul>
+<h3>v1.0 - Initial .7ZLAF Proof-of-Concept Format &amp; Player</h3>
+<p><b>Benchmark:</b> 53.82 MB (-8.95% vs 59.11 MB WAV)</p><ul>
+<li>Designed the 23-byte binary .7ZLAF v1 header wrapping Python LZMA2/XZ with 7-Zip&#x27;s Delta filter.</li>
+<li>Built desktop Tkinter WAV-to-.7ZLAF encoder with automatic SHA-256 bit-for-bit lossless verification.</li>
+<li>Built real-time PCM audio player with Play/Pause, Stop, Seek, Volume, and lossless WAV export.</li>
+</ul>
+</body></html>

@@ -3,17 +3,18 @@ $root = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $root 'windows\.windows-build-venv\Scripts\python.exe'
 $icon = Join-Path $root 'windows\src\7zlaf-studio.ico'
 $artwork = Join-Path $PSScriptRoot 'default-album-art.png'
+$changelog = Join-Path $PSScriptRoot 'full-changelog.html'
 $source = Join-Path $PSScriptRoot 'qt_preview.py'
 $build = Join-Path $root 'windows\build\qt-preview'
 
-foreach ($path in @($python, $icon, $artwork, $source)) {
+foreach ($path in @($python, $icon, $artwork, $changelog, $source)) {
 	if (-not (Test-Path -LiteralPath $path)) {
 		throw "Required file not found: $path"
 	}
 }
 
 & $python -m PyInstaller --noconfirm --clean --onedir --windowed `
-	--name '7ZLAF Qt Preview' --icon $icon --add-data "${icon};." --add-data "${artwork};." `
+	--name '7ZLAF Qt Preview' --icon $icon --add-data "${icon};." --add-data "${artwork};." --add-data "${changelog};." `
 	--distpath (Join-Path $build 'dist') --workpath (Join-Path $build 'work') `
 	--specpath $build $source
 if ($LASTEXITCODE -ne 0) {

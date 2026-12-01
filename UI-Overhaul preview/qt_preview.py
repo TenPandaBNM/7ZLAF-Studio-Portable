@@ -8,8 +8,8 @@ from PySide6.QtCore import Qt, QRectF, QSettings, QSysInfo, qVersion
 from PySide6.QtGui import QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QGraphicsBlurEffect,
-    QGraphicsOpacityEffect, QGraphicsScene, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QProgressBar, QPushButton, QScrollArea, QSlider, QStackedWidget,
-    QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
+    QGraphicsOpacityEffect, QGraphicsScene, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider, QStackedWidget,
+    QTableWidget, QTableWidgetItem, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
 
@@ -23,12 +23,15 @@ PREVIEW_CHANGES = (
     "Native Wayland review packages and a Linux AppImage.\n"
     "Windows installer folder and output-folder choices."
 )
+CHANGELOG_LINK_HTML = '<a href="changelog" style="color: {color}; text-decoration: underline;">View full change log from master</a>'
 
 STYLE = """
 QMainWindow, QWidget { color: #1d3445; font-family: 'Segoe UI'; font-size: 13px; }
 QMainWindow, QWidget#previewContent { background: #8eb6ce; }
 QDialog#appearanceDialog, QWidget#settingsContent, QScrollArea#settingsScroll { background: #f3faff; }
 QDialog#aboutDialog, QScrollArea#aboutScroll, QLabel#aboutChanges { background: #f3faff; }
+QDialog#changelogDialog, QTextBrowser#fullChangelog { background: #f3faff; }
+QLabel#fullChangelogLink { color: #0067a3; }
 QComboBox { color: #1d3445; background: #ffffff; border: 1px solid #8dabbc; border-radius: 2px; padding: 4px 6px; }
 QComboBox:hover, QComboBox:focus { border: 1px solid #3c96c4; background: #f4fcff; }
 QComboBox QAbstractItemView { color: #1d3445; background: #ffffff; selection-background-color: #b2ddf1; selection-color: #173f58; }
@@ -84,6 +87,8 @@ QMainWindow, QWidget { color: #e4f0f7; }
 QMainWindow, QWidget#previewContent { background: #243f51; }
 QDialog#appearanceDialog, QWidget#settingsContent, QScrollArea#settingsScroll { background: #1d303e; }
 QDialog#aboutDialog, QScrollArea#aboutScroll, QLabel#aboutChanges { background: #1d303e; }
+QDialog#changelogDialog, QTextBrowser#fullChangelog { background: #1d303e; }
+QLabel#fullChangelogLink { color: #8ed7ff; }
 QComboBox { color: #e4f0f7; background: #263d4c; border: 1px solid #668da3; }
 QComboBox:hover, QComboBox:focus { color: #f4fbff; background: #304c5d; border: 1px solid #91c8e1; }
 QComboBox QAbstractItemView { color: #e4f0f7; background: #263d4c; selection-background-color: #356a86; selection-color: white; }
@@ -757,8 +762,38 @@ class PreviewWindow(QMainWindow):
         scroll.setWidgetResizable(True)
         scroll.setWidget(changes)
         layout.addWidget(scroll, 1)
+        link = QLabel(CHANGELOG_LINK_HTML.format(color="#8ed7ff" if self.is_dark_theme() else "#0067a3"), dialog)
+        link.setObjectName("fullChangelogLink")
+        link.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+        link.setOpenExternalLinks(False)
+        link.linkActivated.connect(lambda: self.open_changelog(dialog))
+        layout.addWidget(link)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok, parent=dialog)
         buttons.accepted.connect(dialog.accept)
+        layout.addWidget(buttons)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.show()
+
+    def open_changelog(self, parent):
+        try:
+            page = Path(__file__).with_name("full-changelog.html").read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            QMessageBox.warning(parent, "Change log unavailable", f"The bundled master change log could not be opened.\n{error}")
+            return
+        dialog = QDialog(parent)
+        dialog.setObjectName("changelogDialog")
+        dialog.setWindowTitle("7ZLAF Studio - Full change log")
+        dialog.resize(780, 600)
+        layout = QVBoxLayout(dialog)
+        browser = QTextBrowser(dialog)
+        browser.setObjectName("fullChangelog")
+        browser.setAccessibleName("Full master release history")
+        browser.setOpenExternalLinks(False)
+        browser.setOpenLinks(False)
+        browser.setHtml(page)
+        layout.addWidget(browser)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=dialog)
+        buttons.rejected.connect(dialog.close)
         layout.addWidget(buttons)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.show()
@@ -775,6 +810,8 @@ class PreviewWindow(QMainWindow):
         if self.wayland_opacity:
             style += "\nQMainWindow#previewWindow { background: transparent; }"
         self.setStyleSheet(style)
+        for link in self.findChildren(QLabel, "fullChangelogLink"):
+            link.setText(CHANGELOG_LINK_HTML.format(color="#8ed7ff" if dark else "#0067a3"))
         for background in self.findChildren(GlassBackground):
             background.set_dark(dark)
         self.apply_native_appearance()

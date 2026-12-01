@@ -69,6 +69,7 @@ PREVIEW_ROOT="$ROOT/../UI-Overhaul preview"
   --specpath "$BUILD_ROOT/pyinstaller" \
   --add-data "$APP_ROOT/7zlaf-studio.ico:." \
   --add-data "$PREVIEW_ROOT/default-album-art.png:." \
+  --add-data "$PREVIEW_ROOT/full-changelog.html:." \
   --distpath "$BUILD_ROOT/pyinstaller/dist" \
   --workpath "$BUILD_ROOT/pyinstaller/work" \
   "$PREVIEW_ROOT/qt_preview.py"

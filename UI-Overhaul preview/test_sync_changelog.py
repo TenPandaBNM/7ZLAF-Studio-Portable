@@ -1,0 +1,29 @@
+import unittest
+
+from sync_changelog import extract_history, render_page
+
+
+class ChangelogGenerationTests(unittest.TestCase):
+    def test_extracts_data_without_executing_application(self):
+        entry = {"version": "v1", "title": "First", "benchmark": "Original", "changes": ("One change",)}
+        source = f'raise RuntimeError("Do not execute")\nclass Player:\n    CHANGELOG_DATA = ({entry!r},)\n'
+        self.assertEqual(extract_history(source), (entry,))
+
+    def test_rejects_missing_empty_or_invalid_notes(self):
+        for source in ("pass", "CHANGELOG_DATA = ()", 'CHANGELOG_DATA = ({"version": "v1"},)', 'CHANGELOG_DATA = load_notes()'):
+            with self.subTest(source=source), self.assertRaises((ValueError, TypeError)):
+                extract_history(source)
+
+    def test_page_preserves_all_notes_and_escapes_rich_text(self):
+        history = ({"version": "v1", "title": "Title <tag>", "benchmark": "Size & speed", "changes": ("First", "<script>not executable</script>")},)
+        page = render_page("abc123", "2026-12-01", [("Windows", history), ("Linux", history)])
+        self.assertEqual(page.count("<h3>"), 2)
+        self.assertEqual(page.count("<li>"), 4)
+        self.assertIn("Master build source: abc123", page)
+        self.assertIn("Size &amp; speed", page)
+        self.assertIn("&lt;script&gt;", page)
+        self.assertNotIn("<script>", page)
+
+
+if __name__ == "__main__":
+    unittest.main()

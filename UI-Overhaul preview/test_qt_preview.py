@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -443,6 +444,54 @@ class PreviewTests(unittest.TestCase):
                 self.assertGreater(contrast, 30, f"{name} text lacks contrast in {theme} mode")
         dialog.accept()
         self.assertFalse(dialog.isVisible())
+
+    def test_about_hyperlink_opens_complete_master_changelog(self):
+        from PySide6.QtWidgets import QDialog, QLabel, QTextBrowser
+        self.window.open_about()
+        self.app.processEvents()
+        about = self.window.settings_dialog.findChild(QDialog, "aboutDialog")
+        link = about.findChild(QLabel, "fullChangelogLink")
+        self.assertIn('href="changelog"', link.text())
+        self.assertIn("underline", link.text())
+        self.assertFalse(link.openExternalLinks())
+        link.setFocus()
+        QTest.keyClick(link, Qt.Key.Key_Tab)
+        QTest.keyClick(link, Qt.Key.Key_Return)
+        self.app.processEvents()
+        page = about.findChild(QDialog, "changelogDialog")
+        self.assertIsNotNone(page)
+        self.assertTrue(page.isVisible())
+        browser = page.findChild(QTextBrowser, "fullChangelog")
+        text = browser.toPlainText()
+        self.assertIn("Master build source:", text)
+        self.assertIn("v5.37", text)
+        bundled = Path(__file__).with_name("full-changelog.html").read_text(encoding="utf-8")
+        self.assertEqual(browser.document().toPlainText().count("Benchmark:"), bundled.count("<b>Benchmark:</b>"))
+        self.assertGreater(bundled.count("<h3>"), 40)
+        self.assertFalse(browser.openExternalLinks())
+        for theme in ("light", "dark"):
+            self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData(theme))
+            self.app.processEvents()
+            self.assertGreater(browser.verticalScrollBar().maximum(), 0)
+            self.assertGreater(abs(browser.palette().text().color().lightness() - browser.palette().base().color().lightness()), 60)
+            image = link.grab().toImage()
+            expected = QColor("#8ed7ff" if theme == "dark" else "#0067a3")
+            matching = sum(1 for y in range(image.height()) for x in range(image.width())
+                           if image.pixelColor(x, y).rgb() == expected.rgb())
+            self.assertGreater(matching, 20, f"Hyperlink color is not readable in {theme} mode")
+        page.close()
+        self.app.processEvents()
+        self.assertTrue(about.isVisible())
+        about.close()
+
+    def test_missing_changelog_reports_error(self):
+        from PySide6.QtWidgets import QDialog
+        with patch("qt_preview.Path.read_text", side_effect=FileNotFoundError("full-changelog.html")), \
+             patch("qt_preview.QMessageBox.warning") as warning:
+            self.window.open_changelog(self.window.settings_dialog)
+        warning.assert_called_once()
+        self.assertIn("could not be opened", warning.call_args.args[2])
+        self.assertIsNone(self.window.settings_dialog.findChild(QDialog, "changelogDialog"))
 
     def test_player_artwork_background_and_light_shafts(self):
         player = self.window.pages.widget(0).widget()
