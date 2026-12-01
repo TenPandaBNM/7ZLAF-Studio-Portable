@@ -12,8 +12,10 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
+from system_info import SystemInfoWorker
 
-PREVIEW_VERSION = "0.0.5.38 UI review 3 (Wayland alpha, settings tabs)"
+
+PREVIEW_VERSION = "0.0.5.38 UI review 4 (Wayland alpha, system info)"
 PREVIEW_CHANGES = (
     "Experimental Qt interface with player, queue, CD ripper and conversion previews.\n"
     "Mini player and full-screen example views.\n"
@@ -23,7 +25,8 @@ PREVIEW_CHANGES = (
     "Native Wayland review packages and a Linux AppImage.\n"
     "Windows installer folder and output-folder choices.\n"
     "Full master change log available offline on Windows and Linux.\n"
-    "Categorized legacy placeholder toggles and reset all preview settings."
+    "Categorized legacy placeholder toggles and reset all preview settings.\n"
+    "On-demand system/GPU inventory with HWiNFO or native OS fallback diagnostics."
 )
 
 LEGACY_TOGGLES = (
@@ -66,7 +69,7 @@ QMainWindow, QWidget { color: #1d3445; font-family: 'Segoe UI'; font-size: 13px;
 QMainWindow, QWidget#previewContent { background: #8eb6ce; }
 QDialog#appearanceDialog, QWidget#settingsContent, QScrollArea#settingsScroll { background: #f3faff; }
 QDialog#aboutDialog, QScrollArea#aboutScroll, QLabel#aboutChanges { background: #f3faff; }
-QDialog#changelogDialog, QTextBrowser#fullChangelog { background: #f3faff; }
+QDialog#changelogDialog, QTextBrowser#fullChangelog, QTextBrowser#systemInfoReport { background: #f3faff; }
 QLabel#fullChangelogLink { color: #0067a3; }
 QTabWidget::pane { border: 1px solid #91b4c7; background: #f3faff; }
 QTabBar::tab { color: #1d3445; background: #dceefa; padding: 7px 10px; border: 1px solid #91b4c7; }
@@ -127,7 +130,7 @@ QMainWindow, QWidget { color: #e4f0f7; }
 QMainWindow, QWidget#previewContent { background: #243f51; }
 QDialog#appearanceDialog, QWidget#settingsContent, QScrollArea#settingsScroll { background: #1d303e; }
 QDialog#aboutDialog, QScrollArea#aboutScroll, QLabel#aboutChanges { background: #1d303e; }
-QDialog#changelogDialog, QTextBrowser#fullChangelog { background: #1d303e; }
+QDialog#changelogDialog, QTextBrowser#fullChangelog, QTextBrowser#systemInfoReport { background: #1d303e; }
 QLabel#fullChangelogLink { color: #8ed7ff; }
 QTabWidget::pane { border-color: #668da3; background: #1d303e; }
 QTabBar::tab { color: #e4f0f7; background: #263d4c; border-color: #668da3; }
@@ -466,6 +469,7 @@ class PreviewWindow(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
         self.settings = settings if settings is not None else QSettings("7ZLAF Studio", "Qt Preview")
+        self.system_info_worker = None
         self.wayland_opacity = QApplication.platformName().lower().startswith("wayland")
         self.opacity_supported = self.wayland_opacity or QApplication.platformName().lower() in ("windows", "xcb", "cocoa")
         self.mica_supported = windows_backdrop_supported()
@@ -759,6 +763,7 @@ class PreviewWindow(QMainWindow):
             self.placeholder_toggles[key] = toggle
         for category_layout in category_layouts.values():
             category_layout.addStretch()
+        self.create_system_info_tab()
         self.settings_status = QLabel(self.settings_dialog)
         self.settings_status.setObjectName("settingsStatus")
         self.settings_status.setWordWrap(True)
@@ -799,6 +804,62 @@ class PreviewWindow(QMainWindow):
         scroll.setWidget(content)
         self.settings_tabs.addTab(scroll, title)
         return layout
+
+    def create_system_info_tab(self):
+        layout = self.create_settings_tab("System info")
+        note = QLabel("Detect system and GPU hardware locally. Windows uses an installed HWiNFO report provider (Pro required for automation), then Windows CIM if unavailable. Linux uses hwinfo, then /proc, lspci and PCI sysfs. No downloads or automatic elevation.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        renderer = QLabel("Rendering diagnostics: Qt Widgets / QPainter simulated glass. A detected GPU is hardware inventory, not proof the preview uses that GPU or has hardware-accelerated playback.")
+        renderer.setWordWrap(True)
+        layout.addWidget(renderer)
+        row = QHBoxLayout()
+        self.system_info_refresh = QPushButton("Detect / refresh system info")
+        self.system_info_refresh.setObjectName("detectSystemInfo")
+        self.system_info_refresh.clicked.connect(self.refresh_system_info)
+        row.addWidget(self.system_info_refresh)
+        self.system_info_copy = QPushButton("Copy report")
+        self.system_info_copy.setObjectName("copySystemInfo")
+        self.system_info_copy.setEnabled(False)
+        self.system_info_copy.clicked.connect(lambda: QApplication.clipboard().setText(self.system_info_report.toPlainText()))
+        row.addWidget(self.system_info_copy)
+        layout.addLayout(row)
+        self.system_info_status = QLabel("Not queried. Select Detect to run a local hardware inventory.")
+        self.system_info_status.setWordWrap(True)
+        layout.addWidget(self.system_info_status)
+        self.system_info_report = QTextBrowser()
+        self.system_info_report.setObjectName("systemInfoReport")
+        self.system_info_report.setAccessibleName("System and GPU detection report")
+        self.system_info_report.setOpenExternalLinks(False)
+        self.system_info_report.setOpenLinks(False)
+        self.system_info_report.setMinimumHeight(180)
+        self.system_info_report.setPlainText(self.runtime_info.text())
+        layout.addWidget(self.system_info_report, 1)
+
+    def refresh_system_info(self):
+        if self.system_info_worker is not None:
+            return
+        self.system_info_refresh.setEnabled(False)
+        self.system_info_copy.setEnabled(False)
+        self.system_info_status.setText("Detecting hardware in the background...")
+        worker = SystemInfoWorker(self)
+        self.system_info_worker = worker
+        worker.report_ready.connect(self.show_system_info)
+        worker.finished.connect(self.finish_system_info)
+        worker.start()
+
+    def show_system_info(self, report):
+        self.system_info_report.setPlainText(f"{self.runtime_info.text()}\n\n{report}")
+        self.system_info_copy.setEnabled(True)
+        self.system_info_status.setText("Detection finished. Source and any provider failures are listed in the report.")
+
+    def finish_system_info(self):
+        worker = self.system_info_worker
+        if worker.report is None:
+            self.system_info_status.setText("Hardware detection ended without a report. See console diagnostics for errors.")
+        self.system_info_refresh.setEnabled(True)
+        self.system_info_worker = None
+        worker.deleteLater()
 
     def save_placeholder_settings(self):
         for key, toggle in self.placeholder_toggles.items():
@@ -959,6 +1020,13 @@ class PreviewWindow(QMainWindow):
         self.apply_native_appearance()
 
     def closeEvent(self, event):
+        worker = self.system_info_worker
+        if worker is not None and worker.isRunning():
+            worker.requestInterruption()
+            if not worker.wait(2000):
+                self.system_info_status.setText("Hardware detection is stopping. Please close the window again shortly.")
+                event.ignore()
+                return
         self.mini_player.close()
         self.full_screen_player.close()
         super().closeEvent(event)

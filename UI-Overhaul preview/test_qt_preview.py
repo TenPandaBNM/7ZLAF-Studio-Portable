@@ -2,12 +2,14 @@ import ast
 import os
 from pathlib import Path
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QRectF, QSettings, Qt
+from PySide6.QtCore import QEvent, QRectF, QSettings, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QPalette, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QToolButton, QWidget
@@ -649,7 +651,7 @@ class PreviewTests(unittest.TestCase):
         self.window.open_settings()
         tabs = self.window.settings_tabs
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
-                         ["Appearance", "Playback", "CD ripper", "Conversion", "Batch converter", "Metadata", "Diagnostics"])
+                         ["Appearance", "Playback", "CD ripper", "Conversion", "Batch converter", "Metadata", "Diagnostics", "System info"])
         self.assertEqual(len(self.window.placeholder_toggles), len(LEGACY_TOGGLES))
         self.assertIn("do not enable", self.window.settings_dialog.findChild(QLabel, "placeholderNotice").text())
         for category, key, label, default in LEGACY_TOGGLES:
@@ -744,6 +746,58 @@ class PreviewTests(unittest.TestCase):
         tabs.setCurrentIndex(0)
         self.app.processEvents()
         self.assertGreater(tabs.widget(0).verticalScrollBar().maximum(), 0)
+
+    def test_system_info_runs_on_demand_without_blocking_and_copies_plain_text(self):
+        self.assertIsNone(self.window.system_info_worker)
+        self.assertFalse(self.window.system_info_copy.isEnabled())
+        release = threading.Event()
+        responsive = []
+        def collect(cancelled):
+            while not release.wait(0.01):
+                if cancelled():
+                    return "Detection cancelled."
+            return "Hardware source: example\nGPU: <Example GPU>\nDetection diagnostics: test"
+        with patch("system_info.collect_system_info", side_effect=collect) as collector:
+            self.window.system_info_refresh.click()
+            worker = self.window.system_info_worker
+            self.assertIsNotNone(worker)
+            self.assertFalse(self.window.system_info_refresh.isEnabled())
+            self.window.refresh_system_info()
+            self.assertIs(self.window.system_info_worker, worker)
+            QTimer.singleShot(0, lambda: responsive.append(True))
+            QTest.qWait(50)
+            self.assertTrue(responsive)
+            release.set()
+            deadline = time.monotonic() + 5
+            while self.window.system_info_worker is not None and time.monotonic() < deadline:
+                QTest.qWait(10)
+            self.assertIsNone(self.window.system_info_worker)
+            collector.assert_called_once()
+        report = self.window.system_info_report.toPlainText()
+        self.assertIn("GPU: <Example GPU>", report)
+        self.assertIn("Display backend:", report)
+        self.assertTrue(self.window.system_info_refresh.isEnabled())
+        self.assertTrue(self.window.system_info_copy.isEnabled())
+        self.assertFalse(self.window.system_info_report.openExternalLinks())
+        with patch.object(QApplication, "clipboard") as clipboard:
+            self.window.system_info_copy.click()
+            clipboard.return_value.setText.assert_called_once_with(report)
+
+    def test_closing_window_cancels_hardware_worker(self):
+        def collect(cancelled):
+            while not cancelled():
+                time.sleep(0.01)
+            return "Detection cancelled."
+        with patch("system_info.collect_system_info", side_effect=collect):
+            self.window.show()
+            self.window.system_info_refresh.click()
+            worker = self.window.system_info_worker
+            QTest.qWait(30)
+            self.window.close()
+            self.assertFalse(worker.isRunning())
+            self.assertFalse(self.window.isVisible())
+            self.app.processEvents()
+            self.assertIsNone(self.window.system_info_worker)
 
     def test_application_controls_are_inactive(self):
         buttons = self.window.centralWidget().findChildren(QPushButton)
