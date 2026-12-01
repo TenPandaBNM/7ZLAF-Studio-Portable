@@ -1043,6 +1043,8 @@ def main():
         os.environ.pop("DISPLAY", None)
         args = sys.argv[:1]
     app = QApplication(args)
+    if sys.platform.startswith("linux"):
+        app.setDesktopFileName(os.environ.get("FLATPAK_ID", "7zlaf-studio-preview"))
     window = PreviewWindow()
     window.show()
     return app.exec()
