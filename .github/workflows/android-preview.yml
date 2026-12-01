@@ -1,0 +1,26 @@
+name: Android UI preview APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['UI-Overhaul preview/**', 'android-preview/**', '.github/workflows/android-preview.yml']
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: Stage preview assets
+        run: |
+          A=android-preview/app/src/main/assets
+          mkdir -p "$A/preview" "$A/windows/src"
+          cp "UI-Overhaul preview"/* "$A/preview/"
+          cp windows/src/7zlaf-studio-icon.png "$A/windows/src/"
+      - run: gradle -p android-preview assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 7zlaf-ui-preview-apk
+          path: android-preview/app/build/outputs/apk/debug/app-debug.apk
