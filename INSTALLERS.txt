@@ -34,13 +34,11 @@ x86_64 Linux machine (or WSL2 Ubuntu) with Flatpak, flatpak-builder, Python 3.15
 Python venv/pip, a C/C++ toolchain, and X11/OpenGL development headers installed.
 The script installs the pinned Python dependencies into an isolated build venv.
 
-Future Linux release requirement: use native Wayland, not X11 or XWayland, with the
-latest stable compatible Wayland stack available when the release is built. Verify
-startup, rendering, dialogs, clipboard, and input on a Wayland compositor with X11
-access disabled before publishing. This requirement is not yet enforced by the build:
-the current Tk-based application uses X11, including on Wayland desktops, and must
-first be ported to a reliable native Wayland UI backend. The existing v0.0.5.37
-build and its X11 permissions remain unchanged.
+The Linux review packages launch the Qt preview on native Wayland only, with no X11
+permission in the Flatpak. The classic Tk application still needs an X11-to-Wayland
+port and is not launched by these review packages. The existing v0.0.5.37 release
+is unchanged. Verify startup, rendering, dialogs, clipboard, and input on a Wayland
+compositor with X11 access disabled before a production release.
 
 On WSL2 Ubuntu, install the system tools with:
 
@@ -56,11 +54,28 @@ Install Python 3.15.2, for example with uv:
 
 Then run `bash build_linux_flatpak.sh` from the `linux` folder. The bundle defaults to
 `linux/dist/7ZLAF-Studio-v0.0.5.37-x86_64.flatpak`; set `ZLAF_FLATPAK_OUTPUT` to choose
-another output path. The full bundle includes the production app and separate Qt preview.
-Launch the preview with `flatpak run com.github.TenPandaBNM.ZLAFStudio --qt-preview`.
-The Flatpak uses the existing application ID and branch and can replace the installed release.
+another output path. The review bundle opens the experimental Qt preview on Wayland;
+its playback, ripping and conversion controls are not connected. The bundled classic
+application cannot be launched from this Wayland-only package. The Flatpak uses the
+existing application ID and branch and can replace the installed release.
 
-The Flatpak grants access to the user's home files, audio output, network, GPU,
-optical devices, and removable-media mount points so file browsing, audio playback,
-CD ripping, and metadata lookups work in the sandbox. Flatpak users must have the
-Freedesktop 26.08 runtime installed to install/run the application bundle.
+Linux review AppImage
+---------------------
+
+Build the Flatpak first using the instructions above to prepare fresh production and
+Qt PyInstaller bundles, then install the official x86_64 appimagetool and run:
+
+  APPIMAGETOOL=/path/to/appimagetool bash build_linux_appimage.sh
+
+The output defaults to `linux/dist/7ZLAF-Studio-UI-Preview-x86_64.AppImage`. Set
+`ZLAF_APPIMAGE_OUTPUT` to change it, or `ZLAF_APPIMAGE_INPUT` to use a different
+freshly built Flatpak input directory. The AppImage opens the Qt preview on Wayland;
+the bundled classic application is not launched. Make the downloaded file executable
+with `chmod +x`. FUSE is normally needed; use `--appimage-extract-and-run` if it is
+unavailable. The x86_64 review build is built on Ubuntu 26.04 and can require newer
+system libraries than older distributions provide. The AppImage is not sandboxed.
+
+The review Flatpak retains access to the user's home files, audio output, network,
+GPU, optical devices and removable-media mount points, although its preview does
+not implement playback or ripping. Flatpak users must have the Freedesktop 26.08
+runtime installed to install/run the application bundle.

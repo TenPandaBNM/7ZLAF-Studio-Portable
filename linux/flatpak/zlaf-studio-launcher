@@ -2,8 +2,19 @@
 set -eu
 if [ "${1:-}" = "--qt-preview" ]; then
     shift
-    exec "/app/lib/zlaf-qt-preview/7ZLAF Qt Preview" "$@"
 fi
-APP_DIR="/app/lib/zlaf-studio"
-export LD_LIBRARY_PATH="$APP_DIR/_internal/libs/ffmpeg:$APP_DIR/_internal/libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-exec "$APP_DIR/7ZLAF Studio" "$@"
+if [ "$#" -ne 0 ]; then
+    echo "This Wayland-only preview does not accept launch arguments or support the classic X11 application." >&2
+    exit 2
+fi
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${WAYLAND_SOCKET:-}" ]; then
+    if [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/wayland-0" ]; then
+        export WAYLAND_DISPLAY=wayland-0
+    else
+        echo "A Wayland desktop session is required; X11 is not supported." >&2
+        exit 1
+    fi
+fi
+unset DISPLAY
+export QT_QPA_PLATFORM=wayland
+exec "/app/lib/zlaf-qt-preview/7ZLAF Qt Preview"

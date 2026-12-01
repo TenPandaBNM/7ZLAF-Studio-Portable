@@ -13,6 +13,28 @@ from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QLineEdit, QP
 from qt_preview import AlbumArt, GlassBackground, HeaderLogo, PreviewWindow
 
 
+class StartupTests(unittest.TestCase):
+    def test_linux_main_forces_wayland_and_removes_x11_overrides(self):
+        with patch("qt_preview.sys.platform", "linux"), patch("qt_preview.sys.argv", ["preview", "-platform", "xcb"]), \
+             patch.dict(os.environ, {"DISPLAY": ":0", "QT_QPA_PLATFORM": "xcb"}), \
+             patch("qt_preview.QApplication") as app, patch("qt_preview.PreviewWindow") as window:
+            from qt_preview import main
+            main()
+            self.assertEqual(os.environ["QT_QPA_PLATFORM"], "wayland")
+            self.assertNotIn("DISPLAY", os.environ)
+            app.assert_called_once_with(["preview"])
+            window.return_value.show.assert_called_once()
+
+    def test_windows_main_preserves_arguments_and_environment(self):
+        with patch("qt_preview.sys.platform", "win32"), patch("qt_preview.sys.argv", ["preview", "-style", "fusion"]), \
+             patch.dict(os.environ, {"QT_QPA_PLATFORM": "windows"}), \
+             patch("qt_preview.QApplication") as app, patch("qt_preview.PreviewWindow"):
+            from qt_preview import main
+            main()
+            self.assertEqual(os.environ["QT_QPA_PLATFORM"], "windows")
+            app.assert_called_once_with(["preview", "-style", "fusion"])
+
+
 class PreviewTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

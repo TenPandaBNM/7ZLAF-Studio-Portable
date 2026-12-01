@@ -1,14 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=7ZLAF Studio
-Comment=Lossless audio player and CD ripper
+Name=7ZLAF Studio UI Preview
+Comment=Experimental interface preview; media controls are not connected
 Exec=zlaf-studio
 Icon=com.github.TenPandaBNM.ZLAFStudio
 Terminal=false
 Categories=Audio;AudioVideo;Player;
 StartupNotify=true
-Actions=QtPreview;
-
-[Desktop Action QtPreview]
-Name=Open experimental Qt preview
-Exec=zlaf-studio --qt-preview

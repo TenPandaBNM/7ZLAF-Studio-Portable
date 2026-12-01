@@ -1,5 +1,6 @@
 """Experimental Qt design preview. No application services are connected."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -969,7 +970,12 @@ class PreviewWindow(QMainWindow):
 
 
 def main():
-    app = QApplication(sys.argv)
+    args = sys.argv
+    if sys.platform.startswith("linux"):
+        os.environ["QT_QPA_PLATFORM"] = "wayland"
+        os.environ.pop("DISPLAY", None)
+        args = sys.argv[:1]
+    app = QApplication(args)
     window = PreviewWindow()
     window.show()
     return app.exec()
