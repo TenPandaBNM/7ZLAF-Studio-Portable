@@ -5,17 +5,17 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QRectF, QSettings, QSignalBlocker, QSysInfo, qVersion
-from PySide6.QtGui import QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
+from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QBoxLayout, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QGraphicsBlurEffect,
-    QGraphicsOpacityEffect, QGraphicsScene, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider, QStackedWidget,
-    QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QGraphicsBlurEffect,
+    QGraphicsOpacityEffect, QGraphicsScene, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QListWidget, QMainWindow, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider, QStackedWidget,
+    QTableWidget, QTableWidgetItem, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
 from system_info import SystemInfoWorker
 
 
-PREVIEW_VERSION = "0.0.5.38 UI review 5 (Wayland alpha, bundled hwinfo)"
+PREVIEW_VERSION = "0.0.5.38 UI review 6 (Wayland alpha, responsive layouts)"
 PREVIEW_CHANGES = (
     "Experimental Qt interface with player, queue, CD ripper and conversion previews.\n"
     "Mini player and full-screen example views.\n"
@@ -26,7 +26,8 @@ PREVIEW_CHANGES = (
     "Windows installer folder and output-folder choices.\n"
     "Full master change log available offline on Windows and Linux.\n"
     "Categorized legacy placeholder toggles and reset all preview settings.\n"
-    "On-demand system/GPU inventory with bundled MIT-licensed lfreist/hwinfo and native OS fallbacks."
+    "On-demand system/GPU inventory with bundled MIT-licensed lfreist/hwinfo and native OS fallbacks.\n"
+    "Responsive page scrolling and settings categories in wrapping tab rows."
 )
 
 LEGACY_TOGGLES = (
@@ -75,6 +76,9 @@ QTabWidget::pane { border: 1px solid #91b4c7; background: #f3faff; }
 QTabBar::tab { color: #1d3445; background: #dceefa; padding: 7px 10px; border: 1px solid #91b4c7; }
 QTabBar::tab:selected { background: #f3faff; border-bottom-color: #f3faff; }
 QTabBar::tab:focus { border-color: #287ba6; }
+QToolButton#settingsTab { color: #1d3445; background: #dceefa; padding: 7px 10px; border: 1px solid #91b4c7; border-radius: 0; }
+QToolButton#settingsTab:checked { background: #f3faff; border-bottom-color: #f3faff; }
+QToolButton#settingsTab:focus { border: 1px solid #287ba6; }
 QComboBox { color: #1d3445; background: #ffffff; border: 1px solid #8dabbc; border-radius: 2px; padding: 4px 6px; }
 QComboBox:hover, QComboBox:focus { border: 1px solid #3c96c4; background: #f4fcff; }
 QComboBox QAbstractItemView { color: #1d3445; background: #ffffff; selection-background-color: #b2ddf1; selection-color: #173f58; }
@@ -136,6 +140,9 @@ QTabWidget::pane { border-color: #668da3; background: #1d303e; }
 QTabBar::tab { color: #e4f0f7; background: #263d4c; border-color: #668da3; }
 QTabBar::tab:selected { background: #1d303e; border-bottom-color: #1d303e; }
 QTabBar::tab:focus { border-color: #91c8e1; }
+QToolButton#settingsTab { color: #e4f0f7; background: #263d4c; border-color: #668da3; }
+QToolButton#settingsTab:checked { background: #1d303e; border-bottom-color: #1d303e; }
+QToolButton#settingsTab:focus { border-color: #91c8e1; }
 QComboBox { color: #e4f0f7; background: #263d4c; border: 1px solid #668da3; }
 QComboBox:hover, QComboBox:focus { color: #f4fbff; background: #304c5d; border: 1px solid #91c8e1; }
 QComboBox QAbstractItemView { color: #e4f0f7; background: #263d4c; selection-background-color: #356a86; selection-color: white; }
@@ -465,6 +472,99 @@ class SpectrumPreview(QWidget):
                 painter.fillRect(QRectF(x, y, width, 3), QColor("#91bde0"))
 
 
+class WrappingSettingsTabs(QWidget):
+    """A settings page stack with categories wrapped into visible tab rows."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.buttons = []
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(True)
+        self.group.idClicked.connect(self.setCurrentIndex)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.tab_strip = QWidget(self)
+        self.tab_strip.setObjectName("settingsTabStrip")
+        self.tab_grid = QGridLayout(self.tab_strip)
+        self.tab_grid.setContentsMargins(0, 0, 0, 0)
+        self.tab_grid.setSpacing(0)
+        self.tab_grid.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        layout.addWidget(self.tab_strip)
+        self.stack = QStackedWidget(self)
+        self.stack.setObjectName("settingsPageStack")
+        layout.addWidget(self.stack, 1)
+        self.columns = 0
+        for key, step in (("Ctrl+Tab", 1), ("Ctrl+Shift+Tab", -1)):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(lambda direction=step: self.setCurrentIndex((self.currentIndex() + direction) % self.count()))
+
+    def addTab(self, widget, title):
+        index = self.stack.addWidget(widget)
+        button = QToolButton(self.tab_strip)
+        button.setObjectName("settingsTab")
+        button.setText(title)
+        button.setAccessibleName(title)
+        button.setCheckable(True)
+        button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.group.addButton(button, index)
+        self.buttons.append(button)
+        self.columns = 0
+        self.reflow_tabs()
+        if index == 0:
+            self.setCurrentIndex(0)
+        return index
+
+    def reflow_tabs(self):
+        if not self.buttons:
+            return
+        widths = [button.sizeHint().width() for button in self.buttons]
+        columns = 1
+        for candidate in range(min(4, len(widths)), 0, -1):
+            required = sum(max(widths[column::candidate]) for column in range(candidate))
+            if required <= self.width():
+                columns = candidate
+                break
+        row_height = max(button.sizeHint().height() for button in self.buttons)
+        self.tab_strip.setFixedHeight(((len(self.buttons) + columns - 1) // columns) * row_height)
+        if columns == self.columns:
+            return
+        self.columns = columns
+        for index, button in enumerate(self.buttons):
+            self.tab_grid.addWidget(button, index // columns, index % columns)
+        for column in range(4):
+            self.tab_grid.setColumnStretch(column, 1 if column < columns else 0)
+        self.tab_grid.invalidate()
+        self.tab_strip.updateGeometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.reflow_tabs()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        self.columns = 0
+        self.reflow_tabs()
+
+    def count(self):
+        return self.stack.count()
+
+    def widget(self, index):
+        return self.stack.widget(index)
+
+    def tabText(self, index):
+        return self.buttons[index].text()
+
+    def currentIndex(self):
+        return self.stack.currentIndex()
+
+    def setCurrentIndex(self, index):
+        if 0 <= index < self.count():
+            self.stack.setCurrentIndex(index)
+            self.buttons[index].setChecked(True)
+
+
 class PreviewWindow(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
@@ -489,12 +589,16 @@ class PreviewWindow(QMainWindow):
 
         root = QWidget()
         root.setObjectName("previewContent")
-        self.setCentralWidget(root)
+        self.window_scroll = QScrollArea()
+        self.window_scroll.setObjectName("windowScroll")
+        self.window_scroll.setWidgetResizable(True)
+        self.window_scroll.setWidget(root)
+        self.setCentralWidget(self.window_scroll)
         self.content_opacity = None
         if self.wayland_opacity:
-            self.content_opacity = QGraphicsOpacityEffect(root)
+            self.content_opacity = QGraphicsOpacityEffect(self.window_scroll)
             self.content_opacity.setOpacity(1.0)
-            root.setGraphicsEffect(self.content_opacity)
+            self.window_scroll.setGraphicsEffect(self.content_opacity)
         outer = QVBoxLayout(root)
         outer.setContentsMargins(4, 4, 4, 4)
         outer.setSpacing(0)
@@ -508,7 +612,8 @@ class PreviewWindow(QMainWindow):
         header_row.addStretch()
         notice = QLabel("EXPERIMENTAL QT PREVIEW - Playback and conversion are not connected")
         notice.setObjectName("notice")
-        header_row.addWidget(notice)
+        notice.setWordWrap(True)
+        header_row.addWidget(notice, 1)
         header_row.addWidget(self.create_settings_button())
         outer.addWidget(header)
 
@@ -527,7 +632,13 @@ class PreviewWindow(QMainWindow):
         toolbar_row.addStretch()
         toolbar_row.addWidget(self.mode_button("Mini player", "openMiniPlayer", self.open_mini_player))
         toolbar_row.addWidget(self.mode_button("Full screen", "openFullScreen", self.open_full_screen))
-        outer.addWidget(toolbar)
+        toolbar_scroll = QScrollArea()
+        toolbar_scroll.setObjectName("toolbarScroll")
+        toolbar_scroll.setWidgetResizable(True)
+        toolbar_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        toolbar_scroll.setFixedHeight(toolbar.sizeHint().height() + toolbar_scroll.horizontalScrollBar().sizeHint().height())
+        toolbar_scroll.setWidget(toolbar)
+        outer.addWidget(toolbar_scroll)
 
         content = QHBoxLayout()
         content.setSpacing(0)
@@ -544,7 +655,14 @@ class PreviewWindow(QMainWindow):
             ("⊞  Batch converter", self.batch_page),
         ):
             self.navigation.addItem(title)
-            self.pages.addWidget(factory())
+            page = factory()
+            if not isinstance(page, QScrollArea):
+                scroll = QScrollArea()
+                scroll.setObjectName("pageScroll")
+                scroll.setWidgetResizable(True)
+                scroll.setWidget(page)
+                page = scroll
+            self.pages.addWidget(page)
         self.navigation.currentRowChanged.connect(self.select_page)
         self.navigation.setCurrentRow(0)
         sidebar = QWidget()
@@ -678,10 +796,9 @@ class PreviewWindow(QMainWindow):
         notice.setObjectName("placeholderNotice")
         notice.setWordWrap(True)
         dialog_layout.addWidget(notice)
-        self.settings_tabs = QTabWidget(self.settings_dialog)
+        self.settings_tabs = WrappingSettingsTabs(self.settings_dialog)
         self.settings_tabs.setObjectName("settingsTabs")
         self.settings_tabs.setAccessibleName("Settings categories")
-        self.settings_tabs.setUsesScrollButtons(True)
         dialog_layout.addWidget(self.settings_tabs, 1)
         layout = self.create_settings_tab("Appearance")
         layout.addWidget(QLabel("Color theme", self.settings_dialog))
@@ -1249,7 +1366,9 @@ class PreviewWindow(QMainWindow):
         row = QHBoxLayout()
         layout.addLayout(row)
         if not compact:
-            row.addWidget(QLabel("Example track  •  Example artist"))
+            track_label = QLabel("Example track  •  Example artist")
+            track_label.setWordWrap(True)
+            row.addWidget(track_label)
         row.addStretch()
         row.addWidget(QLabel("1:00 / 3:42"))
         previous = inactive_button("◀◀")

@@ -216,6 +216,35 @@ class PreviewTests(unittest.TestCase):
         self.window.update_player_layout()
         self.assertEqual(self.window.player_columns.direction(), QBoxLayout.Direction.LeftToRight)
 
+    def test_all_pages_remain_reachable_at_compact_and_large_sizes(self):
+        self.window.show()
+        for width, height in ((640, 480), (800, 600), (1200, 800)):
+            self.window.resize(width, height)
+            self.app.processEvents()
+            self.assertLessEqual(self.window.width(), width)
+            self.assertLessEqual(self.window.height(), height)
+            self.assertGreater(self.window.width(), 0)
+            self.assertGreater(self.window.height(), 0)
+            for index in range(self.window.pages.count()):
+                self.window.select_page(index)
+                self.app.processEvents()
+                scroll = self.window.pages.widget(index)
+                self.assertIsInstance(scroll, QScrollArea)
+                self.assertTrue(scroll.widgetResizable())
+                self.assertTrue(scroll.isVisible())
+                self.assertGreater(scroll.viewport().width(), 0)
+                self.assertGreater(scroll.viewport().height(), 0)
+                content = scroll.widget()
+                controls = (child for child in content.findChildren(QWidget) if isinstance(child, (QPushButton, QLineEdit, QCheckBox)))
+                for control in controls:
+                    scroll.ensureWidgetVisible(control)
+                    self.app.processEvents()
+                    self.assertTrue(scroll.viewport().rect().intersects(
+                        control.rect().translated(control.mapTo(scroll.viewport(), control.rect().topLeft()))),
+                        f"{index}: {control.objectName()} at {width}x{height}")
+            self.window.window_scroll.ensureWidgetVisible(self.window.navigation)
+            self.assertTrue(self.window.navigation.isVisible())
+
     def test_default_album_art_displays_supplied_logo(self):
         self.window.show()
         self.app.processEvents()
@@ -722,6 +751,35 @@ class PreviewTests(unittest.TestCase):
             self.assertIn("could not be saved", self.window.settings_status.text())
         self.window.save_placeholder_settings()
         self.assertEqual(self.window.settings_status.text(), "")
+
+    def test_settings_tabs_wrap_without_overlap_and_support_keyboard(self):
+        self.window.open_settings()
+        tabs = self.window.settings_tabs
+        for width in (480, 680, 900, 480):
+            self.window.settings_dialog.resize(width, 700)
+            QTest.qWait(30)
+            self.assertEqual(self.window.settings_dialog.width(), width)
+            self.assertGreaterEqual(tabs.columns, 2)
+            if width == 900:
+                self.assertEqual(tabs.columns, 4)
+            buttons = tabs.buttons
+            self.assertEqual(len(buttons), 8)
+            for index, button in enumerate(buttons):
+                self.assertTrue(button.isVisible())
+                self.assertGreaterEqual(button.width(), button.sizeHint().width())
+                self.assertTrue(tabs.tab_strip.rect().contains(button.geometry()))
+                for other in buttons[index + 1:]:
+                    self.assertFalse(button.geometry().intersects(other.geometry()))
+                button.click()
+                self.assertEqual(tabs.currentIndex(), index)
+                self.assertTrue(button.isChecked())
+                self.assertEqual(sum(item.isChecked() for item in buttons), 1)
+            tabs.setCurrentIndex(0)
+            buttons[0].setFocus()
+            QTest.keyClick(buttons[0], Qt.Key.Key_Tab, Qt.KeyboardModifier.ControlModifier)
+            self.assertEqual(tabs.currentIndex(), 1)
+            QTest.keyClick(buttons[1], Qt.Key.Key_Tab, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+            self.assertEqual(tabs.currentIndex(), 0)
 
     def test_category_themes_scrolling_and_footer_at_small_size(self):
         self.window.open_settings()
