@@ -14468,7 +14468,11 @@ class SevenZLAFStudioApp:
             messagebox.showinfo("No Track Loaded", "Open an audio file first.")
             return
         output_dir = get_default_output_dir()
-        os.makedirs(output_dir, exist_ok=True)
+        try:
+            os.makedirs(output_dir, exist_ok=True)
+        except OSError as exc:
+            _warn_output_preference(f"Cannot prepare output folder ({exc}); using the Music folder for browsing.")
+            output_dir = get_user_music_dir()
         out_path = filedialog.asksaveasfilename(
             title="Export Decoded Lossless WAV", initialdir=output_dir,
             defaultextension=".wav", filetypes=[("WAV Audio", "*.wav")],
