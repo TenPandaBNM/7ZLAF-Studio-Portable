@@ -1,4 +1,4 @@
-"""Experimental Qt design preview. No application services are connected."""
+"""Experimental Qt preview with in-progress application service migration."""
 
 import os
 import sys
@@ -7,15 +7,16 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QRectF, QSettings, QSignalBlocker, QSysInfo, qVersion
 from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QGraphicsBlurEffect,
+    QApplication, QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGraphicsBlurEffect,
     QGraphicsOpacityEffect, QGraphicsScene, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QListWidget, QMainWindow, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider, QStackedWidget,
     QTableWidget, QTableWidgetItem, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
+from audio_queue import AUDIO_EXTENSIONS, AudioQueue
 from system_info import SystemInfoWorker
 
 
-PREVIEW_VERSION = "0.0.6.0beta 1 (Wayland alpha, Windows 7-inspired preview)"
+PREVIEW_VERSION = "0.0.6.0beta 2 development (Wayland alpha, Windows 7-inspired preview)"
 PREVIEW_CHANGES = (
     "Experimental Qt interface with player, queue, CD ripper and conversion previews.\n"
     "Mini player and full-screen example views.\n"
@@ -28,7 +29,8 @@ PREVIEW_CHANGES = (
     "Categorized legacy placeholder toggles and reset all preview settings.\n"
     "On-demand system/GPU inventory with bundled MIT-licensed lfreist/hwinfo and native OS fallbacks.\n"
     "Responsive page scrolling and settings categories in wrapping tab rows.\n"
-    "Shared window appearance and artwork glass background in full-screen preview."
+    "Shared window appearance and artwork glass background in full-screen preview.\n"
+    "Beta 2 development: add, remove and clear audio queue entries; playback remains unconnected."
 )
 
 LEGACY_TOGGLES = (
@@ -617,6 +619,7 @@ class PreviewWindow(QMainWindow):
         self.settings = settings if settings is not None else QSettings("7ZLAF Studio", "Qt Preview")
         self.system_info_worker = None
         self.appearance_dialogs = []
+        self.audio_queue = AudioQueue()
         self.wayland_opacity = QApplication.platformName().lower().startswith("wayland")
         self.opacity_supported = self.wayland_opacity or QApplication.platformName().lower() in ("windows", "xcb", "cocoa")
         self.mica_supported = windows_backdrop_supported()
@@ -712,6 +715,7 @@ class PreviewWindow(QMainWindow):
             self.pages.addWidget(page)
         self.navigation.currentRowChanged.connect(self.select_page)
         self.navigation.setCurrentRow(0)
+        self.update_queue_view()
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
         sidebar.setFixedWidth(190)
@@ -719,7 +723,7 @@ class PreviewWindow(QMainWindow):
         sidebar_layout.setContentsMargins(0, 0, 0, 0)
         sidebar_layout.setSpacing(0)
         sidebar_layout.addWidget(self.navigation)
-        note = QLabel("Design preview\nNavigation and appearance settings work. Playback and conversion are visual only.")
+        note = QLabel("Development preview\nQueue management and appearance settings work. Playback and conversion are visual only.")
         note.setObjectName("previewNote")
         note.setWordWrap(True)
         sidebar_layout.addWidget(note)
@@ -1330,7 +1334,16 @@ class PreviewWindow(QMainWindow):
         details.addWidget(title)
         details.addWidget(QLabel("Example artist  •  Example album"))
         details.addWidget(QLabel("Lossless audio  •  44.1 kHz"))
-        actions(details, ("Add audio files", "Add folder", "Artwork & tags"))
+        audio_actions = QHBoxLayout()
+        for text, name, callback in (("Add audio files", "addAudioFiles", self.add_audio_files),
+                                     ("Add folder", "addAudioFolder", self.add_audio_folder)):
+            button = QPushButton(text)
+            button.setObjectName(name)
+            button.clicked.connect(callback)
+            audio_actions.addWidget(button)
+        audio_actions.addWidget(inactive_button("Artwork & tags"))
+        audio_actions.addStretch()
+        details.addLayout(audio_actions)
         details.addStretch()
         stage_layout.addLayout(details, 1)
         main_layout.addWidget(stage)
@@ -1356,9 +1369,11 @@ class PreviewWindow(QMainWindow):
         queue_label = QLabel("Play queue")
         queue_label.setObjectName("sectionTitle")
         queue_layout.addWidget(queue_label)
-        for track in ("Example track                         3:42", "Another track                           4:08", "Final track                                3:15"):
-            queue_layout.addWidget(QLabel(track))
-        queue_layout.addWidget(QLabel("3 example tracks"))
+        self.queue_list = QListWidget()
+        self.queue_list.setObjectName("playerQueue")
+        queue_layout.addWidget(self.queue_list)
+        self.queue_count = QLabel()
+        queue_layout.addWidget(self.queue_count)
         inspector.addWidget(queue)
         output, output_layout = panel()
         output_title = QLabel("Output")
@@ -1392,16 +1407,65 @@ class PreviewWindow(QMainWindow):
         return scroll
 
     def queue_page(self):
-        widget, layout = self.page("Play queue", "3 example tracks")
+        widget, layout = self.page("Play queue", "Files queued for the future playback integration")
         box, box_layout = panel()
-        box_layout.addWidget(table(("#", "Title", "Artist", "Length"), (
-            ("01", "Example track", "Example artist", "3:42"),
-            ("02", "Another track", "Example artist", "4:08"),
-            ("03", "Final track", "Example artist", "3:15"),
-        )))
-        actions(box_layout, ("Remove", "Clear queue"))
+        self.queue_table = table(("#", "File", "Artist", "Length"), ())
+        self.queue_table.setObjectName("queueTable")
+        self.queue_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        box_layout.addWidget(self.queue_table)
+        row = QHBoxLayout()
+        for text, name, callback in (("Remove", "removeQueueTracks", self.remove_queue_tracks),
+                                     ("Clear queue", "clearQueue", self.clear_queue)):
+            button = QPushButton(text)
+            button.setObjectName(name)
+            button.clicked.connect(callback)
+            row.addWidget(button)
+        row.addStretch()
+        box_layout.addLayout(row)
         layout.addWidget(box, 1)
         return widget
+
+    def update_queue_view(self):
+        paths = self.audio_queue.paths
+        self.queue_list.clear()
+        self.queue_table.setRowCount(len(paths))
+        for row, path in enumerate(paths):
+            self.queue_list.addItem(path.name)
+            self.queue_list.item(row).setToolTip(str(path))
+            for column, value in enumerate((str(row + 1), path.name, "", "")):
+                item = QTableWidgetItem(value)
+                item.setToolTip(str(path))
+                self.queue_table.setItem(row, column, item)
+        self.queue_count.setText(f"{len(paths)} queued tracks (playback not connected)")
+
+    def add_audio_files(self):
+        patterns = " ".join(f"*{extension}" for extension in AUDIO_EXTENSIONS)
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add audio files", "", f"Audio files ({patterns});;All files (*)")
+        if paths:
+            self.add_to_queue(lambda: self.audio_queue.add_files(paths))
+
+    def add_audio_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, "Add audio folder")
+        if folder:
+            self.add_to_queue(lambda: self.audio_queue.add_folder(folder))
+
+    def add_to_queue(self, operation):
+        try:
+            operation()
+        except (OSError, ValueError) as error:
+            self.show_message(self, QMessageBox.Icon.Warning, "Unable to add audio", str(error),
+                              QMessageBox.StandardButton.Ok, QMessageBox.StandardButton.Ok)
+            return
+        self.update_queue_view()
+
+    def remove_queue_tracks(self):
+        rows = [index.row() for index in self.queue_table.selectionModel().selectedRows()]
+        self.audio_queue.remove(rows)
+        self.update_queue_view()
+
+    def clear_queue(self):
+        self.audio_queue.clear()
+        self.update_queue_view()
 
     def cd_page(self):
         widget, layout = self.page("CD ripper", "Select tracks and prepare an audio CD for ripping")

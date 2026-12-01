@@ -551,7 +551,7 @@ class PreviewTests(unittest.TestCase):
         dialog = self.window.settings_dialog.findChild(QDialog, "aboutDialog")
         self.assertIsNotNone(dialog)
         self.assertTrue(dialog.isVisible())
-        self.assertIn("0.0.6.0beta 1", dialog.findChild(QLabel, "aboutVersion").text())
+        self.assertIn("0.0.6.0beta 2 development", dialog.findChild(QLabel, "aboutVersion").text())
         self.assertIn("Wayland", dialog.findChild(QLabel, "aboutChanges").text())
         self.assertIn("not connected", dialog.findChild(QLabel, "aboutNotice").text())
         self.assertEqual(dialog.findChild(QLabel, "aboutRuntime").text(), self.window.runtime_info.text())
@@ -956,10 +956,40 @@ class PreviewTests(unittest.TestCase):
             self.app.processEvents()
             self.assertIsNone(self.window.system_info_worker)
 
-    def test_application_controls_are_inactive(self):
+    def test_queue_file_folder_removal_and_clear(self):
+        first = Path(self.directory.name) / "Track 2.wav"
+        second = Path(self.directory.name) / "Track 10.flac"
+        first.touch()
+        second.touch()
+        with patch("qt_preview.QFileDialog.getExistingDirectory", return_value=self.directory.name):
+            self.window.findChild(QPushButton, "addAudioFolder").click()
+        self.assertEqual(self.window.audio_queue.paths, (first, second))
+        self.assertEqual(self.window.queue_list.count(), 2)
+        self.assertEqual(self.window.queue_table.item(0, 1).text(), first.name)
+        self.assertIn("2 queued tracks", self.window.queue_count.text())
+        self.window.queue_table.selectRow(0)
+        self.window.findChild(QPushButton, "removeQueueTracks").click()
+        self.assertEqual(self.window.audio_queue.paths, (second,))
+        with patch("qt_preview.QFileDialog.getOpenFileNames", return_value=([str(first)], "")):
+            self.window.findChild(QPushButton, "addAudioFiles").click()
+        self.assertEqual(self.window.audio_queue.paths, (second, first))
+        self.window.findChild(QPushButton, "clearQueue").click()
+        self.assertEqual(self.window.queue_table.rowCount(), 0)
+        self.assertEqual(self.window.queue_list.count(), 0)
+
+    def test_queue_add_reports_invalid_file(self):
+        with patch("qt_preview.QFileDialog.getOpenFileNames", return_value=(["missing.wav"], "")), \
+             patch.object(self.window, "show_message") as message:
+            self.window.findChild(QPushButton, "addAudioFiles").click()
+        message.assert_called_once()
+        self.assertIn("Audio file not found", message.call_args.args[3])
+        self.assertEqual(self.window.audio_queue.paths, ())
+
+    def test_unimplemented_application_controls_are_inactive(self):
         buttons = self.window.centralWidget().findChildren(QPushButton)
         self.assertTrue(buttons)
-        self.assertTrue(all(not button.isEnabled() for button in buttons))
+        enabled = {button.objectName() for button in buttons if button.isEnabled()}
+        self.assertEqual(enabled, {"addAudioFiles", "addAudioFolder", "removeQueueTracks", "clearQueue"})
         checkboxes = self.window.centralWidget().findChildren(QCheckBox)
         self.assertTrue(checkboxes)
         self.assertTrue(all(not checkbox.isEnabled() for checkbox in checkboxes))

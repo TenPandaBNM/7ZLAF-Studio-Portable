@@ -21,10 +21,11 @@ Windows MSI (run from the windows\ folder)
    then run `wix extension add WixToolset.UI.wixext/5.0.2` in the windows directory.
 4. Run `build_msi.ps1`.
 
-The beta review MSI defaults to `windows\dist\7ZLAF-Studio-0.0.6.0beta1-preview-x64.msi`,
-with display name `0.0.6.0beta 1 Preview` and numeric MSI ProductVersion `0.6.0`.
-Windows Installer cannot encode the beta suffix in ProductVersion; future upgrade
-planning must account for its numeric ordering. It includes the complete production application and a separate
+The beta 2 development MSI defaults to `windows\dist\7ZLAF-Studio-0.0.6.0beta2-development-preview-x64.msi`,
+with display name `0.0.6.0beta 2 Development Preview` and numeric MSI ProductVersion `0.6.1`.
+The published beta 1 used `0.6.0`. Windows Installer cannot encode the beta suffix in
+ProductVersion; future upgrade planning must account for its numeric ordering.
+It includes the complete production application and a separate
 Qt UI preview with its own Start menu shortcut; preview playback is not connected. The
 interactive installer lets the user select installation and default rip/conversion output
 folders. It can upgrade the existing per-user installation: review it in a disposable
