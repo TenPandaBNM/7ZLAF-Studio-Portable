@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <?define PublishDir = "dist\7ZLAF Studio" ?>
-  <?define AppIcon = "7ZLAF_Studio_Portable\7zlaf-studio.ico" ?>
+  <?define AppIcon = "src\7zlaf-studio.ico" ?>
   <Package Name="7ZLAF Studio 0.0.5.37"
 		   Manufacturer="TenPandaBNM"
 		   Version="0.5.37"

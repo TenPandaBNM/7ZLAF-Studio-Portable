@@ -1,21 +1,30 @@
 Installer builds
 ================
 
-Windows MSI
------------
+The repository is split by platform so that changes to one build cannot affect the
+other. Each folder has its own copy of the application source:
+
+  windows/   src/7zlaf_player.py + icons, build_windows.ps1, build_msi.ps1/.wxs
+  linux/     7ZLAF_Studio_Portable/ (portable bundle), build_linux_flatpak.sh,
+             linux-flatpak.yaml, flatpak/
+
+Fixes that apply to both platforms must be made in both copies of 7zlaf_player.py.
+
+Windows MSI (run from the windows\ folder)
+------------------------------------------
 
 1. Build the Windows application with `build_windows.ps1`.
 2. Install WiX Toolset CLI 5.0.2 with `dotnet tool install --global wix --version 5.0.2`.
 3. Run `build_msi.ps1`.
 
-The MSI is written to `dist\7ZLAF-Studio-v0.0.5.37-x64.msi`. Its numeric Windows
+The MSI is written to `windows\dist\7ZLAF-Studio-v0.0.5.37-x64.msi`. Its numeric Windows
 Installer ProductVersion is `0.5.37` because MSI versions cannot include suffixes.
 It installs the complete PyInstaller one-directory application into the current user's
 LocalAppData folder and creates a Start Menu shortcut. Installing a newer MSI upgrades
 the same per-user product.
 
-Linux Flatpak
--------------
+Linux Flatpak (run from the linux/ folder)
+------------------------------------------
 
 The Flatpak build targets x86_64 and the Freedesktop 26.08 runtime. Build it on an
 x86_64 Linux machine (or WSL2 Ubuntu) with Flatpak, flatpak-builder, Python 3.15,
@@ -42,9 +51,8 @@ Install Python 3.15.2, for example with uv:
   curl -LsSf https://astral.sh/uv/install.sh | sh
   ~/.local/bin/uv python install 3.15.2
 
-Then run `bash build_linux_flatpak.sh` from the repository. The bundle is written to
-`dist\7ZLAF-Studio-v0.0.5.37-x86_64.flatpak` (under the repository on Windows, or
-`dist/` on Linux).
+Then run `bash build_linux_flatpak.sh` from the `linux` folder. The bundle is written to
+`linux/dist/7ZLAF-Studio-v0.0.5.37-x86_64.flatpak`.
 
 The Flatpak grants access to the user's home files, audio output, network, GPU,
 optical devices, and removable-media mount points so file browsing, audio playback,

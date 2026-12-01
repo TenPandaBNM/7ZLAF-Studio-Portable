@@ -86,7 +86,9 @@ By default, the app uses the system Music folder (including the configured XDG M
 
 ## Build from source
 
-- **Windows:** run `build_windows.ps1` with Python, Visual Studio C++ build tools and the Windows SDK installed, and a BtbN static LGPL FFmpeg build available. Then build the MSI using WiX CLI 5.0.2 and `build_msi.ps1`. See [WINDOWS_BUILD.txt](WINDOWS_BUILD.txt) and [INSTALLERS.txt](INSTALLERS.txt).
-- **Linux:** `build_linux_flatpak.sh` builds an x86_64 PyInstaller bundle and Flatpak using Python 3.15, Flatpak/flatpak-builder, the Freedesktop 26.08 SDK/runtime, and the Linux development dependencies listed in [INSTALLERS.txt](INSTALLERS.txt). Run `bash build_linux_flatpak.sh` on Linux or WSL2 after installing the prerequisites.
+- **Windows** (in `windows/`): run `build_windows.ps1` with Python, Visual Studio C++ build tools and the Windows SDK installed, and a BtbN static LGPL FFmpeg build available. Then build the MSI using WiX CLI 5.0.2 and `build_msi.ps1`. See [WINDOWS_BUILD.txt](windows/WINDOWS_BUILD.txt) and [INSTALLERS.txt](INSTALLERS.txt).
+- **Linux** (in `linux/`): `build_linux_flatpak.sh` builds an x86_64 PyInstaller bundle and Flatpak using Python 3.15, Flatpak/flatpak-builder, the Freedesktop 26.08 SDK/runtime, and the Linux development dependencies listed in [INSTALLERS.txt](INSTALLERS.txt). Run `bash build_linux_flatpak.sh` on Linux or WSL2 after installing the prerequisites.
 
-The primary source is [7zlaf_player.py](7ZLAF_Studio_Portable/7zlaf_player.py); [HOW_IT_WORKS.txt](7ZLAF_Studio_Portable/HOW_IT_WORKS.txt) provides deeper implementation notes, although some historical version and platform details may be outdated. Build dependencies are listed in `requirements-windows.txt` and `requirements-linux.txt`.
+The repository is split by platform so a change for one OS cannot break the other: `windows/` and `linux/` each hold their own copy of the application source and build files. A fix that applies to both must be made in both copies.
+
+The sources are [windows/src/7zlaf_player.py](windows/src/7zlaf_player.py) and [linux/7ZLAF_Studio_Portable/7zlaf_player.py](linux/7ZLAF_Studio_Portable/7zlaf_player.py); [HOW_IT_WORKS.txt](linux/7ZLAF_Studio_Portable/HOW_IT_WORKS.txt) provides deeper implementation notes, although some historical version and platform details may be outdated. Build dependencies are listed in `windows/requirements-windows.txt` and `linux/requirements-linux.txt`.

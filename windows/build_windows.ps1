@@ -5,9 +5,9 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $root = $PSScriptRoot
-$source = Join-Path $root '7ZLAF_Studio_Portable\7zlaf_player.py'
-$iconPng = Join-Path $root '7ZLAF_Studio_Portable\7zlaf-studio-icon.png'
-$iconIco = Join-Path $root '7ZLAF_Studio_Portable\7zlaf-studio.ico'
+$source = Join-Path $root 'src\7zlaf_player.py'
+$iconPng = Join-Path $root 'src\7zlaf-studio-icon.png'
+$iconIco = Join-Path $root 'src\7zlaf-studio.ico'
 $venv = Join-Path $root '.windows-build-venv'
 $python = Join-Path $venv 'Scripts\python.exe'
 $buildDir = Join-Path $root 'build'
