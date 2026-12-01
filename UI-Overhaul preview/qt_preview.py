@@ -4,16 +4,16 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QRectF, QSettings, QSysInfo, qVersion
+from PySide6.QtCore import Qt, QRectF, QSettings, QSignalBlocker, QSysInfo, qVersion
 from PySide6.QtGui import QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QGraphicsBlurEffect,
     QGraphicsOpacityEffect, QGraphicsScene, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider, QStackedWidget,
-    QTableWidget, QTableWidgetItem, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
+    QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
 
-PREVIEW_VERSION = "0.0.5.38 UI review 2 (Wayland alpha)"
+PREVIEW_VERSION = "0.0.5.38 UI review 3 (Wayland alpha, settings tabs)"
 PREVIEW_CHANGES = (
     "Experimental Qt interface with player, queue, CD ripper and conversion previews.\n"
     "Mini player and full-screen example views.\n"
@@ -21,8 +21,44 @@ PREVIEW_CHANGES = (
     "Wayland alpha support, with version and display backend visible in Settings.\n"
     "Window edges now follow the selected opacity without a transparent gap.\n"
     "Native Wayland review packages and a Linux AppImage.\n"
-    "Windows installer folder and output-folder choices."
+    "Windows installer folder and output-folder choices.\n"
+    "Full master change log available offline on Windows and Linux.\n"
+    "Categorized legacy placeholder toggles and reset all preview settings."
 )
+
+LEGACY_TOGGLES = (
+    ("Appearance", "aero_theme_var", "Windows 7 theme (Win7)", True),
+    ("Appearance", "aero_art_bg_var", "Artwork background (Art BG)", True),
+    ("Appearance", "aero_fx_var", "Aero FX", True),
+    ("Playback", "exclusive_var", "Exclusive output (bit-perfect)", False),
+    ("Playback", "autoload_sibling_folder_var", "Folder queue", True),
+    ("Playback", "eq_on_var", "10-band equalizer", True),
+    ("CD ripper", "cd_auto_load_var", "Auto-load inserted CD", True),
+    ("CD ripper", "cd_bitperfect_var", "Bit-perfect CD playback", True),
+    ("CD ripper", "cd_use_c2_var", "C2 pointers", True),
+    ("CD ripper", "cd_ctdb_var", "CTDB verify and RS repair", True),
+    ("CD ripper", "cd_embed_art_var", "Embed album art in ripped tracks", True),
+    ("CD ripper", "cd_savelog_var", "Save rip_log.txt", True),
+    ("CD ripper", "cd_eject_done_var", "Eject done", False),
+    ("CD ripper", "cd_autoload_var", "Load ripped tracks in player", True),
+    ("CD ripper", "cd_auto_eject_var", "Auto-eject on finish", True),
+    ("Conversion", "one_at_a_time_var", "One track at a time (single, batch and CD)", False),
+    ("Conversion", "embed_art_var", "Embed album art in .7ZLAF v5 (single track)", True),
+    ("Batch converter", "batch_recursive_var", "Include subfolders", True),
+    ("Batch converter", "batch_skip_var", "Skip existing .7ZLAF files", True),
+    ("Batch converter", "batch_embed_art_var", "Embed album art", True),
+    ("Batch converter", "batch_online_missing_var", "Auto-lookup missing tags/art", False),
+    ("Batch converter", "batch_autoload_var", "Load converted tracks in player", True),
+    ("Batch converter", "batch_override_tags_var", "Force-override artist/album/year tags", False),
+    ("Metadata", "apply_tags_var", "Apply metadata tags", True),
+    ("Metadata", "apply_art_var", "Apply album art", True),
+    ("Diagnostics", "terminal_player_all", "Player terminal: all tabs", False),
+    ("Diagnostics", "terminal_cd_all", "CD ripper terminal: all tabs", False),
+    ("Diagnostics", "terminal_batch_all", "Batch terminal: all tabs", False),
+    ("Diagnostics", "terminal_encoder_all", "Encoder terminal: all tabs", False),
+    ("Diagnostics", "terminal_changelog_all", "Change-log terminal: all tabs", True),
+)
+
 CHANGELOG_LINK_HTML = '<a href="changelog" style="color: {color}; text-decoration: underline;">View full change log from master</a>'
 
 STYLE = """
@@ -32,6 +68,10 @@ QDialog#appearanceDialog, QWidget#settingsContent, QScrollArea#settingsScroll { 
 QDialog#aboutDialog, QScrollArea#aboutScroll, QLabel#aboutChanges { background: #f3faff; }
 QDialog#changelogDialog, QTextBrowser#fullChangelog { background: #f3faff; }
 QLabel#fullChangelogLink { color: #0067a3; }
+QTabWidget::pane { border: 1px solid #91b4c7; background: #f3faff; }
+QTabBar::tab { color: #1d3445; background: #dceefa; padding: 7px 10px; border: 1px solid #91b4c7; }
+QTabBar::tab:selected { background: #f3faff; border-bottom-color: #f3faff; }
+QTabBar::tab:focus { border-color: #287ba6; }
 QComboBox { color: #1d3445; background: #ffffff; border: 1px solid #8dabbc; border-radius: 2px; padding: 4px 6px; }
 QComboBox:hover, QComboBox:focus { border: 1px solid #3c96c4; background: #f4fcff; }
 QComboBox QAbstractItemView { color: #1d3445; background: #ffffff; selection-background-color: #b2ddf1; selection-color: #173f58; }
@@ -89,6 +129,10 @@ QDialog#appearanceDialog, QWidget#settingsContent, QScrollArea#settingsScroll { 
 QDialog#aboutDialog, QScrollArea#aboutScroll, QLabel#aboutChanges { background: #1d303e; }
 QDialog#changelogDialog, QTextBrowser#fullChangelog { background: #1d303e; }
 QLabel#fullChangelogLink { color: #8ed7ff; }
+QTabWidget::pane { border-color: #668da3; background: #1d303e; }
+QTabBar::tab { color: #e4f0f7; background: #263d4c; border-color: #668da3; }
+QTabBar::tab:selected { background: #1d303e; border-bottom-color: #1d303e; }
+QTabBar::tab:focus { border-color: #91c8e1; }
 QComboBox { color: #e4f0f7; background: #263d4c; border: 1px solid #668da3; }
 QComboBox:hover, QComboBox:focus { color: #f4fbff; background: #304c5d; border: 1px solid #91c8e1; }
 QComboBox QAbstractItemView { color: #e4f0f7; background: #263d4c; selection-background-color: #356a86; selection-color: white; }
@@ -611,31 +655,31 @@ class PreviewWindow(QMainWindow):
         button = QToolButton(self)
         button.setObjectName("appearanceSettings")
         button.setText("Settings")
-        button.setToolTip("Aero glass appearance settings")
+        button.setToolTip("Settings and legacy UI placeholder options")
         self.settings_dialog = QDialog(self)
         self.settings_dialog.setObjectName("appearanceDialog")
-        self.settings_dialog.setWindowTitle("Appearance settings")
-        self.settings_dialog.setMinimumWidth(380)
-        self.settings_dialog.resize(460, 620)
+        self.settings_dialog.setWindowTitle("7ZLAF Studio - Settings")
+        self.settings_dialog.setMinimumWidth(420)
+        self.settings_dialog.resize(680, 660)
         dialog_layout = QVBoxLayout(self.settings_dialog)
-        scroll = QScrollArea(self.settings_dialog)
-        scroll.setObjectName("settingsScroll")
-        scroll.setWidgetResizable(True)
-        content = QWidget()
-        content.setObjectName("settingsContent")
-        scroll.setWidget(content)
-        dialog_layout.addWidget(scroll)
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
         self.runtime_info = QLabel(
             f"{PREVIEW_VERSION}\nQt {qVersion()} | {QSysInfo.prettyProductName()}\n"
-            f"Display backend: {QApplication.platformName()}", content
+            f"Display backend: {QApplication.platformName()}", self.settings_dialog
         )
         self.runtime_info.setObjectName("runtimeInfo")
         self.runtime_info.setWordWrap(True)
         self.runtime_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.runtime_info)
+        dialog_layout.addWidget(self.runtime_info)
+        notice = QLabel("Placeholder toggles save preview preferences only. They do not enable playback, ripping, conversion, metadata or terminal services.")
+        notice.setObjectName("placeholderNotice")
+        notice.setWordWrap(True)
+        dialog_layout.addWidget(notice)
+        self.settings_tabs = QTabWidget(self.settings_dialog)
+        self.settings_tabs.setObjectName("settingsTabs")
+        self.settings_tabs.setAccessibleName("Settings categories")
+        self.settings_tabs.setUsesScrollButtons(True)
+        dialog_layout.addWidget(self.settings_tabs, 1)
+        layout = self.create_settings_tab("Appearance")
         layout.addWidget(QLabel("Color theme", self.settings_dialog))
         self.theme_combo = QComboBox(self.settings_dialog)
         self.theme_combo.setObjectName("colorTheme")
@@ -701,13 +745,37 @@ class PreviewWindow(QMainWindow):
         explanation = QLabel("Blur, edge refraction and light shafts affect the simulated page background, not the desktop or controls.", self.settings_dialog)
         explanation.setWordWrap(True)
         layout.addWidget(explanation)
+        category_layouts = {"Appearance": layout}
+        self.placeholder_toggles = {}
+        for category, key, label, default in LEGACY_TOGGLES:
+            if category not in category_layouts:
+                category_layouts[category] = self.create_settings_tab(category)
+            toggle = QCheckBox(f"{label} (placeholder)")
+            toggle.setObjectName(key)
+            toggle.setToolTip("Legacy UI option: saved for review only; not connected to application services.")
+            toggle.setChecked(self.settings.value(f"placeholders/{key}", default, type=bool))
+            toggle.toggled.connect(self.save_placeholder_settings)
+            category_layouts[category].addWidget(toggle)
+            self.placeholder_toggles[key] = toggle
+        for category_layout in category_layouts.values():
+            category_layout.addStretch()
+        self.settings_status = QLabel(self.settings_dialog)
+        self.settings_status.setObjectName("settingsStatus")
+        self.settings_status.setWordWrap(True)
+        dialog_layout.addWidget(self.settings_status)
+        footer = QHBoxLayout()
         about = QPushButton("About 7ZLAF Studio", self.settings_dialog)
         about.setObjectName("openAbout")
         about.clicked.connect(self.open_about)
-        layout.addWidget(about)
+        footer.addWidget(about)
+        reset = QPushButton("Reset all settings...", self.settings_dialog)
+        reset.setObjectName("resetAllSettings")
+        reset.clicked.connect(self.reset_all_settings)
+        footer.addWidget(reset)
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=self.settings_dialog)
         close.rejected.connect(self.settings_dialog.close)
-        dialog_layout.addWidget(close)
+        footer.addWidget(close)
+        dialog_layout.addLayout(footer)
         button.clicked.connect(self.open_settings)
         self.theme_combo.currentIndexChanged.connect(self.save_glass_settings)
         self.mica_checkbox.toggled.connect(self.save_glass_settings)
@@ -718,6 +786,59 @@ class PreviewWindow(QMainWindow):
         self.blur_slider.valueChanged.connect(self.save_glass_settings)
         self.edge_slider.valueChanged.connect(self.save_glass_settings)
         return button
+
+    def create_settings_tab(self, title):
+        scroll = QScrollArea(self.settings_tabs)
+        scroll.setObjectName("settingsScroll")
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        content.setObjectName("settingsContent")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(10)
+        scroll.setWidget(content)
+        self.settings_tabs.addTab(scroll, title)
+        return layout
+
+    def save_placeholder_settings(self):
+        for key, toggle in self.placeholder_toggles.items():
+            self.settings.setValue(f"placeholders/{key}", toggle.isChecked())
+        self.sync_settings()
+
+    def sync_settings(self):
+        self.settings.sync()
+        if self.settings.status() != QSettings.Status.NoError:
+            self.settings_status.setText("Settings could not be saved. Check your settings storage permissions.")
+        else:
+            self.settings_status.clear()
+
+    def reset_all_settings(self):
+        result = QMessageBox.question(
+            self.settings_dialog, "Reset all preview settings?",
+            "Restore all appearance and placeholder settings to their defaults?\n"
+            "This only affects the Qt preview. Classic player settings, installer folders and media files are not changed.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if result != QMessageBox.StandardButton.Yes:
+            return
+        controls = [self.theme_combo, self.mica_checkbox, self.glass_checkbox, self.opacity_slider,
+                    self.shaft_checkbox, self.shaft_slider, self.blur_slider, self.edge_slider,
+                    *self.placeholder_toggles.values()]
+        blockers = [QSignalBlocker(control) for control in controls]
+        self.theme_combo.setCurrentIndex(self.theme_combo.findData("system"))
+        self.mica_checkbox.setChecked(True)
+        self.glass_checkbox.setChecked(False)
+        self.opacity_slider.setValue(94)
+        self.shaft_checkbox.setChecked(True)
+        self.shaft_slider.setValue(55)
+        self.blur_slider.setValue(8)
+        self.edge_slider.setValue(60)
+        for category, key, label, default in LEGACY_TOGGLES:
+            self.placeholder_toggles[key].setChecked(default)
+        del blockers
+        self.save_glass_settings()
+        self.save_placeholder_settings()
 
     def open_settings(self):
         self.settings_dialog.show()
@@ -877,11 +998,9 @@ class PreviewWindow(QMainWindow):
         self.settings.setValue("glass/edges", self.edge_slider.value())
         self.settings.setValue("appearance/theme", self.theme_combo.currentData())
         self.settings.setValue("appearance/mica", self.mica_checkbox.isChecked())
-        self.settings.sync()
+        self.sync_settings()
         self.apply_glass_settings()
         self.update_theme()
-        if self.settings.status() != QSettings.Status.NoError:
-            self.glass_status.setText("Appearance settings could not be saved. Check your settings storage permissions.")
 
     def select_page(self, index):
         if index < 0:

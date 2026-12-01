@@ -19,6 +19,10 @@ if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
 if (-not (Test-Path -LiteralPath $previewExe -PathType Leaf)) {
 	throw "Qt preview build not found: $previewExe. Run UI-Overhaul preview\build_qt_preview.ps1 first."
 }
+$previewChangelog = Join-Path $PreviewDir '_internal\full-changelog.html'
+if (-not (Test-Path -LiteralPath $previewChangelog -PathType Leaf)) {
+	throw "Full master change log not found: $previewChangelog. Rebuild the Qt preview before packaging the MSI."
+}
 if (-not (Test-Path -LiteralPath $wix)) {
 	throw "WiX CLI not found: $wix. Install it with 'dotnet tool install --global wix'."
 }

@@ -1,3 +1,4 @@
+import ast
 import os
 from pathlib import Path
 import tempfile
@@ -6,12 +7,12 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QRectF, QSettings, Qt
+from PySide6.QtCore import QEvent, QRectF, QSettings, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPalette, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QLineEdit, QPushButton, QScrollArea, QToolButton, QWidget
+from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QToolButton, QWidget
 
-from qt_preview import AlbumArt, GlassBackground, HeaderLogo, PreviewWindow
+from qt_preview import AlbumArt, GlassBackground, HeaderLogo, LEGACY_TOGGLES, PreviewWindow
 
 
 class StartupTests(unittest.TestCase):
@@ -42,6 +43,8 @@ class PreviewTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self.initial_windows = set(self.app.topLevelWidgets())
+        self.addCleanup(self.cleanup_windows)
         self.directory = tempfile.TemporaryDirectory()
         self.settings = QSettings(os.path.join(self.directory.name, "preview.ini"), QSettings.Format.IniFormat)
         self.window = PreviewWindow(self.settings)
@@ -49,6 +52,14 @@ class PreviewTests(unittest.TestCase):
     def tearDown(self):
         self.window.close()
         self.directory.cleanup()
+
+    def cleanup_windows(self):
+        for window in self.app.topLevelWidgets():
+            if window not in self.initial_windows:
+                window.close()
+                window.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
 
     def test_navigation_selects_all_five_pages(self):
         self.assertEqual(self.window.navigation.count(), 5)
@@ -378,8 +389,8 @@ class PreviewTests(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(self.window.settings_dialog.isVisible())
         self.assertTrue(self.window.settings_dialog.isWindow())
-        scroll = self.window.settings_dialog.findChild(QScrollArea, "settingsScroll")
-        self.assertIsNotNone(scroll)
+        scroll = self.window.settings_tabs.widget(0)
+        self.assertIsInstance(scroll, QScrollArea)
         self.window.settings_dialog.resize(420, 300)
         self.app.processEvents()
         self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
@@ -613,6 +624,126 @@ class PreviewTests(unittest.TestCase):
                 restored.show()
                 self.assertIn("failed", restored.mica_status.text())
             restored.close()
+
+    def test_legacy_checkbox_inventory_matches_both_classic_players(self):
+        root = Path(__file__).resolve().parent.parent
+        expected = {key: default for category, key, label, default in LEGACY_TOGGLES
+                    if not key.startswith("terminal_")}
+        expected["aero_win_alpha_var"] = False
+        for path in (root / "windows" / "src" / "7zlaf_player.py",
+                     root / "linux" / "7ZLAF_Studio_Portable" / "7zlaf_player.py"):
+            source = ast.parse(path.read_text(encoding="utf-8-sig"))
+            actual = {}
+            for node in ast.walk(source):
+                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and \
+                        isinstance(node.value.func, ast.Attribute) and node.value.func.attr == "BooleanVar":
+                    for target in node.targets:
+                        if isinstance(target, ast.Attribute) and target.attr != "show_all_var":
+                            actual[target.attr] = next(ast.literal_eval(kw.value) for kw in node.value.keywords if kw.arg == "value")
+            self.assertEqual(expected, actual, str(path))
+        terminals = {key: default for category, key, label, default in LEGACY_TOGGLES if key.startswith("terminal_")}
+        self.assertEqual(terminals, {f"terminal_{key}_all": key == "changelog"
+                                     for key in ("player", "cd", "batch", "encoder", "changelog")})
+
+    def test_settings_categories_placeholders_and_persistence(self):
+        self.window.open_settings()
+        tabs = self.window.settings_tabs
+        self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
+                         ["Appearance", "Playback", "CD ripper", "Conversion", "Batch converter", "Metadata", "Diagnostics"])
+        self.assertEqual(len(self.window.placeholder_toggles), len(LEGACY_TOGGLES))
+        self.assertIn("do not enable", self.window.settings_dialog.findChild(QLabel, "placeholderNotice").text())
+        for category, key, label, default in LEGACY_TOGGLES:
+            toggle = self.window.placeholder_toggles[key]
+            index = next(i for i in range(tabs.count()) if tabs.tabText(i) == category)
+            tabs.setCurrentIndex(index)
+            self.app.processEvents()
+            self.assertTrue(tabs.widget(index).isAncestorOf(toggle))
+            self.assertTrue(toggle.isEnabled())
+            self.assertIn("placeholder", toggle.text())
+            self.assertEqual(toggle.isChecked(), default)
+            toggle.click()
+            self.assertEqual(toggle.isChecked(), not default)
+        restored_settings = QSettings(self.settings.fileName(), QSettings.Format.IniFormat)
+        restored = PreviewWindow(restored_settings)
+        self.addCleanup(restored.close)
+        for category, key, label, default in LEGACY_TOGGLES:
+            self.assertEqual(restored.placeholder_toggles[key].isChecked(), not default)
+        self.assertFalse(self.window.glass_checkbox.isChecked())
+        self.assertEqual(self.window.opacity_slider.value(), 94)
+
+    def test_reset_settings_confirmation_defaults_and_persistence(self):
+        self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData("dark"))
+        self.window.mica_checkbox.setChecked(False)
+        self.window.glass_checkbox.setChecked(True)
+        self.window.opacity_slider.setValue(60)
+        self.window.shaft_checkbox.setChecked(False)
+        self.window.shaft_slider.setValue(99)
+        self.window.blur_slider.setValue(25)
+        self.window.edge_slider.setValue(10)
+        for category, key, label, default in LEGACY_TOGGLES:
+            self.window.placeholder_toggles[key].setChecked(not default)
+        before = {key: self.settings.value(key) for key in self.settings.allKeys()}
+        button = self.window.settings_dialog.findChild(QPushButton, "resetAllSettings")
+        with patch("qt_preview.QMessageBox.question", return_value=QMessageBox.StandardButton.No) as confirm:
+            button.click()
+        self.assertEqual(confirm.call_args.args[-1], QMessageBox.StandardButton.No)
+        self.assertEqual(before, {key: self.settings.value(key) for key in self.settings.allKeys()})
+        self.assertEqual(self.window.theme_combo.currentData(), "dark")
+        self.settings.setValue("unrelated/key", "keep")
+        with patch("qt_preview.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+            button.click()
+        restored = PreviewWindow(QSettings(self.settings.fileName(), QSettings.Format.IniFormat))
+        self.addCleanup(restored.close)
+        for window in (self.window, restored):
+            self.assertEqual(window.theme_combo.currentData(), "system")
+            self.assertTrue(window.mica_checkbox.isChecked())
+            self.assertFalse(window.glass_checkbox.isChecked())
+            self.assertEqual(window.opacity_slider.value(), 94)
+            self.assertTrue(window.shaft_checkbox.isChecked())
+            self.assertEqual(window.shaft_slider.value(), 55)
+            self.assertEqual(window.blur_slider.value(), 8)
+            self.assertEqual(window.edge_slider.value(), 60)
+            for category, key, label, default in LEGACY_TOGGLES:
+                self.assertEqual(window.placeholder_toggles[key].isChecked(), default, key)
+            for background in window.findChildren(GlassBackground):
+                self.assertEqual((background.blur_radius, background.edge_strength, background.shaft_strength), (8, 60, 55))
+        self.assertEqual(self.settings.value("unrelated/key"), "keep")
+        self.assertFalse(self.window.opacity_slider.isEnabled())
+        if self.window.content_opacity:
+            self.assertFalse(self.window.content_opacity.isEnabled())
+
+    def test_settings_storage_errors_are_visible_across_categories(self):
+        with patch.object(self.settings, "status", return_value=QSettings.Status.AccessError):
+            self.window.placeholder_toggles["exclusive_var"].click()
+            self.assertIn("could not be saved", self.window.settings_status.text())
+            self.window.opacity_slider.setValue(80)
+            self.assertIn("could not be saved", self.window.settings_status.text())
+        self.window.save_placeholder_settings()
+        self.assertEqual(self.window.settings_status.text(), "")
+
+    def test_category_themes_scrolling_and_footer_at_small_size(self):
+        self.window.open_settings()
+        self.window.settings_dialog.resize(480, 440)
+        tabs = self.window.settings_tabs
+        for theme in ("light", "dark"):
+            self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData(theme))
+            for index in range(tabs.count()):
+                tabs.setCurrentIndex(index)
+                self.app.processEvents()
+                scroll = tabs.widget(index)
+                self.assertTrue(scroll.widgetResizable())
+                self.assertTrue(scroll.isVisible())
+                for name in ("resetAllSettings", "openAbout"):
+                    button = self.window.settings_dialog.findChild(QPushButton, name)
+                    self.assertTrue(button.isVisible())
+                    self.assertTrue(self.window.settings_dialog.rect().contains(button.geometry()))
+                for toggle in scroll.findChildren(QCheckBox):
+                    foreground = toggle.palette().color(QPalette.ColorRole.WindowText)
+                    background = scroll.widget().palette().color(QPalette.ColorRole.Window)
+                    self.assertGreater(abs(foreground.lightness() - background.lightness()), 60)
+        tabs.setCurrentIndex(0)
+        self.app.processEvents()
+        self.assertGreater(tabs.widget(0).verticalScrollBar().maximum(), 0)
 
     def test_application_controls_are_inactive(self):
         buttons = self.window.centralWidget().findChildren(QPushButton)
