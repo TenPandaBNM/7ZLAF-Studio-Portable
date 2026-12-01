@@ -63,10 +63,21 @@ mkdir -p "$BUILD_ROOT/pyinstaller"
   --workpath "$BUILD_ROOT/pyinstaller/work" \
   "$APP_ROOT/7zlaf_player.py"
 
+PREVIEW_ROOT="$ROOT/../UI-Overhaul preview"
+"$VENV/bin/python" -m PyInstaller \
+  --noconfirm --clean --onedir --windowed --name '7ZLAF Qt Preview' \
+  --specpath "$BUILD_ROOT/pyinstaller" \
+  --add-data "$APP_ROOT/7zlaf-studio.ico:." \
+  --add-data "$PREVIEW_ROOT/default-album-art.png:." \
+  --distpath "$BUILD_ROOT/pyinstaller/dist" \
+  --workpath "$BUILD_ROOT/pyinstaller/work" \
+  "$PREVIEW_ROOT/qt_preview.py"
+
 INPUT="$ROOT/build/linux-flatpak-input"
 rm -rf "$INPUT"
 mkdir -p "$INPUT"
 cp -a "$BUILD_ROOT/pyinstaller/dist/7ZLAF Studio" "$INPUT/app"
+cp -a "$BUILD_ROOT/pyinstaller/dist/7ZLAF Qt Preview" "$INPUT/qt-preview"
 install -Dm755 "$ROOT/flatpak/zlaf-studio-launcher" "$INPUT/zlaf-studio-launcher"
 install -Dm644 "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.desktop" "$INPUT/com.github.TenPandaBNM.ZLAFStudio.desktop"
 sed -i 's/\r$//' "$INPUT/zlaf-studio-launcher" "$INPUT/com.github.TenPandaBNM.ZLAFStudio.desktop"
@@ -77,8 +88,8 @@ BUILD_DIR="$BUILD_ROOT/flatpak-build"
 STATE_DIR="$BUILD_ROOT/flatpak-state"
 flatpak-builder --force-clean --default-branch="$BRANCH" --state-dir="$STATE_DIR" --repo="$REPO" "$BUILD_DIR" "$ROOT/linux-flatpak.yaml"
 
-mkdir -p "$ROOT/dist"
-OUTPUT="$ROOT/dist/7ZLAF-Studio-v0.0.5.37-x86_64.flatpak"
+OUTPUT="${ZLAF_FLATPAK_OUTPUT:-$ROOT/dist/7ZLAF-Studio-v0.0.5.37-x86_64.flatpak}"
+mkdir -p "$(dirname "$OUTPUT")"
 flatpak build-bundle "$REPO" "$OUTPUT" "$APP_ID" "$BRANCH"
 flatpak build-update-repo "$REPO"
 printf 'Built: %s\n' "$OUTPUT"

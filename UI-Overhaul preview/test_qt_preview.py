@@ -1,0 +1,438 @@
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QRectF, QSettings, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPalette, QPixmap
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QLineEdit, QPushButton, QScrollArea, QToolButton, QWidget
+
+from qt_preview import AlbumArt, GlassBackground, HeaderLogo, PreviewWindow
+
+
+class PreviewTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.settings = QSettings(os.path.join(self.directory.name, "preview.ini"), QSettings.Format.IniFormat)
+        self.window = PreviewWindow(self.settings)
+
+    def tearDown(self):
+        self.window.close()
+        self.directory.cleanup()
+
+    def test_navigation_selects_all_five_pages(self):
+        self.assertEqual(self.window.navigation.count(), 5)
+        self.assertEqual(self.window.pages.count(), 5)
+        for index in range(5):
+            self.window.navigation.setCurrentRow(index)
+            self.assertEqual(self.window.pages.currentIndex(), index)
+            self.assertEqual([button.isChecked() for button in self.window.tab_buttons], [i == index for i in range(5)])
+            self.window.tab_buttons[(index + 1) % 5].click()
+            self.assertEqual(self.window.pages.currentIndex(), (index + 1) % 5)
+
+    def test_header_logo_uses_high_resolution_icon_at_each_scale(self):
+        logo = self.window.findChild(HeaderLogo, "headerLogo")
+        self.assertIsNotNone(logo)
+        self.assertEqual((logo.width(), logo.height()), (32, 32))
+        self.assertIn((32, 32), [(size.width(), size.height()) for size in logo.icon.availableSizes()])
+        self.assertIn((64, 64), [(size.width(), size.height()) for size in logo.icon.availableSizes()])
+        sample = HeaderLogo(logo.icon)
+        sample.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        sample.show()
+        self.app.processEvents()
+        image = sample.grab().toImage().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+        ratio = image.devicePixelRatio()
+        expected = QImage(image.size(), image.format())
+        expected.setDevicePixelRatio(ratio)
+        expected.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(expected)
+        logo.icon.paint(painter, sample.rect())
+        painter.end()
+        self.assertEqual(image, expected)
+        low_resolution = logo.icon.pixmap(16, 16).scaled(image.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation).toImage()
+        low_resolution = low_resolution.convertToFormat(image.format())
+        low_resolution.setDevicePixelRatio(ratio)
+        self.assertNotEqual(image, low_resolution)
+        sample.close()
+
+    def test_selected_navigation_uses_glossy_visual_state(self):
+        self.window.show()
+        self.window.navigation.setCurrentRow(0)
+        self.app.processEvents()
+        tab = self.window.tab_buttons[0]
+        selected = tab.grab().toImage()
+        x = selected.width() - 6
+        top = selected.pixelColor(x, 5)
+        bottom = selected.pixelColor(x, selected.height() - 6)
+        self.assertNotEqual(top, bottom)
+        self.window.navigation.setCurrentRow(1)
+        self.app.processEvents()
+        unselected = tab.grab().toImage()
+        self.assertNotEqual(bottom, unselected.pixelColor(x, unselected.height() - 6))
+
+    def test_dialog_button_states_in_light_and_dark_themes(self):
+        self.window.show()
+        self.window.open_settings()
+        button = QPushButton("Example", self.window.settings_dialog)
+        button.resize(100, 30)
+        button.show()
+        colors = []
+        for theme in ("light", "dark"):
+            self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData(theme))
+            button.setEnabled(True)
+            button.setFocus()
+            self.app.processEvents()
+            focused = button.grab().toImage().pixelColor(8, 8)
+            button.setEnabled(False)
+            self.app.processEvents()
+            disabled = button.grab().toImage().pixelColor(8, 8)
+            self.assertNotEqual(focused, disabled)
+            colors.append(disabled)
+        self.assertNotEqual(colors[0], colors[1])
+        button.close()
+
+    def test_media_controls_are_round_and_inactive(self):
+        self.window.show()
+        controls = self.window.centralWidget().findChildren(QPushButton, "mediaControl")
+        play = self.window.centralWidget().findChild(QPushButton, "play")
+        self.assertEqual(len(controls), 2)
+        self.assertIsNotNone(play)
+        for theme in ("light", "dark"):
+            self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData(theme))
+            self.app.processEvents()
+            for button in controls + [play]:
+                self.assertFalse(button.isEnabled())
+                self.assertEqual(button.width(), button.height())
+                self.assertTrue(button.accessibleName())
+                frame = button.parentWidget()
+                image = frame.grab().toImage()
+                ratio = image.devicePixelRatio()
+                point = button.mapTo(frame, button.rect().topLeft())
+                def pixel(x, y):
+                    return image.pixelColor(round(x * ratio), round(y * ratio))
+                background = pixel(point.x() - 2, point.y() + 2)
+                self.assertEqual(pixel(point.x() + 2, point.y() + 2), background)
+                self.assertNotEqual(pixel(point.x() + button.width() // 2, point.y() + 2), background)
+
+    def test_playback_view_modes_and_return(self):
+        self.window.show()
+        self.window.navigation.setCurrentRow(2)
+        for theme in ("light", "dark"):
+            self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData(theme))
+            self.window.findChild(QToolButton, "openMiniPlayer").click()
+            self.app.processEvents()
+            mini = self.window.mini_player
+            full = self.window.full_screen_player
+            self.assertTrue(mini.isVisible())
+            self.assertTrue(self.window.isVisible())
+            self.assertFalse(full.isVisible())
+            self.assertLess(mini.width(), self.window.width())
+            for view in (mini, full):
+                controls = view.findChildren(QPushButton)
+                self.assertEqual(len(controls), 3)
+                self.assertTrue(all(not button.isEnabled() for button in controls))
+            mini.findChild(QToolButton, "miniFullScreen").click()
+            QTest.qWait(500)
+            self.assertFalse(mini.isVisible())
+            self.assertTrue(full.isVisible())
+            self.assertTrue(full.isFullScreen(), f"state={full.windowState()}, geometry={full.geometry()}, screen={full.screen().geometry()}")
+            art = full.findChild(AlbumArt, "albumArt")
+            self.assertEqual((art.width(), art.height()), (264, 264))
+            self.assertFalse(art.grab().isNull())
+            self.assertTrue(full.findChild(QWidget, "spectrumPreview").isVisible())
+            self.assertTrue(full.findChild(QScrollArea, "fullScreenStageScroll").widgetResizable())
+            QTest.keyClick(full, Qt.Key.Key_Escape)
+            self.app.processEvents()
+            self.assertFalse(full.isVisible())
+            self.assertTrue(self.window.isVisible())
+            self.assertEqual(self.window.pages.currentIndex(), 2)
+            self.window.findChild(QToolButton, "openFullScreen").click()
+            QTest.qWait(500)
+            self.assertTrue(full.isFullScreen())
+            full.findChild(QToolButton, "fullScreenMiniPlayer").click()
+            self.app.processEvents()
+            self.assertFalse(full.isVisible())
+            self.assertTrue(mini.isVisible())
+            mini.findChild(QToolButton, "closeMiniPlayer").click()
+            self.app.processEvents()
+            self.assertFalse(mini.isVisible())
+        self.window.open_full_screen()
+        self.window.close()
+        self.app.processEvents()
+        self.assertFalse(self.window.full_screen_player.isVisible())
+
+    def test_player_components_and_responsive_layout(self):
+        self.assertIsNotNone(self.window.findChild(QScrollArea, "playerScroll"))
+        self.assertIsNotNone(self.window.findChild(QWidget, "albumArt"))
+        self.assertIsNotNone(self.window.findChild(QWidget, "spectrumPreview"))
+        self.assertIsNotNone(self.window.findChild(QWidget, "playerInspector"))
+        self.window.resize(800, 800)
+        self.window.update_player_layout()
+        self.assertEqual(self.window.player_columns.direction(), QBoxLayout.Direction.TopToBottom)
+        self.window.resize(1300, 800)
+        self.window.update_player_layout()
+        self.assertEqual(self.window.player_columns.direction(), QBoxLayout.Direction.LeftToRight)
+
+    def test_default_album_art_displays_supplied_logo(self):
+        self.window.show()
+        self.app.processEvents()
+        art = self.window.findChild(AlbumArt, "albumArt")
+        self.assertIsNotNone(art)
+        self.assertEqual((art.artwork.width(), art.artwork.height()), (2048, 2048))
+        image = art.grab().toImage()
+        ratio = image.devicePixelRatio()
+        expected = QImage(round(140 * ratio), round(140 * ratio), QImage.Format.Format_ARGB32_Premultiplied)
+        expected.setDevicePixelRatio(ratio)
+        painter = QPainter(expected)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawPixmap(QRectF(0, 0, 140, 140), art.artwork, QRectF(art.artwork.rect()))
+        painter.end()
+        for x, y in ((25, 30), (70, 70), (100, 110)):
+            actual_pixel = image.pixelColor(round((x + 2) * ratio), round((y + 2) * ratio))
+            expected_pixel = expected.pixelColor(round(x * ratio), round(y * ratio))
+            self.assertEqual(actual_pixel, expected_pixel)
+        with patch("qt_preview.QPixmap") as pixmap:
+            pixmap.return_value.isNull.return_value = True
+            with self.assertRaisesRegex(RuntimeError, "Default album artwork could not be loaded"):
+                AlbumArt()
+
+    def test_glass_background_on_all_pages(self):
+        self.window.show()
+        for width in (800, 1300):
+            self.window.resize(width, 800)
+            for index in range(5):
+                self.window.select_page(index)
+                self.app.processEvents()
+                page = self.window.pages.widget(index)
+                background = page.widget() if isinstance(page, QScrollArea) else page
+                self.assertIsInstance(background, GlassBackground)
+                image = background.grab().toImage()
+                self.assertFalse(image.isNull())
+                top = image.pixelColor(2, 2)
+                bottom = image.pixelColor(image.width() - 3, image.height() - 3)
+                self.assertNotEqual(top, bottom, f"flat background on page {index} at width {width}")
+                self.assertEqual(top.alpha(), 255)
+                self.assertEqual(bottom.alpha(), 255)
+
+    def test_transparency_settings_persist_and_restore(self):
+        with patch.object(QApplication, "platformName", return_value="windows"):
+            window = PreviewWindow(self.settings)
+            self.assertFalse(window.glass_checkbox.isChecked())
+            self.assertEqual(window.opacity_slider.value(), 94)
+            window.glass_checkbox.setChecked(True)
+            self.assertAlmostEqual(window.windowOpacity(), 0.94, delta=0.01)
+            window.opacity_slider.setValue(75)
+            self.assertAlmostEqual(window.windowOpacity(), 0.75, delta=0.01)
+            window.close()
+            restored = PreviewWindow(self.settings)
+            self.assertTrue(restored.glass_checkbox.isChecked())
+            self.assertEqual(restored.opacity_slider.value(), 75)
+            self.assertAlmostEqual(restored.windowOpacity(), 0.75, delta=0.01)
+            restored.glass_checkbox.setChecked(False)
+            self.assertEqual(restored.windowOpacity(), 1.0)
+            self.assertFalse(restored.opacity_slider.isEnabled())
+            restored.close()
+            reopened = PreviewWindow(self.settings)
+            self.assertFalse(reopened.glass_checkbox.isChecked())
+            self.assertEqual(reopened.opacity_slider.value(), 75)
+            self.assertEqual(reopened.windowOpacity(), 1.0)
+            reopened.close()
+
+    def test_unsupported_platform_remains_opaque_without_losing_preference(self):
+        self.settings.setValue("glass/enabled", True)
+        self.settings.setValue("glass/opacity", 75)
+        with patch.object(QApplication, "platformName", return_value="wayland"):
+            window = PreviewWindow(self.settings)
+            self.assertTrue(window.glass_checkbox.isChecked())
+            self.assertFalse(window.glass_checkbox.isEnabled())
+            self.assertFalse(window.opacity_slider.isEnabled())
+            self.assertEqual(window.windowOpacity(), 1.0)
+            self.assertIn("unavailable", window.glass_status.text())
+            window.close()
+        with patch.object(QApplication, "platformName", return_value="windows"):
+            window = PreviewWindow(self.settings)
+            self.assertTrue(window.glass_checkbox.isChecked())
+            self.assertAlmostEqual(window.windowOpacity(), 0.75, delta=0.01)
+            window.close()
+
+    def test_settings_dialog_and_light_shafts(self):
+        self.window.show()
+        self.window.open_settings()
+        self.app.processEvents()
+        self.assertTrue(self.window.settings_dialog.isVisible())
+        self.assertTrue(self.window.settings_dialog.isWindow())
+        scroll = self.window.settings_dialog.findChild(QScrollArea, "settingsScroll")
+        self.assertIsNotNone(scroll)
+        self.window.settings_dialog.resize(420, 300)
+        self.app.processEvents()
+        self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
+        scroll.ensureWidgetVisible(self.window.edge_slider)
+        self.assertGreater(scroll.verticalScrollBar().value(), 0)
+        background = self.window.pages.widget(0).widget()
+        self.assertEqual(background.shaft_strength, 55)
+        self.window.shaft_checkbox.setChecked(False)
+        self.assertEqual(background.shaft_strength, 0)
+        self.assertFalse(self.window.shaft_slider.isEnabled())
+        without = background.grab().toImage()
+        self.window.shaft_slider.setValue(100)
+        self.window.shaft_checkbox.setChecked(True)
+        self.app.processEvents()
+        with_shafts = background.grab().toImage()
+        self.assertEqual(background.shaft_strength, 100)
+        self.assertNotEqual(without, with_shafts)
+        self.window.settings_dialog.close()
+        self.window.open_settings()
+        self.assertTrue(self.window.settings_dialog.isVisible())
+        restored = PreviewWindow(self.settings)
+        self.assertTrue(restored.shaft_checkbox.isChecked())
+        self.assertEqual(restored.shaft_slider.value(), 100)
+        for page_background in restored.findChildren(GlassBackground):
+            self.assertEqual(page_background.shaft_strength, 100)
+        restored.shaft_checkbox.setChecked(False)
+        restored.close()
+        reopened = PreviewWindow(self.settings)
+        self.assertFalse(reopened.shaft_checkbox.isChecked())
+        self.assertEqual(reopened.shaft_slider.value(), 100)
+        reopened.close()
+        restored.close()
+
+    def test_player_artwork_background_and_light_shafts(self):
+        player = self.window.pages.widget(0).widget()
+        artwork = self.window.centralWidget().findChild(AlbumArt, "albumArt").artwork
+        self.assertEqual(player.artwork.cacheKey(), artwork.cacheKey())
+        self.assertTrue(all(b.artwork.isNull() for b in self.window.findChildren(GlassBackground) if b is not player))
+        player.resize(640, 400)
+        player.set_glass_effects(20, 0)
+        player.set_shaft_strength(0)
+        without_shafts = player.render_background(640, 400, 1)
+        cached = player.grab().toImage()
+        key = player._background_key
+        player.set_shaft_strength(100)
+        with_shafts = player.grab().toImage()
+        self.assertEqual(key, player._background_key)
+        self.assertNotEqual(cached, with_shafts)
+        self.assertEqual(without_shafts, player.render_background(640, 400, 1))
+        self.assertNotEqual(player.render_background(640, 400, 1), GlassBackground().render_background(640, 400, 1))
+
+        background = GlassBackground()
+        background.resize(200, 200)
+        image = QImage(400, 200, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(QColor("red"))
+        painter = QPainter(image)
+        painter.fillRect(200, 0, 200, 200, QColor("blue"))
+        painter.end()
+        background.set_artwork(QPixmap.fromImage(image))
+        sharp = background.grab().toImage()
+        self.assertGreater(sharp.pixelColor(70, 100).red(), sharp.pixelColor(70, 100).blue())
+        self.assertGreater(sharp.pixelColor(130, 100).blue(), sharp.pixelColor(130, 100).red())
+        background.set_glass_effects(30, 0)
+        blurred = background.grab().toImage()
+        self.assertLess(abs(blurred.pixelColor(99, 100).red() - blurred.pixelColor(101, 100).red()),
+                        abs(sharp.pixelColor(99, 100).red() - sharp.pixelColor(101, 100).red()))
+        replacement = QPixmap(32, 32)
+        replacement.fill(QColor("green"))
+        background.set_artwork(replacement)
+        self.assertNotEqual(blurred, background.grab().toImage())
+        background.set_artwork(QPixmap())
+        self.assertTrue(background.artwork.isNull())
+        self.assertNotEqual(blurred, background.grab().toImage())
+        background.close()
+
+    def test_glass_blur_and_refraction_rendering_and_persistence(self):
+        background = GlassBackground()
+        background.resize(640, 400)
+        background.set_shaft_strength(100)
+        background.set_glass_effects(0, 0)
+        sharp = background.grab().toImage()
+        background.set_glass_effects(30, 0)
+        blurred = background.grab().toImage()
+        self.assertNotEqual(blurred, sharp)
+        def pixel(image, x, y):
+            ratio = image.devicePixelRatio()
+            return image.pixelColor(round(x * ratio), round(y * ratio))
+        background.set_glass_effects(0, 100)
+        refracted = background.grab().toImage()
+        self.assertNotEqual(pixel(sharp, 2, 40), pixel(refracted, 2, 40))
+        self.assertEqual(pixel(sharp, 300, 40), pixel(refracted, 300, 40))
+        background.set_dark(True)
+        self.assertNotEqual(pixel(refracted, 2, 40), pixel(background.grab().toImage(), 2, 40))
+        background.close()
+
+        self.window.blur_slider.setValue(20)
+        self.window.edge_slider.setValue(85)
+        self.assertTrue(all((b.blur_radius, b.edge_strength) == (20, 85) for b in self.window.findChildren(GlassBackground)))
+        restored = PreviewWindow(self.settings)
+        self.assertEqual((restored.blur_slider.value(), restored.edge_slider.value()), (20, 85))
+        self.assertTrue(all((b.blur_radius, b.edge_strength) == (20, 85) for b in restored.findChildren(GlassBackground)))
+        restored.close()
+
+    def test_theme_selection_and_dialog_contrast(self):
+        self.window.show()
+        self.window.open_settings()
+        for theme in ("light", "dark"):
+            self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData(theme))
+            self.app.processEvents()
+            self.assertEqual(self.window.is_dark_theme(), theme == "dark")
+            background = self.window.settings_dialog.grab().toImage().pixelColor(2, 2)
+            foreground = self.window.opacity_label.palette().color(QPalette.ColorRole.WindowText)
+            def luminance(color):
+                values = [color.redF(), color.greenF(), color.blueF()]
+                values = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in values]
+                return 0.2126 * values[0] + 0.7152 * values[1] + 0.0722 * values[2]
+            levels = sorted((luminance(background), luminance(foreground)))
+            self.assertGreaterEqual((levels[1] + 0.05) / (levels[0] + 0.05), 4.5)
+            for page_background in self.window.findChildren(GlassBackground):
+                self.assertEqual(page_background.dark, theme == "dark")
+        restored = PreviewWindow(self.settings)
+        self.assertEqual(restored.theme_combo.currentData(), "dark")
+        self.assertTrue(restored.is_dark_theme())
+        restored.close()
+
+    def test_system_theme_change_and_mica_fallback(self):
+        self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData("system"))
+        hints = QApplication.styleHints()
+        with patch.object(hints, "colorScheme", return_value=Qt.ColorScheme.Dark):
+            self.window.update_theme(Qt.ColorScheme.Dark)
+            self.assertTrue(self.window.is_dark_theme())
+            self.assertTrue(all(b.dark for b in self.window.findChildren(GlassBackground)))
+        with patch.object(hints, "colorScheme", return_value=Qt.ColorScheme.Light):
+            self.window.update_theme(Qt.ColorScheme.Light)
+            self.assertFalse(self.window.is_dark_theme())
+        self.assertFalse(self.window.mica_checkbox.isEnabled())
+        self.assertIn("requires Windows", self.window.mica_status.text())
+
+    def test_mica_preference_and_errors(self):
+        with patch("qt_preview.windows_backdrop_supported", return_value=True), patch("qt_preview.apply_native_window_style", return_value=None) as native:
+            window = PreviewWindow(self.settings)
+            window.show()
+            self.app.processEvents()
+            native.assert_called_with(window, window.is_dark_theme(), True)
+            window.mica_checkbox.setChecked(False)
+            native.assert_called_with(window, window.is_dark_theme(), False)
+            window.close()
+            restored = PreviewWindow(self.settings)
+            self.assertFalse(restored.mica_checkbox.isChecked())
+            with patch("qt_preview.apply_native_window_style", return_value="Windows Mica request failed"):
+                restored.show()
+                self.assertIn("failed", restored.mica_status.text())
+            restored.close()
+
+    def test_application_controls_are_inactive(self):
+        buttons = self.window.centralWidget().findChildren(QPushButton)
+        self.assertTrue(buttons)
+        self.assertTrue(all(not button.isEnabled() for button in buttons))
+        checkboxes = self.window.centralWidget().findChildren(QCheckBox)
+        self.assertTrue(checkboxes)
+        self.assertTrue(all(not checkbox.isEnabled() for checkbox in checkboxes))
+        self.assertTrue(all(field.isReadOnly() for field in self.window.findChildren(QLineEdit)))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,22 @@
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$python = Join-Path $root 'windows\.windows-build-venv\Scripts\python.exe'
+$icon = Join-Path $root 'windows\src\7zlaf-studio.ico'
+$artwork = Join-Path $PSScriptRoot 'default-album-art.png'
+$source = Join-Path $PSScriptRoot 'qt_preview.py'
+$build = Join-Path $root 'windows\build\qt-preview'
+
+foreach ($path in @($python, $icon, $artwork, $source)) {
+	if (-not (Test-Path -LiteralPath $path)) {
+		throw "Required file not found: $path"
+	}
+}
+
+& $python -m PyInstaller --noconfirm --clean --onedir --windowed `
+	--name '7ZLAF Qt Preview' --icon $icon --add-data "${icon};." --add-data "${artwork};." `
+	--distpath (Join-Path $build 'dist') --workpath (Join-Path $build 'work') `
+	--specpath $build $source
+if ($LASTEXITCODE -ne 0) {
+	throw 'Failed to build the Qt preview. Install the Qt preview requirements and PyInstaller in the Windows build environment.'
+}
+Write-Output "Built preview: $(Join-Path $build 'dist\7ZLAF Qt Preview\7ZLAF Qt Preview.exe')"

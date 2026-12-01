@@ -1,0 +1,979 @@
+"""Experimental Qt design preview. No application services are connected."""
+
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QRectF, QSettings
+from PySide6.QtGui import QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
+from PySide6.QtWidgets import (
+    QApplication, QBoxLayout, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QGraphicsBlurEffect,
+    QGraphicsScene, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QProgressBar, QPushButton, QScrollArea, QSlider, QStackedWidget,
+    QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
+)
+
+
+STYLE = """
+QMainWindow, QWidget { color: #1d3445; font-family: 'Segoe UI'; font-size: 13px; }
+QMainWindow { background: #8eb6ce; }
+QDialog#appearanceDialog, QWidget#settingsContent, QScrollArea#settingsScroll { background: #f3faff; }
+QComboBox { color: #1d3445; background: #ffffff; border: 1px solid #8dabbc; border-radius: 2px; padding: 4px 6px; }
+QComboBox:hover, QComboBox:focus { border: 1px solid #3c96c4; background: #f4fcff; }
+QComboBox QAbstractItemView { color: #1d3445; background: #ffffff; selection-background-color: #b2ddf1; selection-color: #173f58; }
+QFrame#header { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #f7fdff, stop:0.46 #d0e9f5, stop:0.49 #b9dbe9, stop:0.5 #a3cbe0, stop:1 #d6ecf6); border: 1px solid #729db4; border-top: 1px solid #f7fdff; }
+QFrame#transport { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #eefaff, stop:0.45 #c6e4f3, stop:0.49 #add3e6, stop:0.5 #8fbcd5, stop:1 #cfe7f3); border: 1px solid #749eb4; border-top: 1px solid #ffffff; }
+QLabel#brand { font-size: 18px; font-weight: bold; color: #173c55; }
+QLabel#notice { color: #31566a; }
+QWidget#sidebar { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #e7f2f8, stop:1 #d4e8f3); border-right: 1px solid #9bbdce; }
+QListWidget { background: transparent; border: 0; outline: 0; padding: 5px; }
+QListWidget::item { min-height: 32px; padding-left: 10px; border: 1px solid transparent; border-radius: 3px; }
+QListWidget::item:hover { background: #d9eef9; border: 1px solid #add0e2; }
+QListWidget::item:selected { color: #173f58; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #eefaff, stop:0.48 #ccebf9, stop:0.5 #b2ddf1, stop:1 #d6effa); border: 1px solid #91bbd0; }
+QLabel#previewNote { background: #e5f2f9; border-left: 3px solid #3286b3; padding: 10px; color: #304f61; }
+QStackedWidget { background: #dceefa; }
+QFrame#panel { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #ffffff, stop:0.48 #f5fbfe, stop:0.5 #edf7fc, stop:1 #f7fcff); border: 1px solid #aecbdd; border-top: 1px solid #ffffff; border-radius: 3px; }
+QFrame#stage { background: qradialgradient(cx:0.6,cy:0.5,radius:0.8, stop:0 #08768d, stop:0.6 #073753, stop:1 #050c16); border: 1px solid #477995; }
+QFrame#stage QLabel { color: #f4fbff; }
+QLabel#title { font-size: 21px; font-weight: 600; color: #193d56; }
+QLabel#subtitle { color: #50697a; }
+QPushButton { min-height: 23px; padding: 3px 12px; border: 1px solid #8296a3; border-radius: 3px; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #ffffff, stop:0.48 #f4f6f7, stop:0.5 #e3e9ed, stop:1 #f1f5f7); }
+QPushButton:hover, QPushButton:focus { border: 1px solid #3d9bce; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #f6fdff, stop:0.48 #dbf4ff, stop:0.5 #b4e3f8, stop:1 #dcf4ff); }
+QPushButton:pressed { border: 1px solid #287ba6; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #b5dceb, stop:0.48 #8fc9e3, stop:0.5 #67b4d7, stop:1 #b9e8f7); }
+QPushButton:disabled { color: #657b87; border: 1px solid #bccbd3; background: #e8eef1; }
+QPushButton#mediaControl { min-height: 34px; padding: 0; border: 1px solid #709fb9; border-radius: 18px; color: #245c7a; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #f5fcff, stop:0.48 #cceaf7, stop:0.5 #9bcbe2, stop:1 #d9eff9); }
+QPushButton#mediaControl:disabled { color: #698899; border-color: #a4bfcd; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #edf7fb, stop:0.48 #d1e6ef, stop:0.5 #bfd8e3, stop:1 #dcecf2); }
+QPushButton#play { min-height: 40px; padding: 0; border: 2px solid #d5f1ff; border-radius: 22px; background: qradialgradient(cx:0.5,cy:0.15,radius:0.9, stop:0 #ddf8ff, stop:0.35 #61bce9, stop:0.55 #0763ae, stop:1 #32b9ea); color: white; font-size: 19px; }
+QPushButton#play:disabled { color: #daeaf2; border-color: #c1d9e5; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #b8dce9, stop:0.48 #8ebed3, stop:0.5 #6b9eb6, stop:1 #9ac6d8); }
+QLineEdit { padding: 5px; background: #ffffff; border: 1px solid #8da7b7; border-top: 1px solid #708c9d; border-radius: 1px; }
+QLineEdit:focus { border: 1px solid #3896c4; }
+QTableWidget { background: #ffffff; alternate-background-color: #f2f8fb; border: 1px solid #a4bdcc; gridline-color: #d9e7ee; selection-background-color: #c4e6f6; selection-color: #193d56; }
+QHeaderView::section { padding: 6px; color: #35566a; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #ffffff, stop:0.48 #f3f8fb, stop:0.5 #e4eff5, stop:1 #d5e7f0); border: 1px solid #b7cfdd; }
+QFrame#toolbar { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #f4fbff, stop:0.48 #e1f1f9, stop:0.5 #d2e8f4, stop:1 #e3f2f9); border-left: 1px solid #91b4c7; border-right: 1px solid #91b4c7; border-bottom: 1px solid #a7c7d7; }
+QToolButton { color: #1d425a; padding: 5px 10px; border: 1px solid transparent; border-radius: 3px; }
+QToolButton:hover, QToolButton:focus { border: 1px solid #81b6d2; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #ffffff, stop:0.48 #e4f6fd, stop:0.5 #c4e8f8, stop:1 #e5f7fd); }
+QToolButton:checked, QToolButton:pressed { border: 1px solid #6aa9cb; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #ffffff, stop:0.48 #d1eefb, stop:0.5 #a5dbf1, stop:1 #e0f6fd); }
+QToolButton#appearanceSettings { border: 1px solid #9ab8c8; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #ffffff, stop:0.48 #e9f5fb, stop:0.5 #cee5f0, stop:1 #e8f4fa); }
+QToolButton#appearanceSettings:hover, QToolButton#appearanceSettings:focus { border: 1px solid #609fc2; background: #d1eefb; }
+QMenu { background: #f3faff; border: 1px solid #87aabd; padding: 3px; }
+QLabel#sectionTitle { font-weight: bold; color: #193e55; }
+QLabel#terminal { color: #edf8ff; background: #08121b; padding: 10px; font-family: Consolas; }
+QProgressBar { background: #c5dbe6; border: 1px solid #88aaba; border-radius: 2px; }
+QProgressBar::chunk { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #a9e3f7, stop:0.48 #66c1e7, stop:0.5 #3598cb, stop:1 #76c8e9); border-radius: 1px; }
+QSlider::groove:horizontal { height: 5px; background: #d4e4eb; border: 1px solid #94b3c2; border-radius: 3px; }
+QSlider::sub-page:horizontal { background: #8bc7e4; border: 1px solid #77a9c0; border-radius: 3px; }
+QSlider::handle:horizontal { width: 12px; margin: -5px 0; border: 1px solid #7794a3; border-radius: 3px; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #ffffff, stop:0.48 #eaf5fa, stop:0.5 #cde5ef, stop:1 #eef9fd); }
+QSlider::handle:horizontal:hover, QSlider::handle:horizontal:focus { border: 1px solid #3c9cc9; background: #d0effc; }
+QSlider::handle:horizontal:disabled { background: #d2e1e8; border-color: #b2c7d1; }
+QScrollArea { border: 0; background: #edf6fb; }
+"""
+
+DARK_STYLE = """
+QMainWindow, QWidget { color: #e4f0f7; }
+QMainWindow { background: #243f51; }
+QDialog#appearanceDialog, QWidget#settingsContent, QScrollArea#settingsScroll { background: #1d303e; }
+QComboBox { color: #e4f0f7; background: #263d4c; border: 1px solid #668da3; }
+QComboBox:hover, QComboBox:focus { color: #f4fbff; background: #304c5d; border: 1px solid #91c8e1; }
+QComboBox QAbstractItemView { color: #e4f0f7; background: #263d4c; selection-background-color: #356a86; selection-color: white; }
+QFrame#header, QFrame#transport { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #41677d, stop:0.48 #2c536b, stop:0.5 #1e4057, stop:1 #294a5e); border: 1px solid #61899e; }
+QLabel#brand, QLabel#title, QLabel#sectionTitle { color: #e4f4ff; }
+QLabel#notice, QLabel#subtitle { color: #c3d9e7; }
+QWidget#sidebar { background: #223b4b; border-right: 1px solid #55788c; }
+QListWidget { background: transparent; }
+QListWidget::item:hover { background: #385e73; border: 1px solid #7297aa; }
+QListWidget::item:selected { color: #ffffff; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #55839b, stop:0.5 #356b88, stop:1 #345e76); border: 1px solid #83b4cb; }
+QLabel#previewNote { background: #2b4657; color: #d7e8f3; border-left: 3px solid #76b8df; }
+QStackedWidget { background: #203847; }
+QFrame#panel { background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #385364, stop:0.5 #2b4555, stop:1 #253d4d); border: 1px solid #668b9e; border-radius: 3px; }
+QPushButton { color: #edf7fc; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #58788a, stop:0.48 #426477, stop:0.5 #304e60, stop:1 #38596b); border: 1px solid #7898a8; }
+QPushButton:hover, QPushButton:focus { color: white; border: 1px solid #9edcf7; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #6793a9, stop:0.48 #4b819c, stop:0.5 #316983, stop:1 #4d849c); }
+QPushButton:pressed { color: white; border: 1px solid #a6d9ed; background: #285d78; }
+QPushButton:disabled { color: #b6c8d1; background: #304958; border: 1px solid #597586; }
+QPushButton#mediaControl:disabled { color: #a8c1cd; border-color: #668899; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #55788a, stop:0.48 #3b5f72, stop:0.5 #304e60, stop:1 #426476); }
+QPushButton#play { color: white; }
+QPushButton#play:disabled { color: #c0d7e2; border-color: #7da2b5; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #6b94a7, stop:0.48 #50798e, stop:0.5 #395f74, stop:1 #5c8497); }
+QLineEdit { color: #e6f4fb; background: #1e3442; border: 1px solid #638397; }
+QLineEdit:focus { border: 1px solid #91c8e1; }
+QTableWidget { color: #e7f2f8; background: #233947; alternate-background-color: #2d4858; gridline-color: #4a6879; border: 1px solid #638397; selection-background-color: #386e8c; selection-color: #ffffff; }
+QHeaderView::section { color: #e2eff6; background: #355366; border: 1px solid #638397; }
+QFrame#toolbar { background: #2b4a5d; border: 1px solid #60879b; }
+QToolButton { color: #e4f0f7; }
+QToolButton:hover, QToolButton:focus { color: white; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #608ba0, stop:0.48 #486f83, stop:0.5 #315a71, stop:1 #456f85); border: 1px solid #86b4ca; }
+QToolButton:checked, QToolButton:pressed { color: white; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #6a9bb2, stop:0.48 #4b819b, stop:0.5 #306985, stop:1 #5289a0); border: 1px solid #9ac7db; }
+QToolButton#appearanceSettings { color: #eff8fc; background: #365c72; border: 1px solid #80a9bc; }
+QToolButton#appearanceSettings:hover, QToolButton#appearanceSettings:focus { background: #477a95; }
+QScrollArea { background: #203847; }
+"""
+
+
+def windows_backdrop_supported():
+    return sys.platform == "win32" and QApplication.platformName().lower() == "windows" and sys.getwindowsversion().build >= 22621
+
+
+def apply_native_window_style(widget, dark, mica=None):
+    if sys.platform != "win32" or QApplication.platformName().lower() != "windows":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        dwm = ctypes.WinDLL("dwmapi")
+        setter = dwm.DwmSetWindowAttribute
+        setter.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        setter.restype = ctypes.c_long
+        hwnd = wintypes.HWND(int(widget.winId()))
+        value = ctypes.c_int(int(dark))
+        result = setter(hwnd, 20, ctypes.byref(value), ctypes.sizeof(value))
+        if result < 0:
+            return f"Windows title-bar theme failed (0x{result & 0xffffffff:08X})."
+        if mica is not None:
+            value = ctypes.c_int(2 if mica else 1)
+            result = setter(hwnd, 38, ctypes.byref(value), ctypes.sizeof(value))
+            if result < 0:
+                return f"Windows Mica request failed (0x{result & 0xffffffff:08X})."
+    except OSError as exc:
+        return f"Windows appearance API unavailable: {exc}"
+    return None
+
+
+def panel():
+    frame = QFrame()
+    frame.setObjectName("panel")
+    layout = QVBoxLayout(frame)
+    layout.setContentsMargins(16, 16, 16, 16)
+    layout.setSpacing(10)
+    return frame, layout
+
+
+def heading(text, subtitle):
+    box = QWidget()
+    layout = QVBoxLayout(box)
+    layout.setContentsMargins(0, 0, 0, 0)
+    title = QLabel(text)
+    title.setObjectName("title")
+    note = QLabel(subtitle)
+    note.setObjectName("subtitle")
+    note.setWordWrap(True)
+    layout.addWidget(title)
+    layout.addWidget(note)
+    return box
+
+
+def inactive_button(text):
+    button = QPushButton(text)
+    button.setEnabled(False)
+    button.setToolTip("Not connected in the Qt prototype")
+    return button
+
+
+def fields(layout, labels):
+    for label, value in labels:
+        layout.addWidget(QLabel(label))
+        entry = QLineEdit()
+        entry.setPlaceholderText(value)
+        entry.setReadOnly(True)
+        layout.addWidget(entry)
+
+
+def actions(layout, names):
+    row = QHBoxLayout()
+    for name in names:
+        row.addWidget(inactive_button(name))
+    row.addStretch()
+    layout.addLayout(row)
+
+
+def table(headers, rows):
+    widget = QTableWidget(len(rows), len(headers))
+    widget.setHorizontalHeaderLabels(headers)
+    widget.setAlternatingRowColors(True)
+    widget.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+    widget.verticalHeader().setVisible(False)
+    widget.horizontalHeader().setStretchLastSection(True)
+    for row_index, row in enumerate(rows):
+        for column, value in enumerate(row):
+            widget.setItem(row_index, column, QTableWidgetItem(value))
+    return widget
+
+
+class GlassBackground(QWidget):
+    """Paint a consistent glass-inspired backdrop without requiring compositor blur."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("glassBackground")
+        self.shaft_strength = 0
+        self.blur_radius = 0
+        self.edge_strength = 0
+        self.dark = False
+        self.artwork = QPixmap()
+        self._background_key = None
+        self._background = QImage()
+
+    def set_artwork(self, artwork):
+        if self.artwork.cacheKey() != artwork.cacheKey():
+            self.artwork = QPixmap(artwork)
+            self.update()
+
+    def set_dark(self, dark):
+        if self.dark != dark:
+            self.dark = dark
+            self.update()
+
+    def set_shaft_strength(self, strength):
+        if self.shaft_strength != strength:
+            self.shaft_strength = strength
+            self.update()
+
+    def set_glass_effects(self, blur_radius, edge_strength):
+        if (self.blur_radius, self.edge_strength) != (blur_radius, edge_strength):
+            self.blur_radius, self.edge_strength = blur_radius, edge_strength
+            self.update()
+
+    def paintEvent(self, event):
+        width, height = self.width(), self.height()
+        ratio = self.devicePixelRatioF()
+        key = (width, height, ratio, self.dark, self.blur_radius, self.artwork.cacheKey())
+        if key != self._background_key:
+            self._background = self.render_background(width, height, ratio)
+            self._background_key = key
+        painter = QPainter(self)
+        painter.drawImage(QRectF(0, 0, width, height), self._background)
+        if self.shaft_strength:
+            self.paint_light_shafts(painter, width, height)
+        if self.edge_strength:
+            self.paint_glass_edges(painter, width, height)
+
+    def render_background(self, width, height, ratio):
+        image = QImage(max(1, round(width * ratio)), max(1, round(height * ratio)), QImage.Format.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(ratio)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        base = QLinearGradient(0, 0, width, height)
+        base.setColorAt(0, QColor("#2b495a" if self.dark else "#f5fbff"))
+        base.setColorAt(0.45, QColor("#1b3546" if self.dark else "#d1eaf7"))
+        base.setColorAt(1, QColor("#294555" if self.dark else "#e8f5fc"))
+        painter.fillRect(QRectF(0, 0, width, height), base)
+        if not self.artwork.isNull() and width > 0 and height > 0:
+            art_width, art_height = self.artwork.width(), self.artwork.height()
+            scale = max(width / art_width, height / art_height)
+            crop_width, crop_height = width / scale, height / scale
+            source = QRectF((art_width - crop_width) / 2, (art_height - crop_height) / 2, crop_width, crop_height)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawPixmap(QRectF(0, 0, width, height), self.artwork, source)
+            painter.fillRect(QRectF(0, 0, width, height), QColor(24, 47, 61, 190) if self.dark else QColor(216, 238, 249, 195))
+
+        glow = QRadialGradient(width * 0.62, height * 0.23, max(width, height) * 0.7)
+        glow.setColorAt(0, QColor(255, 255, 255, 25 if self.dark else 185))
+        glow.setColorAt(1, QColor(255, 255, 255, 0))
+        painter.fillRect(QRectF(0, 0, width, height), glow)
+
+        ribbon = QPainterPath()
+        ribbon.moveTo(-width * 0.1, height * 0.66)
+        ribbon.cubicTo(width * 0.23, height * 0.34, width * 0.52, height * 0.78, width * 1.1, height * 0.36)
+        ribbon.lineTo(width * 1.1, height * 0.58)
+        ribbon.cubicTo(width * 0.55, height * 0.91, width * 0.22, height * 0.49, -width * 0.1, height * 0.83)
+        ribbon.closeSubpath()
+        shine = QLinearGradient(0, height * 0.35, 0, height * 0.9)
+        shine.setColorAt(0, QColor(255, 255, 255, 22 if self.dark else 105))
+        shine.setColorAt(0.5, QColor(119, 191, 224, 25 if self.dark else 52))
+        shine.setColorAt(1, QColor(255, 255, 255, 12 if self.dark else 55))
+        painter.fillPath(ribbon, shine)
+        painter.end()
+        if not self.blur_radius:
+            return image
+
+        scene = QGraphicsScene()
+        scene.setSceneRect(0, 0, width, height)
+        item = scene.addPixmap(QPixmap.fromImage(image))
+        effect = QGraphicsBlurEffect()
+        effect.setBlurRadius(self.blur_radius)
+        item.setGraphicsEffect(effect)
+        blurred = QImage(image.size(), QImage.Format.Format_ARGB32_Premultiplied)
+        blurred.setDevicePixelRatio(ratio)
+        blurred.fill(QColor("#203847" if self.dark else "#e8f5fc"))
+        output = QPainter(blurred)
+        scene.render(output, QRectF(0, 0, width, height), QRectF(0, 0, width, height))
+        output.end()
+        return blurred
+
+    def paint_light_shafts(self, painter, width, height):
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for start, end in ((0.15, 0.39), (0.36, 0.68), (0.68, 0.94)):
+            shaft = QPainterPath()
+            shaft.moveTo(width * start, 0)
+            shaft.lineTo(width * (start + 0.065), 0)
+            shaft.lineTo(width * end, height)
+            shaft.lineTo(width * (end - 0.12), height)
+            shaft.closeSubpath()
+            light = QLinearGradient(0, 0, width * 0.5, height)
+            light.setColorAt(0, QColor(255, 255, 255, round(self.shaft_strength * 0.7)))
+            light.setColorAt(1, QColor(255, 255, 255, 0))
+            painter.fillPath(shaft, light)
+
+    def paint_glass_edges(self, painter, width, height):
+        edge = min(12.0, width / 4, height / 4)
+        if edge <= 0:
+            return
+        strength = self.edge_strength / 100.0
+        painter.setOpacity(strength * 0.6)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        ratio = self._background.devicePixelRatio()
+        painter.drawImage(QRectF(0, 0, edge, height), self._background,
+                          QRectF(edge * ratio, 0, edge * 2 * ratio, height * ratio))
+        painter.drawImage(QRectF(width - edge, 0, edge, height), self._background,
+                          QRectF((width - edge * 3) * ratio, 0, edge * 2 * ratio, height * ratio))
+        painter.setOpacity(1.0)
+        rim = QLinearGradient(0, 0, edge, 0)
+        rim.setColorAt(0, QColor(225, 248, 255, round(150 * strength)))
+        rim.setColorAt(0.35, QColor(113, 190, 225, round(85 * strength)))
+        rim.setColorAt(1, QColor(255, 255, 255, 0))
+        painter.fillRect(QRectF(0, 0, edge, height), rim)
+        rim = QLinearGradient(width, 0, width - edge, 0)
+        rim.setColorAt(0, QColor(190, 232, 255, round(110 * strength)))
+        rim.setColorAt(1, QColor(255, 255, 255, 0))
+        painter.fillRect(QRectF(width - edge, 0, edge, height), rim)
+        rim = QLinearGradient(0, 0, 0, edge)
+        rim.setColorAt(0, QColor(255, 255, 255, round(135 * strength)))
+        rim.setColorAt(1, QColor(255, 255, 255, 0))
+        painter.fillRect(QRectF(0, 0, width, edge), rim)
+
+
+class HeaderLogo(QWidget):
+    def __init__(self, icon):
+        super().__init__()
+        if icon.isNull():
+            raise ValueError("Preview header icon could not be loaded")
+        self.icon = icon
+        self.setObjectName("headerLogo")
+        self.setFixedSize(32, 32)
+        self.setAccessibleName("7ZLAF Studio logo")
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        self.icon.paint(painter, self.rect())
+
+
+class AlbumArt(QWidget):
+    def __init__(self, size=144):
+        super().__init__()
+        self.setObjectName("albumArt")
+        self.setFixedSize(size, size)
+        self.setAccessibleName("Default 7ZLAF logo album artwork")
+        path = Path(__file__).resolve().parent / "default-album-art.png"
+        self.artwork = QPixmap(str(path))
+        if self.artwork.isNull():
+            raise RuntimeError(f"Default album artwork could not be loaded: {path}")
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        bounds = QRectF(2, 2, self.width() - 4, self.height() - 4)
+        clip = QPainterPath()
+        clip.addRoundedRect(bounds, 3, 3)
+        painter.setClipPath(clip)
+        painter.drawPixmap(bounds, self.artwork, QRectF(self.artwork.rect()))
+        painter.setClipping(False)
+        painter.setPen(QPen(QColor("#526b85"), 1))
+        painter.drawRoundedRect(bounds, 3, 3)
+
+
+class SpectrumPreview(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("spectrumPreview")
+        self.setMinimumHeight(126)
+        self.setAccessibleName("Static example spectrum visualizer")
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#07121e"))
+        heights = (25, 45, 72, 57, 84, 65, 93, 70, 48, 74, 55, 35, 61, 42, 23)
+        padding, gap = 12, 4
+        width = max(1.0, (self.width() - 2 * padding - gap * (len(heights) - 1)) / len(heights))
+        usable = max(1, self.height() - 2 * padding)
+        for index, height in enumerate(heights):
+            x = padding + index * (width + gap)
+            bar_height = int(usable * height / 100)
+            for y in range(self.height() - padding - 3, self.height() - padding - bar_height, -4):
+                painter.fillRect(QRectF(x, y, width, 3), QColor("#91bde0"))
+
+
+class PreviewWindow(QMainWindow):
+    def __init__(self, settings=None):
+        super().__init__()
+        self.settings = settings if settings is not None else QSettings("7ZLAF Studio", "Qt Preview")
+        self.opacity_supported = QApplication.platformName().lower() in ("windows", "xcb", "cocoa")
+        self.mica_supported = windows_backdrop_supported()
+        self.setWindowTitle("7ZLAF Studio - Experimental Qt Preview")
+        self.resize(1200, 800)
+        if getattr(sys, "frozen", False):
+            icon = Path(__file__).resolve().parent / "7zlaf-studio.ico"
+        else:
+            icon = Path(__file__).resolve().parent.parent / "windows" / "src" / "7zlaf-studio.ico"
+        if not icon.is_file():
+            raise FileNotFoundError(f"Preview icon not found: {icon}")
+        window_icon = QIcon(str(icon))
+        self.setWindowIcon(window_icon)
+
+        root = QWidget()
+        self.setCentralWidget(root)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(4, 4, 4, 4)
+        outer.setSpacing(0)
+        header = QFrame()
+        header.setObjectName("header")
+        header_row = QHBoxLayout(header)
+        header_row.addWidget(HeaderLogo(window_icon))
+        brand = QLabel("7ZLAF Studio")
+        brand.setObjectName("brand")
+        header_row.addWidget(brand)
+        header_row.addStretch()
+        notice = QLabel("EXPERIMENTAL QT PREVIEW - Playback and conversion are not connected")
+        notice.setObjectName("notice")
+        header_row.addWidget(notice)
+        header_row.addWidget(self.create_settings_button())
+        outer.addWidget(header)
+
+        toolbar = QFrame()
+        toolbar.setObjectName("toolbar")
+        toolbar_row = QHBoxLayout(toolbar)
+        toolbar_row.setContentsMargins(6, 2, 6, 2)
+        self.tab_buttons = []
+        for index, title in enumerate(("Player", "Queue", "CD ripper", "Single track", "Batch converter")):
+            tab = QToolButton()
+            tab.setText(title)
+            tab.setCheckable(True)
+            tab.clicked.connect(lambda checked=False, i=index: self.navigation.setCurrentRow(i))
+            toolbar_row.addWidget(tab)
+            self.tab_buttons.append(tab)
+        toolbar_row.addStretch()
+        toolbar_row.addWidget(self.mode_button("Mini player", "openMiniPlayer", self.open_mini_player))
+        toolbar_row.addWidget(self.mode_button("Full screen", "openFullScreen", self.open_full_screen))
+        outer.addWidget(toolbar)
+
+        content = QHBoxLayout()
+        content.setSpacing(0)
+        self.navigation = QListWidget()
+        self.navigation.setObjectName("navigation")
+        self.navigation.setFixedWidth(190)
+        self.pages = QStackedWidget()
+        self.pages.setObjectName("pages")
+        for title, factory in (
+            ("♫  Music player", self.player_page),
+            ("≡  Play queue", self.queue_page),
+            ("◎  CD ripper", self.cd_page),
+            ("♪  Single track", self.single_page),
+            ("⊞  Batch converter", self.batch_page),
+        ):
+            self.navigation.addItem(title)
+            self.pages.addWidget(factory())
+        self.navigation.currentRowChanged.connect(self.select_page)
+        self.navigation.setCurrentRow(0)
+        sidebar = QWidget()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(190)
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(0, 0, 0, 0)
+        sidebar_layout.setSpacing(0)
+        sidebar_layout.addWidget(self.navigation)
+        note = QLabel("Design preview\nNavigation and appearance settings work. Playback and conversion are visual only.")
+        note.setObjectName("previewNote")
+        note.setWordWrap(True)
+        sidebar_layout.addWidget(note)
+        sidebar_layout.addStretch()
+        content.addWidget(sidebar)
+        content.addWidget(self.pages, 1)
+        outer.addLayout(content, 1)
+        outer.addWidget(self.transport())
+        self.mini_player = self.create_mini_player()
+        self.full_screen_player = self.create_full_screen_player()
+        self.update_player_layout()
+        self.apply_glass_settings()
+        self.update_theme()
+        QApplication.styleHints().colorSchemeChanged.connect(self.update_theme)
+
+    def mode_button(self, text, name, callback):
+        button = QToolButton()
+        button.setObjectName(name)
+        button.setText(text)
+        button.setAccessibleName(text)
+        button.clicked.connect(callback)
+        return button
+
+    def create_mini_player(self):
+        dialog = QDialog(self, Qt.WindowType.Window)
+        dialog.setObjectName("miniPlayer")
+        dialog.setWindowTitle("7ZLAF Studio - Mini player preview")
+        dialog.resize(440, 200)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(8, 8, 8, 8)
+        header = QHBoxLayout()
+        label = QLabel("Mini player - example track")
+        label.setObjectName("sectionTitle")
+        header.addWidget(label)
+        header.addStretch()
+        header.addWidget(self.mode_button("Full screen", "miniFullScreen", self.open_full_screen))
+        header.addWidget(self.mode_button("Close", "closeMiniPlayer", dialog.close))
+        layout.addLayout(header)
+        notice = QLabel("Preview only - playback is not connected")
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+        layout.addWidget(self.transport(compact=True))
+        return dialog
+
+    def create_full_screen_player(self):
+        dialog = QDialog(self, Qt.WindowType.Window)
+        dialog.setObjectName("fullScreenPlayer")
+        dialog.setWindowTitle("7ZLAF Studio - Full-screen playback preview")
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(16, 16, 16, 16)
+        header = QHBoxLayout()
+        title = QLabel("Now playing - preview only")
+        title.setObjectName("title")
+        header.addWidget(title)
+        header.addStretch()
+        header.addWidget(self.mode_button("Mini player", "fullScreenMiniPlayer", self.open_mini_player))
+        header.addWidget(self.mode_button("Exit full screen", "exitFullScreen", dialog.close))
+        layout.addLayout(header)
+        stage = QFrame()
+        stage.setObjectName("stage")
+        stage_layout = QVBoxLayout(stage)
+        stage_layout.setContentsMargins(20, 20, 20, 20)
+        stage_layout.addStretch()
+        art = AlbumArt(264)
+        stage_layout.addWidget(art, 0, Qt.AlignmentFlag.AlignHCenter)
+        track = QLabel("Example track")
+        track.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        track.setStyleSheet("font-size: 24px; font-weight: 600;")
+        stage_layout.addWidget(track)
+        artist = QLabel("Example artist  •  Example album")
+        artist.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        stage_layout.addWidget(artist)
+        visualizer = SpectrumPreview()
+        visualizer.setMaximumSize(640, 126)
+        stage_layout.addWidget(visualizer, 0, Qt.AlignmentFlag.AlignHCenter)
+        notice = QLabel("Playback and visualizer are examples, not connected media.")
+        notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        notice.setWordWrap(True)
+        stage_layout.addWidget(notice)
+        stage_layout.addStretch()
+        scroll = QScrollArea()
+        scroll.setObjectName("fullScreenStageScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(stage)
+        layout.addWidget(scroll, 1)
+        layout.addWidget(self.transport())
+        return dialog
+
+    def open_mini_player(self):
+        self.full_screen_player.close()
+        self.mini_player.showNormal()
+        self.mini_player.raise_()
+        self.mini_player.activateWindow()
+
+    def open_full_screen(self):
+        self.mini_player.close()
+        self.full_screen_player.showFullScreen()
+        self.full_screen_player.raise_()
+        self.full_screen_player.activateWindow()
+
+    def create_settings_button(self):
+        button = QToolButton(self)
+        button.setObjectName("appearanceSettings")
+        button.setText("Settings")
+        button.setToolTip("Aero glass appearance settings")
+        self.settings_dialog = QDialog(self)
+        self.settings_dialog.setObjectName("appearanceDialog")
+        self.settings_dialog.setWindowTitle("Appearance settings")
+        self.settings_dialog.setMinimumWidth(380)
+        self.settings_dialog.resize(460, 620)
+        dialog_layout = QVBoxLayout(self.settings_dialog)
+        scroll = QScrollArea(self.settings_dialog)
+        scroll.setObjectName("settingsScroll")
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        content.setObjectName("settingsContent")
+        scroll.setWidget(content)
+        dialog_layout.addWidget(scroll)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(10)
+        layout.addWidget(QLabel("Color theme", self.settings_dialog))
+        self.theme_combo = QComboBox(self.settings_dialog)
+        self.theme_combo.setObjectName("colorTheme")
+        self.theme_combo.setAccessibleName("Color theme")
+        for label, value in (("Use system setting", "system"), ("Light", "light"), ("Dark", "dark")):
+            self.theme_combo.addItem(label, value)
+        theme = self.settings.value("appearance/theme", "system", type=str)
+        index = self.theme_combo.findData(theme)
+        self.theme_combo.setCurrentIndex(index if index >= 0 else 0)
+        layout.addWidget(self.theme_combo)
+        self.mica_checkbox = QCheckBox("Windows Mica window frame", self.settings_dialog)
+        self.mica_checkbox.setObjectName("micaEnabled")
+        self.mica_checkbox.setChecked(self.settings.value("appearance/mica", True, type=bool))
+        self.mica_checkbox.setEnabled(self.mica_supported)
+        layout.addWidget(self.mica_checkbox)
+        self.mica_status = QLabel(self.settings_dialog)
+        self.mica_status.setWordWrap(True)
+        layout.addWidget(self.mica_status)
+        self.glass_checkbox = QCheckBox("Transparent window (Aero alpha)", self.settings_dialog)
+        self.glass_checkbox.setObjectName("glassEnabled")
+        self.glass_checkbox.setChecked(self.settings.value("glass/enabled", False, type=bool))
+        self.glass_checkbox.setEnabled(self.opacity_supported)
+        layout.addWidget(self.glass_checkbox)
+        self.opacity_label = QLabel(self.settings_dialog)
+        layout.addWidget(self.opacity_label)
+        self.opacity_slider = QSlider(Qt.Orientation.Horizontal, self.settings_dialog)
+        self.opacity_slider.setObjectName("glassOpacity")
+        self.opacity_slider.setAccessibleName("Window opacity")
+        self.opacity_slider.setRange(60, 100)
+        self.opacity_slider.setValue(self.settings.value("glass/opacity", 94, type=int))
+        layout.addWidget(self.opacity_slider)
+        self.glass_status = QLabel(self.settings_dialog)
+        self.glass_status.setWordWrap(True)
+        layout.addWidget(self.glass_status)
+        self.shaft_checkbox = QCheckBox("Windows 7-inspired light shafts", self.settings_dialog)
+        self.shaft_checkbox.setObjectName("lightShaftsEnabled")
+        self.shaft_checkbox.setChecked(self.settings.value("glass/shafts", True, type=bool))
+        layout.addWidget(self.shaft_checkbox)
+        self.shaft_label = QLabel(self.settings_dialog)
+        layout.addWidget(self.shaft_label)
+        self.shaft_slider = QSlider(Qt.Orientation.Horizontal, self.settings_dialog)
+        self.shaft_slider.setObjectName("lightShaftStrength")
+        self.shaft_slider.setAccessibleName("Light shaft intensity")
+        self.shaft_slider.setRange(0, 100)
+        self.shaft_slider.setValue(self.settings.value("glass/shaft_strength", 55, type=int))
+        layout.addWidget(self.shaft_slider)
+        self.blur_label = QLabel(self.settings_dialog)
+        layout.addWidget(self.blur_label)
+        self.blur_slider = QSlider(Qt.Orientation.Horizontal, self.settings_dialog)
+        self.blur_slider.setObjectName("glassBlur")
+        self.blur_slider.setAccessibleName("Simulated glass blur radius")
+        self.blur_slider.setRange(0, 30)
+        self.blur_slider.setValue(self.settings.value("glass/blur", 8, type=int))
+        layout.addWidget(self.blur_slider)
+        self.edge_label = QLabel(self.settings_dialog)
+        layout.addWidget(self.edge_label)
+        self.edge_slider = QSlider(Qt.Orientation.Horizontal, self.settings_dialog)
+        self.edge_slider.setObjectName("glassEdges")
+        self.edge_slider.setAccessibleName("Simulated glass edge refraction")
+        self.edge_slider.setRange(0, 100)
+        self.edge_slider.setValue(self.settings.value("glass/edges", 60, type=int))
+        layout.addWidget(self.edge_slider)
+        explanation = QLabel("Blur, edge refraction and light shafts affect the simulated page background, not the desktop or controls.", self.settings_dialog)
+        explanation.setWordWrap(True)
+        layout.addWidget(explanation)
+        close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=self.settings_dialog)
+        close.rejected.connect(self.settings_dialog.close)
+        dialog_layout.addWidget(close)
+        button.clicked.connect(self.open_settings)
+        self.theme_combo.currentIndexChanged.connect(self.save_glass_settings)
+        self.mica_checkbox.toggled.connect(self.save_glass_settings)
+        self.glass_checkbox.toggled.connect(self.save_glass_settings)
+        self.opacity_slider.valueChanged.connect(self.save_glass_settings)
+        self.shaft_checkbox.toggled.connect(self.save_glass_settings)
+        self.shaft_slider.valueChanged.connect(self.save_glass_settings)
+        self.blur_slider.valueChanged.connect(self.save_glass_settings)
+        self.edge_slider.valueChanged.connect(self.save_glass_settings)
+        return button
+
+    def open_settings(self):
+        self.settings_dialog.show()
+        self.settings_dialog.raise_()
+        self.settings_dialog.activateWindow()
+        error = apply_native_window_style(self.settings_dialog, self.is_dark_theme())
+        if error:
+            self.mica_status.setText(error)
+
+    def is_dark_theme(self):
+        preference = self.theme_combo.currentData()
+        if preference == "system":
+            return QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+        return preference == "dark"
+
+    def update_theme(self, *args):
+        dark = self.is_dark_theme()
+        self.setStyleSheet(STYLE + (DARK_STYLE if dark else ""))
+        for background in self.findChildren(GlassBackground):
+            background.set_dark(dark)
+        self.apply_native_appearance()
+        if self.settings_dialog.isVisible():
+            error = apply_native_window_style(self.settings_dialog, dark)
+            if error:
+                self.mica_status.setText(error)
+
+    def apply_native_appearance(self):
+        if not self.mica_supported:
+            self.mica_status.setText("Mica requires Windows 11 build 22621 or later with the Windows Qt platform.")
+            return
+        if self.mica_checkbox.isChecked():
+            self.mica_status.setText("Mica is requested for the window frame. Page backgrounds remain simulated; Windows may use a solid fallback.")
+        else:
+            self.mica_status.setText("Mica is off. Page backgrounds use simulated glass.")
+        if self.isVisible():
+            error = apply_native_window_style(self, self.is_dark_theme(), self.mica_checkbox.isChecked())
+            if error:
+                self.mica_status.setText(error)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.apply_native_appearance()
+
+    def closeEvent(self, event):
+        self.mini_player.close()
+        self.full_screen_player.close()
+        super().closeEvent(event)
+
+    def apply_glass_settings(self):
+        enabled = self.opacity_supported and self.glass_checkbox.isChecked()
+        opacity = self.opacity_slider.value()
+        self.opacity_slider.setEnabled(enabled)
+        self.opacity_label.setText(f"Window opacity: {opacity}%")
+        self.setWindowOpacity(opacity / 100 if enabled else 1.0)
+        if self.opacity_supported:
+            self.glass_status.setText("Applies to the entire window, including controls; may interfere with Mica. Desktop blur is not provided.")
+        else:
+            self.glass_status.setText("Window transparency is unavailable on this Qt platform; the opaque glass style remains active.")
+        strength = self.shaft_slider.value()
+        self.shaft_slider.setEnabled(self.shaft_checkbox.isChecked())
+        self.shaft_label.setText(f"Light shaft intensity: {strength}%")
+        self.blur_label.setText(f"Simulated background blur: {self.blur_slider.value()} px")
+        self.edge_label.setText(f"Simulated edge refraction: {self.edge_slider.value()}%")
+        for background in self.findChildren(GlassBackground):
+            background.set_shaft_strength(strength if self.shaft_checkbox.isChecked() else 0)
+            background.set_glass_effects(self.blur_slider.value(), self.edge_slider.value())
+
+    def save_glass_settings(self):
+        self.settings.setValue("glass/enabled", self.glass_checkbox.isChecked())
+        self.settings.setValue("glass/opacity", self.opacity_slider.value())
+        self.settings.setValue("glass/shafts", self.shaft_checkbox.isChecked())
+        self.settings.setValue("glass/shaft_strength", self.shaft_slider.value())
+        self.settings.setValue("glass/blur", self.blur_slider.value())
+        self.settings.setValue("glass/edges", self.edge_slider.value())
+        self.settings.setValue("appearance/theme", self.theme_combo.currentData())
+        self.settings.setValue("appearance/mica", self.mica_checkbox.isChecked())
+        self.settings.sync()
+        self.apply_glass_settings()
+        self.update_theme()
+        if self.settings.status() != QSettings.Status.NoError:
+            self.glass_status.setText("Appearance settings could not be saved. Check your settings storage permissions.")
+
+    def select_page(self, index):
+        if index < 0:
+            return
+        self.pages.setCurrentIndex(index)
+        for tab_index, button in enumerate(self.tab_buttons):
+            button.setChecked(tab_index == index)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "player_columns"):
+            self.update_player_layout()
+
+    def update_player_layout(self):
+        if self.width() < 1120:
+            self.player_columns.setDirection(QBoxLayout.Direction.TopToBottom)
+            self.player_main.setMaximumWidth(16777215)
+            self.player_inspector.setMaximumWidth(16777215)
+        else:
+            self.player_columns.setDirection(QBoxLayout.Direction.LeftToRight)
+            self.player_inspector.setMaximumWidth(300)
+
+    def page(self, title, subtitle):
+        widget = GlassBackground()
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(14)
+        layout.addWidget(heading(title, subtitle))
+        return widget, layout
+
+    def player_page(self):
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setObjectName("playerScroll")
+        content = GlassBackground()
+        self.player_columns = QBoxLayout(QBoxLayout.Direction.LeftToRight, content)
+        self.player_columns.setContentsMargins(16, 16, 16, 16)
+        self.player_columns.setSpacing(14)
+        self.player_main = QWidget()
+        main_layout = QVBoxLayout(self.player_main)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(14)
+        main_layout.addWidget(heading("Music player", "A place for your music collection"))
+
+        stage = QFrame()
+        stage.setObjectName("stage")
+        stage_layout = QHBoxLayout(stage)
+        stage_layout.setContentsMargins(16, 16, 16, 16)
+        album_art = AlbumArt()
+        content.set_artwork(album_art.artwork)
+        stage_layout.addWidget(album_art)
+        details = QVBoxLayout()
+        title = QLabel("Example track")
+        title.setObjectName("sectionTitle")
+        details.addWidget(title)
+        details.addWidget(QLabel("Example artist  •  Example album"))
+        details.addWidget(QLabel("Lossless audio  •  44.1 kHz"))
+        actions(details, ("Add audio files", "Add folder", "Artwork & tags"))
+        details.addStretch()
+        stage_layout.addLayout(details, 1)
+        main_layout.addWidget(stage)
+
+        box, box_layout = panel()
+        label = QLabel("Visualizer")
+        label.setObjectName("sectionTitle")
+        box_layout.addWidget(label)
+        box_layout.addWidget(SpectrumPreview())
+        main_layout.addWidget(box)
+        main_layout.addStretch()
+
+        self.player_inspector = QWidget()
+        self.player_inspector.setObjectName("playerInspector")
+        inspector = QVBoxLayout(self.player_inspector)
+        inspector.setContentsMargins(0, 0, 0, 0)
+        inspector.setSpacing(14)
+        queue, queue_layout = panel()
+        queue_title = QLabel("Now playing")
+        queue_title.setObjectName("sectionTitle")
+        queue_layout.addWidget(queue_title)
+        queue_layout.addWidget(QLabel("Example track\nExample artist • Example album"))
+        queue_label = QLabel("Play queue")
+        queue_label.setObjectName("sectionTitle")
+        queue_layout.addWidget(queue_label)
+        for track in ("Example track                         3:42", "Another track                           4:08", "Final track                                3:15"):
+            queue_layout.addWidget(QLabel(track))
+        queue_layout.addWidget(QLabel("3 example tracks"))
+        inspector.addWidget(queue)
+        output, output_layout = panel()
+        output_title = QLabel("Output")
+        output_title.setObjectName("sectionTitle")
+        output_layout.addWidget(output_title)
+        fields(output_layout, (("Audio device", "Default output"),))
+        output_layout.addWidget(QLabel("Device and playback settings appear here."))
+        inspector.addWidget(output)
+        equalizer, equalizer_layout = panel()
+        equalizer_title = QLabel("Equalizer")
+        equalizer_title.setObjectName("sectionTitle")
+        equalizer_layout.addWidget(equalizer_title)
+        equalizer_layout.addWidget(QLabel("Flat preset"))
+        bars = QLabel("▏     ▏     ▏     ▏     ▏     ▏     ▏     ▏     ▏     ▏")
+        bars.setStyleSheet("color: #477ab7; font-size: 32px;")
+        bars.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        equalizer_layout.addWidget(bars)
+        inspector.addWidget(equalizer)
+        activity, activity_layout = panel()
+        activity_title = QLabel("Activity")
+        activity_title.setObjectName("sectionTitle")
+        activity_layout.addWidget(activity_title)
+        terminal = QLabel("7ZLAF Studio UI preview\nNo actions are connected.")
+        terminal.setObjectName("terminal")
+        activity_layout.addWidget(terminal)
+        inspector.addWidget(activity)
+        inspector.addStretch()
+        self.player_columns.addWidget(self.player_main, 1)
+        self.player_columns.addWidget(self.player_inspector)
+        scroll.setWidget(content)
+        return scroll
+
+    def queue_page(self):
+        widget, layout = self.page("Play queue", "3 example tracks")
+        box, box_layout = panel()
+        box_layout.addWidget(table(("#", "Title", "Artist", "Length"), (
+            ("01", "Example track", "Example artist", "3:42"),
+            ("02", "Another track", "Example artist", "4:08"),
+            ("03", "Final track", "Example artist", "3:15"),
+        )))
+        actions(box_layout, ("Remove", "Clear queue"))
+        layout.addWidget(box, 1)
+        return widget
+
+    def cd_page(self):
+        widget, layout = self.page("CD ripper", "Select tracks and prepare an audio CD for ripping")
+        box, box_layout = panel()
+        fields(box_layout, (("Optical drive", "Example optical drive"), ("Save to", "Choose an output folder")))
+        actions(box_layout, ("Refresh drives", "Scan audio CD", "Eject / close tray"))
+        box_layout.addWidget(QLabel("No disc scanned in this preview."))
+        box_layout.addWidget(table(("Track", "Title", "Duration", "Status"), ()))
+        actions(box_layout, ("Rip selected tracks",))
+        layout.addWidget(box)
+        layout.addStretch()
+        return widget
+
+    def single_page(self):
+        widget, layout = self.page("Single-track conversion", "Prepare an individual audio file")
+        box, box_layout = panel()
+        fields(box_layout, (("Source file", "Choose an audio file"), ("Profile", "Example profile"), ("Title", "Track title"), ("Artist", "Artist name")))
+        actions(box_layout, ("Browse", "Encode to .7ZLAF"))
+        layout.addWidget(box)
+        layout.addStretch()
+        return widget
+
+    def batch_page(self):
+        widget, layout = self.page("Batch album conversion", "Prepare a folder of audio files")
+        box, box_layout = panel()
+        fields(box_layout, (("Album folder", "Choose a source folder"), ("Output folder", "Choose an output folder")))
+        for text, checked in (("Include subfolders", False), ("Skip existing files", True), ("Embed artwork", True)):
+            checkbox = QCheckBox(text)
+            checkbox.setChecked(checked)
+            checkbox.setEnabled(False)
+            box_layout.addWidget(checkbox)
+        actions(box_layout, ("Start conversion",))
+        layout.addWidget(box)
+        layout.addStretch()
+        return widget
+
+    def transport(self, compact=False):
+        frame = QFrame()
+        frame.setObjectName("transport")
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(8, 3, 8, 3)
+        progress = QProgressBar()
+        progress.setRange(0, 100)
+        progress.setValue(27)
+        progress.setTextVisible(False)
+        progress.setFixedHeight(4)
+        progress.setAccessibleName("Example playback progress")
+        layout.addWidget(progress)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        if not compact:
+            row.addWidget(QLabel("Example track  •  Example artist"))
+        row.addStretch()
+        row.addWidget(QLabel("1:00 / 3:42"))
+        previous = inactive_button("◀◀")
+        previous.setObjectName("mediaControl")
+        previous.setFixedSize(36, 36)
+        previous.setAccessibleName("Previous track (not connected)")
+        row.addWidget(previous)
+        play = inactive_button("▶")
+        play.setObjectName("play")
+        play.setFixedSize(44, 44)
+        play.setAccessibleName("Play (not connected)")
+        row.addWidget(play)
+        next_track = inactive_button("▶▶")
+        next_track.setObjectName("mediaControl")
+        next_track.setFixedSize(36, 36)
+        next_track.setAccessibleName("Next track (not connected)")
+        row.addWidget(next_track)
+        row.addStretch()
+        if not compact:
+            row.addWidget(QLabel("Volume"))
+            volume = QSlider(Qt.Orientation.Horizontal)
+            volume.setRange(0, 100)
+            volume.setValue(70)
+            volume.setEnabled(False)
+            volume.setFixedWidth(100)
+            row.addWidget(volume)
+        return frame
+
+
+def main():
+    app = QApplication(sys.argv)
+    window = PreviewWindow()
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

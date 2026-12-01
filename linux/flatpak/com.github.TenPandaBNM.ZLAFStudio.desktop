@@ -7,3 +7,8 @@ Icon=com.github.TenPandaBNM.ZLAFStudio
 Terminal=false
 Categories=Audio;AudioVideo;Player;
 StartupNotify=true
+Actions=QtPreview;
+
+[Desktop Action QtPreview]
+Name=Open experimental Qt preview
+Exec=zlaf-studio --qt-preview

@@ -18,8 +18,9 @@ modules:
   - name: zlaf-studio
     buildsystem: simple
     build-commands:
-      - install -d /app/lib/zlaf-studio /app/bin /app/share/applications /app/share/icons/hicolor/512x512/apps
+      - install -d /app/lib/zlaf-studio /app/lib/zlaf-qt-preview /app/bin /app/share/applications /app/share/icons/hicolor/512x512/apps
       - cp -a app/. /app/lib/zlaf-studio/
+      - cp -a qt-preview/. /app/lib/zlaf-qt-preview/
       - install -Dm755 zlaf-studio-launcher /app/bin/zlaf-studio
       - install -Dm644 com.github.TenPandaBNM.ZLAFStudio.desktop /app/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop
       - install -Dm644 zlaf-studio-icon.png /app/share/icons/hicolor/512x512/apps/com.github.TenPandaBNM.ZLAFStudio.png
