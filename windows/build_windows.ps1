@@ -1,5 +1,6 @@
 param(
-	[string]$FfmpegPath
+	[string]$FfmpegPath,
+	[switch]$SkipDependencyInstall
 )
 
 $ErrorActionPreference = 'Stop'
@@ -69,9 +70,11 @@ if (Test-Path -LiteralPath $vsWhere) {
 	}
 }
 
-& $python -m pip install -r (Join-Path $root 'requirements-windows.txt')
-if ($LASTEXITCODE -ne 0) {
-	throw 'Failed to install Windows build requirements.'
+if (-not $SkipDependencyInstall) {
+	& $python -m pip install -r (Join-Path $root 'requirements-windows.txt')
+	if ($LASTEXITCODE -ne 0) {
+		throw 'Failed to install Windows build requirements.'
+	}
 }
 
 if (-not $FfmpegPath) {
@@ -101,6 +104,9 @@ Copy-Item -LiteralPath $FfmpegPath -Destination (Join-Path $ffmpegDir 'ffmpeg.ex
 Copy-Item -LiteralPath $ffprobePath -Destination (Join-Path $ffmpegDir 'ffprobe.exe') -Force
 Copy-Item -LiteralPath $ffmpegLicense -Destination (Join-Path $ffmpegDir 'FFmpeg-LICENSE.txt') -Force
 
+& (Join-Path $root 'build_native_decoder.ps1')
+$decoder = Join-Path $buildDir 'native-codec\_7zlaf_fast.dll'
+
 & $python -m PyInstaller `
 	--noconfirm `
 	--clean `
@@ -116,6 +122,7 @@ Copy-Item -LiteralPath $ffmpegLicense -Destination (Join-Path $ffmpegDir 'FFmpeg
 	--collect-all mutagen `
 	--collect-all moderngl `
 	--collect-all glcontext `
+	--add-binary "${decoder};libs" `
 	--add-binary "$(Join-Path $ffmpegDir 'ffmpeg.exe');bin" `
 	--add-binary "$(Join-Path $ffmpegDir 'ffprobe.exe');bin" `
 	--add-data "$(Join-Path $ffmpegDir 'FFmpeg-LICENSE.txt');." `

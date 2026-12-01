@@ -22,11 +22,13 @@ $hardware = Join-Path $build 'hardware'
 if ($LASTEXITCODE -ne 0) { throw 'Failed to build required lfreist/hwinfo helper.' }
 $helper = Join-Path $hardware 'zlaf-hwinfo.exe'
 $licenses = Join-Path $hardware 'licenses'
+& (Join-Path $root 'windows\build_native_decoder.ps1')
+$decoder = Join-Path $root 'windows\build\native-codec\_7zlaf_fast.dll'
 
 & $python -m PyInstaller --noconfirm --clean --onedir --windowed `
 	--name '7ZLAF Qt Preview' --icon $icon --add-data "${icon};." --add-data "${artwork};." --add-data "${changelog};." `
 	--add-binary "${helper};hardware" --add-data "${licenses};hardware/licenses" `
-	--paths $coreSource --hidden-import '7zlaf_player' `
+	--add-binary "${decoder};libs" --paths $coreSource --hidden-import '7zlaf_player' `
 	--collect-all sounddevice --collect-all soundfile --collect-all PIL --collect-all mutagen --collect-all moderngl --collect-all glcontext --collect-all winrt `
 	--add-binary "${ffmpeg};bin" --add-binary "${ffprobe};bin" --add-data "${ffmpegLicense};." `
 	--distpath (Join-Path $build 'dist') --workpath (Join-Path $build 'work') `

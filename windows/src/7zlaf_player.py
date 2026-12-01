@@ -4801,9 +4801,10 @@ def _get_system_ram_bytes() -> tuple[int, int]:
 def _load_fast_decoder_lib():
     _sdir = os.path.dirname(os.path.abspath(__file__))
     _so_cands = (
-        os.path.join(_BUNDLE_ROOT, "_7zlaf_fast.so"),
-        os.path.join(_BUNDLE_LIBS, "_7zlaf_fast.so"),
-        os.path.join(_sdir, "_7zlaf_fast.so"),
+        os.path.join(_BUNDLE_ROOT, "_7zlaf_fast.dll"),
+        os.path.join(_BUNDLE_LIBS, "_7zlaf_fast.dll"),
+        os.path.join(_sdir, "_7zlaf_fast.dll"),
+        os.path.join(_sdir, os.pardir, "build", "native-codec", "_7zlaf_fast.dll"),
     )
     so_path = next((p for p in _so_cands if os.path.isfile(p)), "")
     if not os.path.isfile(so_path):
@@ -5813,7 +5814,9 @@ def _decode_v5(data: bytes) -> tuple[dict, bytes]:
             )
             if rc == -99:
                 raise DecodeCancelled()
-            used_c_rice = (rc == 0)
+            if rc != 0:
+                raise RuntimeError(f"Native v5 Rice unpacking failed (code {rc}).")
+            used_c_rice = True
 
         if not used_c_rice:
             if emode == 3:
@@ -5876,6 +5879,8 @@ def _decode_v5(data: bytes) -> tuple[dict, bytes]:
         )
         if rc == -99:
             raise DecodeCancelled()
+        if rc != 0:
+            raise RuntimeError(f"Native v5 decoding failed (code {rc}).")
         if rc == 0:
             return {
                 "version": 5, "channels": ch, "sample_width": sw, "sample_rate": sr,
@@ -6275,8 +6280,8 @@ def list_audio_output_devices() -> list[dict]:
     try:
         hostapis = sd.query_hostapis()
         raw_devs = sd.query_devices()
-    except Exception:
-        return devices
+    except Exception as error:
+        raise RuntimeError(f"Audio device enumeration failed: {error}") from error
 
     alsa_hw_items = []
     other_items = []
@@ -6651,80 +6656,42 @@ class AudioEngine:
     def _open_stream_internal(self, sr: int, ch: int, sw: int, blocksize: int, exclusive: bool, dev_info: dict):
         dev_idx = dev_info.get("index")
         hw_id = dev_info.get("hw_id", "")
-        is_alsa_hw = bool(dev_info.get("is_alsa_hw"))
         is_wasapi = bool(dev_info.get("is_wasapi"))
 
-        # --- Bit-Perfect Exclusive Integer Path ---
         if exclusive:
-            if sw == 1:
-                cand_dtypes = ("int16", "int32", "int24")
-            elif sw == 2:
-                cand_dtypes = ("int16", "int32", "int24")
-            elif sw == 3:
-                cand_dtypes = ("int24", "int32")
-            else:
-                cand_dtypes = ("int32",)
-
-            extra = None
-            if is_wasapi and hasattr(sd, "WasapiSettings"):
-                try:
-                    extra = sd.WasapiSettings(exclusive=True)
-                except Exception:
-                    extra = None
-
-            pw_rate_locked = False
-            if is_alsa_hw:
-                self._pw_guard.suspend_for_alsa_card(dev_info.get("card_idx"))
-            elif dev_idx is None or not is_wasapi:
-                pw_rate_locked = self._pw_guard.set_pipewire_force_rate(sr)
-
-            last_err = ""
-            for dt in cand_dtypes:
-                for lat in (0.20, "high", None):
-                    kw = {"samplerate": sr, "channels": ch, "dtype": dt, "blocksize": blocksize}
-                    if dev_idx is not None:
-                        kw["device"] = dev_idx
-                    if lat is not None:
-                        kw["latency"] = lat
-                    if extra is not None:
-                        kw["extra_settings"] = extra
-                    try:
-                        st = sd.RawOutputStream(**kw)
-                        st.start()
-                        self.stream = st
-                        self.stream_is_raw = True
-                        self.stream_dtype = dt
-                        self.stream_sr = sr
-                        self.stream_ch = ch
-                        self.stream_sw = sw
-                        self.stream_exclusive = True
-                        self.stream_dev_idx = dev_idx
-
-                        pad_note = "" if (self.DTYPE_BYTES[dt] == sw) else f" -> {dt.upper()} pad"
-                        if is_alsa_hw:
-                            dest = f"ALSA Exclusive ({hw_id})"
-                        elif is_wasapi:
-                            dest = "WASAPI Exclusive"
-                        elif pw_rate_locked:
-                            dest = f"PipeWire Clock-Locked ({sr} Hz)"
-                        else:
-                            dest = "Integer Direct (DSP Bypassed)"
-                        with self.lock:
-                            self.output_is_bitperfect = True
-                            self.output_status_text = f"BIT-PERFECT: {sr} Hz / {sw*8}-bit{pad_note}  |  {dest}"
-                            _v_log("player", "AUDIO", f"Opened {self.output_status_text}")
-                        return
-                    except Exception as exc:
-                        last_err = str(exc)
-                        continue
-
-            # Exclusive open failed (e.g. DAC rejected sample rate or ALSA busy) -> release guard & fall back cleanly
-            self._pw_guard.release_all()
-            fallback_reason = (last_err.splitlines()[0] if last_err else "Device busy / unsupported rate")[:55]
-            dev_idx = None  # Fall back to System Default shared output
-        else:
-            self._pw_guard.release_all()
-            fallback_reason = ""
+            with self.lock:
+                self.output_is_bitperfect = False
+                self.output_status_text = "Opening WASAPI exclusive output..."
+            if not is_wasapi or dev_idx is None or not hw_id:
+                raise RuntimeError("Bit-perfect output requires an explicitly selected WASAPI device; shared output is not bit-perfect.")
+            if not hasattr(sd, "WasapiSettings"):
+                raise RuntimeError("This PortAudio build does not provide WASAPI exclusive mode.")
+            dtype = {1: "int16", 2: "int16", 3: "int24", 4: "int32"}.get(sw)
+            if dtype is None:
+                raise ValueError(f"Unsupported PCM sample width for WASAPI exclusive: {sw}")
+            extra = sd.WasapiSettings(exclusive=True, auto_convert=False, explicit_sample_format=True)
+            stream = None
+            try:
+                stream = sd.RawOutputStream(samplerate=sr, channels=ch, dtype=dtype, blocksize=blocksize,
+                                            device=dev_idx, extra_settings=extra, clip_off=True, dither_off=True)
+                stream.start()
+            except Exception as error:
+                if stream is not None:
+                    stream.close()
+                raise RuntimeError(f"WASAPI exclusive output failed for {hw_id} ({sr} Hz, {ch} ch, {dtype}): {error}. No shared fallback was opened.") from error
+            self.stream = stream
+            self.stream_is_raw = True
+            self.stream_dtype = dtype
+            self.stream_sr, self.stream_ch, self.stream_sw = sr, ch, sw
+            self.stream_exclusive = True
+            self.stream_dev_idx = dev_idx
+            with self.lock:
+                self.output_is_bitperfect = True
+                self.output_status_text = f"BIT-PERFECT: {sr} Hz / {sw * 8}-bit | WASAPI exclusive {hw_id}; volume/EQ bypassed"
+                _v_log("player", "AUDIO", f"Opened {self.output_status_text}")
+            return
+        self._pw_guard.release_all()
+        fallback_reason = ""
 
         # --- Standard Shared Float32 Path (with 10-Band EQ & Software Volume) ---
         for kw in (
@@ -6762,17 +6729,22 @@ class AudioEngine:
 
     def _close_stream_internal(self, release_hw: bool = False):
         if self.stream is not None:
-            try:
-                self.stream.stop()
-                self.stream.close()
-            except Exception:
-                pass
-            self.stream = None
+            stream, self.stream = self.stream, None
+            for operation in (stream.stop, stream.close):
+                try:
+                    operation()
+                except Exception as error:
+                    with self.lock:
+                        self._last_error = f"Output shutdown failed: {error}"
+                    _v_log("player", "WARN", self._last_error)
             self.stream_is_raw = False
             self.stream_sr = 0
             self.stream_ch = 0
             self.stream_sw = 0
             self.stream_exclusive = False
+            with self.lock:
+                self.output_is_bitperfect = False
+                self.output_status_text = "Audio output closed"
         if release_hw:
             self._pw_guard.release_all()
 
@@ -12899,7 +12871,7 @@ class SevenZLAFStudioApp:
             sys.stderr = _VerboseStreamTee(self._orig_stderr, "ERR")
 
         tot_ram, avail_ram = _get_system_ram_bytes()
-        accel = "C-SIMD (_7zlaf_fast.so)" if _FAST_LIB is not None else "Pure-Python Fallback"
+        accel = "Native baseline x64 (_7zlaf_fast.dll)" if _FAST_LIB is not None else "Pure-Python Fallback"
         gpu_txt = self.aero_gpu.renderer_name if hasattr(self, "aero_gpu") else "N/A"
         tools = [
             f"{k}={'OK' if v else 'no'}"
@@ -13070,7 +13042,7 @@ class SevenZLAFStudioApp:
                 except Exception as exc:
                     _v_log(tab_key, "ERR", f"  {mod_n:<12} -> MISSING ({exc})")
             for b_name, b_val in (
-                ("_7zlaf_fast.so", getattr(_FAST_LIB, "_name", "None")),
+                ("_7zlaf_fast.dll", getattr(_FAST_LIB, "_name", "None")),
                 ("ffmpeg", FFMPEG_BIN or "None"),
                 ("7z/7zz", globals().get("SEVENZIP_BIN") or "None"),
                 ("jpegtran", JPEGTRAN_BIN or "None"),

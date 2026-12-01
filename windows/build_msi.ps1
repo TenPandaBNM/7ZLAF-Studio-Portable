@@ -19,13 +19,16 @@ if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
 if (-not (Test-Path -LiteralPath $previewExe -PathType Leaf)) {
 	throw "Qt preview build not found: $previewExe. Run UI-Overhaul preview\build_qt_preview.ps1 first."
 }
+if (-not (Test-Path -LiteralPath (Join-Path $PublishDir '_internal\libs\_7zlaf_fast.dll') -PathType Leaf)) {
+	throw 'Native decoder missing from the classic app. Rebuild the Windows application.'
+}
 $previewChangelog = Join-Path $PreviewDir '_internal\full-changelog.html'
 if (-not (Test-Path -LiteralPath $previewChangelog -PathType Leaf)) {
 	throw "Full master change log not found: $previewChangelog. Rebuild the Qt preview before packaging the MSI."
 }
-foreach ($resource in @('hardware\zlaf-hwinfo.exe', 'hardware\licenses\lfreist-hwinfo-MIT.txt', 'hardware\licenses\PCI-IDS-LICENSE.txt', 'hardware\licenses\pci.ids-source.txt', 'bin\ffmpeg.exe', 'bin\ffprobe.exe', 'FFmpeg-LICENSE.txt')) {
+foreach ($resource in @('hardware\zlaf-hwinfo.exe', 'hardware\licenses\lfreist-hwinfo-MIT.txt', 'hardware\licenses\PCI-IDS-LICENSE.txt', 'hardware\licenses\pci.ids-source.txt', 'libs\_7zlaf_fast.dll', 'bin\ffmpeg.exe', 'bin\ffprobe.exe', 'FFmpeg-LICENSE.txt')) {
 	if (-not (Test-Path -LiteralPath (Join-Path $PreviewDir "_internal\$resource") -PathType Leaf)) {
-		throw "Required bundled hardware detector resource missing: $resource. Rebuild the Qt preview."
+		throw "Required bundled preview resource missing: $resource. Rebuild the Qt preview."
 	}
 }
 if (-not (Test-Path -LiteralPath $wix)) {
@@ -37,7 +40,7 @@ if (-not (Test-Path -LiteralPath $uiExtension -PathType Leaf)) {
 }
 
 if (-not $OutputPath) {
-	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.0beta2-media-hotfix1-preview-x64.msi'
+	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.0beta3-preview-x64.msi'
 }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)
 New-Item -ItemType Directory -Path (Split-Path -Parent $OutputPath) -Force | Out-Null

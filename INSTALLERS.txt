@@ -21,9 +21,9 @@ Windows MSI (run from the windows\ folder)
    then run `wix extension add WixToolset.UI.wixext/5.0.2` in the windows directory.
 4. Run `build_msi.ps1`.
 
-The repaired beta 2 MSI defaults to `windows\dist\7ZLAF-Studio-0.0.6.0beta2-media-hotfix1-preview-x64.msi`,
-with display name `0.0.6.0beta 2 Media Hotfix 1 Preview` and numeric MSI ProductVersion `0.6.2`.
-The published beta 1 used `0.6.0` and original beta 2 used `0.6.1`. Windows Installer cannot encode the beta suffix in
+The beta 3 MSI defaults to `windows\dist\7ZLAF-Studio-0.0.6.0beta3-preview-x64.msi`,
+with display name `0.0.6.0beta 3 Preview` and numeric MSI ProductVersion `0.6.3`.
+The beta 2 media hotfix used `0.6.2`, original beta 2 used `0.6.1`, and beta 1 used `0.6.0`. Windows Installer cannot encode the beta suffix in
 ProductVersion; future upgrade planning must account for its numeric ordering.
 It includes the complete production application and a separate
 Qt UI preview with its own Start menu shortcut. Beta 2 connects shared playback,
@@ -46,7 +46,8 @@ The script installs the pinned Python dependencies into an isolated build venv.
 Both platform builders compile a pinned MIT-licensed lfreist/hwinfo helper and
 bundle its executable and MIT/PCI ID BSD notices with the Qt preview. End users
 need no separate HWiNFO application, licence or package installation. Hardware
-detection is on demand and retains native OS fallbacks; see README.md.
+detection starts in the background at preview launch, supports manual refresh and
+retains native OS fallbacks; see README.md.
 
 The Linux review packages launch the Qt preview on native Wayland only, with no X11
 permission in the Flatpak. The classic Tk application still needs an X11-to-Wayland

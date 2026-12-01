@@ -1,9 +1,17 @@
-#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
-int fast_decode_leb128(
+#ifdef _WIN32
+#include <process.h>
+#include <windows.h>
+#define FAST_EXPORT __declspec(dllexport)
+#else
+#include <pthread.h>
+#define FAST_EXPORT
+#endif
+
+FAST_EXPORT int fast_decode_leb128(
     const uint8_t *data,
     size_t data_len,
     uint64_t *out,
@@ -36,7 +44,7 @@ static inline uint64_t read_q_symbol(const uint8_t *q_packed, size_t idx, int em
 }
 
 /* Fused Crumb/Nibble/Byte quotient unpack + inline LEB128 escape + k-bit remainder + inverse ZigZag */
-int fast_unpack_rice_to_res(
+FAST_EXPORT int fast_unpack_rice_to_res(
     int emode,
     const uint8_t *q_packed,
     size_t q_packed_len,
@@ -419,7 +427,14 @@ static void *decode_v5_worker(void *arg) {
     return NULL;
 }
 
-int fast_decode_v5_all(
+#ifdef _WIN32
+static unsigned __stdcall decode_v5_windows_worker(void *arg) {
+    decode_v5_worker(arg);
+    return 0;
+}
+#endif
+
+FAST_EXPORT int fast_decode_v5_all(
     int32_t num_blocks,
     int32_t channels,
     int32_t sw,
@@ -484,7 +499,12 @@ int fast_decode_v5_all(
     if (n_threads > num_blocks) n_threads = num_blocks;
 
     DecodeV5Job jobs[16];
+#ifdef _WIN32
+    HANDLE tids[16];
+#else
     pthread_t tids[16];
+#endif
+    int started[16] = {0};
     for (int t = 0; t < n_threads; t++) {
         jobs[t].b_start = (int32_t)(((int64_t)t * num_blocks) / n_threads);
         jobs[t].b_end = (int32_t)(((int64_t)(t + 1) * num_blocks) / n_threads);
@@ -515,10 +535,22 @@ int fast_decode_v5_all(
         decode_v5_worker(&jobs[0]);
     } else {
         for (int t = 0; t < n_threads; t++) {
-            pthread_create(&tids[t], NULL, decode_v5_worker, &jobs[t]);
+#ifdef _WIN32
+            tids[t] = (HANDLE)_beginthreadex(NULL, 0, decode_v5_windows_worker, &jobs[t], 0, NULL);
+            started[t] = tids[t] != NULL;
+#else
+            started[t] = pthread_create(&tids[t], NULL, decode_v5_worker, &jobs[t]) == 0;
+#endif
+            if (!started[t]) decode_v5_worker(&jobs[t]);
         }
         for (int t = 0; t < n_threads; t++) {
+            if (!started[t]) continue;
+#ifdef _WIN32
+            WaitForSingleObject(tids[t], INFINITE);
+            CloseHandle(tids[t]);
+#else
             pthread_join(tids[t], NULL);
+#endif
         }
     }
 

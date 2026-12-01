@@ -1,5 +1,6 @@
 import ast
 import os
+import sys
 from pathlib import Path
 import tempfile
 import threading
@@ -23,22 +24,26 @@ class StartupTests(unittest.TestCase):
              patch.dict(os.environ, {"DISPLAY": ":0", "QT_QPA_PLATFORM": "xcb", "XDG_RUNTIME_DIR": "/test-runtime", "WAYLAND_DISPLAY": "gamescope-0", "WAYLAND_SOCKET": ""}), \
              patch("linux_runtime.Path.is_socket", return_value=True), patch("linux_runtime.socket.socket"), \
              patch("linux_runtime.socket.AF_UNIX", 1, create=True), \
-             patch("qt_preview.QApplication") as app, patch("qt_preview.PreviewWindow") as window:
+             patch("qt_preview.QApplication") as app, patch("qt_preview.PreviewWindow") as window, \
+             patch("qt_preview.QTimer.singleShot") as schedule:
             from qt_preview import main
             main()
             self.assertEqual(os.environ["QT_QPA_PLATFORM"], "wayland")
             self.assertNotIn("DISPLAY", os.environ)
             app.assert_called_once_with(["preview"])
             window.return_value.show.assert_called_once()
+            schedule.assert_called_once_with(0, window.return_value.refresh_system_info)
 
     def test_windows_main_preserves_arguments_and_environment(self):
         with patch("qt_preview.sys.platform", "win32"), patch("qt_preview.sys.argv", ["preview", "-style", "fusion"]), \
              patch.dict(os.environ, {"QT_QPA_PLATFORM": "windows"}), \
-             patch("qt_preview.QApplication") as app, patch("qt_preview.PreviewWindow"):
+             patch("qt_preview.QApplication") as app, patch("qt_preview.PreviewWindow") as window, \
+             patch("qt_preview.QTimer.singleShot") as schedule:
             from qt_preview import main
             main()
             self.assertEqual(os.environ["QT_QPA_PLATFORM"], "windows")
             app.assert_called_once_with(["preview", "-style", "fusion"])
+            schedule.assert_called_once_with(0, window.return_value.refresh_system_info)
 
 
 class PreviewTests(unittest.TestCase):
@@ -49,9 +54,13 @@ class PreviewTests(unittest.TestCase):
     def setUp(self):
         self.initial_windows = set(self.app.topLevelWidgets())
         self.addCleanup(self.cleanup_windows)
+        monitor = patch("media_pages.DiscPage.poll_disc")
+        monitor.start()
+        self.addCleanup(monitor.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.settings = QSettings(os.path.join(self.directory.name, "preview.ini"), QSettings.Format.IniFormat)
         self.window = PreviewWindow(self.settings)
+        self.window.disc_page.monitor_timer.stop()
 
     def tearDown(self):
         self.window.close()
@@ -65,15 +74,15 @@ class PreviewTests(unittest.TestCase):
         self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
 
-    def test_navigation_selects_all_five_pages(self):
-        self.assertEqual(self.window.navigation.count(), 5)
-        self.assertEqual(self.window.pages.count(), 5)
-        for index in range(5):
+    def test_navigation_selects_all_six_pages(self):
+        self.assertEqual(self.window.navigation.count(), 6)
+        self.assertEqual(self.window.pages.count(), 6)
+        for index in range(6):
             self.window.navigation.setCurrentRow(index)
             self.assertEqual(self.window.pages.currentIndex(), index)
-            self.assertEqual([button.isChecked() for button in self.window.tab_buttons], [i == index for i in range(5)])
-            self.window.tab_buttons[(index + 1) % 5].click()
-            self.assertEqual(self.window.pages.currentIndex(), (index + 1) % 5)
+            self.assertEqual([button.isChecked() for button in self.window.tab_buttons], [i == index for i in range(6)])
+            self.window.tab_buttons[(index + 1) % 6].click()
+            self.assertEqual(self.window.pages.currentIndex(), (index + 1) % 6)
 
     def test_header_logo_uses_high_resolution_icon_at_each_scale(self):
         logo = self.window.findChild(HeaderLogo, "headerLogo")
@@ -572,7 +581,7 @@ class PreviewTests(unittest.TestCase):
         dialog = self.window.settings_dialog.findChild(QDialog, "aboutDialog")
         self.assertIsNotNone(dialog)
         self.assertTrue(dialog.isVisible())
-        self.assertIn("0.0.6.0beta 2", dialog.findChild(QLabel, "aboutVersion").text())
+        self.assertIn("0.0.6.0beta 3", dialog.findChild(QLabel, "aboutVersion").text())
         self.assertIn("Wayland", dialog.findChild(QLabel, "aboutChanges").text())
         self.assertIn("not connected", dialog.findChild(QLabel, "aboutNotice").text())
         self.assertEqual(dialog.findChild(QLabel, "aboutRuntime").text(), self.window.runtime_info.text())
@@ -784,6 +793,10 @@ class PreviewTests(unittest.TestCase):
         expected = {key: default for category, key, label, default in LEGACY_TOGGLES
                     if not key.startswith("terminal_")}
         expected["aero_win_alpha_var"] = False
+        expected["batch_recursive_var"] = True
+        expected["batch_skip_var"] = True
+        expected["cd_use_c2_var"] = True
+        expected["cd_auto_eject_var"] = True
         for path in (root / "windows" / "src" / "7zlaf_player.py",
                      root / "linux" / "7ZLAF_Studio_Portable" / "7zlaf_player.py"):
             source = ast.parse(path.read_text(encoding="utf-8-sig"))
@@ -813,7 +826,7 @@ class PreviewTests(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(tabs.widget(index).isAncestorOf(toggle))
             self.assertTrue(toggle.isEnabled())
-            if key == "exclusive_var" and hasattr(self.window, "linux_output"):
+            if key in ("eq_on_var", "embed_art_var", "batch_embed_art_var", "batch_override_tags_var", "batch_autoload_var", "cd_savelog_var", "cd_autoload_var", "cd_eject_done_var", "cd_auto_load_var", "apply_tags_var", "apply_art_var") or (key == "cd_use_c2_var" and sys.platform.startswith("linux")) or (key == "exclusive_var" and hasattr(self.window, "linux_output")):
                 self.assertNotIn("placeholder", toggle.text())
             else:
                 self.assertIn("placeholder", toggle.text())
@@ -868,6 +881,21 @@ class PreviewTests(unittest.TestCase):
         self.assertFalse(self.window.opacity_slider.isEnabled())
         if self.window.content_opacity:
             self.assertFalse(self.window.content_opacity.isEnabled())
+
+    def test_equalizer_changes_persist_and_reset(self):
+        self.window.eq_sliders[2].setValue(7)
+        self.window.placeholder_toggles["eq_on_var"].setChecked(False)
+        self.assertFalse(self.window.media.eq_enabled)
+        self.assertEqual(self.window.media.eq_gains[2], 7)
+        restored = PreviewWindow(QSettings(self.settings.fileName(), QSettings.Format.IniFormat))
+        self.addCleanup(restored.close)
+        self.assertFalse(restored.media.eq_enabled)
+        self.assertEqual(restored.eq_sliders[2].value(), 7)
+        with patch.object(self.window, "show_message", return_value=QMessageBox.StandardButton.Yes):
+            self.window.reset_all_settings()
+        self.assertTrue(self.window.media.eq_enabled)
+        self.assertEqual(self.window.media.eq_gains, [0.0] * 10)
+        self.assertEqual(self.settings.value("audio/eq_band_2", type=int), 0)
 
     def test_settings_storage_errors_are_visible_across_categories(self):
         with patch.object(self.settings, "status", return_value=QSettings.Status.AccessError):

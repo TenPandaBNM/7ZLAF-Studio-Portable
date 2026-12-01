@@ -24,6 +24,8 @@ class MediaController(QObject):
         self.playback_state = "stopped"
         self.jobs = {}
         self.volume = 0.7
+        self.eq_enabled = True
+        self.eq_gains = [0.0] * 10
         self.closing = False
         self.exclusive = False
         self.output_hw_id = ""
@@ -40,22 +42,26 @@ class MediaController(QObject):
 
     def resolve_output(self):
         if not self.exclusive:
-            return {"index": None, "hw_id": "", "is_alsa_hw": False}
+            return {"index": None, "hw_id": "", "is_alsa_hw": False, "is_wasapi": False}
+        is_windows = sys.platform == "win32"
+        kind = "is_wasapi" if is_windows else "is_alsa_hw"
+        backend = "WASAPI" if is_windows else "ALSA"
         devices = classic_core().list_audio_output_devices()
-        device = next((item for item in devices if item.get("is_alsa_hw") and item.get("hw_id") == self.output_hw_id), None)
-        if device is None:
-            raise RuntimeError(f"Bit-perfect ALSA device '{self.output_hw_id}' is unavailable. Refresh Settings > Playback and select the DAC; no shared fallback is used.")
-        return device
+        matches = [item for item in devices if item.get(kind) and item.get("hw_id") == self.output_hw_id]
+        if len(matches) != 1:
+            raise RuntimeError(f"Bit-perfect {backend} device '{self.output_hw_id}' is unavailable or ambiguous. Refresh Settings > Playback and select a unique DAC; no shared fallback is used.")
+        return matches[0]
 
     def configure_output(self, exclusive, hw_id=""):
-        if not sys.platform.startswith("linux"):
-            raise RuntimeError("Output selection is currently connected on Linux only.")
+        if not (sys.platform.startswith("linux") or sys.platform == "win32"):
+            raise RuntimeError("Output selection is currently available on Windows and Linux only.")
         self.exclusive, self.output_hw_id = bool(exclusive), str(hw_id)
         if self.engine is not None:
             self.engine.stop()
         self.playback_state = "stopped"
         self.path, self.meta = None, {}
-        self.last_output_status = "Bit-perfect requested; select/play a track to open the ALSA DAC" if self.exclusive else "Shared desktop output; not bit-perfect"
+        backend = "WASAPI" if sys.platform == "win32" else "ALSA"
+        self.last_output_status = f"Bit-perfect requested; select/play a track to open the {backend} DAC" if self.exclusive else "Shared desktop output; not bit-perfect"
         self.output_changed.emit(self.last_output_status)
         self.changed.emit()
 
@@ -128,7 +134,8 @@ class MediaController(QObject):
             if self.engine is None:
                 self.engine = classic_core().AudioEngine()
                 self.engine.set_volume(self.volume)
-            if sys.platform.startswith("linux"):
+                self.engine.set_eq(self.eq_enabled, self.eq_gains)
+            if sys.platform.startswith("linux") or sys.platform == "win32":
                 if self.engine.exclusive_mode != self.exclusive or self.engine.selected_device != device:
                     self.engine.set_output_config(self.exclusive, device)
             self.engine.load(meta, pcm, autoplay=True)
@@ -139,7 +146,7 @@ class MediaController(QObject):
             self.changed.emit()
 
         def prepare(cancel, progress):
-            device = self.resolve_output() if sys.platform.startswith("linux") else None
+            device = self.resolve_output() if sys.platform.startswith("linux") or sys.platform == "win32" else None
             meta, pcm = decode_track(path, cancel, progress)
             return meta, pcm, device
 
@@ -183,6 +190,15 @@ class MediaController(QObject):
         self.volume = value / 100
         if self.engine is not None:
             self.engine.set_volume(self.volume)
+        self.changed.emit()
+
+    def set_equalizer(self, enabled, gains):
+        if len(gains) != 10:
+            raise ValueError("Equalizer requires ten band gains.")
+        self.eq_enabled = bool(enabled)
+        self.eq_gains = [float(gain) for gain in gains]
+        if self.engine is not None:
+            self.engine.set_eq(self.eq_enabled, self.eq_gains)
         self.changed.emit()
 
     def seek(self, milliseconds):

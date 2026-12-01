@@ -6,6 +6,9 @@ and the Visual Studio C++ build tools plus Windows SDK (needed to compile glcont
 Install the BtbN static LGPL FFmpeg package first, or pass its ffmpeg.exe path with
 `-FfmpegPath`. The script creates an isolated build environment and packages native
 Windows Python wheels; it does not reuse the Linux-only libraries in the archive.
+Both Windows bundles compile the shared C decoder source into a baseline x64 DLL
+using Visual C++ without requiring AVX or AVX-512. To build just the decoder for
+a source preview, run `powershell -ExecutionPolicy Bypass -File .\build_native_decoder.ps1`.
 The FFmpeg license is included in the output folder. File dialogs start in the
 system Music or Pictures folder, and OpenGL rendering requests the platform's
 native context (WGL on Windows, Cocoa on macOS, EGL on Linux). Audio CD ripping
@@ -36,10 +39,10 @@ its project-local build extension, then build:
   wix extension add WixToolset.UI.wixext/5.0.2
   .\build_msi.ps1
 The local .wix cache is ignored by git. The default output is
-`dist\7ZLAF-Studio-0.0.6.0beta2-media-hotfix1-preview-x64.msi`; use `-OutputPath`, `-PublishDir`, and
+`dist\7ZLAF-Studio-0.0.6.0beta3-preview-x64.msi`; use `-OutputPath`, `-PublishDir`, and
 `-PreviewDir` to supply alternative full paths. The displayed product name is
-`7ZLAF Studio 0.0.6.0beta 2 Media Hotfix 1 Preview`, while MSI's numeric ProductVersion is `0.6.2`.
-Beta 1 used `0.6.0` and original beta 2 used `0.6.1`. This can upgrade older installations and future installers must use a higher numeric
+`7ZLAF Studio 0.0.6.0beta 3 Preview`, while MSI's numeric ProductVersion is `0.6.3`.
+Beta 2 hotfix 1 used `0.6.2`, original beta 2 used `0.6.1` and beta 1 used `0.6.0`. This can upgrade older installations and future installers must use a higher numeric
 version for a major upgrade; test upgrades in a disposable Windows environment.
 
 The per-user installer offers installation and output directory pages. The install
@@ -56,7 +59,7 @@ explicitly overridden; older installers without these values use the defaults.
 Uninstall removes the installer-owned values, not the user's output files.
 
 For unattended installation, use full absolute paths if overriding either property:
-  msiexec /i "7ZLAF-Studio-0.0.6.0beta2-preview-x64.msi" /qn INSTALLFOLDER="C:\Apps\7ZLAF" OUTPUTFOLDER="D:\Audio Output"
+  msiexec /i "7ZLAF-Studio-0.0.6.0beta3-preview-x64.msi" /qn INSTALLFOLDER="C:\Apps\7ZLAF" OUTPUTFOLDER="D:\Audio Output"
 Omit properties to retain saved upgrade values or use the defaults. Repair uses the
 saved values; change them on a major upgrade or by uninstalling and reinstalling.
 No installer operation creates or deletes the output folder or its contents.

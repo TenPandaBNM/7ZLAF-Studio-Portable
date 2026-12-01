@@ -166,10 +166,22 @@ def linux_inventory(diagnostics, cancelled):
     return "\n".join(lines)
 
 
+def cpu_capability_report():
+    try:
+        from numpy._core._multiarray_umath import __cpu_features__ as features
+    except (ImportError, AttributeError) as error:
+        return f"CPU feature report unavailable: {error}. The decoder uses its baseline build."
+    names = ("SSE2", "AVX", "AVX2", "AVX512F", "AVX512BW", "AVX512DQ", "AVX512VL")
+    values = ", ".join(f"{name}={'yes' if features[name] else 'no'}" if name in features else f"{name}=unknown" for name in names)
+    return (f"CPU features usable by NumPy: {values}\n"
+            "Decoder build: baseline native CPU path; no AVX-512 or shared GPU memory required.\n"
+            "GPU zero-copy capability is not inferred from CPU or GPU model.")
+
+
 def collect_system_info(cancelled=lambda: False):
     diagnostics = []
     base = [f"OS: {platform.system()} {platform.release()}", f"Architecture: {platform.machine()}",
-            f"Logical CPUs: {os.cpu_count()}"]
+            f"Logical CPUs: {os.cpu_count()}", cpu_capability_report()]
     executable = find_hwinfo()
     inventory = None
     source = "Bundled lfreist/hwinfo (MIT, native OS helper)"

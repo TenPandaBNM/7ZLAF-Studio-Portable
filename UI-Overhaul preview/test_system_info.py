@@ -8,12 +8,24 @@ import unittest
 from unittest.mock import patch
 
 from system_info import (
-    collect_system_info, find_hwinfo, hwinfo_inventory, linux_inventory,
+    collect_system_info, cpu_capability_report, find_hwinfo, hwinfo_inventory, linux_inventory,
     parse_hwinfo_report, run_command, windows_inventory,
 )
 
 
 class SystemInfoTests(unittest.TestCase):
+    def test_cpu_capabilities_report_baseline_and_no_inferred_zero_copy(self):
+        from numpy._core import _multiarray_umath
+        features = {"SSE2": True, "AVX": False, "AVX2": False, "AVX512F": False}
+        with patch.object(_multiarray_umath, "__cpu_features__", features):
+            report = cpu_capability_report()
+        self.assertIn("SSE2=yes", report)
+        self.assertIn("AVX2=no", report)
+        self.assertIn("AVX512F=no", report)
+        self.assertIn("AVX512BW=unknown", report)
+        self.assertIn("baseline native CPU path", report)
+        self.assertIn("not inferred", report)
+
     def test_bundled_hwinfo_protocol_retains_cpu_ram_and_all_gpus(self):
         text = "7ZLAF-HWINFO/1\r\nProvider: lfreist/hwinfo\r\nCPU: Test CPU\r\nRAM: 32 GiB\r\nGPU: Adapter A\r\nGPU: Adapter B\r\n"
         report = parse_hwinfo_report(text)
