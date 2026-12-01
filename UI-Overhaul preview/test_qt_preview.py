@@ -134,6 +134,33 @@ class PreviewTests(unittest.TestCase):
         self.assertNotEqual(colors[0], colors[1])
         button.close()
 
+    def test_toggle_and_menu_states_follow_light_and_dark_themes(self):
+        from PySide6.QtWidgets import QMenu
+        self.window.show()
+        self.window.open_settings()
+        toggle = self.window.placeholder_toggles["aero_fx_var"]
+        self.window.settings_tabs.setCurrentIndex(0)
+        menu = QMenu(self.window.settings_dialog)
+        menu.addAction("Example action")
+        backgrounds = []
+        for theme in ("light", "dark"):
+            self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData(theme))
+            toggle.setChecked(False)
+            self.app.processEvents()
+            unchecked = toggle.grab().toImage()
+            toggle.setChecked(True)
+            self.app.processEvents()
+            checked = toggle.grab().toImage()
+            self.assertNotEqual(unchecked, checked)
+            menu.ensurePolished()
+            self.assertIn("QMenu", self.window.styleSheet())
+            background = menu.palette().color(QPalette.ColorRole.Window)
+            foreground = menu.palette().color(QPalette.ColorRole.WindowText)
+            self.assertGreater(abs(background.lightness() - foreground.lightness()), 60)
+            backgrounds.append(background)
+        self.assertNotEqual(backgrounds[0], backgrounds[1])
+        menu.deleteLater()
+
     def test_media_controls_are_round_and_inactive(self):
         self.window.show()
         controls = self.window.centralWidget().findChildren(QPushButton, "mediaControl")
@@ -310,6 +337,26 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(reopened.windowOpacity(), 1.0)
             reopened.close()
 
+    def test_windows_opacity_applies_to_new_and_existing_dialogs(self):
+        with patch.object(QApplication, "platformName", return_value="windows"):
+            window = PreviewWindow(self.settings)
+            self.addCleanup(window.close)
+            window.glass_checkbox.setChecked(True)
+            window.opacity_slider.setValue(60)
+            window.open_settings()
+            window.open_about()
+            from PySide6.QtWidgets import QDialog
+            about = window.settings_dialog.findChild(QDialog, "aboutDialog")
+            window.open_changelog(about)
+            changelog = about.findChild(QDialog, "changelogDialog")
+            for dialog in (window.settings_dialog, window.mini_player, window.full_screen_player, about, changelog):
+                self.assertAlmostEqual(dialog.windowOpacity(), 0.6, delta=0.01)
+            window.glass_checkbox.setChecked(False)
+            for dialog in (window.settings_dialog, window.mini_player, window.full_screen_player, about, changelog):
+                self.assertEqual(dialog.windowOpacity(), 1.0)
+            changelog.close()
+            about.close()
+
     def test_wayland_transparency_persists_and_renders_alpha(self):
         self.settings.setValue("glass/enabled", True)
         self.settings.setValue("glass/opacity", 75)
@@ -340,6 +387,47 @@ class PreviewTests(unittest.TestCase):
             restored.glass_checkbox.setChecked(True)
             self.assertAlmostEqual(restored.content_opacity.opacity(), 0.60)
             restored.close()
+
+    def test_appearance_applies_to_existing_and_new_dialogs_and_popups(self):
+        with patch.object(QApplication, "platformName", return_value="wayland"):
+            window = PreviewWindow(self.settings)
+            self.addCleanup(window.close)
+            window.show()
+            window.glass_checkbox.setChecked(True)
+            window.opacity_slider.setValue(60)
+            window.theme_combo.setCurrentIndex(window.theme_combo.findData("dark"))
+            window.open_settings()
+            window.open_about()
+            from PySide6.QtWidgets import QDialog
+            about = window.settings_dialog.findChild(QDialog, "aboutDialog")
+            window.open_changelog(about)
+            changelog = about.findChild(QDialog, "changelogDialog")
+            window.open_mini_player()
+            self.app.processEvents()
+            for dialog in (window.settings_dialog, window.mini_player, window.full_screen_player, about, changelog):
+                self.assertTrue(dialog.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
+                self.assertTrue(dialog.opacity_effect.isEnabled())
+                self.assertAlmostEqual(dialog.opacity_effect.opacity(), 0.6)
+            for dialog in (window.settings_dialog, window.mini_player, about, changelog):
+                self.assertAlmostEqual(dialog.grab().toImage().pixelColor(5, 5).alpha(), 153, delta=2)
+            observed = []
+            def check_message():
+                message = QApplication.activeModalWidget()
+                observed.append((message.opacity_effect.opacity(), message.defaultButton().text(), message.styleSheet()))
+                message.done(QMessageBox.StandardButton.No)
+            QTimer.singleShot(100, check_message)
+            result = window.show_message(window.settings_dialog, QMessageBox.Icon.Question, "Confirm", "Example", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            self.assertEqual(result, QMessageBox.StandardButton.No)
+            self.assertEqual(len(observed), 1)
+            self.assertAlmostEqual(observed[0][0], 0.6)
+            self.assertIn("No", observed[0][1])
+            window.glass_checkbox.setChecked(False)
+            for dialog in (window.settings_dialog, window.mini_player, window.full_screen_player, about, changelog):
+                self.assertFalse(dialog.opacity_effect.isEnabled())
+            for dialog in (window.settings_dialog, window.mini_player, about, changelog):
+                self.assertEqual(dialog.grab().toImage().pixelColor(5, 5).alpha(), 255)
+            changelog.close()
+            about.close()
 
     def test_wayland_window_edges_follow_content_opacity(self):
         with patch.object(QApplication, "platformName", return_value="wayland"):
@@ -463,7 +551,7 @@ class PreviewTests(unittest.TestCase):
         dialog = self.window.settings_dialog.findChild(QDialog, "aboutDialog")
         self.assertIsNotNone(dialog)
         self.assertTrue(dialog.isVisible())
-        self.assertIn("0.0.5.38 UI review", dialog.findChild(QLabel, "aboutVersion").text())
+        self.assertIn("0.0.6.0beta 1", dialog.findChild(QLabel, "aboutVersion").text())
         self.assertIn("Wayland", dialog.findChild(QLabel, "aboutChanges").text())
         self.assertIn("not connected", dialog.findChild(QLabel, "aboutNotice").text())
         self.assertEqual(dialog.findChild(QLabel, "aboutRuntime").text(), self.window.runtime_info.text())
@@ -529,17 +617,25 @@ class PreviewTests(unittest.TestCase):
     def test_missing_changelog_reports_error(self):
         from PySide6.QtWidgets import QDialog
         with patch("qt_preview.Path.read_text", side_effect=FileNotFoundError("full-changelog.html")), \
-             patch("qt_preview.QMessageBox.warning") as warning:
+             patch.object(self.window, "show_message") as warning:
             self.window.open_changelog(self.window.settings_dialog)
         warning.assert_called_once()
-        self.assertIn("could not be opened", warning.call_args.args[2])
+        self.assertIn("could not be opened", warning.call_args.args[3])
         self.assertIsNone(self.window.settings_dialog.findChild(QDialog, "changelogDialog"))
 
     def test_player_artwork_background_and_light_shafts(self):
         player = self.window.pages.widget(0).widget()
         artwork = self.window.centralWidget().findChild(AlbumArt, "albumArt").artwork
         self.assertEqual(player.artwork.cacheKey(), artwork.cacheKey())
-        self.assertTrue(all(b.artwork.isNull() for b in self.window.findChildren(GlassBackground) if b is not player))
+        full = self.window.full_screen_player.findChild(GlassBackground, "fullScreenBackground")
+        self.assertEqual(full.artwork.toImage(), artwork.toImage())
+        self.assertTrue(all(b.artwork.isNull() for b in self.window.findChildren(GlassBackground) if b not in (player, full)))
+        for theme in ("light", "dark"):
+            self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData(theme))
+            self.window.blur_slider.setValue(20)
+            self.window.shaft_slider.setValue(70)
+            self.assertEqual((full.dark, full.blur_radius, full.shaft_strength), (theme == "dark", 20, 70))
+            self.assertEqual(full.render_background(640, 400, 1), player.render_background(640, 400, 1))
         player.resize(640, 400)
         player.set_glass_effects(20, 0)
         player.set_shaft_strength(0)
@@ -562,12 +658,15 @@ class PreviewTests(unittest.TestCase):
         painter.end()
         background.set_artwork(QPixmap.fromImage(image))
         sharp = background.grab().toImage()
-        self.assertGreater(sharp.pixelColor(70, 100).red(), sharp.pixelColor(70, 100).blue())
-        self.assertGreater(sharp.pixelColor(130, 100).blue(), sharp.pixelColor(130, 100).red())
+        def color_at(image, x, y):
+            ratio = image.devicePixelRatio()
+            return image.pixelColor(round(x * ratio), round(y * ratio))
+        self.assertGreater(color_at(sharp, 70, 100).red(), color_at(sharp, 70, 100).blue())
+        self.assertGreater(color_at(sharp, 130, 100).blue(), color_at(sharp, 130, 100).red())
         background.set_glass_effects(30, 0)
         blurred = background.grab().toImage()
-        self.assertLess(abs(blurred.pixelColor(99, 100).red() - blurred.pixelColor(101, 100).red()),
-                        abs(sharp.pixelColor(99, 100).red() - sharp.pixelColor(101, 100).red()))
+        self.assertLess(abs(color_at(blurred, 99, 100).red() - color_at(blurred, 101, 100).red()),
+                        abs(color_at(sharp, 99, 100).red() - color_at(sharp, 101, 100).red()))
         replacement = QPixmap(32, 32)
         replacement.fill(QColor("green"))
         background.set_artwork(replacement)
@@ -715,13 +814,13 @@ class PreviewTests(unittest.TestCase):
             self.window.placeholder_toggles[key].setChecked(not default)
         before = {key: self.settings.value(key) for key in self.settings.allKeys()}
         button = self.window.settings_dialog.findChild(QPushButton, "resetAllSettings")
-        with patch("qt_preview.QMessageBox.question", return_value=QMessageBox.StandardButton.No) as confirm:
+        with patch.object(self.window, "show_message", return_value=QMessageBox.StandardButton.No) as confirm:
             button.click()
         self.assertEqual(confirm.call_args.args[-1], QMessageBox.StandardButton.No)
         self.assertEqual(before, {key: self.settings.value(key) for key in self.settings.allKeys()})
         self.assertEqual(self.window.theme_combo.currentData(), "dark")
         self.settings.setValue("unrelated/key", "keep")
-        with patch("qt_preview.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+        with patch.object(self.window, "show_message", return_value=QMessageBox.StandardButton.Yes):
             button.click()
         restored = PreviewWindow(QSettings(self.settings.fileName(), QSettings.Format.IniFormat))
         self.addCleanup(restored.close)

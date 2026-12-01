@@ -1,6 +1,6 @@
 ﻿<?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="7ZLAF Studio 0.0.5.38" Manufacturer="TenPandaBNM" Version="0.5.38"
+  <Package Name="7ZLAF Studio 0.0.6.0beta 1 Preview" Manufacturer="TenPandaBNM" Version="0.6.0"
            UpgradeCode="6C9F0F19-76AF-4B10-8AE5-14654E2CB56C" Scope="perUser" InstallerVersion="500">
     <SummaryInformation Description="7ZLAF Studio Windows audio player and CD ripper" Manufacturer="TenPandaBNM" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of 7ZLAF Studio is already installed." />

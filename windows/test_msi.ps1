@@ -49,6 +49,11 @@ function Simulate($savedInstall, $savedOutput, $requestedInstall, $requestedOutp
     [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($session) | Out-Null
 }
 
+$properties = @{}
+Rows 'SELECT `Property`, `Value` FROM `Property`' 2 | ForEach-Object { $properties[$_[0]] = $_[1] }
+Check ($properties['ProductName'] -eq '7ZLAF Studio 0.0.6.0beta 1 Preview') 'Incorrect beta installer product name'
+Check ($properties['ProductVersion'] -eq '0.6.0') 'Incorrect numeric MSI product version'
+
 $events = @(Rows 'SELECT `Dialog_`, `Control_`, `Event`, `Argument` FROM `ControlEvent`' 4 | ForEach-Object { $_ -join '|' })
 Check ($events -contains 'InstallDirDlg|Next|NewDialog|OutputDirDlg') 'Missing output dialog navigation'
 Check ($events -contains 'OutputDirDlg|Next|NewDialog|VerifyReadyDlg') 'Missing output dialog confirmation'

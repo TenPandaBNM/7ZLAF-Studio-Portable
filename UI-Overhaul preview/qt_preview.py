@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 from system_info import SystemInfoWorker
 
 
-PREVIEW_VERSION = "0.0.5.38 UI review 6 (Wayland alpha, responsive layouts)"
+PREVIEW_VERSION = "0.0.6.0beta 1 (Wayland alpha, Windows 7-inspired preview)"
 PREVIEW_CHANGES = (
     "Experimental Qt interface with player, queue, CD ripper and conversion previews.\n"
     "Mini player and full-screen example views.\n"
@@ -27,7 +27,8 @@ PREVIEW_CHANGES = (
     "Full master change log available offline on Windows and Linux.\n"
     "Categorized legacy placeholder toggles and reset all preview settings.\n"
     "On-demand system/GPU inventory with bundled MIT-licensed lfreist/hwinfo and native OS fallbacks.\n"
-    "Responsive page scrolling and settings categories in wrapping tab rows."
+    "Responsive page scrolling and settings categories in wrapping tab rows.\n"
+    "Shared window appearance and artwork glass background in full-screen preview."
 )
 
 LEGACY_TOGGLES = (
@@ -70,7 +71,11 @@ QMainWindow, QWidget { color: #1d3445; font-family: 'Segoe UI'; font-size: 13px;
 QMainWindow, QWidget#previewContent { background: #8eb6ce; }
 QDialog#appearanceDialog, QWidget#settingsContent, QScrollArea#settingsScroll { background: #f3faff; }
 QDialog#aboutDialog, QScrollArea#aboutScroll, QLabel#aboutChanges { background: #f3faff; }
-QDialog#changelogDialog, QTextBrowser#fullChangelog, QTextBrowser#systemInfoReport { background: #f3faff; }
+QDialog#changelogDialog, QDialog#miniPlayer, QDialog#fullScreenPlayer, QMessageBox, QTextBrowser#fullChangelog, QTextBrowser#systemInfoReport { background: #f3faff; }
+QToolTip { color: #1d3445; background: #f3faff; border: 1px solid #729db4; padding: 5px; }
+QCheckBox { spacing: 6px; }
+QCheckBox:focus { color: #0067a3; }
+QCheckBox:disabled { color: #657b87; }
 QLabel#fullChangelogLink { color: #0067a3; }
 QTabWidget::pane { border: 1px solid #91b4c7; background: #f3faff; }
 QTabBar::tab { color: #1d3445; background: #dceefa; padding: 7px 10px; border: 1px solid #91b4c7; }
@@ -116,7 +121,9 @@ QToolButton:hover, QToolButton:focus { border: 1px solid #81b6d2; background: ql
 QToolButton:checked, QToolButton:pressed { border: 1px solid #6aa9cb; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #ffffff, stop:0.48 #d1eefb, stop:0.5 #a5dbf1, stop:1 #e0f6fd); }
 QToolButton#appearanceSettings { border: 1px solid #9ab8c8; background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #ffffff, stop:0.48 #e9f5fb, stop:0.5 #cee5f0, stop:1 #e8f4fa); }
 QToolButton#appearanceSettings:hover, QToolButton#appearanceSettings:focus { border: 1px solid #609fc2; background: #d1eefb; }
-QMenu { background: #f3faff; border: 1px solid #87aabd; padding: 3px; }
+QMenu { color: #1d3445; background: #f3faff; border: 1px solid #87aabd; padding: 3px; }
+QMenu::item { padding: 5px 24px; }
+QMenu::item:selected { color: #173f58; background: #c4e6f6; border: 1px solid #91bbd0; }
 QLabel#sectionTitle { font-weight: bold; color: #193e55; }
 QLabel#terminal { color: #edf8ff; background: #08121b; padding: 10px; font-family: Consolas; }
 QProgressBar { background: #c5dbe6; border: 1px solid #88aaba; border-radius: 2px; }
@@ -134,7 +141,12 @@ QMainWindow, QWidget { color: #e4f0f7; }
 QMainWindow, QWidget#previewContent { background: #243f51; }
 QDialog#appearanceDialog, QWidget#settingsContent, QScrollArea#settingsScroll { background: #1d303e; }
 QDialog#aboutDialog, QScrollArea#aboutScroll, QLabel#aboutChanges { background: #1d303e; }
-QDialog#changelogDialog, QTextBrowser#fullChangelog, QTextBrowser#systemInfoReport { background: #1d303e; }
+QDialog#changelogDialog, QDialog#miniPlayer, QDialog#fullScreenPlayer, QMessageBox, QTextBrowser#fullChangelog, QTextBrowser#systemInfoReport { background: #1d303e; }
+QToolTip { color: #e4f0f7; background: #263d4c; border: 1px solid #91c8e1; }
+QCheckBox:focus { color: #8ed7ff; }
+QCheckBox:disabled { color: #b6c8d1; }
+QMenu { color: #e4f0f7; background: #263d4c; border: 1px solid #668da3; }
+QMenu::item:selected { color: #ffffff; background: #356a86; border: 1px solid #83b4cb; }
 QLabel#fullChangelogLink { color: #8ed7ff; }
 QTabWidget::pane { border-color: #668da3; background: #1d303e; }
 QTabBar::tab { color: #e4f0f7; background: #263d4c; border-color: #668da3; }
@@ -565,11 +577,46 @@ class WrappingSettingsTabs(QWidget):
             self.buttons[index].setChecked(True)
 
 
+class AppearanceDialog(QDialog):
+    def __init__(self, owner, parent, flags=Qt.WindowType.Widget):
+        super().__init__(parent, flags)
+        self.owner = owner
+        owner.register_appearance_dialog(self)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.owner.apply_dialog_appearance(self)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.owner.wayland_opacity:
+            painter = QPainter(self)
+            painter.fillRect(self.rect(), QColor("#1d303e" if self.owner.is_dark_theme() else "#f3faff"))
+
+
+class AppearanceMessageBox(QMessageBox):
+    def __init__(self, owner, parent):
+        super().__init__(parent)
+        self.owner = owner
+        owner.register_appearance_dialog(self)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.owner.apply_dialog_appearance(self)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.owner.wayland_opacity:
+            painter = QPainter(self)
+            painter.fillRect(self.rect(), QColor("#1d303e" if self.owner.is_dark_theme() else "#f3faff"))
+
+
 class PreviewWindow(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
         self.settings = settings if settings is not None else QSettings("7ZLAF Studio", "Qt Preview")
         self.system_info_worker = None
+        self.appearance_dialogs = []
         self.wayland_opacity = QApplication.platformName().lower().startswith("wayland")
         self.opacity_supported = self.wayland_opacity or QApplication.platformName().lower() in ("windows", "xcb", "cocoa")
         self.mica_supported = windows_backdrop_supported()
@@ -696,8 +743,48 @@ class PreviewWindow(QMainWindow):
         button.clicked.connect(callback)
         return button
 
+    def register_appearance_dialog(self, dialog):
+        dialog.opacity_effect = None
+        if self.wayland_opacity:
+            dialog.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            dialog.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+            dialog.opacity_effect = QGraphicsOpacityEffect(dialog)
+            dialog.setGraphicsEffect(dialog.opacity_effect)
+        self.appearance_dialogs.append(dialog)
+        dialog.destroyed.connect(lambda: self.appearance_dialogs.remove(dialog))
+        if hasattr(self, "glass_checkbox"):
+            self.apply_dialog_appearance(dialog)
+
+    def create_appearance_dialog(self, parent, flags=Qt.WindowType.Widget):
+        return AppearanceDialog(self, parent, flags)
+
+    def show_message(self, parent, icon, title, text, buttons, default):
+        dialog = AppearanceMessageBox(self, parent)
+        dialog.setIcon(icon)
+        dialog.setWindowTitle(title)
+        dialog.setText(text)
+        dialog.setStandardButtons(buttons)
+        dialog.setDefaultButton(default)
+        result = dialog.exec()
+        dialog.deleteLater()
+        return result
+
+    def apply_dialog_appearance(self, dialog):
+        enabled = self.opacity_supported and self.glass_checkbox.isChecked()
+        opacity = self.opacity_slider.value() / 100 if enabled else 1.0
+        if dialog.opacity_effect is not None:
+            dialog.opacity_effect.setOpacity(opacity)
+            dialog.opacity_effect.setEnabled(enabled and opacity < 1.0)
+        elif self.opacity_supported:
+            dialog.setWindowOpacity(opacity)
+        if dialog.isVisible():
+            mica = self.mica_checkbox.isChecked() if self.mica_supported else None
+            error = apply_native_window_style(dialog, self.is_dark_theme(), mica)
+            if error:
+                self.mica_status.setText(error)
+
     def create_mini_player(self):
-        dialog = QDialog(self, Qt.WindowType.Window)
+        dialog = self.create_appearance_dialog(self, Qt.WindowType.Window)
         dialog.setObjectName("miniPlayer")
         dialog.setWindowTitle("7ZLAF Studio - Mini player preview")
         dialog.resize(440, 200)
@@ -718,7 +805,7 @@ class PreviewWindow(QMainWindow):
         return dialog
 
     def create_full_screen_player(self):
-        dialog = QDialog(self, Qt.WindowType.Window)
+        dialog = self.create_appearance_dialog(self, Qt.WindowType.Window)
         dialog.setObjectName("fullScreenPlayer")
         dialog.setWindowTitle("7ZLAF Studio - Full-screen playback preview")
         layout = QVBoxLayout(dialog)
@@ -731,12 +818,13 @@ class PreviewWindow(QMainWindow):
         header.addWidget(self.mode_button("Mini player", "fullScreenMiniPlayer", self.open_mini_player))
         header.addWidget(self.mode_button("Exit full screen", "exitFullScreen", dialog.close))
         layout.addLayout(header)
-        stage = QFrame()
-        stage.setObjectName("stage")
+        stage = GlassBackground()
+        stage.setObjectName("fullScreenBackground")
         stage_layout = QVBoxLayout(stage)
         stage_layout.setContentsMargins(20, 20, 20, 20)
         stage_layout.addStretch()
         art = AlbumArt(264)
+        stage.set_artwork(art.artwork)
         stage_layout.addWidget(art, 0, Qt.AlignmentFlag.AlignHCenter)
         track = QLabel("Example track")
         track.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -778,7 +866,7 @@ class PreviewWindow(QMainWindow):
         button.setObjectName("appearanceSettings")
         button.setText("Settings")
         button.setToolTip("Settings and legacy UI placeholder options")
-        self.settings_dialog = QDialog(self)
+        self.settings_dialog = self.create_appearance_dialog(self)
         self.settings_dialog.setObjectName("appearanceDialog")
         self.settings_dialog.setWindowTitle("7ZLAF Studio - Settings")
         self.settings_dialog.setMinimumWidth(420)
@@ -991,8 +1079,8 @@ class PreviewWindow(QMainWindow):
             self.settings_status.clear()
 
     def reset_all_settings(self):
-        result = QMessageBox.question(
-            self.settings_dialog, "Reset all preview settings?",
+        result = self.show_message(
+            self.settings_dialog, QMessageBox.Icon.Question, "Reset all preview settings?",
             "Restore all appearance and placeholder settings to their defaults?\n"
             "This only affects the Qt preview. Classic player settings, installer folders and media files are not changed.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -1022,12 +1110,9 @@ class PreviewWindow(QMainWindow):
         self.settings_dialog.show()
         self.settings_dialog.raise_()
         self.settings_dialog.activateWindow()
-        error = apply_native_window_style(self.settings_dialog, self.is_dark_theme())
-        if error:
-            self.mica_status.setText(error)
 
     def open_about(self):
-        dialog = QDialog(self.settings_dialog)
+        dialog = self.create_appearance_dialog(self.settings_dialog)
         dialog.setObjectName("aboutDialog")
         dialog.setWindowTitle("About 7ZLAF Studio")
         dialog.resize(500, 400)
@@ -1077,9 +1162,11 @@ class PreviewWindow(QMainWindow):
         try:
             page = Path(__file__).with_name("full-changelog.html").read_text(encoding="utf-8")
         except (OSError, UnicodeError) as error:
-            QMessageBox.warning(parent, "Change log unavailable", f"The bundled master change log could not be opened.\n{error}")
+            self.show_message(parent, QMessageBox.Icon.Warning, "Change log unavailable",
+                              f"The bundled master change log could not be opened.\n{error}",
+                              QMessageBox.StandardButton.Ok, QMessageBox.StandardButton.Ok)
             return
-        dialog = QDialog(parent)
+        dialog = self.create_appearance_dialog(parent)
         dialog.setObjectName("changelogDialog")
         dialog.setWindowTitle("7ZLAF Studio - Full change log")
         dialog.resize(780, 600)
@@ -1114,10 +1201,8 @@ class PreviewWindow(QMainWindow):
         for background in self.findChildren(GlassBackground):
             background.set_dark(dark)
         self.apply_native_appearance()
-        if self.settings_dialog.isVisible():
-            error = apply_native_window_style(self.settings_dialog, dark)
-            if error:
-                self.mica_status.setText(error)
+        for dialog in self.appearance_dialogs:
+            self.apply_dialog_appearance(dialog)
 
     def apply_native_appearance(self):
         if not self.mica_supported:
@@ -1165,6 +1250,8 @@ class PreviewWindow(QMainWindow):
                 f"Window transparency is unavailable on Qt backend '{QApplication.platformName()}'; "
                 "the opaque glass style remains active. Include the version and display backend above when reporting this issue."
             )
+        for dialog in self.appearance_dialogs:
+            self.apply_dialog_appearance(dialog)
         strength = self.shaft_slider.value()
         self.shaft_slider.setEnabled(self.shaft_checkbox.isChecked())
         self.shaft_label.setText(f"Light shaft intensity: {strength}%")
