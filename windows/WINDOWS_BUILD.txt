@@ -21,3 +21,45 @@ This is a PyInstaller one-directory build. Keep the entire `dist\7ZLAF Studio`
 folder together when moving or launching the application. FFmpeg is bundled for
 media decoding. If the optional OpenGL context backend is unavailable, the app
 uses its CPU rendering fallback.
+
+MSI build and folders
+---------------------
+Build both the production app and the Qt preview first; run the preview's
+`UI-Overhaul preview\build_qt_preview.ps1` from the repository root. The full MSI
+contains both bundles and separate Start-menu shortcuts. The preview is experimental;
+it does not replace the production app or implement its output-folder preference.
+Missing executables cause the MSI build to fail. Do not mix stale bundles with new
+source when producing a release.
+
+With WiX CLI 5.0.2 installed, run the following in the windows directory to restore
+its project-local build extension, then build:
+  wix extension add WixToolset.UI.wixext/5.0.2
+  .\build_msi.ps1
+The local .wix cache is ignored by git. The default output is
+`dist\7ZLAF-Studio-v0.0.5.38-x64.msi`; use `-OutputPath`, `-PublishDir`, and
+`-PreviewDir` to supply alternative full paths. MSI version 0.5.38 is higher than
+0.5.37 so that a future release can perform a major upgrade.
+
+The per-user installer offers installation and output directory pages. The install
+default is `%LOCALAPPDATA%\Programs\7ZLAF Studio`; the output default is the user's
+resolved Windows Music folder (including redirection). If the shell Music registry
+entry is unavailable, the installer falls back to `%USERPROFILE%\Music`. The
+production app reads the per-user registry preference for CD rips, album conversions,
+single-track saves and WAV exports. Missing preferences use the system Music folder;
+invalid values or registry access errors use that folder and emit a Verbose Terminal
+warning. Rips and album conversions still create album subfolders, and output can be
+overridden in the app. Input browsing is unaffected. The installer stores both locations under
+`HKCU\Software\TenPandaBNM\7ZLAFStudio`. An upgrade reuses saved locations unless
+explicitly overridden; older installers without these values use the defaults.
+Uninstall removes the installer-owned values, not the user's output files.
+
+For unattended installation, use full absolute paths if overriding either property:
+  msiexec /i "7ZLAF-Studio-v0.0.5.38-x64.msi" /qn INSTALLFOLDER="C:\Apps\7ZLAF" OUTPUTFOLDER="D:\Audio Output"
+Omit properties to retain saved upgrade values or use the defaults. Repair uses the
+saved values; change them on a major upgrade or by uninstalling and reinstalling.
+No installer operation creates or deletes the output folder or its contents.
+
+Run `python test_installer.py` on Windows for output-preference regression tests.
+Run `powershell -ExecutionPolicy Bypass -File .\test_msi.ps1 -MsiPath <path>` to
+inspect a built MSI and simulate folder resolution without installing it. A full UI,
+upgrade, repair and removal still require testing in a disposable Windows VM.

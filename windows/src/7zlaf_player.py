@@ -269,8 +269,13 @@ def subprocess_flags() -> int:
 
 
 def get_user_music_dir() -> str:
-    """Resolve Bazzite/Linux XDG Music folder (xdg-user-dir MUSIC -> user-dirs.dirs -> ~/Music)."""
+    """Resolve the Windows Music known folder or the XDG Music folder."""
     home = os.path.expanduser("~")
+    if os.name == "nt":
+        buf = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 0x000D, None, 0, buf) == 0 and buf.value:
+            return buf.value
+        return os.path.join(home, "Music")
     env_dir = os.environ.get("XDG_MUSIC_DIR", "").strip()
     if env_dir and os.path.isabs(env_dir):
         return env_dir
@@ -304,6 +309,36 @@ def get_user_music_dir() -> str:
             pass
 
     return os.path.join(home, "Music")
+
+
+_output_preference_warnings = set()
+
+
+def _warn_output_preference(message: str):
+    if message not in _output_preference_warnings:
+        _output_preference_warnings.add(message)
+        _v_log("all", "WARN", message)
+
+
+def get_default_output_dir() -> str:
+    """Use the MSI preference, falling back to Music for portable or invalid settings."""
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\TenPandaBNM\7ZLAFStudio") as key:
+                value, kind = winreg.QueryValueEx(key, "OutputDirectory")
+        except FileNotFoundError:
+            return get_user_music_dir()
+        except OSError as exc:
+            _warn_output_preference(f"Cannot read installer output folder preference ({exc}); using the Music folder.")
+            return get_user_music_dir()
+        if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) and isinstance(value, str):
+            value = os.path.expandvars(value.strip())
+            drive, tail = os.path.splitdrive(value)
+            if value and drive and os.path.isabs(value) and not re.search(r'[\x00-\x1f<>:"|?*]', tail):
+                return os.path.normpath(value)
+        _warn_output_preference("Invalid installer output folder preference; using the Music folder.")
+    return get_user_music_dir()
 
 
 def _natural_sort_key(name: str) -> list:
@@ -11110,7 +11145,7 @@ class SevenZLAFStudioApp:
         r_out = ttk.Frame(fld)
         r_out.pack(fill="x", padx=10, pady=4)
         ttk.Label(r_out, text="Output Folder:", width=13).pack(side="left")
-        self.batch_out_var = tk.StringVar(value=get_user_music_dir())
+        self.batch_out_var = tk.StringVar(value=get_default_output_dir())
         ttk.Entry(r_out, textvariable=self.batch_out_var).pack(side="left", fill="x", expand=True, padx=6)
         ttk.Button(r_out, text="Browse...", command=self._select_batch_output).pack(side="right")
 
@@ -12053,7 +12088,7 @@ class SevenZLAFStudioApp:
         self.cd_artist_var = tk.StringVar()
         self.cd_album_var = tk.StringVar()
         self.cd_year_var = tk.StringVar()
-        self.cd_out_var = tk.StringVar(value=get_user_music_dir())
+        self.cd_out_var = tk.StringVar(value=get_default_output_dir())
         self.cd_profile_var = tk.StringVar(value=list(PROFILES.keys())[2])
 
         ttk.Label(fields, text="Artist:", width=9).grid(row=0, column=0, sticky="w", pady=2)
@@ -12278,7 +12313,7 @@ class SevenZLAFStudioApp:
         self.cd_art_bytes = b""
         self._cd_photo = None
         self._draw_placeholder_art(self.cd_art_canvas, 114, "CD Art")
-        self.cd_out_var.set(get_user_music_dir())
+        self.cd_out_var.set(get_default_output_dir())
         if clear_tracks:
             self.cd_tracks = []
             self.cd_disc_id = ""
@@ -12297,7 +12332,7 @@ class SevenZLAFStudioApp:
 
     def _select_cd_output(self):
         cur = self.cd_out_var.get().strip()
-        init_d = cur if (cur and os.path.isdir(cur)) else get_user_music_dir()
+        init_d = cur if (cur and os.path.isdir(cur)) else get_default_output_dir()
         folder = choose_directory_native("Select Output Folder for Ripped .7ZLAF Album", initialdir=init_d, parent=self.root)
         if folder:
             self.cd_out_var.set(folder)
@@ -12433,9 +12468,13 @@ class SevenZLAFStudioApp:
                 t["title"] = info["track_titles"][t["track"]]
         self._refresh_cd_tree()
 
-        if info.get("artist") or info.get("album"):
+        current_output = self.cd_out_var.get().strip()
+        if (info.get("artist") or info.get("album")) and (
+            not current_output or os.path.normcase(os.path.normpath(current_output)) ==
+            os.path.normcase(os.path.normpath(get_default_output_dir()))
+        ):
             folder_name = sanitize_filename(" - ".join(p for p in (info.get("artist"), info.get("album")) if p))
-            self.cd_out_var.set(os.path.join(get_user_music_dir(), folder_name))
+            self.cd_out_var.set(os.path.join(get_default_output_dir(), folder_name))
 
         if art:
             self.cd_art_bytes = art
@@ -12458,11 +12497,11 @@ class SevenZLAFStudioApp:
                 if new_tags.get("year"):
                     self.cd_year_var.set(new_tags["year"])
                 cur_out = self.cd_out_var.get().strip()
-                if (not cur_out or os.path.normpath(cur_out) == os.path.normpath(get_user_music_dir())) and (
+                if (not cur_out or os.path.normpath(cur_out) == os.path.normpath(get_default_output_dir())) and (
                     self.cd_artist_var.get().strip() or self.cd_album_var.get().strip()
                 ):
                     fn = sanitize_filename(" - ".join(p for p in (self.cd_artist_var.get().strip(), self.cd_album_var.get().strip()) if p))
-                    self.cd_out_var.set(os.path.join(get_user_music_dir(), fn))
+                    self.cd_out_var.set(os.path.join(get_default_output_dir(), fn))
             if new_art:
                 self.cd_art_bytes = new_art
                 self.cd_embed_art_var.set(True)
@@ -12511,7 +12550,7 @@ class SevenZLAFStudioApp:
             return
 
         dev = self.cd_dev_var.get().strip()
-        music_root = get_user_music_dir()
+        music_root = get_default_output_dir()
         out_dir = self.cd_out_var.get().strip() or music_root
         if os.path.normpath(out_dir) == os.path.normpath(music_root):
             a_lbl = " - ".join(p for p in (self.cd_artist_var.get().strip(), self.cd_album_var.get().strip()) if p)
@@ -13110,7 +13149,7 @@ class SevenZLAFStudioApp:
         self._draw_placeholder_art(self.batch_art_canvas, 108, "Album Art")
         if clear_paths:
             self.batch_in_var.set("")
-            self.batch_out_var.set(get_user_music_dir())
+            self.batch_out_var.set(get_default_output_dir())
             self.batch_files = []
 
     def _select_batch_input(self):
@@ -13121,7 +13160,7 @@ class SevenZLAFStudioApp:
         self._reset_batch_fields(clear_paths=False)
         self.batch_in_var.set(folder)
         folder_name = sanitize_filename(os.path.basename(folder.rstrip(os.sep)))
-        self.batch_out_var.set(os.path.join(get_user_music_dir(), folder_name))
+        self.batch_out_var.set(os.path.join(get_default_output_dir(), folder_name))
 
         art, fname = find_folder_cover_art(folder)
         if art:
@@ -13132,7 +13171,7 @@ class SevenZLAFStudioApp:
 
     def _select_batch_output(self):
         cur = self.batch_out_var.get().strip()
-        init_d = cur if (cur and os.path.isdir(cur)) else get_user_music_dir()
+        init_d = cur if (cur and os.path.isdir(cur)) else get_default_output_dir()
         folder = choose_directory_native("Select Output Folder for .7ZLAF Album", initialdir=init_d, parent=self.root)
         if folder:
             self.batch_out_var.set(folder)
@@ -13226,7 +13265,7 @@ class SevenZLAFStudioApp:
             return
         self._scan_batch_folder(fresh=False)
         in_dir = self.batch_in_var.get().strip()
-        music_root = get_user_music_dir()
+        music_root = get_default_output_dir()
         raw_out = self.batch_out_var.get().strip()
         if not raw_out or os.path.normpath(raw_out) == os.path.normpath(music_root):
             out_dir = os.path.join(music_root, sanitize_filename(os.path.basename(in_dir.rstrip(os.sep))))
@@ -13534,7 +13573,7 @@ class SevenZLAFStudioApp:
             base_name = sanitize_filename(t_tit) + ".7ZLAF"
         else:
             base_name = os.path.splitext(os.path.basename(self.enc_src_path))[0] + ".7ZLAF"
-        music_dir = get_user_music_dir()
+        music_dir = get_default_output_dir()
         os.makedirs(music_dir, exist_ok=True)
         out_path = filedialog.asksaveasfilename(
             title="Save .7ZLAF v5 File",
@@ -14428,7 +14467,12 @@ class SevenZLAFStudioApp:
         if self.engine.pcm_bytes is None or self.engine.meta is None:
             messagebox.showinfo("No Track Loaded", "Open an audio file first.")
             return
-        out_path = filedialog.asksaveasfilename(title="Export Decoded Lossless WAV", defaultextension=".wav", filetypes=[("WAV Audio", "*.wav")])
+        output_dir = get_default_output_dir()
+        os.makedirs(output_dir, exist_ok=True)
+        out_path = filedialog.asksaveasfilename(
+            title="Export Decoded Lossless WAV", initialdir=output_dir,
+            defaultextension=".wav", filetypes=[("WAV Audio", "*.wav")],
+        )
         if not out_path:
             return
         meta = self.engine.meta
