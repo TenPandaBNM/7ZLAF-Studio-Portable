@@ -84,6 +84,12 @@ A physical drive and disc are required. Drive detection, raw CD reads, C2 report
 
 By default, the app uses the system Music folder (including the configured XDG Music folder on Linux) as a starting point for rip and conversion output. The batch converter suggests an album subfolder. Choose another destination in the relevant tab when needed; the installer does not set these locations.
 
+## UI design reference
+
+The [Windows Media Player-inspired CSS style guide](UI-Overhaul%20preview/windows-media-inspired-style-guide.css) defines original design tokens and component states for a future UI overhaul. It is a design reference, not an active theme: the current Tk UI does not load CSS. The [7.css documentation](https://khang-nd.github.io/7.css/) is an additional reference for Windows 7-style controls; the preview uses its own CSS and does not require the framework.
+
+Open [the static UI preview](UI-Overhaul%20preview/ui-preview.html) in a browser to see the player, queue, CD ripper, and converter concepts. It runs locally without a server; navigation opens separate pages, but the application controls are mock-ups and do not perform actions.
+
 ## Build from source
 
 - **Windows** (in `windows/`): run `build_windows.ps1` with Python, Visual Studio C++ build tools and the Windows SDK installed, and a BtbN static LGPL FFmpeg build available. Then build the MSI using WiX CLI 5.0.2 and `build_msi.ps1`. See [WINDOWS_BUILD.txt](windows/WINDOWS_BUILD.txt) and [INSTALLERS.txt](INSTALLERS.txt).
