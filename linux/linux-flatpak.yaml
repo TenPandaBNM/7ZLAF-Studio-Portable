@@ -18,6 +18,7 @@ modules:
     buildsystem: simple
     build-commands:
       - test -x qt-preview/_internal/hardware/zlaf-hwinfo
+      - test -f qt-preview/_internal/libs/_7zlaf_fast.so
       - test -f qt-preview/_internal/hardware/licenses/lfreist-hwinfo-MIT.txt
       - test -f qt-preview/_internal/hardware/licenses/PCI-IDS-LICENSE.txt
       - test -f qt-preview/_internal/hardware/licenses/pci.ids-source.txt

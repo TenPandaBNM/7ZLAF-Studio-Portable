@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QRectF, QSettings, QSignalBlocker, QSysInfo, qVersion
-from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QImage, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGraphicsBlurEffect,
     QGraphicsOpacityEffect, QGraphicsScene, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QListWidget, QMainWindow, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider, QStackedWidget,
@@ -14,12 +14,13 @@ from PySide6.QtWidgets import (
 )
 
 from audio_queue import AUDIO_EXTENSIONS, AudioQueue
+from audio_spectrum import spectrum_levels
 from media_controller import MediaController
-from media_pages import ConversionPage, DiscPage, music_folder
+from media_pages import ConversionPage, DiscPage, LinuxPlaybackSettings, music_folder
 from system_info import SystemInfoWorker
 
 
-PREVIEW_VERSION = "0.0.6.0beta 2 (Wayland alpha, initial media migration)"
+PREVIEW_VERSION = "0.0.6.0beta 2 (Wayland alpha, initial media migration) - Media hotfix 1"
 PREVIEW_CHANGES = (
     "Experimental Qt interface with player, queue, CD ripper and conversion previews.\n"
     "Mini player and full-screen example views.\n"
@@ -35,7 +36,10 @@ PREVIEW_CHANGES = (
     "Shared window appearance and artwork glass background in full-screen preview.\n"
     "Beta 2: shared playback, seek, volume, live artwork/metadata and spectrum.\n"
     "Single/batch v5 conversion with lossless verification and cancellable background jobs.\n"
-    "Initial optical-drive scan, eject and secure selected-track WAV ripping. Advanced legacy options remain placeholders."
+    "Initial optical-drive scan, eject and secure selected-track WAV ripping. Advanced legacy options remain placeholders.\n"
+    "Media hotfix 1: native Linux decoder/PulseAudio repair, explicit direct-ALSA mode and native gamescope launch checks.\n"
+    "Sample-rate-aware 30 Hz spectrum with per-channel analysis; portrait 1:2 artwork mini player on both systems.\n"
+    "Windows system media keys, metadata/artwork/timeline and taskbar thumbnail transport controls."
 )
 
 LEGACY_TOGGLES = (
@@ -470,6 +474,15 @@ class AlbumArt(QWidget):
         painter.drawRoundedRect(bounds, 3, 3)
 
 
+class MiniAlbumArt(AlbumArt):
+    def __init__(self):
+        super().__init__(296)
+        self.setMinimumSize(1, 1)
+
+    def sizeHint(self):
+        return self.maximumSize()
+
+
 class SpectrumPreview(QWidget):
     def __init__(self):
         super().__init__()
@@ -478,15 +491,14 @@ class SpectrumPreview(QWidget):
         self.setAccessibleName("Audio spectrum visualizer")
         self.heights = [0] * 15
 
-    def set_samples(self, samples):
-        self.heights = [0] * 15
-        if samples is not None:
-            import numpy as np
-            spectrum = np.abs(np.fft.rfft(samples * np.hanning(len(samples)))) / max(1, len(samples))
-            edges = np.geomspace(1, len(spectrum), 16).astype(int)
-            self.heights = [min(100, max(0, float(spectrum[start:max(start + 1, end)].max()) * 600))
-                            for start, end in zip(edges, edges[1:])]
-        self.update()
+    @staticmethod
+    def levels(samples, sample_rate=44100):
+        return spectrum_levels(samples, sample_rate)
+
+    def set_levels(self, levels):
+        if self.heights != levels:
+            self.heights = levels
+            self.update()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -612,6 +624,34 @@ class AppearanceDialog(QDialog):
             painter.fillRect(self.rect(), QColor("#1d303e" if self.owner.is_dark_theme() else "#f3faff"))
 
 
+class PortraitMiniPlayer(AppearanceDialog):
+    def __init__(self, owner):
+        super().__init__(owner, owner, Qt.WindowType.Window)
+        self.setMinimumSize(240, 480)
+        self.resizing = False
+        self.resize(320, 640)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.resizing:
+            return
+        self.resizing = True
+        try:
+            size, previous = event.size(), event.oldSize()
+            width = size.width()
+            if previous.isValid() and abs(size.height() - previous.height()) > 2 * abs(width - previous.width()):
+                width = round(size.height() / 2)
+            screen_width = min(self.screen().availableGeometry().width(), self.screen().availableGeometry().height() // 2)
+            width = max(self.minimumWidth(), min(width, screen_width))
+            if self.width() != width or self.height() != width * 2:
+                self.resize(width, width * 2)
+            art = self.findChild(AlbumArt)
+            if art is not None:
+                art.setMaximumSize(width - 24, width - 24)
+        finally:
+            self.resizing = False
+
+
 class AppearanceMessageBox(QMessageBox):
     def __init__(self, owner, parent):
         super().__init__(parent)
@@ -637,6 +677,7 @@ class PreviewWindow(QMainWindow):
         self.appearance_dialogs = []
         self.audio_queue = AudioQueue()
         self.media = MediaController(self.audio_queue, self)
+        self.windows_media = None
         self.transports = []
         self.track_metadata = {}
         self.displayed_path = None
@@ -762,6 +803,8 @@ class PreviewWindow(QMainWindow):
         self.media.loaded.connect(self.display_track)
         self.media.status.connect(self.report_media_status)
         self.media.error.connect(self.report_media_error)
+        self.media.spectrum.connect(self.update_spectrum)
+        self.media.output_changed.connect(self.output_status.setText)
         self.queue_list.itemDoubleClicked.connect(lambda item: self.media.play_index(self.queue_list.row(item)))
         self.queue_table.cellDoubleClicked.connect(lambda row, column: self.media.play_index(row))
         for label in self.findChildren(QLabel):
@@ -836,10 +879,15 @@ class PreviewWindow(QMainWindow):
             if "volume" in controls:
                 with QSignalBlocker(controls["volume"]):
                     controls["volume"].setValue(round(self.media.volume * 100))
-        if engine is not None:
-            samples, _ = engine.get_vis_window()
-            for visualizer in self.findChildren(SpectrumPreview):
-                visualizer.set_samples(samples)
+                controls["volume"].setEnabled(not self.media.exclusive)
+                controls["volume"].setToolTip("Bypassed for bit-perfect ALSA output" if self.media.exclusive else "Software volume")
+
+    def update_spectrum(self, samples, sample_rate=44100):
+        visualizers = [widget for widget in self.findChildren(SpectrumPreview) if widget.isVisible()]
+        if visualizers:
+            levels = SpectrumPreview.levels(samples, sample_rate)
+            for visualizer in visualizers:
+                visualizer.set_levels(levels)
 
     def mode_button(self, text, name, callback):
         button = QToolButton()
@@ -891,24 +939,27 @@ class PreviewWindow(QMainWindow):
                 self.mica_status.setText(error)
 
     def create_mini_player(self):
-        dialog = self.create_appearance_dialog(self, Qt.WindowType.Window)
+        dialog = PortraitMiniPlayer(self)
         dialog.setObjectName("miniPlayer")
-        dialog.setWindowTitle("7ZLAF Studio - Mini player preview")
-        dialog.resize(440, 200)
+        dialog.setWindowTitle("7ZLAF Studio - Mini player")
         layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(8, 8, 8, 8)
-        header = QHBoxLayout()
-        label = QLabel("No track loaded")
-        label.setObjectName("currentTrack")
-        header.addWidget(label)
-        header.addStretch()
-        header.addWidget(self.mode_button("Full screen", "miniFullScreen", self.open_full_screen))
-        header.addWidget(self.mode_button("Close", "closeMiniPlayer", dialog.close))
-        layout.addLayout(header)
-        notice = QLabel("Shared playback controls - select tracks in the main queue")
-        notice.setWordWrap(True)
-        layout.addWidget(notice)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+        layout.addWidget(MiniAlbumArt(), 0, Qt.AlignmentFlag.AlignHCenter)
+        for name in ("currentTrack", "currentArtist"):
+            label = QLabel("No track loaded" if name == "currentTrack" else "")
+            label.setObjectName(name)
+            label.setWordWrap(True)
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            label.setMaximumHeight(44)
+            layout.addWidget(label)
+        layout.addStretch()
         layout.addWidget(self.transport(compact=True))
+        footer = QHBoxLayout()
+        footer.addWidget(self.mode_button("Full screen", "miniFullScreen", self.open_full_screen))
+        footer.addStretch()
+        footer.addWidget(self.mode_button("Close", "closeMiniPlayer", dialog.close))
+        layout.addLayout(footer)
         return dialog
 
     def create_full_screen_player(self):
@@ -1068,13 +1119,19 @@ class PreviewWindow(QMainWindow):
         for category, key, label, default in LEGACY_TOGGLES:
             if category not in category_layouts:
                 category_layouts[category] = self.create_settings_tab(category)
-            toggle = QCheckBox(f"{label} (placeholder)")
+            live_output = sys.platform.startswith("linux") and key == "exclusive_var"
+            toggle = QCheckBox("Bit-perfect output (direct ALSA hardware)" if live_output else f"{label} (placeholder)")
             toggle.setObjectName(key)
-            toggle.setToolTip("Legacy UI option: saved for review only; not connected to application services.")
-            toggle.setChecked(self.settings.value(f"placeholders/{key}", default, type=bool))
-            toggle.toggled.connect(self.save_placeholder_settings)
+            toggle.setToolTip("Requires an ALSA hw device; bypasses volume and EQ. No shared fallback." if live_output else "Legacy UI option: saved for review only; not connected to application services.")
+            toggle.setChecked(self.settings.value("audio/exclusive" if live_output else f"placeholders/{key}", default, type=bool))
+            if not live_output:
+                toggle.toggled.connect(self.save_placeholder_settings)
             category_layouts[category].addWidget(toggle)
             self.placeholder_toggles[key] = toggle
+        if sys.platform.startswith("linux"):
+            self.linux_output = LinuxPlaybackSettings(self.media, self.settings, self.placeholder_toggles["exclusive_var"])
+            category_layouts["Playback"].addWidget(self.linux_output)
+            self.placeholder_toggles["exclusive_var"].toggled.connect(self.sync_settings)
         for category_layout in category_layouts.values():
             category_layout.addStretch()
         self.create_system_info_tab()
@@ -1177,6 +1234,8 @@ class PreviewWindow(QMainWindow):
 
     def save_placeholder_settings(self):
         for key, toggle in self.placeholder_toggles.items():
+            if sys.platform.startswith("linux") and key == "exclusive_var":
+                continue
             self.settings.setValue(f"placeholders/{key}", toggle.isChecked())
         self.sync_settings()
 
@@ -1212,6 +1271,8 @@ class PreviewWindow(QMainWindow):
         for category, key, label, default in LEGACY_TOGGLES:
             self.placeholder_toggles[key].setChecked(default)
         del blockers
+        if sys.platform.startswith("linux"):
+            self.linux_output.reset()
         self.save_glass_settings()
         self.save_placeholder_settings()
 
@@ -1329,6 +1390,9 @@ class PreviewWindow(QMainWindow):
     def showEvent(self, event):
         super().showEvent(event)
         self.apply_native_appearance()
+        if self.windows_media is None and sys.platform == "win32" and QGuiApplication.platformName() == "windows":
+            from windows_media_integration import WindowsMediaIntegration
+            self.windows_media = WindowsMediaIntegration(self, self.media)
 
     def closeEvent(self, event):
         if not self.media.shutdown():
@@ -1342,6 +1406,8 @@ class PreviewWindow(QMainWindow):
                 self.system_info_status.setText("Hardware detection is stopping. Please close the window again shortly.")
                 event.ignore()
                 return
+        if self.windows_media is not None:
+            self.windows_media.close()
         self.mini_player.close()
         self.full_screen_player.close()
         super().closeEvent(event)
@@ -1494,8 +1560,12 @@ class PreviewWindow(QMainWindow):
         output_title = QLabel("Output")
         output_title.setObjectName("sectionTitle")
         output_layout.addWidget(output_title)
-        fields(output_layout, (("Audio device", "Default output"),))
-        output_layout.addWidget(QLabel("Device and playback settings appear here."))
+        self.output_status = QLabel(self.media.last_output_status)
+        self.output_status.setObjectName("audioOutputStatus")
+        self.output_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.output_status.setWordWrap(True)
+        output_layout.addWidget(self.output_status)
+        output_layout.addWidget(QLabel("Linux output selection: Settings > Playback" if sys.platform.startswith("linux") else "Shared system output"))
         inspector.addWidget(output)
         equalizer, equalizer_layout = panel()
         equalizer_title = QLabel("Equalizer")
@@ -1633,7 +1703,11 @@ class PreviewWindow(QMainWindow):
             row.addWidget(track_label)
         row.addStretch()
         time_label = QLabel("0:00 / 0:00")
-        row.addWidget(time_label)
+        if compact:
+            time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.insertWidget(1, time_label)
+        else:
+            row.addWidget(time_label)
         controls = {"progress": progress, "time": time_label}
         for text, key, label, callback in (("◀◀", "previous", "Previous track", lambda: self.media.skip(-1)),
                                            ("▶", "play", "Play", self.media.toggle_play),
@@ -1663,12 +1737,16 @@ class PreviewWindow(QMainWindow):
 def main():
     args = sys.argv
     if sys.platform.startswith("linux"):
-        os.environ["QT_QPA_PLATFORM"] = "wayland"
-        os.environ.pop("DISPLAY", None)
+        from linux_runtime import prepare_wayland, report_startup_error
+        try:
+            desktop_id = prepare_wayland()
+        except RuntimeError as error:
+            report_startup_error(error)
+            return 2
         args = sys.argv[:1]
     app = QApplication(args)
     if sys.platform.startswith("linux"):
-        app.setDesktopFileName(os.environ.get("FLATPAK_ID", "7zlaf-studio-preview"))
+        app.setDesktopFileName(desktop_id)
     window = PreviewWindow()
     window.show()
     return app.exec()

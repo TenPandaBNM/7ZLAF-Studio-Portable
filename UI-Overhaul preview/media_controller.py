@@ -1,6 +1,8 @@
 """Shared playback state for the main, mini and full-screen Qt views."""
 
-from PySide6.QtCore import QObject, QTimer, Signal
+import sys
+
+from PySide6.QtCore import QObject, QTimer, Qt, Signal
 
 from media_services import MediaWorker, classic_core, decode_track
 
@@ -10,6 +12,8 @@ class MediaController(QObject):
     loaded = Signal(object, object)
     status = Signal(str)
     error = Signal(str)
+    spectrum = Signal(object, int)
+    output_changed = Signal(str)
 
     def __init__(self, queue, parent=None):
         super().__init__(parent)
@@ -17,13 +21,48 @@ class MediaController(QObject):
         self.engine = None
         self.path = None
         self.meta = {}
+        self.playback_state = "stopped"
         self.jobs = {}
         self.volume = 0.7
         self.closing = False
+        self.exclusive = False
+        self.output_hw_id = ""
+        self.last_output_status = "Shared desktop output; not bit-perfect"
         self.timer = QTimer(self)
         self.timer.setInterval(150)
         self.timer.timeout.connect(self.poll)
         self.timer.start()
+        self.visual_timer = QTimer(self)
+        self.visual_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.visual_timer.setInterval(33)
+        self.visual_timer.timeout.connect(self.update_spectrum)
+        self.visual_timer.start()
+
+    def resolve_output(self):
+        if not self.exclusive:
+            return {"index": None, "hw_id": "", "is_alsa_hw": False}
+        devices = classic_core().list_audio_output_devices()
+        device = next((item for item in devices if item.get("is_alsa_hw") and item.get("hw_id") == self.output_hw_id), None)
+        if device is None:
+            raise RuntimeError(f"Bit-perfect ALSA device '{self.output_hw_id}' is unavailable. Refresh Settings > Playback and select the DAC; no shared fallback is used.")
+        return device
+
+    def configure_output(self, exclusive, hw_id=""):
+        if not sys.platform.startswith("linux"):
+            raise RuntimeError("Output selection is currently connected on Linux only.")
+        self.exclusive, self.output_hw_id = bool(exclusive), str(hw_id)
+        if self.engine is not None:
+            self.engine.stop()
+        self.playback_state = "stopped"
+        self.path, self.meta = None, {}
+        self.last_output_status = "Bit-perfect requested; select/play a track to open the ALSA DAC" if self.exclusive else "Shared desktop output; not bit-perfect"
+        self.output_changed.emit(self.last_output_status)
+        self.changed.emit()
+
+    def update_spectrum(self):
+        if self.engine is not None and not self.closing:
+            samples, sample_rate = self.engine.get_spectrum_window()
+            self.spectrum.emit(samples, sample_rate)
 
     def run_job(self, name, operation, completed):
         if self.closing:
@@ -78,30 +117,40 @@ class MediaController(QObject):
             self.engine.stop()
         self.path = None
         self.meta = {}
+        self.playback_state = "stopped"
         self.changed.emit()
 
         def decoded(result):
             if path not in self.queue.paths:
                 self.status.emit("The decoded track was removed from the queue.")
                 return
-            meta, pcm = result
+            meta, pcm, device = result
             if self.engine is None:
                 self.engine = classic_core().AudioEngine()
                 self.engine.set_volume(self.volume)
+            if sys.platform.startswith("linux"):
+                if self.engine.exclusive_mode != self.exclusive or self.engine.selected_device != device:
+                    self.engine.set_output_config(self.exclusive, device)
             self.engine.load(meta, pcm, autoplay=True)
             self.path, self.meta = path, meta
+            self.playback_state = "playing"
             self.loaded.emit(path, meta)
             self.status.emit(f"Playing {path.name}")
             self.changed.emit()
 
-        self.run_job("Decode", lambda cancel, progress: decode_track(path, cancel, progress), decoded)
+        def prepare(cancel, progress):
+            device = self.resolve_output() if sys.platform.startswith("linux") else None
+            meta, pcm = decode_track(path, cancel, progress)
+            return meta, pcm, device
+
+        self.run_job("Decode", prepare, decoded)
 
     def toggle_play(self):
         if self.closing:
             self.status.emit("The player is shutting down.")
             return
         if self.engine is not None and self.path is not None:
-            self.engine.play_pause()
+            self.playback_state = "playing" if self.engine.play_pause() else "paused"
             self.changed.emit()
         elif self.queue.paths:
             self.play_index(0)
@@ -120,6 +169,7 @@ class MediaController(QObject):
             self.jobs["Decode"].cancel()
         if self.engine is not None:
             self.engine.stop()
+        self.playback_state = "stopped"
         self.changed.emit()
 
     def queue_changed(self):
@@ -143,10 +193,16 @@ class MediaController(QObject):
     def poll(self):
         if self.engine is None:
             return
+        output, _ = self.engine.get_output_status()
+        if output != self.last_output_status:
+            self.last_output_status = output
+            self.output_changed.emit(output)
         error = self.engine.consume_error()
         if error:
+            self.playback_state = "stopped"
             self.job_failed(f"Audio output failed: {error}")
         if self.engine.consume_track_ended() and self.path in self.queue.paths:
+            self.playback_state = "stopped"
             index = self.queue.paths.index(self.path) + 1
             if index < len(self.queue.paths):
                 self.play_index(index)
@@ -159,6 +215,7 @@ class MediaController(QObject):
         if self.jobs:
             return False
         self.timer.stop()
+        self.visual_timer.stop()
         if self.engine is not None:
             self.engine.close_stream()
         return True

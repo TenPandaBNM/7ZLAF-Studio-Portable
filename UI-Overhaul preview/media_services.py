@@ -30,8 +30,15 @@ def classic_core():
             else:
                 root = Path(__file__).resolve().parent.parent
                 relative = Path("windows") / "src" if sys.platform == "win32" else Path("linux") / "7ZLAF_Studio_Portable"
-                sys.path.insert(0, str(root / relative))
-                _core = importlib.import_module("7zlaf_player")
+                source = root / relative
+                sys.path.insert(0, str(source))
+                vendor = str(source / "vendor")
+                already_present = vendor in sys.path
+                try:
+                    _core = importlib.import_module("7zlaf_player")
+                finally:
+                    if not already_present and vendor in sys.path:
+                        sys.path.remove(vendor)
         return _core
 
 
@@ -82,8 +89,16 @@ def decode_track(path, cancellation, progress):
     core = classic_core()
     cancellation.check()
     core._DECODE_TLS.cancel_flag = cancellation.flag
-    progress(f"Decoding {Path(path).name}...")
-    meta, pcm = core.decode_any_audio(str(path))
+    try:
+        progress(f"Decoding {Path(path).name}...")
+        if sys.platform.startswith("linux") and Path(path).suffix.lower() == ".7zlaf" and core._FAST_LIB is None:
+            with open(path, "rb") as source:
+                is_v5 = source.read(len(core.MAGIC_V5)) == core.MAGIC_V5
+            if is_v5:
+                raise RuntimeError("The native .7ZLAF v5 decoder is missing or could not load. Rebuild/install the Linux package with libs/_7zlaf_fast.so; refusing the extremely slow fallback.")
+        meta, pcm = core.decode_any_audio(str(path))
+    finally:
+        core._DECODE_TLS.cancel_flag = None
     cancellation.check()
     frame_size = int(meta["channels"]) * int(meta["sample_width"])
     if int(meta["sample_rate"]) <= 0 or frame_size <= 0 or not pcm or len(pcm) % frame_size:
@@ -119,23 +134,26 @@ def convert_track(source, destination, profile, cancellation, progress, tags=Non
         raise ValueError("The output file must have a .7ZLAF extension.")
     cancellation.check()
     core._DECODE_TLS.cancel_flag = cancellation.flag
-    metadata, artwork, _ = core.extract_any_metadata_and_art(str(source))
-    metadata.update({key: value for key, value in (tags or {}).items() if value.strip()})
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".7zlaf-", dir=destination.parent) as stage:
-        output = Path(stage) / "encoded.7zlaf"
+    try:
+        metadata, artwork, _ = core.extract_any_metadata_and_art(str(source))
+        metadata.update({key: value for key, value in (tags or {}).items() if value.strip()})
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".7zlaf-", dir=destination.parent) as stage:
+            output = Path(stage) / "encoded.7zlaf"
 
-        def report(message):
+            def report(message):
+                cancellation.check()
+                progress(str(message))
+
+            result = core.encode_audio_to_7zlaf_v5(str(source), str(output), profile,
+                                                 tags=metadata, art_bytes=artwork, progress_cb=report)
             cancellation.check()
-            progress(str(message))
-
-        result = core.encode_audio_to_7zlaf_v5(str(source), str(output), profile,
-                                             tags=metadata, art_bytes=artwork, progress_cb=report)
-        cancellation.check()
-        if not result.get("lossless_ok"):
-            raise RuntimeError("Lossless verification failed; output was not published.")
-        _publish(output, destination)
-    return str(destination)
+            if not result.get("lossless_ok"):
+                raise RuntimeError("Lossless verification failed; output was not published.")
+            _publish(output, destination)
+        return str(destination)
+    finally:
+        core._DECODE_TLS.cancel_flag = None
 
 
 def convert_folder(source, destination, profile, recursive, cancellation, progress):

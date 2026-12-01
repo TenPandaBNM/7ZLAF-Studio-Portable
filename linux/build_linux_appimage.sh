@@ -16,6 +16,7 @@ if ! command -v "$APPIMAGETOOL" >/dev/null 2>&1; then
 fi
 for file in "$INPUT/app/7ZLAF Studio" "$INPUT/qt-preview/7ZLAF Qt Preview" "$INPUT/zlaf-studio-icon.png" \
   "$INPUT/qt-preview/_internal/hardware/zlaf-hwinfo" \
+  "$INPUT/qt-preview/_internal/libs/_7zlaf_fast.so" \
   "$INPUT/qt-preview/_internal/hardware/licenses/lfreist-hwinfo-MIT.txt" \
   "$INPUT/qt-preview/_internal/hardware/licenses/PCI-IDS-LICENSE.txt" \
   "$INPUT/qt-preview/_internal/hardware/licenses/pci.ids-source.txt"; do

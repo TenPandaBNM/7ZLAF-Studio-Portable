@@ -27,7 +27,7 @@ $licenses = Join-Path $hardware 'licenses'
 	--name '7ZLAF Qt Preview' --icon $icon --add-data "${icon};." --add-data "${artwork};." --add-data "${changelog};." `
 	--add-binary "${helper};hardware" --add-data "${licenses};hardware/licenses" `
 	--paths $coreSource --hidden-import '7zlaf_player' `
-	--collect-all sounddevice --collect-all soundfile --collect-all PIL --collect-all mutagen --collect-all moderngl --collect-all glcontext `
+	--collect-all sounddevice --collect-all soundfile --collect-all PIL --collect-all mutagen --collect-all moderngl --collect-all glcontext --collect-all winrt `
 	--add-binary "${ffmpeg};bin" --add-binary "${ffprobe};bin" --add-data "${ffmpegLicense};." `
 	--distpath (Join-Path $build 'dist') --workpath (Join-Path $build 'work') `
 	--specpath $build $source

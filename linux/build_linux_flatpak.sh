@@ -15,7 +15,7 @@ if [[ -z "$PYTHON" ]]; then
   echo "Python 3.15 is required to match the bundled native-extension ABI." >&2
   exit 1
 fi
-for tool in flatpak flatpak-builder; do
+for tool in flatpak flatpak-builder cc; do
   if ! command -v "$tool" >/dev/null 2>&1; then
 	echo "Missing required tool: $tool" >&2
 	exit 1
@@ -37,7 +37,8 @@ if [[ -z "$DB_LICENSE" ]]; then
 fi
 
 cd "$ROOT"
-mkdir -p "$BUILD_ROOT"
+mkdir -p "$BUILD_ROOT/native-codec"
+cc -O3 -fPIC -shared -pthread "$APP_ROOT/_7zlaf_fast.c" -o "$BUILD_ROOT/native-codec/_7zlaf_fast.so"
 VENV="$BUILD_ROOT/venv"
 "$PYTHON" -m venv "$VENV"
 "$VENV/bin/python" -m pip install --upgrade pip
@@ -49,6 +50,7 @@ mkdir -p "$BUILD_ROOT/pyinstaller"
   --noconfirm --clean --onedir --windowed --name '7ZLAF Studio' \
   --specpath "$BUILD_ROOT/pyinstaller" \
   --add-data "$APP_ROOT/7zlaf-studio-icon.png:." \
+  --add-binary "$BUILD_ROOT/native-codec/_7zlaf_fast.so:libs" \
   --add-data "$APP_ROOT/bin:bin" \
   --add-data "$APP_ROOT/libs:libs" \
   --add-binary "$DB_LIBRARY:libs" \
@@ -74,6 +76,7 @@ PREVIEW_ROOT="$ROOT/../UI-Overhaul preview"
   --add-binary "$BUILD_ROOT/hardware/zlaf-hwinfo:hardware" \
   --add-data "$BUILD_ROOT/hardware/licenses:hardware/licenses" \
   --paths "$APP_ROOT" --hidden-import 7zlaf_player \
+  --add-binary "$BUILD_ROOT/native-codec/_7zlaf_fast.so:libs" \
   --add-data "$APP_ROOT/bin:bin" --add-data "$APP_ROOT/libs:libs" \
   --add-binary "$DB_LIBRARY:libs" --add-data "$DB_LICENSE:licenses/BerkeleyDB-copyright.txt" \
   --collect-all sounddevice --collect-all PIL --collect-all soundfile --collect-all mutagen \

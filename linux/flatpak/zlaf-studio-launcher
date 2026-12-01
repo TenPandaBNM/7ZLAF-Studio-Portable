@@ -7,14 +7,7 @@ if [ "$#" -ne 0 ]; then
     echo "This Wayland-only preview does not accept launch arguments or support the classic X11 application." >&2
     exit 2
 fi
-if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${WAYLAND_SOCKET:-}" ]; then
-    if [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/wayland-0" ]; then
-        export WAYLAND_DISPLAY=wayland-0
-    else
-        echo "A Wayland desktop session is required; X11 is not supported." >&2
-        exit 1
-    fi
-fi
+# The application validates the compositor socket and records actionable startup errors.
 unset DISPLAY
 export QT_QPA_PLATFORM=wayland
 exec "/app/lib/zlaf-qt-preview/7ZLAF Qt Preview"

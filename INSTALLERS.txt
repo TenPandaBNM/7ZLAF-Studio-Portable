@@ -21,9 +21,9 @@ Windows MSI (run from the windows\ folder)
    then run `wix extension add WixToolset.UI.wixext/5.0.2` in the windows directory.
 4. Run `build_msi.ps1`.
 
-The beta 2 MSI defaults to `windows\dist\7ZLAF-Studio-0.0.6.0beta2-preview-x64.msi`,
-with display name `0.0.6.0beta 2 Preview` and numeric MSI ProductVersion `0.6.1`.
-The published beta 1 used `0.6.0`. Windows Installer cannot encode the beta suffix in
+The repaired beta 2 MSI defaults to `windows\dist\7ZLAF-Studio-0.0.6.0beta2-media-hotfix1-preview-x64.msi`,
+with display name `0.0.6.0beta 2 Media Hotfix 1 Preview` and numeric MSI ProductVersion `0.6.2`.
+The published beta 1 used `0.6.0` and original beta 2 used `0.6.1`. Windows Installer cannot encode the beta suffix in
 ProductVersion; future upgrade planning must account for its numeric ordering.
 It includes the complete production application and a separate
 Qt UI preview with its own Start menu shortcut. Beta 2 connects shared playback,
@@ -38,8 +38,10 @@ Linux Flatpak (run from the linux/ folder)
 
 The Flatpak build targets x86_64 and the Freedesktop 26.08 runtime. Build it on an
 x86_64 Linux machine (or WSL2 Ubuntu) with Flatpak, flatpak-builder, Python 3.15,
-Python venv/pip, Git, CMake >= 3.22, a C++23 compiler (GCC 15 tested), and
-X11/OpenGL development headers for the bundled classic player installed.
+Python venv/pip, Git, CMake >= 3.22, a C compiler, a C++23 compiler (GCC 15 tested),
+libpulse0 (PulseAudio client library), and X11/OpenGL development headers for the
+bundled classic player installed. Both frozen bundles must include the compiled
+libs/_7zlaf_fast.so decoder; AppImage/Flatpak packaging rejects a missing library.
 The script installs the pinned Python dependencies into an isolated build venv.
 Both platform builders compile a pinned MIT-licensed lfreist/hwinfo helper and
 bundle its executable and MIT/PCI ID BSD notices with the Qt preview. End users
@@ -55,7 +57,7 @@ compositor with X11 access disabled before a production release.
 On WSL2 Ubuntu, install the system tools with:
 
   sudo apt update
-  sudo apt install flatpak flatpak-builder build-essential g++-15 cmake git libx11-dev libgl-dev libxext-dev libxrender-dev libxft-dev
+  sudo apt install flatpak flatpak-builder build-essential g++-15 cmake git libpulse0 libx11-dev libgl-dev libxext-dev libxrender-dev libxft-dev
   flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
   flatpak install flathub org.freedesktop.Sdk//26.08 org.freedesktop.Platform//26.08
 
@@ -67,7 +69,9 @@ Install Python 3.15.2, for example with uv:
 Then run `bash build_linux_flatpak.sh` from the `linux` folder. The bundle defaults to
 `linux/dist/7ZLAF-Studio-v0.0.5.37-x86_64.flatpak`; set `ZLAF_FLATPAK_OUTPUT` to choose
 another output path. The review bundle opens the experimental Qt preview on Wayland;
-its playback, ripping and conversion controls are not connected. The bundled classic
+playback, verified conversion and initial WAV ripping are connected. Linux shared
+output uses the desktop PulseAudio/PipeWire route; Settings > Playback offers direct
+ALSA hardware output with no shared fallback for bit-perfect mode. The bundled classic
 application cannot be launched from this Wayland-only package. The Flatpak uses the
 existing application ID and branch and can replace the installed release.
 
@@ -88,6 +92,27 @@ unavailable. The x86_64 review build is built on Ubuntu 26.04 and can require ne
 system libraries than older distributions provide. The AppImage is not sandboxed.
 
 The review Flatpak retains access to the user's home files, audio output, network,
-GPU, optical devices and removable-media mount points, although its preview does
-not implement playback or ripping. Flatpak users must have the Freedesktop 26.08
-runtime installed to install/run the application bundle.
+GPU, optical devices and removable-media mount points. Flatpak users must have the
+Freedesktop 26.08 runtime installed to install/run the application bundle. Direct ALSA
+hardware access is not guaranteed by the sandbox or desktop device policy.
+
+For native gamescope launch, use gamescope --expose-wayland -- before the AppImage
+command or flatpak run command. From a Wayland desktop the AppImage also accepts
+--gamescope. X11/XWayland fallback is never enabled. See README.md for socket/startup
+logging, bit-perfect setup and the limits of the current validation.
+
+Media hotfix 1 (both platforms)
+------------------------------
+The Qt preview includes a sample-rate-aware, channel-preserving 30 Hz spectrum and
+a 1:2 portrait mini player with album artwork above the playhead and controls.
+Windows additionally bundles PyWinRT for native system media keys/flyout metadata,
+artwork and timeline, plus actual taskbar thumbnail transport buttons. Its existing
+audio-output backend is unchanged. Install the preview requirements before rebuilding.
+Linux packages must contain libs/_7zlaf_fast.so; a missing v5 decoder is an explicit
+error, while v1-v4 decoding remains available. Linux spawned encoder workers use the
+preview's pinned libraries rather than inherited classic portable vendor wheels. The
+Windows v5 decoder still uses the slower classic Python fallback for long tracks.
+Physical DAC bit-perfect output, gamescope GPU sessions, keyboard/headset presses and
+physical-drive ripping remain hardware-validation items. Synthetic and representative
+real-file conversion round trips were verified at service level on both systems; not
+every interactive conversion workflow was tested.

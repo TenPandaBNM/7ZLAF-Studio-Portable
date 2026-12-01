@@ -126,6 +126,7 @@ if os.path.isdir(_BUNDLE_LIBS):
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 import sounddevice as sd
+from linux_audio import PulseOutputStream
 
 try:
     from PIL import Image, ImageDraw as _PILImageDraw, ImageFilter as _PILImageFilter
@@ -4290,13 +4291,13 @@ def extract_any_metadata_and_art(filepath: str) -> tuple[dict, bytes, str]:
         if wa:
             art, art_source = wa, ws
     else:
-        mt, ma, ms, _ = _extract_mutagen_tags_art(filepath)
+        mt, ma, ms, native_duration = _extract_mutagen_tags_art(filepath)
         for k, v in mt.items():
             if v:
                 tags[k] = v
         if ma:
             art, art_source = ma, ms
-        if (not tags["artist"] or not art) and FFPROBE_BIN:
+        if (not tags["artist"] or not art) and FFPROBE_BIN and not (ext == ".flac" and native_duration > 0):
             probe = _ffprobe_info(filepath)
             fmt_tags = {k.lower(): str(v) for k, v in (probe.get("format", {}).get("tags") or {}).items()}
             for st in probe.get("streams", []):
@@ -4409,6 +4410,34 @@ def write_tags_art_to_file(filepath: str, new_tags: dict, new_art_bytes: bytes) 
     return "Updated in player session."
 
 
+def _decode_soundfile_audio(filepath, file_sz, tags, art, art_src):
+    with sf.SoundFile(filepath) as audio:
+        subtype = audio.subtype.upper()
+        sr, ch = audio.samplerate, audio.channels
+        if subtype == "PCM_24":
+            arr = audio.read(dtype="int32", always_2d=True)
+            pcm = arr.astype("<i4", copy=False).view(np.uint8).reshape(-1, 4)[:, 1:].tobytes()
+            sw = 3
+        elif subtype == "PCM_32":
+            pcm = audio.read(dtype="int32", always_2d=True).astype("<i4", copy=False).tobytes()
+            sw = 4
+        else:
+            pcm = audio.read(dtype="int16", always_2d=True).astype("<i2", copy=False).tobytes()
+            sw = 2
+        format_label = f"{audio.format} ({audio.subtype}; libsndfile)"
+    _check_decode_cancelled()
+    frames = len(pcm) // (ch * sw)
+    embedded = len(art) if art and not art_src.startswith("Folder") else 0
+    return {
+        "version": 0, "channels": ch, "sample_width": sw, "sample_rate": sr,
+        "num_frames": frames, "duration": frames / sr, "mode_label": format_label,
+        "tags": tags, "art_bytes": art, "art_source": art_src,
+        "pcm_uncompressed_bytes": len(pcm), "audio_compressed_bytes": max(0, file_sz - embedded),
+        "file_total_bytes": file_sz, "art_stored_bytes": len(art), "art_orig_bytes": len(art),
+        "art_codec": art_src or ("Raw" if art else ""),
+    }, pcm
+
+
 def decode_any_audio(filepath: str) -> tuple[dict, bytes]:
     _check_decode_cancelled()
     ext = os.path.splitext(filepath)[1].lower()
@@ -4444,6 +4473,9 @@ def decode_any_audio(filepath: str) -> tuple[dict, bytes]:
     tags, art, art_src = extract_any_metadata_and_art(filepath)
     _check_decode_cancelled()
     emb_art_len = len(art) if (art and not art_src.startswith("Folder")) else 0
+
+    if HAS_SOUNDFILE and ext in (".flac", ".aif", ".aiff"):
+        return _decode_soundfile_audio(filepath, file_sz, tags, art, art_src)
 
     if FFMPEG_BIN:
         probe = _ffprobe_info(filepath)
@@ -4511,28 +4543,7 @@ def decode_any_audio(filepath: str) -> tuple[dict, bytes]:
             }, pcm
 
     if HAS_SOUNDFILE:
-        _check_decode_cancelled()
-        info = sf.info(filepath)
-        subtype = (info.subtype or "").upper()
-        if "24" in subtype:
-            arr, sr = sf.read(filepath, dtype="int32", always_2d=True)
-            sw, pcm = 3, int64_to_pcm(arr.astype(np.int64) >> 8, 3)
-        elif "32" in subtype and "PCM" in subtype:
-            arr, sr = sf.read(filepath, dtype="int32", always_2d=True)
-            sw, pcm = 4, arr.astype("<i4").tobytes()
-        else:
-            arr, sr = sf.read(filepath, dtype="int16", always_2d=True)
-            sw, pcm = 2, arr.astype("<i2").tobytes()
-        frames, ch = arr.shape
-        aud_comp = max(0, file_sz - emb_art_len) if file_sz else 0
-        return {
-            "version": 0, "channels": ch, "sample_width": sw, "sample_rate": int(sr),
-            "num_frames": int(frames), "duration": frames / sr if sr else 0.0,
-            "mode_label": f"{info.format} ({info.subtype})", "tags": tags, "art_bytes": art, "art_source": art_src,
-            "pcm_uncompressed_bytes": len(pcm), "audio_compressed_bytes": aud_comp,
-            "file_total_bytes": file_sz, "art_stored_bytes": len(art),
-            "art_orig_bytes": len(art), "art_codec": art_src or ("Raw" if art else ""),
-        }, pcm
+        return _decode_soundfile_audio(filepath, file_sz, tags, art, art_src)
 
     raise RuntimeError(f"Cannot decode '{os.path.basename(filepath)}'. Install 'ffmpeg' or 'pip install soundfile'.")
 
@@ -6211,7 +6222,7 @@ class _PipeWireExclusiveGuard:
                 all_alsa.append(cur_name)
             if card_idx is not None and cur_card == str(card_idx):
                 matched.append(cur_name)
-        return matched if matched else all_alsa
+        return matched
 
     def suspend_for_alsa_card(self, card_idx: int | None):
         self.release_all()
@@ -6314,7 +6325,7 @@ def _pack_pcm_bitperfect(seg: np.ndarray, src_sw: int, out_dtype: str) -> bytes:
 class AudioEngine:
     """Zero-copy streaming, GIL-free blocking-write PortAudio engine with Bit-Perfect Exclusive Mode."""
 
-    BLOCKSIZE = 2048
+    BLOCKSIZE = 1024
     DTYPE_BYTES = {"int16": 2, "int24": 3, "int32": 4, "float32": 4}
 
     def __init__(self):
@@ -6377,7 +6388,7 @@ class AudioEngine:
         self.eq_H_prev = None
         self.eq_hist = None
         self._eq_buf = None
-        self.vis_ring = np.zeros(4096, dtype=np.float32)
+        self.vis_ring = np.zeros((4096, 2), dtype=np.float32)
 
         self._writer_thread = threading.Thread(target=self._writer_loop, name="AudioWriter", daemon=True)
         self._writer_thread.start()
@@ -6495,141 +6506,87 @@ class AudioEngine:
     def _open_stream_internal(self, sr: int, ch: int, sw: int, blocksize: int, exclusive: bool, dev_info: dict):
         dev_idx = dev_info.get("index")
         hw_id = dev_info.get("hw_id", "")
-        is_alsa_hw = bool(dev_info.get("is_alsa_hw"))
-        is_wasapi = bool(dev_info.get("is_wasapi"))
+        self._pw_guard.release_all()
+        with self.lock:
+            self.output_is_bitperfect = False
+            self.output_status_text = "Opening audio output..."
+        if exclusive and (not dev_info.get("is_alsa_hw") or dev_idx is None):
+            raise RuntimeError("Bit-perfect output requires an explicit ALSA hw device. Select one in Settings > Playback; shared PipeWire/PulseAudio is not bit-perfect.")
 
-        # --- Bit-Perfect Exclusive Integer Path ---
+        errors = []
         if exclusive:
-            if sw == 1:
-                cand_dtypes = ("int16", "int32", "int24")
-            elif sw == 2:
-                cand_dtypes = ("int16", "int32", "int24")
-            elif sw == 3:
-                cand_dtypes = ("int24", "int32")
-            else:
-                cand_dtypes = ("int32",)
-
-            extra = None
-            if is_wasapi and hasattr(sd, "WasapiSettings"):
-                try:
-                    extra = sd.WasapiSettings(exclusive=True)
-                except Exception:
-                    extra = None
-
-            pw_rate_locked = False
-            if is_alsa_hw:
-                self._pw_guard.suspend_for_alsa_card(dev_info.get("card_idx"))
-            elif dev_idx is None or not is_wasapi:
-                pw_rate_locked = self._pw_guard.set_pipewire_force_rate(sr)
-
-            last_err = ""
-            for dt in cand_dtypes:
-                for lat in (0.20, "high", None):
-                    kw = {"samplerate": sr, "channels": ch, "dtype": dt, "blocksize": blocksize}
-                    if dev_idx is not None:
-                        kw["device"] = dev_idx
-                    if lat is not None:
-                        kw["latency"] = lat
-                    if extra is not None:
-                        kw["extra_settings"] = extra
-                    try:
-                        st = sd.RawOutputStream(**kw)
-                        st.start()
-                        self.stream = st
-                        self.stream_is_raw = True
-                        self.stream_dtype = dt
-                        self.stream_sr = sr
-                        self.stream_ch = ch
-                        self.stream_sw = sw
-                        self.stream_exclusive = True
-                        self.stream_dev_idx = dev_idx
-
-                        pad_note = "" if (self.DTYPE_BYTES[dt] == sw) else f" -> {dt.upper()} pad"
-                        if is_alsa_hw:
-                            dest = f"ALSA Exclusive ({hw_id})"
-                        elif is_wasapi:
-                            dest = "WASAPI Exclusive"
-                        elif pw_rate_locked:
-                            dest = f"PipeWire Clock-Locked ({sr} Hz)"
-                        else:
-                            dest = "Integer Direct (DSP Bypassed)"
-                        with self.lock:
-                            self.output_is_bitperfect = True
-                            self.output_status_text = f"BIT-PERFECT: {sr} Hz / {sw*8}-bit{pad_note}  |  {dest}"
-                            _v_log("player", "AUDIO", f"Opened {self.output_status_text}")
-                        return
-                    except Exception as exc:
-                        last_err = str(exc)
-                        continue
-
-            # Exclusive open failed (e.g. DAC rejected sample rate or ALSA busy) -> release guard & fall back cleanly
-            self._pw_guard.release_all()
-            fallback_reason = (last_err.splitlines()[0] if last_err else "Device busy / unsupported rate")[:55]
-            dev_idx = None  # Fall back to System Default shared output
+            self._pw_guard.suspend_for_alsa_card(dev_info.get("card_idx"))
+            dtypes = ("int24", "int32") if sw == 3 else (("int32",) if sw == 4 else ("int16", "int32"))
+            candidates = [(sd.RawOutputStream, {"dtype": dtype, "device": dev_idx, "latency": 0.05},
+                           f"ALSA hw {hw_id}") for dtype in dtypes]
+        elif dev_idx is None:
+            candidates = [(PulseOutputStream, {"dtype": "float32"}, "PipeWire/PulseAudio desktop"),
+                          (sd.OutputStream, {"dtype": "float32", "latency": 0.05}, "PortAudio default")]
         else:
-            self._pw_guard.release_all()
-            fallback_reason = ""
-
-        # --- Standard Shared Float32 Path (with 10-Band EQ & Software Volume) ---
-        for kw in (
-            {"samplerate": sr, "channels": ch, "dtype": "float32", "blocksize": blocksize, "latency": 0.25, "device": dev_idx},
-            {"samplerate": sr, "channels": ch, "dtype": "float32", "blocksize": blocksize, "latency": "high", "device": dev_idx},
-            {"samplerate": sr, "channels": ch, "dtype": "float32", "device": dev_idx},
-            {"samplerate": sr, "channels": ch, "dtype": "float32"},
-        ):
-            if kw.get("device") is None:
-                kw.pop("device", None)
+            candidates = [(sd.OutputStream, {"dtype": "float32", "device": dev_idx, "latency": 0.05}, hw_id or str(dev_idx))]
+        for factory, options, backend in candidates:
+            st = None
             try:
-                st = sd.OutputStream(**kw)
+                if exclusive:
+                    options.update(clip_off=True, dither_off=True)
+                st = factory(samplerate=sr, channels=ch, blocksize=blocksize, **options)
                 st.start()
-                self.stream = st
-                self.stream_is_raw = False
-                self.stream_dtype = "float32"
-                self.stream_sr = sr
-                self.stream_ch = ch
-                self.stream_sw = sw
-                self.stream_exclusive = False
-                self.stream_dev_idx = dev_idx
-                with self.lock:
-                    self.output_is_bitperfect = False
-                    if fallback_reason:
-                        self.output_status_text = f"Exclusive fallback ({fallback_reason}) -> Shared"
-                        _v_log("player", "WARN", self.output_status_text)
-                    else:
-                        d_lbl = hw_id or "System Default"
-                        self.output_status_text = f"Shared: {sr} Hz -> {d_lbl} (EQ Active)"
-                        _v_log("player", "AUDIO", f"Opened {self.output_status_text}")
-                return
-            except Exception:
+            except Exception as error:
+                errors.append(f"{backend}: {error}")
+                if st is not None:
+                    st.close()
                 continue
-        raise RuntimeError(f"Could not open audio output stream ({sr} Hz, {ch} ch).")
+            self.stream = st
+            self.stream_is_raw = exclusive
+            self.stream_dtype = options["dtype"]
+            self.stream_sr, self.stream_ch, self.stream_sw = sr, ch, sw
+            self.stream_exclusive = exclusive
+            self.stream_dev_idx = dev_idx
+            with self.lock:
+                self.output_is_bitperfect = exclusive
+                if exclusive:
+                    self.output_status_text = f"BIT-PERFECT: {sr} Hz / {sw * 8}-bit -> {options['dtype']} | {backend}; volume/EQ bypassed"
+                else:
+                    fallback = f" (fallback after {'; '.join(errors)})" if errors else ""
+                    self.output_status_text = f"Shared: {sr} Hz / {ch} ch | {backend}{fallback}"
+                _v_log("player", "AUDIO", self.output_status_text)
+            return
+        self._pw_guard.release_all()
+        mode = "Bit-perfect ALSA" if exclusive else "Shared audio"
+        raise RuntimeError(f"{mode} failed ({sr} Hz, {ch} ch): {'; '.join(errors)}. No output was opened.")
 
     def _close_stream_internal(self, release_hw: bool = False):
         if self.stream is not None:
-            try:
-                self.stream.stop()
-                self.stream.close()
-            except Exception:
-                pass
-            self.stream = None
+            stream, self.stream = self.stream, None
+            for operation in (stream.stop, stream.close):
+                try:
+                    operation()
+                except Exception as error:
+                    message = f"Output shutdown failed: {error}"
+                    _v_log("player", "WARN", message)
+                    with self.lock:
+                        self._last_error = message
             self.stream_is_raw = False
             self.stream_sr = 0
             self.stream_ch = 0
             self.stream_sw = 0
             self.stream_exclusive = False
+            with self.lock:
+                self.output_is_bitperfect = False
+                self.output_status_text = "Audio output closed"
         if release_hw:
             self._pw_guard.release_all()
 
-    def _update_vis_ring_locked(self, mono: np.ndarray):
-        n = len(mono)
+    def _update_vis_ring_locked(self, samples: np.ndarray):
+        n = len(samples)
         if n >= 4096:
-            self.vis_ring[:] = mono[-4096:]
+            self.vis_ring[:] = samples[-4096:]
         elif n == 2048:
             self.vis_ring[:2048] = self.vis_ring[2048:]
-            self.vis_ring[2048:] = mono
+            self.vis_ring[2048:] = samples
         elif n > 0:
             self.vis_ring[:-n] = self.vis_ring[n:].copy()
-            self.vis_ring[-n:] = mono
+            self.vis_ring[-n:] = samples
 
     def _render_raw_bitperfect_block(self, frames: int) -> bytes:
         """Emit untouched integer PCM bytes for Exclusive Mode (no EQ, no volume scaling, no fade)."""
@@ -6642,7 +6599,7 @@ class AudioEngine:
             if not self.playing or self.pcm_view is None or self.num_frames == 0:
                 return bytes(out_buf)
 
-            vis_mono = np.zeros(frames, dtype=np.float32)
+            vis_samples = np.zeros((frames, ch), dtype=np.float32)
             filled = 0
             while filled < frames:
                 remaining = self.num_frames - self.position
@@ -6662,11 +6619,11 @@ class AudioEngine:
                     out_buf[b0 : b0 + len(packed)] = packed
                     # Read-only float32 copy strictly for live spectrum visualizer
                     vf = self._slice_float32_locked(self.position, self.position + chunk)
-                    vis_mono[filled : filled + chunk] = vf.mean(axis=1) if vf.ndim == 2 else vf
+                    vis_samples[filled : filled + chunk] = vf
                 self.position += chunk
                 filled += chunk
 
-            self._update_vis_ring_locked(vis_mono)
+            self._update_vis_ring_locked(vis_samples)
             return bytes(out_buf)
 
     def _render_block(self, frames: int) -> np.ndarray:
@@ -6710,8 +6667,7 @@ class AudioEngine:
             processed = self._apply_eq_locked(raw)
             gain = 0.0 if self.muted else self.volume
             out = np.clip(processed * gain, -1.0, 1.0)
-            mono = out.mean(axis=1) if out.ndim == 2 else out
-            self._update_vis_ring_locked(mono)
+            self._update_vis_ring_locked(out)
             return out
 
     def _writer_loop(self):
@@ -6758,8 +6714,11 @@ class AudioEngine:
                             self.stream.write(silent)
                     last_active = time.perf_counter()
                 except Exception as error:
+                    self._close_stream_internal(release_hw=True)
                     with self.lock:
                         self.playing = False
+                        self.output_is_bitperfect = False
+                        self.output_status_text = f"Output failed: {error}"
                         self._last_error = str(error) or type(error).__name__
                     self._wake_event.wait(0.05)
                     continue
@@ -6792,8 +6751,8 @@ class AudioEngine:
                     except Exception:
                         self._close_stream_internal(release_hw=True)
                 else:
-                    # Release exclusive ALSA hardware cleanly once paused/stopped for >2.5s so desktop audio returns
-                    if self.stream is not None and self.stream_exclusive:
+                    # Release idle outputs so desktop routing and device changes take effect on resume.
+                    if self.stream is not None:
                         self._close_stream_internal(release_hw=True)
                     self._wake_event.clear()
                     self._wake_event.wait(0.025)
@@ -6830,7 +6789,7 @@ class AudioEngine:
             self.eq_hist = np.zeros((2047, ch), dtype=np.float32)
             self._eq_buf = np.zeros((4096, ch), dtype=np.float32)
             self.eq_H_prev = None
-            self.vis_ring.fill(0)
+            self.vis_ring = np.zeros((4096, ch), dtype=np.float32)
             self._rebuild_eq_locked()
             self.preroll_left = int(sr * 0.020) if (autoplay and not self.exclusive_mode) else 0
             self.fade_pos = 0
@@ -6839,13 +6798,14 @@ class AudioEngine:
         self._wake_event.set()
 
     def get_vis_window(self, n_fft: int = 4096) -> tuple[np.ndarray | None, int]:
+        samples, sr = self.get_spectrum_window()
+        return (None if samples is None else samples[-n_fft:].mean(axis=1)), sr
+
+    def get_spectrum_window(self) -> tuple[np.ndarray | None, int]:
         with self.lock:
             if not self.playing or self.pcm_view is None or self.meta is None or self.num_frames == 0:
                 return None, 44100
-            sr = int(self.meta["sample_rate"])
-            if n_fft == 4096:
-                return self.vis_ring.copy(), sr
-            return self.vis_ring[-n_fft:].copy(), sr
+            return self.vis_ring.copy(), int(self.meta["sample_rate"])
 
     def play_pause(self) -> bool:
         with self.lock:

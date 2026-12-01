@@ -6533,7 +6533,7 @@ class AudioEngine:
         self.eq_H_prev = None
         self.eq_hist = None
         self._eq_buf = None
-        self.vis_ring = np.zeros(4096, dtype=np.float32)
+        self.vis_ring = np.zeros((4096, 2), dtype=np.float32)
 
         self._writer_thread = threading.Thread(target=self._writer_loop, name="AudioWriter", daemon=True)
         self._writer_thread.start()
@@ -6776,16 +6776,16 @@ class AudioEngine:
         if release_hw:
             self._pw_guard.release_all()
 
-    def _update_vis_ring_locked(self, mono: np.ndarray):
-        n = len(mono)
+    def _update_vis_ring_locked(self, samples: np.ndarray):
+        n = len(samples)
         if n >= 4096:
-            self.vis_ring[:] = mono[-4096:]
+            self.vis_ring[:] = samples[-4096:]
         elif n == 2048:
             self.vis_ring[:2048] = self.vis_ring[2048:]
-            self.vis_ring[2048:] = mono
+            self.vis_ring[2048:] = samples
         elif n > 0:
             self.vis_ring[:-n] = self.vis_ring[n:].copy()
-            self.vis_ring[-n:] = mono
+            self.vis_ring[-n:] = samples
 
     def _render_raw_bitperfect_block(self, frames: int) -> bytes:
         """Emit untouched integer PCM bytes for Exclusive Mode (no EQ, no volume scaling, no fade)."""
@@ -6798,7 +6798,7 @@ class AudioEngine:
             if not self.playing or self.pcm_view is None or self.num_frames == 0:
                 return bytes(out_buf)
 
-            vis_mono = np.zeros(frames, dtype=np.float32)
+            vis_samples = np.zeros((frames, ch), dtype=np.float32)
             filled = 0
             while filled < frames:
                 remaining = self.num_frames - self.position
@@ -6818,11 +6818,11 @@ class AudioEngine:
                     out_buf[b0 : b0 + len(packed)] = packed
                     # Read-only float32 copy strictly for live spectrum visualizer
                     vf = self._slice_float32_locked(self.position, self.position + chunk)
-                    vis_mono[filled : filled + chunk] = vf.mean(axis=1) if vf.ndim == 2 else vf
+                    vis_samples[filled : filled + chunk] = vf
                 self.position += chunk
                 filled += chunk
 
-            self._update_vis_ring_locked(vis_mono)
+            self._update_vis_ring_locked(vis_samples)
             return bytes(out_buf)
 
     def _render_block(self, frames: int) -> np.ndarray:
@@ -6866,8 +6866,7 @@ class AudioEngine:
             processed = self._apply_eq_locked(raw)
             gain = 0.0 if self.muted else self.volume
             out = np.clip(processed * gain, -1.0, 1.0)
-            mono = out.mean(axis=1) if out.ndim == 2 else out
-            self._update_vis_ring_locked(mono)
+            self._update_vis_ring_locked(out)
             return out
 
     def _writer_loop(self):
@@ -6986,7 +6985,7 @@ class AudioEngine:
             self.eq_hist = np.zeros((2047, ch), dtype=np.float32)
             self._eq_buf = np.zeros((4096, ch), dtype=np.float32)
             self.eq_H_prev = None
-            self.vis_ring.fill(0)
+            self.vis_ring = np.zeros((4096, ch), dtype=np.float32)
             self._rebuild_eq_locked()
             self.preroll_left = int(sr * 0.020) if (autoplay and not self.exclusive_mode) else 0
             self.fade_pos = 0
@@ -6995,13 +6994,14 @@ class AudioEngine:
         self._wake_event.set()
 
     def get_vis_window(self, n_fft: int = 4096) -> tuple[np.ndarray | None, int]:
+        samples, sr = self.get_spectrum_window()
+        return (None if samples is None else samples[-n_fft:].mean(axis=1)), sr
+
+    def get_spectrum_window(self) -> tuple[np.ndarray | None, int]:
         with self.lock:
             if not self.playing or self.pcm_view is None or self.meta is None or self.num_frames == 0:
                 return None, 44100
-            sr = int(self.meta["sample_rate"])
-            if n_fft == 4096:
-                return self.vis_ring.copy(), sr
-            return self.vis_ring[-n_fft:].copy(), sr
+            return self.vis_ring.copy(), int(self.meta["sample_rate"])
 
     def play_pause(self) -> bool:
         with self.lock:

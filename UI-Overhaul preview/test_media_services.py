@@ -1,5 +1,7 @@
 import os
 import struct
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -62,6 +64,17 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(output.read_bytes(), original)
         self.assertFalse(any(self.root.glob(".7zlaf-*")))
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux portable vendor bootstrap")
+    def test_spawned_conversion_uses_preview_dependencies(self):
+        output = self.root / "spawned.7ZLAF"
+        probe = Path(__file__).with_name("spawn_conversion_probe.py")
+        result = subprocess.run([sys.executable, str(probe), str(self.source), str(output)],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("spawn conversion verified", result.stdout)
+        _, pcm = self.core.decode_7zlaf(str(output))
+        self.assertEqual(pcm, self.pcm)
+
     def test_flac_decode_preserves_48000hz_stereo_24bit_metadata_and_art(self):
         import io
         import numpy as np
@@ -82,6 +95,7 @@ class ServiceTests(unittest.TestCase):
         with patch.object(self.core, "encode_audio_to_7zlaf_v5", return_value={"lossless_ok": False}):
             with self.assertRaisesRegex(RuntimeError, "verification failed"):
                 convert_track(self.source, output, "Fast", self.cancel, lambda message: None)
+        self.assertIsNone(self.core._DECODE_TLS.cancel_flag)
         self.assertFalse(output.exists())
         self.assertFalse(any(self.root.glob(".7zlaf-*")))
 

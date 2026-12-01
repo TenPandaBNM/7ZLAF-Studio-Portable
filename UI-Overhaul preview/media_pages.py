@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths, Qt
+from PySide6.QtCore import QSettings, QStandardPaths, Qt
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -13,6 +13,77 @@ from media_services import classic_core, convert_folder, convert_track, rip_trac
 
 def music_folder():
     return QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MusicLocation) or str(Path.home())
+
+
+class LinuxPlaybackSettings(QWidget):
+    def __init__(self, media, settings, exclusive):
+        super().__init__()
+        self.media, self.settings, self.exclusive = media, settings, exclusive
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.devices = QComboBox()
+        self.devices.setAccessibleName("Bit-perfect ALSA hardware device")
+        self.devices.addItem("Select an ALSA hardware device...", "")
+        saved = settings.value("audio/hw_id", "", type=str)
+        if saved:
+            self.devices.addItem(f"Saved ALSA {saved} (refresh to confirm)", saved)
+            self.devices.setCurrentIndex(1)
+        layout.addWidget(self.devices)
+        self.refresh = QPushButton("Refresh audio devices")
+        self.refresh.clicked.connect(self.refresh_devices)
+        layout.addWidget(self.refresh)
+        media.configure_output(exclusive.isChecked(), saved)
+        self.output = QLabel(media.last_output_status)
+        self.output.setTextFormat(Qt.TextFormat.PlainText)
+        self.output.setWordWrap(True)
+        layout.addWidget(self.output)
+        notice = QLabel("Shared output uses the desktop PipeWire/PulseAudio route. Bit-perfect requires direct ALSA hw access at the source rate; volume, EQ, fades and resampling are bypassed. It can take the selected DAC away from desktop audio. If unavailable, playback fails rather than falling back to shared output.")
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+        media.output_changed.connect(self.output.setText)
+        exclusive.toggled.connect(self.apply)
+        self.devices.currentIndexChanged.connect(self.apply)
+        media.changed.connect(self.update_controls)
+        self.update_controls()
+
+    def update_controls(self):
+        busy = "Decode" in self.media.jobs or "OutputDevices" in self.media.jobs or self.media.closing
+        self.exclusive.setEnabled(not busy)
+        self.devices.setEnabled(self.exclusive.isChecked() and not busy)
+        self.refresh.setEnabled(not busy)
+
+    def refresh_devices(self):
+        def complete(devices):
+            previous = self.devices.currentData()
+            self.devices.blockSignals(True)
+            self.devices.clear()
+            self.devices.addItem("Select an ALSA hardware device...", "")
+            for device in devices:
+                if device.get("is_alsa_hw"):
+                    self.devices.addItem(device["label"], device["hw_id"])
+            index = self.devices.findData(previous)
+            if index < 0 and previous:
+                self.devices.addItem(f"Unavailable: {previous}", previous)
+                index = self.devices.count() - 1
+            self.devices.setCurrentIndex(max(0, index))
+            self.devices.blockSignals(False)
+            count = sum(bool(device.get("is_alsa_hw")) for device in devices)
+            self.media.status.emit(f"Found {count} direct ALSA output devices. Desktop shared output does not require an ALSA device.")
+        self.media.run_job("OutputDevices", lambda cancel, progress: classic_core().list_audio_output_devices(), complete)
+
+    def apply(self):
+        hw_id = self.devices.currentData() or ""
+        self.settings.setValue("audio/exclusive", self.exclusive.isChecked())
+        self.settings.setValue("audio/hw_id", hw_id)
+        self.settings.sync()
+        if self.settings.status() != QSettings.Status.NoError:
+            self.media.status.emit("Audio settings could not be saved. Check settings storage permissions.")
+        self.media.configure_output(self.exclusive.isChecked(), hw_id)
+        self.update_controls()
+
+    def reset(self):
+        self.devices.setCurrentIndex(0)
+        self.apply()
 
 
 def path_field(layout, label, callback):

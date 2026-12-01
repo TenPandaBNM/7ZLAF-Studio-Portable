@@ -20,7 +20,9 @@ from qt_preview import AlbumArt, GlassBackground, HeaderLogo, LEGACY_TOGGLES, Pr
 class StartupTests(unittest.TestCase):
     def test_linux_main_forces_wayland_and_removes_x11_overrides(self):
         with patch("qt_preview.sys.platform", "linux"), patch("qt_preview.sys.argv", ["preview", "-platform", "xcb"]), \
-             patch.dict(os.environ, {"DISPLAY": ":0", "QT_QPA_PLATFORM": "xcb"}), \
+             patch.dict(os.environ, {"DISPLAY": ":0", "QT_QPA_PLATFORM": "xcb", "XDG_RUNTIME_DIR": "/test-runtime", "WAYLAND_DISPLAY": "gamescope-0", "WAYLAND_SOCKET": ""}), \
+             patch("linux_runtime.Path.is_socket", return_value=True), patch("linux_runtime.socket.socket"), \
+             patch("linux_runtime.socket.AF_UNIX", 1, create=True), \
              patch("qt_preview.QApplication") as app, patch("qt_preview.PreviewWindow") as window:
             from qt_preview import main
             main()
@@ -502,6 +504,25 @@ class PreviewTests(unittest.TestCase):
             self.assertAlmostEqual(window.windowOpacity(), 0.75, delta=0.01)
             window.close()
 
+    def test_mini_player_preserves_portrait_ratio_artwork_and_control_order(self):
+        self.window.open_mini_player()
+        mini = self.window.mini_player
+        art = mini.findChild(AlbumArt)
+        transport = mini.findChild(QWidget, "transport")
+        for width, height in ((320, 640), (240, 480), (360, 720), (280, 620)):
+            mini.resize(width, height)
+            self.app.processEvents()
+            self.assertEqual(mini.height(), mini.width() * 2)
+            self.assertEqual(art.width(), art.height())
+            self.assertGreaterEqual(art.width(), 200)
+            self.assertLess(art.geometry().bottom(), transport.geometry().top())
+            self.assertTrue(mini.rect().contains(transport.geometry()))
+            self.assertTrue(mini.rect().contains(art.geometry()))
+        mini.findChild(QToolButton, "miniFullScreen").click()
+        self.app.processEvents()
+        self.assertFalse(mini.isVisible())
+        self.assertTrue(self.window.full_screen_player.isFullScreen())
+
     def test_settings_dialog_and_light_shafts(self):
         self.window.show()
         self.window.open_settings()
@@ -792,7 +813,10 @@ class PreviewTests(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(tabs.widget(index).isAncestorOf(toggle))
             self.assertTrue(toggle.isEnabled())
-            self.assertIn("placeholder", toggle.text())
+            if key == "exclusive_var" and hasattr(self.window, "linux_output"):
+                self.assertNotIn("placeholder", toggle.text())
+            else:
+                self.assertIn("placeholder", toggle.text())
             self.assertEqual(toggle.isChecked(), default)
             toggle.click()
             self.assertEqual(toggle.isChecked(), not default)
@@ -847,7 +871,7 @@ class PreviewTests(unittest.TestCase):
 
     def test_settings_storage_errors_are_visible_across_categories(self):
         with patch.object(self.settings, "status", return_value=QSettings.Status.AccessError):
-            self.window.placeholder_toggles["exclusive_var"].click()
+            self.window.placeholder_toggles["eq_on_var"].click()
             self.assertIn("could not be saved", self.window.settings_status.text())
             self.window.opacity_slider.setValue(80)
             self.assertIn("could not be saved", self.window.settings_status.text())

@@ -14,7 +14,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel
 
 from media_services import classic_core
-from qt_preview import AlbumArt, GlassBackground, PreviewWindow
+from qt_preview import AlbumArt, GlassBackground, PreviewWindow, SpectrumPreview
 from test_media_services import write_wav
 
 
@@ -60,6 +60,8 @@ class MediaUITests(unittest.TestCase):
         self.core = classic_core()
         self.output = patch.object(self.core.sd, "OutputStream", SilentOutput)
         self.output.start()
+        self.pulse_output = patch.object(self.core, "PulseOutputStream", SilentOutput, create=True)
+        self.pulse_output.start()
         self.window.audio_queue.add_files([self.track, self.second])
         self.window.update_queue_view()
 
@@ -68,6 +70,7 @@ class MediaUITests(unittest.TestCase):
         self.wait_jobs()
         self.window.close()
         self.output.stop()
+        self.pulse_output.stop()
         self.popup.stop()
         self.window.deleteLater()
         self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -117,6 +120,23 @@ class MediaUITests(unittest.TestCase):
         self.assertTrue(all(label.text() == "No track loaded" for label in self.window.findChildren(QLabel, "currentTrack")))
         self.assertNotEqual(artworks[0].artwork.toImage().pixelColor(0, 0), QColor("red"))
 
+    def test_spectrum_updates_at_30hz_without_repainting_hidden_player(self):
+        self.window.show()
+        updates = []
+        self.window.media.spectrum.connect(lambda samples, rate: updates.append((samples, rate)))
+        self.window.media.play_index(0)
+        self.wait_jobs()
+        updates.clear()
+        QTest.qWait(700)
+        self.assertGreaterEqual(len(updates), 12)
+        self.assertLessEqual(self.window.media.visual_timer.interval(), 34)
+        self.assertEqual(updates[-1][1], 44100)
+        self.assertEqual(updates[-1][0].shape, (4096, self.window.media.meta["channels"]))
+        with patch.object(self.window.full_screen_player.findChild(SpectrumPreview), "set_levels") as hidden:
+            self.window.update_spectrum(*updates[-1])
+            hidden.assert_not_called()
+        self.assertEqual(self.errors, [])
+
     def test_track_end_advances_queue_then_stops_without_wrapping(self):
         self.window.media.play_index(0)
         self.wait_jobs()
@@ -136,7 +156,8 @@ class MediaUITests(unittest.TestCase):
         self.assertEqual(self.errors, [])
 
     def test_output_device_failure_reaches_visible_error(self):
-        with patch.object(self.core.sd, "OutputStream", side_effect=RuntimeError("no device")):
+        with patch.object(self.core.sd, "OutputStream", side_effect=RuntimeError("no device")), \
+             patch.object(self.core, "PulseOutputStream", side_effect=RuntimeError("no pulse device"), create=True):
             self.window.media.play_index(0)
             self.wait_jobs()
             deadline = time.monotonic() + 3
