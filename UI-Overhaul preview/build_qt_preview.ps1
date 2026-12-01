@@ -6,8 +6,12 @@ $artwork = Join-Path $PSScriptRoot 'default-album-art.png'
 $changelog = Join-Path $PSScriptRoot 'full-changelog.html'
 $source = Join-Path $PSScriptRoot 'qt_preview.py'
 $build = Join-Path $root 'windows\build\qt-preview'
+$coreSource = Join-Path $root 'windows\src'
+$ffmpeg = Join-Path $root 'windows\build\ffmpeg\ffmpeg.exe'
+$ffprobe = Join-Path $root 'windows\build\ffmpeg\ffprobe.exe'
+$ffmpegLicense = Join-Path $root 'windows\build\ffmpeg\FFmpeg-LICENSE.txt'
 
-foreach ($path in @($python, $icon, $artwork, $changelog, $source)) {
+foreach ($path in @($python, $icon, $artwork, $changelog, $source, $ffmpeg, $ffprobe, $ffmpegLicense)) {
 	if (-not (Test-Path -LiteralPath $path)) {
 		throw "Required file not found: $path"
 	}
@@ -22,6 +26,9 @@ $licenses = Join-Path $hardware 'licenses'
 & $python -m PyInstaller --noconfirm --clean --onedir --windowed `
 	--name '7ZLAF Qt Preview' --icon $icon --add-data "${icon};." --add-data "${artwork};." --add-data "${changelog};." `
 	--add-binary "${helper};hardware" --add-data "${licenses};hardware/licenses" `
+	--paths $coreSource --hidden-import '7zlaf_player' `
+	--collect-all sounddevice --collect-all soundfile --collect-all PIL --collect-all mutagen --collect-all moderngl --collect-all glcontext `
+	--add-binary "${ffmpeg};bin" --add-binary "${ffprobe};bin" --add-data "${ffmpegLicense};." `
 	--distpath (Join-Path $build 'dist') --workpath (Join-Path $build 'work') `
 	--specpath $build $source
 if ($LASTEXITCODE -ne 0) {

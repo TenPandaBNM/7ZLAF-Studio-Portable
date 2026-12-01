@@ -73,6 +73,11 @@ PREVIEW_ROOT="$ROOT/../UI-Overhaul preview"
   --add-data "$PREVIEW_ROOT/full-changelog.html:." \
   --add-binary "$BUILD_ROOT/hardware/zlaf-hwinfo:hardware" \
   --add-data "$BUILD_ROOT/hardware/licenses:hardware/licenses" \
+  --paths "$APP_ROOT" --hidden-import 7zlaf_player \
+  --add-data "$APP_ROOT/bin:bin" --add-data "$APP_ROOT/libs:libs" \
+  --add-binary "$DB_LIBRARY:libs" --add-data "$DB_LICENSE:licenses/BerkeleyDB-copyright.txt" \
+  --collect-all sounddevice --collect-all PIL --collect-all soundfile --collect-all mutagen \
+  --collect-all moderngl --collect-all glcontext \
   --distpath "$BUILD_ROOT/pyinstaller/dist" \
   --workpath "$BUILD_ROOT/pyinstaller/work" \
   "$PREVIEW_ROOT/qt_preview.py"

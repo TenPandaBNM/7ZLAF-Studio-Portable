@@ -4644,6 +4644,11 @@ def decode_any_audio(filepath: str) -> tuple[dict, bytes]:
             except Exception:
                 pass
             chunks = []
+        finally:
+            proc.stdout.close()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
 
         pcm = b"".join(chunks)
         if proc.returncode == 0 and pcm:
@@ -6472,6 +6477,7 @@ class AudioEngine:
         self.lock = threading.Lock()
         self._wake_event = threading.Event()
         self._closed = False
+        self._last_error = ""
         self._pw_guard = _PipeWireExclusiveGuard()
 
         self.stream = None
@@ -6907,9 +6913,10 @@ class AudioEngine:
                                 break
                             self.stream.write(silent)
                     last_active = time.perf_counter()
-                except Exception:
+                except Exception as error:
                     with self.lock:
                         self.playing = False
+                        self._last_error = str(error) or type(error).__name__
                     self._wake_event.wait(0.05)
                     continue
 
@@ -6921,7 +6928,10 @@ class AudioEngine:
                         underflowed = self.stream.write(self._render_block(block))
                     if underflowed:
                         self.xruns += 1
-                except Exception:
+                except Exception as error:
+                    with self.lock:
+                        self.playing = False
+                        self._last_error = str(error) or type(error).__name__
                     self._close_stream_internal(release_hw=True)
                     self._wake_event.wait(0.05)
                     continue
@@ -7066,6 +7076,11 @@ class AudioEngine:
     def get_time(self) -> float:
         with self.lock:
             return (self.position / self.meta["sample_rate"]) if self.meta else 0.0
+
+    def consume_error(self) -> str:
+        with self.lock:
+            error, self._last_error = self._last_error, ""
+            return error
 
     def close_stream(self):
         self._closed = True

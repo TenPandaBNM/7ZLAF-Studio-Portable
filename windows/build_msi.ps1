@@ -23,7 +23,7 @@ $previewChangelog = Join-Path $PreviewDir '_internal\full-changelog.html'
 if (-not (Test-Path -LiteralPath $previewChangelog -PathType Leaf)) {
 	throw "Full master change log not found: $previewChangelog. Rebuild the Qt preview before packaging the MSI."
 }
-foreach ($resource in @('hardware\zlaf-hwinfo.exe', 'hardware\licenses\lfreist-hwinfo-MIT.txt', 'hardware\licenses\PCI-IDS-LICENSE.txt', 'hardware\licenses\pci.ids-source.txt')) {
+foreach ($resource in @('hardware\zlaf-hwinfo.exe', 'hardware\licenses\lfreist-hwinfo-MIT.txt', 'hardware\licenses\PCI-IDS-LICENSE.txt', 'hardware\licenses\pci.ids-source.txt', 'bin\ffmpeg.exe', 'bin\ffprobe.exe', 'FFmpeg-LICENSE.txt')) {
 	if (-not (Test-Path -LiteralPath (Join-Path $PreviewDir "_internal\$resource") -PathType Leaf)) {
 		throw "Required bundled hardware detector resource missing: $resource. Rebuild the Qt preview."
 	}
@@ -37,7 +37,7 @@ if (-not (Test-Path -LiteralPath $uiExtension -PathType Leaf)) {
 }
 
 if (-not $OutputPath) {
-	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.0beta2-development-preview-x64.msi'
+	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.0beta2-preview-x64.msi'
 }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)
 New-Item -ItemType Directory -Path (Split-Path -Parent $OutputPath) -Force | Out-Null

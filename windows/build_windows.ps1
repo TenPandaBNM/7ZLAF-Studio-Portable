@@ -87,6 +87,10 @@ if (-not $FfmpegPath -or -not (Test-Path -LiteralPath $FfmpegPath)) {
 }
 
 $ffmpegBinDir = Split-Path -Parent $FfmpegPath
+$ffprobePath = Join-Path $ffmpegBinDir 'ffprobe.exe'
+if (-not (Test-Path -LiteralPath $ffprobePath)) {
+	throw "FFprobe is required alongside FFmpeg to preserve source sample rate and channel count: $ffprobePath"
+}
 $ffmpegLicense = Join-Path (Split-Path -Parent $ffmpegBinDir) 'LICENSE.txt'
 if (-not (Test-Path -LiteralPath $ffmpegLicense)) {
 	throw "FFmpeg license file not found: $ffmpegLicense"
@@ -94,6 +98,7 @@ if (-not (Test-Path -LiteralPath $ffmpegLicense)) {
 
 New-Item -ItemType Directory -Path $ffmpegDir -Force | Out-Null
 Copy-Item -LiteralPath $FfmpegPath -Destination (Join-Path $ffmpegDir 'ffmpeg.exe') -Force
+Copy-Item -LiteralPath $ffprobePath -Destination (Join-Path $ffmpegDir 'ffprobe.exe') -Force
 Copy-Item -LiteralPath $ffmpegLicense -Destination (Join-Path $ffmpegDir 'FFmpeg-LICENSE.txt') -Force
 
 & $python -m PyInstaller `
@@ -112,6 +117,7 @@ Copy-Item -LiteralPath $ffmpegLicense -Destination (Join-Path $ffmpegDir 'FFmpeg
 	--collect-all moderngl `
 	--collect-all glcontext `
 	--add-binary "$(Join-Path $ffmpegDir 'ffmpeg.exe');bin" `
+	--add-binary "$(Join-Path $ffmpegDir 'ffprobe.exe');bin" `
 	--add-data "$(Join-Path $ffmpegDir 'FFmpeg-LICENSE.txt');." `
 	--distpath $distDir `
 	--workpath $specDir `

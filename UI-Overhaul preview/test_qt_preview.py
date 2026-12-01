@@ -161,11 +161,11 @@ class PreviewTests(unittest.TestCase):
         self.assertNotEqual(backgrounds[0], backgrounds[1])
         menu.deleteLater()
 
-    def test_media_controls_are_round_and_inactive(self):
+    def test_media_controls_are_round_and_disabled_for_empty_queue(self):
         self.window.show()
         controls = self.window.centralWidget().findChildren(QPushButton, "mediaControl")
         play = self.window.centralWidget().findChild(QPushButton, "play")
-        self.assertEqual(len(controls), 2)
+        self.assertEqual(len(controls), 3)
         self.assertIsNotNone(play)
         for theme in ("light", "dark"):
             self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData(theme))
@@ -199,7 +199,7 @@ class PreviewTests(unittest.TestCase):
             self.assertLess(mini.width(), self.window.width())
             for view in (mini, full):
                 controls = view.findChildren(QPushButton)
-                self.assertEqual(len(controls), 3)
+                self.assertEqual(len(controls), 4)
                 self.assertTrue(all(not button.isEnabled() for button in controls))
             mini.findChild(QToolButton, "miniFullScreen").click()
             QTest.qWait(500)
@@ -280,15 +280,15 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual((art.artwork.width(), art.artwork.height()), (2048, 2048))
         image = art.grab().toImage()
         ratio = image.devicePixelRatio()
-        expected = QImage(round(140 * ratio), round(140 * ratio), QImage.Format.Format_ARGB32_Premultiplied)
+        expected = QImage(image.size(), QImage.Format.Format_ARGB32_Premultiplied)
         expected.setDevicePixelRatio(ratio)
         painter = QPainter(expected)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        painter.drawPixmap(QRectF(0, 0, 140, 140), art.artwork, QRectF(art.artwork.rect()))
+        painter.drawPixmap(QRectF(2, 2, art.width() - 4, art.height() - 4), art.artwork, QRectF(art.artwork.rect()))
         painter.end()
         for x, y in ((25, 30), (70, 70), (100, 110)):
             actual_pixel = image.pixelColor(round((x + 2) * ratio), round((y + 2) * ratio))
-            expected_pixel = expected.pixelColor(round(x * ratio), round(y * ratio))
+            expected_pixel = expected.pixelColor(round((x + 2) * ratio), round((y + 2) * ratio))
             self.assertEqual(actual_pixel, expected_pixel)
         with patch("qt_preview.QPixmap") as pixmap:
             pixmap.return_value.isNull.return_value = True
@@ -551,7 +551,7 @@ class PreviewTests(unittest.TestCase):
         dialog = self.window.settings_dialog.findChild(QDialog, "aboutDialog")
         self.assertIsNotNone(dialog)
         self.assertTrue(dialog.isVisible())
-        self.assertIn("0.0.6.0beta 2 development", dialog.findChild(QLabel, "aboutVersion").text())
+        self.assertIn("0.0.6.0beta 2", dialog.findChild(QLabel, "aboutVersion").text())
         self.assertIn("Wayland", dialog.findChild(QLabel, "aboutChanges").text())
         self.assertIn("not connected", dialog.findChild(QLabel, "aboutNotice").text())
         self.assertEqual(dialog.findChild(QLabel, "aboutRuntime").text(), self.window.runtime_info.text())
@@ -736,8 +736,11 @@ class PreviewTests(unittest.TestCase):
         with patch.object(hints, "colorScheme", return_value=Qt.ColorScheme.Light):
             self.window.update_theme(Qt.ColorScheme.Light)
             self.assertFalse(self.window.is_dark_theme())
-        self.assertFalse(self.window.mica_checkbox.isEnabled())
-        self.assertIn("requires Windows", self.window.mica_status.text())
+        with patch("qt_preview.windows_backdrop_supported", return_value=False):
+            unsupported = PreviewWindow(self.settings)
+            self.assertFalse(unsupported.mica_checkbox.isEnabled())
+            self.assertIn("requires Windows", unsupported.mica_status.text())
+            unsupported.close()
 
     def test_mica_preference_and_errors(self):
         with patch("qt_preview.windows_backdrop_supported", return_value=True), patch("qt_preview.apply_native_window_style", return_value=None) as native:
@@ -985,15 +988,17 @@ class PreviewTests(unittest.TestCase):
         self.assertIn("Audio file not found", message.call_args.args[3])
         self.assertEqual(self.window.audio_queue.paths, ())
 
-    def test_unimplemented_application_controls_are_inactive(self):
+    def test_migrated_controls_and_unimplemented_artwork_editor(self):
         buttons = self.window.centralWidget().findChildren(QPushButton)
         self.assertTrue(buttons)
         enabled = {button.objectName() for button in buttons if button.isEnabled()}
-        self.assertEqual(enabled, {"addAudioFiles", "addAudioFolder", "removeQueueTracks", "clearQueue"})
-        checkboxes = self.window.centralWidget().findChildren(QCheckBox)
-        self.assertTrue(checkboxes)
-        self.assertTrue(all(not checkbox.isEnabled() for checkbox in checkboxes))
-        self.assertTrue(all(field.isReadOnly() for field in self.window.findChildren(QLineEdit)))
+        self.assertTrue({"addAudioFiles", "addAudioFolder", "removeQueueTracks", "clearQueue",
+                         "startSingleConversion", "startBatchConversion"}.issubset(enabled))
+        artwork = next(button for button in buttons if button.text() == "Artwork & tags")
+        self.assertFalse(artwork.isEnabled())
+        self.assertTrue(self.window.batch_conversion.recursive.isEnabled())
+        self.assertFalse(self.window.single_conversion.title_entry.isReadOnly())
+        self.assertTrue(self.window.single_conversion.source.isReadOnly())
 
 
 if __name__ == "__main__":

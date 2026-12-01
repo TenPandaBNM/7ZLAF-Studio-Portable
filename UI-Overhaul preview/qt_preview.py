@@ -1,5 +1,6 @@
 """Experimental Qt preview with in-progress application service migration."""
 
+import multiprocessing
 import os
 import sys
 from pathlib import Path
@@ -13,10 +14,12 @@ from PySide6.QtWidgets import (
 )
 
 from audio_queue import AUDIO_EXTENSIONS, AudioQueue
+from media_controller import MediaController
+from media_pages import ConversionPage, DiscPage, music_folder
 from system_info import SystemInfoWorker
 
 
-PREVIEW_VERSION = "0.0.6.0beta 2 development (Wayland alpha, Windows 7-inspired preview)"
+PREVIEW_VERSION = "0.0.6.0beta 2 (Wayland alpha, initial media migration)"
 PREVIEW_CHANGES = (
     "Experimental Qt interface with player, queue, CD ripper and conversion previews.\n"
     "Mini player and full-screen example views.\n"
@@ -30,7 +33,9 @@ PREVIEW_CHANGES = (
     "On-demand system/GPU inventory with bundled MIT-licensed lfreist/hwinfo and native OS fallbacks.\n"
     "Responsive page scrolling and settings categories in wrapping tab rows.\n"
     "Shared window appearance and artwork glass background in full-screen preview.\n"
-    "Beta 2 development: add, remove and clear audio queue entries; playback remains unconnected."
+    "Beta 2: shared playback, seek, volume, live artwork/metadata and spectrum.\n"
+    "Single/batch v5 conversion with lossless verification and cancellable background jobs.\n"
+    "Initial optical-drive scan, eject and secure selected-track WAV ripping. Advanced legacy options remain placeholders."
 )
 
 LEGACY_TOGGLES = (
@@ -470,12 +475,23 @@ class SpectrumPreview(QWidget):
         super().__init__()
         self.setObjectName("spectrumPreview")
         self.setMinimumHeight(126)
-        self.setAccessibleName("Static example spectrum visualizer")
+        self.setAccessibleName("Audio spectrum visualizer")
+        self.heights = [0] * 15
+
+    def set_samples(self, samples):
+        self.heights = [0] * 15
+        if samples is not None:
+            import numpy as np
+            spectrum = np.abs(np.fft.rfft(samples * np.hanning(len(samples)))) / max(1, len(samples))
+            edges = np.geomspace(1, len(spectrum), 16).astype(int)
+            self.heights = [min(100, max(0, float(spectrum[start:max(start + 1, end)].max()) * 600))
+                            for start, end in zip(edges, edges[1:])]
+        self.update()
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor("#07121e"))
-        heights = (25, 45, 72, 57, 84, 65, 93, 70, 48, 74, 55, 35, 61, 42, 23)
+        heights = self.heights
         padding, gap = 12, 4
         width = max(1.0, (self.width() - 2 * padding - gap * (len(heights) - 1)) / len(heights))
         usable = max(1, self.height() - 2 * padding)
@@ -620,6 +636,10 @@ class PreviewWindow(QMainWindow):
         self.system_info_worker = None
         self.appearance_dialogs = []
         self.audio_queue = AudioQueue()
+        self.media = MediaController(self.audio_queue, self)
+        self.transports = []
+        self.track_metadata = {}
+        self.displayed_path = None
         self.wayland_opacity = QApplication.platformName().lower().startswith("wayland")
         self.opacity_supported = self.wayland_opacity or QApplication.platformName().lower() in ("windows", "xcb", "cocoa")
         self.mica_supported = windows_backdrop_supported()
@@ -660,7 +680,7 @@ class PreviewWindow(QMainWindow):
         brand.setObjectName("brand")
         header_row.addWidget(brand)
         header_row.addStretch()
-        notice = QLabel("EXPERIMENTAL QT PREVIEW - Playback and conversion are not connected")
+        notice = QLabel("BETA 2 PREVIEW - Core media services migrated; advanced legacy options remain placeholders")
         notice.setObjectName("notice")
         notice.setWordWrap(True)
         header_row.addWidget(notice, 1)
@@ -723,7 +743,7 @@ class PreviewWindow(QMainWindow):
         sidebar_layout.setContentsMargins(0, 0, 0, 0)
         sidebar_layout.setSpacing(0)
         sidebar_layout.addWidget(self.navigation)
-        note = QLabel("Development preview\nQueue management and appearance settings work. Playback and conversion are visual only.")
+        note = QLabel("Development preview\nPlayback, queue, conversion and basic WAV ripping are connected. Legacy settings marked placeholder are not connected.")
         note.setObjectName("previewNote")
         note.setWordWrap(True)
         sidebar_layout.addWidget(note)
@@ -738,6 +758,88 @@ class PreviewWindow(QMainWindow):
         self.apply_glass_settings()
         self.update_theme()
         QApplication.styleHints().colorSchemeChanged.connect(self.update_theme)
+        self.media.changed.connect(self.refresh_playback)
+        self.media.loaded.connect(self.display_track)
+        self.media.status.connect(self.report_media_status)
+        self.media.error.connect(self.report_media_error)
+        self.queue_list.itemDoubleClicked.connect(lambda item: self.media.play_index(self.queue_list.row(item)))
+        self.queue_table.cellDoubleClicked.connect(lambda row, column: self.media.play_index(row))
+        for label in self.findChildren(QLabel):
+            if label.objectName() in ("currentTrack", "currentArtist", "terminal"):
+                label.setTextFormat(Qt.TextFormat.PlainText)
+                label.setWordWrap(True)
+        self.audio_format.setTextFormat(Qt.TextFormat.PlainText)
+        self.refresh_playback()
+
+    def report_media_status(self, message):
+        self.activity.setText(message)
+        self.statusBar().showMessage(message)
+
+    def report_media_error(self, message):
+        self.report_media_status(message)
+        self.show_message(self, QMessageBox.Icon.Warning, "Media operation failed", message,
+                          QMessageBox.StandardButton.Ok, QMessageBox.StandardButton.Ok)
+
+    def display_track(self, path, meta):
+        self.displayed_path = path
+        if path is not None:
+            self.track_metadata[path] = meta
+        artwork = QPixmap()
+        data = meta.get("art_bytes", b"")
+        if data and not artwork.loadFromData(data):
+            self.report_media_status("Album artwork could not be decoded; using the default artwork.")
+        if artwork.isNull():
+            artwork = QPixmap(str(Path(__file__).with_name("default-album-art.png")))
+        for art in self.findChildren(AlbumArt):
+            art.artwork = artwork
+            art.setAccessibleName("Album artwork" if data else "Default 7ZLAF logo album artwork")
+            art.update()
+        for background in (self.pages.widget(0).widget(), self.full_screen_player.findChild(GlassBackground, "fullScreenBackground")):
+            background.set_artwork(artwork)
+        self.update_queue_view()
+        self.refresh_playback()
+
+    def refresh_playback(self):
+        meta, path, engine = self.media.meta, self.media.path, self.media.engine
+        if path is None and self.displayed_path is not None:
+            self.display_track(None, {})
+            return
+        tags = meta.get("tags", {})
+        title = tags.get("title") or (path.stem if path else "No track loaded")
+        artist = " - ".join(str(tags.get(key, "")) for key in ("artist", "album") if tags.get(key))
+        for label in self.findChildren(QLabel, "currentTrack"):
+            label.setText(str(title))
+        for label in self.findChildren(QLabel, "currentArtist"):
+            label.setText(artist)
+        self.audio_format.setText(f"{meta.get('mode_label', '')} - {meta.get('sample_rate', 0)} Hz" if path else "Select a queued track to play")
+        duration = float(meta.get("duration", 0))
+        position = engine.get_time() if engine is not None and path else 0
+        playing = False
+        if engine is not None:
+            with engine.lock:
+                playing = engine.playing
+        busy = "Decode" in self.media.jobs or self.media.closing
+        for controls in self.transports:
+            controls["play"].setEnabled(bool(self.audio_queue.paths) and not busy)
+            controls["play"].setText("Ⅱ" if playing else "▶")
+            controls["play"].setAccessibleName("Pause" if playing else "Play")
+            for key in ("previous", "next"):
+                controls[key].setEnabled(bool(self.audio_queue.paths) and not busy)
+            controls["stop"].setEnabled(path is not None or busy)
+            slider = controls["progress"]
+            slider.setEnabled(path is not None and not busy)
+            if not slider.isSliderDown():
+                with QSignalBlocker(slider):
+                    slider.setRange(0, max(1, int(duration * 1000)))
+                    slider.setValue(int(position * 1000))
+            controls["time"].setText(f"{int(position) // 60}:{int(position) % 60:02d} / {int(duration) // 60}:{int(duration) % 60:02d}")
+            if "volume" in controls:
+                with QSignalBlocker(controls["volume"]):
+                    controls["volume"].setValue(round(self.media.volume * 100))
+        if engine is not None:
+            samples, _ = engine.get_vis_window()
+            for visualizer in self.findChildren(SpectrumPreview):
+                visualizer.set_samples(samples)
 
     def mode_button(self, text, name, callback):
         button = QToolButton()
@@ -766,6 +868,7 @@ class PreviewWindow(QMainWindow):
         dialog = AppearanceMessageBox(self, parent)
         dialog.setIcon(icon)
         dialog.setWindowTitle(title)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
         dialog.setText(text)
         dialog.setStandardButtons(buttons)
         dialog.setDefaultButton(default)
@@ -795,14 +898,14 @@ class PreviewWindow(QMainWindow):
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(8, 8, 8, 8)
         header = QHBoxLayout()
-        label = QLabel("Mini player - example track")
-        label.setObjectName("sectionTitle")
+        label = QLabel("No track loaded")
+        label.setObjectName("currentTrack")
         header.addWidget(label)
         header.addStretch()
         header.addWidget(self.mode_button("Full screen", "miniFullScreen", self.open_full_screen))
         header.addWidget(self.mode_button("Close", "closeMiniPlayer", dialog.close))
         layout.addLayout(header)
-        notice = QLabel("Preview only - playback is not connected")
+        notice = QLabel("Shared playback controls - select tracks in the main queue")
         notice.setWordWrap(True)
         layout.addWidget(notice)
         layout.addWidget(self.transport(compact=True))
@@ -815,7 +918,7 @@ class PreviewWindow(QMainWindow):
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(16, 16, 16, 16)
         header = QHBoxLayout()
-        title = QLabel("Now playing - preview only")
+        title = QLabel("Now playing")
         title.setObjectName("title")
         header.addWidget(title)
         header.addStretch()
@@ -830,17 +933,19 @@ class PreviewWindow(QMainWindow):
         art = AlbumArt(264)
         stage.set_artwork(art.artwork)
         stage_layout.addWidget(art, 0, Qt.AlignmentFlag.AlignHCenter)
-        track = QLabel("Example track")
+        track = QLabel("No track loaded")
+        track.setObjectName("currentTrack")
         track.setAlignment(Qt.AlignmentFlag.AlignCenter)
         track.setStyleSheet("font-size: 24px; font-weight: 600;")
         stage_layout.addWidget(track)
-        artist = QLabel("Example artist  •  Example album")
+        artist = QLabel()
+        artist.setObjectName("currentArtist")
         artist.setAlignment(Qt.AlignmentFlag.AlignCenter)
         stage_layout.addWidget(artist)
         visualizer = SpectrumPreview()
         visualizer.setMaximumSize(640, 126)
         stage_layout.addWidget(visualizer, 0, Qt.AlignmentFlag.AlignHCenter)
-        notice = QLabel("Playback and visualizer are examples, not connected media.")
+        notice = QLabel("Shared playback and artwork with the main player")
         notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
         notice.setWordWrap(True)
         stage_layout.addWidget(notice)
@@ -1130,7 +1235,7 @@ class PreviewWindow(QMainWindow):
         details.setWordWrap(True)
         heading.addWidget(details, 1)
         layout.addLayout(heading)
-        notice = QLabel("Preview only: playback, CD ripping and conversion are not connected.", dialog)
+        notice = QLabel("Beta 2 migration: core playback, conversion and basic WAV ripping are connected. Legacy options marked placeholder are not connected.", dialog)
         notice.setObjectName("aboutNotice")
         notice.setWordWrap(True)
         layout.addWidget(notice)
@@ -1226,6 +1331,10 @@ class PreviewWindow(QMainWindow):
         self.apply_native_appearance()
 
     def closeEvent(self, event):
+        if not self.media.shutdown():
+            self.report_media_status("Stopping media workers. Please close again when the operation has finished.")
+            event.ignore()
+            return
         worker = self.system_info_worker
         if worker is not None and worker.isRunning():
             worker.requestInterruption()
@@ -1329,11 +1438,14 @@ class PreviewWindow(QMainWindow):
         content.set_artwork(album_art.artwork)
         stage_layout.addWidget(album_art)
         details = QVBoxLayout()
-        title = QLabel("Example track")
-        title.setObjectName("sectionTitle")
+        title = QLabel("No track loaded")
+        title.setObjectName("currentTrack")
         details.addWidget(title)
-        details.addWidget(QLabel("Example artist  •  Example album"))
-        details.addWidget(QLabel("Lossless audio  •  44.1 kHz"))
+        artist = QLabel()
+        artist.setObjectName("currentArtist")
+        details.addWidget(artist)
+        self.audio_format = QLabel("Select a queued track to play")
+        details.addWidget(self.audio_format)
         audio_actions = QHBoxLayout()
         for text, name, callback in (("Add audio files", "addAudioFiles", self.add_audio_files),
                                      ("Add folder", "addAudioFolder", self.add_audio_folder)):
@@ -1365,7 +1477,10 @@ class PreviewWindow(QMainWindow):
         queue_title = QLabel("Now playing")
         queue_title.setObjectName("sectionTitle")
         queue_layout.addWidget(queue_title)
-        queue_layout.addWidget(QLabel("Example track\nExample artist • Example album"))
+        now_playing = QLabel("No track loaded")
+        now_playing.setObjectName("currentTrack")
+        now_playing.setWordWrap(True)
+        queue_layout.addWidget(now_playing)
         queue_label = QLabel("Play queue")
         queue_label.setObjectName("sectionTitle")
         queue_layout.addWidget(queue_label)
@@ -1396,9 +1511,10 @@ class PreviewWindow(QMainWindow):
         activity_title = QLabel("Activity")
         activity_title.setObjectName("sectionTitle")
         activity_layout.addWidget(activity_title)
-        terminal = QLabel("7ZLAF Studio UI preview\nNo actions are connected.")
-        terminal.setObjectName("terminal")
-        activity_layout.addWidget(terminal)
+        self.activity = QLabel("Ready. Add audio files, then double-click a queued track to play.")
+        self.activity.setObjectName("terminal")
+        self.activity.setWordWrap(True)
+        activity_layout.addWidget(self.activity)
         inspector.addWidget(activity)
         inspector.addStretch()
         self.player_columns.addWidget(self.player_main, 1)
@@ -1407,7 +1523,7 @@ class PreviewWindow(QMainWindow):
         return scroll
 
     def queue_page(self):
-        widget, layout = self.page("Play queue", "Files queued for the future playback integration")
+        widget, layout = self.page("Play queue", "Double-click a track to play")
         box, box_layout = panel()
         self.queue_table = table(("#", "File", "Artist", "Length"), ())
         self.queue_table.setObjectName("queueTable")
@@ -1436,16 +1552,28 @@ class PreviewWindow(QMainWindow):
                 item = QTableWidgetItem(value)
                 item.setToolTip(str(path))
                 self.queue_table.setItem(row, column, item)
-        self.queue_count.setText(f"{len(paths)} queued tracks (playback not connected)")
+        self.queue_count.setText(f"{len(paths)} queued tracks")
+        self.media.queue_changed()
+        for row, path in enumerate(paths):
+            meta = self.track_metadata.get(path, {})
+            tags = meta.get("tags", {})
+            if tags.get("title"):
+                self.queue_table.item(row, 1).setText(str(tags["title"]))
+            self.queue_table.item(row, 2).setText(str(tags.get("artist", "")))
+            if "duration" in meta:
+                seconds = int(meta["duration"])
+                self.queue_table.item(row, 3).setText(f"{seconds // 60}:{seconds % 60:02d}")
+        if self.transports:
+            self.refresh_playback()
 
     def add_audio_files(self):
         patterns = " ".join(f"*{extension}" for extension in AUDIO_EXTENSIONS)
-        paths, _ = QFileDialog.getOpenFileNames(self, "Add audio files", "", f"Audio files ({patterns});;All files (*)")
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add audio files", music_folder(), f"Audio files ({patterns});;All files (*)")
         if paths:
             self.add_to_queue(lambda: self.audio_queue.add_files(paths))
 
     def add_audio_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, "Add audio folder")
+        folder = QFileDialog.getExistingDirectory(self, "Add audio folder", music_folder())
         if folder:
             self.add_to_queue(lambda: self.audio_queue.add_folder(folder))
 
@@ -1467,85 +1595,68 @@ class PreviewWindow(QMainWindow):
         self.audio_queue.clear()
         self.update_queue_view()
 
+    def service_page(self, content):
+        background = GlassBackground()
+        layout = QVBoxLayout(background)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.addWidget(content)
+        return background
+
     def cd_page(self):
-        widget, layout = self.page("CD ripper", "Select tracks and prepare an audio CD for ripping")
-        box, box_layout = panel()
-        fields(box_layout, (("Optical drive", "Example optical drive"), ("Save to", "Choose an output folder")))
-        actions(box_layout, ("Refresh drives", "Scan audio CD", "Eject / close tray"))
-        box_layout.addWidget(QLabel("No disc scanned in this preview."))
-        box_layout.addWidget(table(("Track", "Title", "Duration", "Status"), ()))
-        actions(box_layout, ("Rip selected tracks",))
-        layout.addWidget(box)
-        layout.addStretch()
-        return widget
+        self.disc_page = DiscPage(self.media)
+        return self.service_page(self.disc_page)
 
     def single_page(self):
-        widget, layout = self.page("Single-track conversion", "Prepare an individual audio file")
-        box, box_layout = panel()
-        fields(box_layout, (("Source file", "Choose an audio file"), ("Profile", "Example profile"), ("Title", "Track title"), ("Artist", "Artist name")))
-        actions(box_layout, ("Browse", "Encode to .7ZLAF"))
-        layout.addWidget(box)
-        layout.addStretch()
-        return widget
+        self.single_conversion = ConversionPage(self.media)
+        return self.service_page(self.single_conversion)
 
     def batch_page(self):
-        widget, layout = self.page("Batch album conversion", "Prepare a folder of audio files")
-        box, box_layout = panel()
-        fields(box_layout, (("Album folder", "Choose a source folder"), ("Output folder", "Choose an output folder")))
-        for text, checked in (("Include subfolders", False), ("Skip existing files", True), ("Embed artwork", True)):
-            checkbox = QCheckBox(text)
-            checkbox.setChecked(checked)
-            checkbox.setEnabled(False)
-            box_layout.addWidget(checkbox)
-        actions(box_layout, ("Start conversion",))
-        layout.addWidget(box)
-        layout.addStretch()
-        return widget
+        self.batch_conversion = ConversionPage(self.media, batch=True)
+        return self.service_page(self.batch_conversion)
 
     def transport(self, compact=False):
         frame = QFrame()
         frame.setObjectName("transport")
         layout = QVBoxLayout(frame)
         layout.setContentsMargins(8, 3, 8, 3)
-        progress = QProgressBar()
-        progress.setRange(0, 100)
-        progress.setValue(27)
-        progress.setTextVisible(False)
-        progress.setFixedHeight(4)
-        progress.setAccessibleName("Example playback progress")
+        progress = QSlider(Qt.Orientation.Horizontal)
+        progress.setRange(0, 1)
+        progress.setAccessibleName("Playback position")
+        progress.valueChanged.connect(self.media.seek)
         layout.addWidget(progress)
         row = QHBoxLayout()
         layout.addLayout(row)
         if not compact:
-            track_label = QLabel("Example track  •  Example artist")
+            track_label = QLabel("No track loaded")
+            track_label.setObjectName("currentTrack")
             track_label.setWordWrap(True)
             row.addWidget(track_label)
         row.addStretch()
-        row.addWidget(QLabel("1:00 / 3:42"))
-        previous = inactive_button("◀◀")
-        previous.setObjectName("mediaControl")
-        previous.setFixedSize(36, 36)
-        previous.setAccessibleName("Previous track (not connected)")
-        row.addWidget(previous)
-        play = inactive_button("▶")
-        play.setObjectName("play")
-        play.setFixedSize(44, 44)
-        play.setAccessibleName("Play (not connected)")
-        row.addWidget(play)
-        next_track = inactive_button("▶▶")
-        next_track.setObjectName("mediaControl")
-        next_track.setFixedSize(36, 36)
-        next_track.setAccessibleName("Next track (not connected)")
-        row.addWidget(next_track)
+        time_label = QLabel("0:00 / 0:00")
+        row.addWidget(time_label)
+        controls = {"progress": progress, "time": time_label}
+        for text, key, label, callback in (("◀◀", "previous", "Previous track", lambda: self.media.skip(-1)),
+                                           ("▶", "play", "Play", self.media.toggle_play),
+                                           ("■", "stop", "Stop", self.media.stop),
+                                           ("▶▶", "next", "Next track", lambda: self.media.skip(1))):
+            button = QPushButton(text)
+            button.setObjectName("play" if key == "play" else "mediaControl")
+            button.setFixedSize(44 if key == "play" else 36, 44 if key == "play" else 36)
+            button.setAccessibleName(label)
+            button.clicked.connect(callback)
+            row.addWidget(button)
+            controls[key] = button
         row.addStretch()
         if not compact:
             row.addWidget(QLabel("Volume"))
             volume = QSlider(Qt.Orientation.Horizontal)
             volume.setRange(0, 100)
             volume.setValue(70)
-            volume.setEnabled(False)
+            volume.valueChanged.connect(self.media.set_volume)
             volume.setFixedWidth(100)
             row.addWidget(volume)
+            controls["volume"] = volume
+        self.transports.append(controls)
         return frame
 
 
@@ -1564,4 +1675,5 @@ def main():
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()
     sys.exit(main())
