@@ -4,7 +4,7 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QRectF, QSettings
+from PySide6.QtCore import Qt, QRectF, QSettings, QSysInfo, qVersion
 from PySide6.QtGui import QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QGraphicsBlurEffect,
@@ -13,18 +13,20 @@ from PySide6.QtWidgets import (
 )
 
 
-PREVIEW_VERSION = "0.0.5.38 UI review"
+PREVIEW_VERSION = "0.0.5.38 UI review 2 (Wayland alpha)"
 PREVIEW_CHANGES = (
     "Experimental Qt interface with player, queue, CD ripper and conversion previews.\n"
     "Mini player and full-screen example views.\n"
     "Aero-inspired artwork, light shafts, blur and adjustable transparency.\n"
+    "Wayland alpha support, with version and display backend visible in Settings.\n"
+    "Window edges now follow the selected opacity without a transparent gap.\n"
     "Native Wayland review packages and a Linux AppImage.\n"
     "Windows installer folder and output-folder choices."
 )
 
 STYLE = """
 QMainWindow, QWidget { color: #1d3445; font-family: 'Segoe UI'; font-size: 13px; }
-QMainWindow { background: #8eb6ce; }
+QMainWindow, QWidget#previewContent { background: #8eb6ce; }
 QDialog#appearanceDialog, QWidget#settingsContent, QScrollArea#settingsScroll { background: #f3faff; }
 QDialog#aboutDialog, QScrollArea#aboutScroll, QLabel#aboutChanges { background: #f3faff; }
 QComboBox { color: #1d3445; background: #ffffff; border: 1px solid #8dabbc; border-radius: 2px; padding: 4px 6px; }
@@ -79,7 +81,7 @@ QScrollArea { border: 0; background: #edf6fb; }
 
 DARK_STYLE = """
 QMainWindow, QWidget { color: #e4f0f7; }
-QMainWindow { background: #243f51; }
+QMainWindow, QWidget#previewContent { background: #243f51; }
 QDialog#appearanceDialog, QWidget#settingsContent, QScrollArea#settingsScroll { background: #1d303e; }
 QDialog#aboutDialog, QScrollArea#aboutScroll, QLabel#aboutChanges { background: #1d303e; }
 QComboBox { color: #e4f0f7; background: #263d4c; border: 1px solid #668da3; }
@@ -433,6 +435,7 @@ class PreviewWindow(QMainWindow):
         self.setWindowIcon(window_icon)
 
         root = QWidget()
+        root.setObjectName("previewContent")
         self.setCentralWidget(root)
         self.content_opacity = None
         if self.wayland_opacity:
@@ -620,6 +623,14 @@ class PreviewWindow(QMainWindow):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(10)
+        self.runtime_info = QLabel(
+            f"{PREVIEW_VERSION}\nQt {qVersion()} | {QSysInfo.prettyProductName()}\n"
+            f"Display backend: {QApplication.platformName()}", content
+        )
+        self.runtime_info.setObjectName("runtimeInfo")
+        self.runtime_info.setWordWrap(True)
+        self.runtime_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.runtime_info)
         layout.addWidget(QLabel("Color theme", self.settings_dialog))
         self.theme_combo = QComboBox(self.settings_dialog)
         self.theme_combo.setObjectName("colorTheme")
@@ -730,6 +741,11 @@ class PreviewWindow(QMainWindow):
         notice.setObjectName("aboutNotice")
         notice.setWordWrap(True)
         layout.addWidget(notice)
+        runtime = QLabel(self.runtime_info.text(), dialog)
+        runtime.setObjectName("aboutRuntime")
+        runtime.setWordWrap(True)
+        runtime.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(runtime)
         title = QLabel("Changes in this UI review", dialog)
         title.setObjectName("sectionTitle")
         layout.addWidget(title)
@@ -802,7 +818,10 @@ class PreviewWindow(QMainWindow):
             self.setWindowOpacity(opacity / 100 if enabled else 1.0)
             self.glass_status.setText("Applies to the entire window, including controls; may interfere with Mica. Desktop blur is not provided.")
         else:
-            self.glass_status.setText("Window transparency is unavailable on this Qt platform; the opaque glass style remains active.")
+            self.glass_status.setText(
+                f"Window transparency is unavailable on Qt backend '{QApplication.platformName()}'; "
+                "the opaque glass style remains active. Include the version and display backend above when reporting this issue."
+            )
         strength = self.shaft_slider.value()
         self.shaft_slider.setEnabled(self.shaft_checkbox.isChecked())
         self.shaft_label.setText(f"Light shaft intensity: {strength}%")

@@ -298,6 +298,60 @@ class PreviewTests(unittest.TestCase):
             self.assertAlmostEqual(restored.content_opacity.opacity(), 0.60)
             restored.close()
 
+    def test_wayland_window_edges_follow_content_opacity(self):
+        with patch.object(QApplication, "platformName", return_value="wayland"):
+            window = PreviewWindow(self.settings)
+            self.addCleanup(window.close)
+            window.show()
+            for theme in ("light", "dark"):
+                window.theme_combo.setCurrentIndex(window.theme_combo.findData(theme))
+                for enabled, opacity in ((False, 94), (True, 94), (True, 60), (True, 100), (False, 60)):
+                    with self.subTest(theme=theme, enabled=enabled, opacity=opacity):
+                        window.opacity_slider.setValue(opacity)
+                        window.glass_checkbox.setChecked(enabled)
+                        self.app.processEvents()
+                        image = window.grab().toImage()
+                        expected = round(255 * opacity / 100) if enabled else 255
+                        for x, y in ((1, 1), (image.width() - 2, 1), (1, image.height() - 2),
+                                     (image.width() - 2, image.height() - 2), (image.width() // 2, 1),
+                                     (1, image.height() // 2)):
+                            self.assertAlmostEqual(image.pixelColor(x, y).alpha(), expected, delta=1,
+                                                   msg=f"Transparent gap at window edge ({x}, {y})")
+
+    def test_wayland_backends_enable_checkbox_independently_of_distro(self):
+        for backend in ("wayland", "wayland-egl"):
+            for distro in ("Bazzite", "Fedora Linux", "Ubuntu", "Debian GNU/Linux", "Arch Linux", "openSUSE Tumbleweed"):
+                with self.subTest(backend=backend, distro=distro), \
+                     patch.object(QApplication, "platformName", return_value=backend), \
+                     patch("qt_preview.QSysInfo.prettyProductName", return_value=distro):
+                    window = PreviewWindow(self.settings)
+                    self.assertTrue(window.glass_checkbox.isEnabled())
+                    self.assertIn(distro, window.runtime_info.text())
+                    self.assertIn(f"Display backend: {backend}", window.runtime_info.text())
+                    self.assertIn("Wayland alpha", window.runtime_info.text())
+                    window.glass_checkbox.click()
+                    self.assertTrue(window.opacity_slider.isEnabled())
+                    self.assertTrue(window.content_opacity.isEnabled())
+                    self.assertNotIn("unavailable", window.glass_status.text())
+                    window.glass_checkbox.click()
+                    self.assertFalse(window.content_opacity.isEnabled())
+                    window.close()
+
+    def test_native_wayland_surface_has_alpha(self):
+        if not self.app.platformName().lower().startswith("wayland"):
+            self.skipTest("Requires a real Wayland compositor; platform mocks do not validate surfaces")
+        self.window.show()
+        self.assertTrue(QTest.qWaitForWindowExposed(self.window))
+        self.assertGreaterEqual(self.window.windowHandle().format().alphaBufferSize(), 8)
+        self.assertTrue(self.window.glass_checkbox.isEnabled())
+        self.window.glass_checkbox.click()
+        self.window.opacity_slider.setValue(60)
+        QTest.qWait(100)
+        self.assertAlmostEqual(self.window.content_opacity.opacity(), 0.6)
+        self.window.glass_checkbox.click()
+        self.assertFalse(self.window.content_opacity.isEnabled())
+        self.assertGreaterEqual(self.window.windowHandle().format().alphaBufferSize(), 8)
+
     def test_unsupported_platform_remains_opaque_without_losing_preference(self):
         self.settings.setValue("glass/enabled", True)
         self.settings.setValue("glass/opacity", 75)
@@ -308,6 +362,8 @@ class PreviewTests(unittest.TestCase):
             self.assertFalse(window.opacity_slider.isEnabled())
             self.assertEqual(window.windowOpacity(), 1.0)
             self.assertIn("unavailable", window.glass_status.text())
+            self.assertIn("'minimal'", window.glass_status.text())
+            self.assertIn("Display backend: minimal", window.runtime_info.text())
             window.close()
         with patch.object(QApplication, "platformName", return_value="windows"):
             window = PreviewWindow(self.settings)
@@ -367,13 +423,14 @@ class PreviewTests(unittest.TestCase):
         self.assertIn("0.0.5.38 UI review", dialog.findChild(QLabel, "aboutVersion").text())
         self.assertIn("Wayland", dialog.findChild(QLabel, "aboutChanges").text())
         self.assertIn("not connected", dialog.findChild(QLabel, "aboutNotice").text())
+        self.assertEqual(dialog.findChild(QLabel, "aboutRuntime").text(), self.window.runtime_info.text())
         for theme in ("light", "dark"):
             self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData(theme))
             self.app.processEvents()
             image = dialog.grab().toImage()
             ratio = image.devicePixelRatio()
             background = image.pixelColor(2, 2)
-            for name in ("aboutVersion", "aboutNotice", "aboutChanges"):
+            for name in ("aboutVersion", "aboutNotice", "aboutRuntime", "aboutChanges"):
                 label = dialog.findChild(QLabel, name)
                 point = label.mapTo(dialog, label.rect().topLeft())
                 left, top = round(point.x() * ratio), round(point.y() * ratio)
