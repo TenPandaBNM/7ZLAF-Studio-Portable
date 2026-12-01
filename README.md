@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.png" alt="7ZLAF Studio logo" width="200">
+</p>
+
 # 7ZLAF Studio
 
 7ZLAF Studio is a desktop music player, audio CD ripper, and lossless audio encoder built around the custom `.7ZLAF` format. It combines a playlist, spectrum visualizer, equalizer, album-art and tag tools, and single-track and album-folder conversion in one application.
