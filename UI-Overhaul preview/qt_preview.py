@@ -8,10 +8,19 @@ from PySide6.QtCore import Qt, QRectF, QSettings
 from PySide6.QtGui import QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QGraphicsBlurEffect,
-    QGraphicsScene, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QProgressBar, QPushButton, QScrollArea, QSlider, QStackedWidget,
+    QGraphicsOpacityEffect, QGraphicsScene, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow, QProgressBar, QPushButton, QScrollArea, QSlider, QStackedWidget,
     QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
+
+PREVIEW_VERSION = "0.0.5.38 UI review"
+PREVIEW_CHANGES = (
+    "Experimental Qt interface with player, queue, CD ripper and conversion previews.\n"
+    "Mini player and full-screen example views.\n"
+    "Aero-inspired artwork, light shafts, blur and adjustable transparency.\n"
+    "Native Wayland review packages and a Linux AppImage.\n"
+    "Windows installer folder and output-folder choices."
+)
 
 STYLE = """
 QMainWindow, QWidget { color: #1d3445; font-family: 'Segoe UI'; font-size: 13px; }
@@ -404,8 +413,12 @@ class PreviewWindow(QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
         self.settings = settings if settings is not None else QSettings("7ZLAF Studio", "Qt Preview")
-        self.opacity_supported = QApplication.platformName().lower() in ("windows", "xcb", "cocoa")
+        self.wayland_opacity = QApplication.platformName().lower().startswith("wayland")
+        self.opacity_supported = self.wayland_opacity or QApplication.platformName().lower() in ("windows", "xcb", "cocoa")
         self.mica_supported = windows_backdrop_supported()
+        self.setObjectName("previewWindow")
+        if self.wayland_opacity:
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setWindowTitle("7ZLAF Studio - Experimental Qt Preview")
         self.resize(1200, 800)
         if getattr(sys, "frozen", False):
@@ -419,6 +432,11 @@ class PreviewWindow(QMainWindow):
 
         root = QWidget()
         self.setCentralWidget(root)
+        self.content_opacity = None
+        if self.wayland_opacity:
+            self.content_opacity = QGraphicsOpacityEffect(root)
+            self.content_opacity.setOpacity(1.0)
+            root.setGraphicsEffect(self.content_opacity)
         outer = QVBoxLayout(root)
         outer.setContentsMargins(4, 4, 4, 4)
         outer.setSpacing(0)
@@ -665,6 +683,10 @@ class PreviewWindow(QMainWindow):
         explanation = QLabel("Blur, edge refraction and light shafts affect the simulated page background, not the desktop or controls.", self.settings_dialog)
         explanation.setWordWrap(True)
         layout.addWidget(explanation)
+        about = QPushButton("About 7ZLAF Studio", self.settings_dialog)
+        about.setObjectName("openAbout")
+        about.clicked.connect(self.open_about)
+        layout.addWidget(about)
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=self.settings_dialog)
         close.rejected.connect(self.settings_dialog.close)
         dialog_layout.addWidget(close)
@@ -687,6 +709,41 @@ class PreviewWindow(QMainWindow):
         if error:
             self.mica_status.setText(error)
 
+    def open_about(self):
+        dialog = QDialog(self.settings_dialog)
+        dialog.setObjectName("aboutDialog")
+        dialog.setWindowTitle("About 7ZLAF Studio")
+        dialog.resize(500, 400)
+        layout = QVBoxLayout(dialog)
+        heading = QHBoxLayout()
+        logo = QLabel(dialog)
+        logo.setPixmap(self.windowIcon().pixmap(64, 64))
+        heading.addWidget(logo)
+        details = QLabel(f"7ZLAF Studio\nExperimental Qt preview\nVersion: {PREVIEW_VERSION}", dialog)
+        details.setObjectName("aboutVersion")
+        details.setWordWrap(True)
+        heading.addWidget(details, 1)
+        layout.addLayout(heading)
+        notice = QLabel("Preview only: playback, CD ripping and conversion are not connected.", dialog)
+        notice.setObjectName("aboutNotice")
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+        title = QLabel("Changes in this UI review", dialog)
+        title.setObjectName("sectionTitle")
+        layout.addWidget(title)
+        changes = QLabel(PREVIEW_CHANGES, dialog)
+        changes.setObjectName("aboutChanges")
+        changes.setWordWrap(True)
+        scroll = QScrollArea(dialog)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(changes)
+        layout.addWidget(scroll, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok, parent=dialog)
+        buttons.accepted.connect(dialog.accept)
+        layout.addWidget(buttons)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.show()
+
     def is_dark_theme(self):
         preference = self.theme_combo.currentData()
         if preference == "system":
@@ -695,7 +752,10 @@ class PreviewWindow(QMainWindow):
 
     def update_theme(self, *args):
         dark = self.is_dark_theme()
-        self.setStyleSheet(STYLE + (DARK_STYLE if dark else ""))
+        style = STYLE + (DARK_STYLE if dark else "")
+        if self.wayland_opacity:
+            style += "\nQMainWindow#previewWindow { background: transparent; }"
+        self.setStyleSheet(style)
         for background in self.findChildren(GlassBackground):
             background.set_dark(dark)
         self.apply_native_appearance()
@@ -731,8 +791,12 @@ class PreviewWindow(QMainWindow):
         opacity = self.opacity_slider.value()
         self.opacity_slider.setEnabled(enabled)
         self.opacity_label.setText(f"Window opacity: {opacity}%")
-        self.setWindowOpacity(opacity / 100 if enabled else 1.0)
-        if self.opacity_supported:
+        if self.wayland_opacity:
+            self.content_opacity.setOpacity(opacity / 100 if enabled else 1.0)
+            self.content_opacity.setEnabled(enabled and opacity < 100)
+            self.glass_status.setText("Wayland transparency affects the app content and controls, not compositor-drawn window decorations. Desktop blur is not provided.")
+        elif self.opacity_supported:
+            self.setWindowOpacity(opacity / 100 if enabled else 1.0)
             self.glass_status.setText("Applies to the entire window, including controls; may interfere with Mica. Desktop blur is not provided.")
         else:
             self.glass_status.setText("Window transparency is unavailable on this Qt platform; the opaque glass style remains active.")

@@ -267,10 +267,41 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(reopened.windowOpacity(), 1.0)
             reopened.close()
 
-    def test_unsupported_platform_remains_opaque_without_losing_preference(self):
+    def test_wayland_transparency_persists_and_renders_alpha(self):
         self.settings.setValue("glass/enabled", True)
         self.settings.setValue("glass/opacity", 75)
         with patch.object(QApplication, "platformName", return_value="wayland"):
+            window = PreviewWindow(self.settings)
+            window.show()
+            self.app.processEvents()
+            self.assertTrue(window.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
+            self.assertTrue(window.glass_checkbox.isEnabled())
+            self.assertTrue(window.opacity_slider.isEnabled())
+            self.assertTrue(window.content_opacity.isEnabled())
+            self.assertAlmostEqual(window.content_opacity.opacity(), 0.75)
+            image = window.grab().toImage()
+            self.assertLess(image.pixelColor(20, 20).alpha(), 255)
+            window.opacity_slider.setValue(60)
+            self.app.processEvents()
+            self.assertLess(window.grab().toImage().pixelColor(20, 20).alpha(), image.pixelColor(20, 20).alpha())
+            window.tab_buttons[1].click()
+            self.assertEqual(window.pages.currentIndex(), 1)
+            window.open_settings()
+            self.assertTrue(window.settings_dialog.isVisible())
+            window.glass_checkbox.setChecked(False)
+            self.assertFalse(window.content_opacity.isEnabled())
+            window.close()
+            restored = PreviewWindow(self.settings)
+            self.assertFalse(restored.glass_checkbox.isChecked())
+            self.assertEqual(restored.opacity_slider.value(), 60)
+            restored.glass_checkbox.setChecked(True)
+            self.assertAlmostEqual(restored.content_opacity.opacity(), 0.60)
+            restored.close()
+
+    def test_unsupported_platform_remains_opaque_without_losing_preference(self):
+        self.settings.setValue("glass/enabled", True)
+        self.settings.setValue("glass/opacity", 75)
+        with patch.object(QApplication, "platformName", return_value="minimal"):
             window = PreviewWindow(self.settings)
             self.assertTrue(window.glass_checkbox.isChecked())
             self.assertFalse(window.glass_checkbox.isEnabled())
@@ -324,6 +355,20 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(reopened.shaft_slider.value(), 100)
         reopened.close()
         restored.close()
+
+    def test_about_dialog_shows_version_and_change_log(self):
+        self.window.open_settings()
+        self.window.settings_dialog.findChild(QPushButton, "openAbout").click()
+        self.app.processEvents()
+        from PySide6.QtWidgets import QDialog, QLabel
+        dialog = self.window.settings_dialog.findChild(QDialog, "aboutDialog")
+        self.assertIsNotNone(dialog)
+        self.assertTrue(dialog.isVisible())
+        self.assertIn("0.0.5.38 UI review", dialog.findChild(QLabel, "aboutVersion").text())
+        self.assertIn("Wayland", dialog.findChild(QLabel, "aboutChanges").text())
+        self.assertIn("not connected", dialog.findChild(QLabel, "aboutNotice").text())
+        dialog.accept()
+        self.assertFalse(dialog.isVisible())
 
     def test_player_artwork_background_and_light_shafts(self):
         player = self.window.pages.widget(0).widget()
