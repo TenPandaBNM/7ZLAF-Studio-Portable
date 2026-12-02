@@ -32,8 +32,9 @@ from media_pages import ConversionPage, DiscPage, LinuxPlaybackSettings, Metadat
 from system_info import SystemInfoWorker
 
 
-PREVIEW_VERSION = "0.0.6.0beta 4 (Wayland alpha)"
+PREVIEW_VERSION = "0.0.6.0beta 5 (Wayland alpha)"
 PREVIEW_CHANGES = (
+    "Beta 5: parallel encoding, direct .7ZLAF CD ripping, selectable read modes and manual online metadata/artwork selection.\n"
     "Beta 4: same-endpoint Windows shared playback with WASAPI conversion; no silent output-device fallback.\n"
     "Strict exclusive output checks and honest shared output status on Windows and Linux.\n"
     "CPU/RAM-bounded parallel low-end .7ZLAF v5 encoding is the new-settings default; single-worker and classic modes remain selectable.\n"
@@ -1635,7 +1636,7 @@ class PreviewWindow(QMainWindow):
         details.setWordWrap(True)
         heading.addWidget(details, 1)
         layout.addLayout(heading)
-        notice = QLabel("Beta 4: shared endpoint selection and strict exclusive playback; direct CD, CTDB verify/repair, C2 pointers, conversion, metadata and diagnostics remain connected.", dialog)
+        notice = QLabel("Beta 5: parallel encoding, direct .7ZLAF CD ripping, Secure/Fast reads, manual metadata/artwork search and configurable CD loading without autoplay.", dialog)
         notice.setObjectName("aboutNotice")
         notice.setWordWrap(True)
         layout.addWidget(notice)

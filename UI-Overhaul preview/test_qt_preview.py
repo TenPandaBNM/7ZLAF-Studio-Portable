@@ -581,9 +581,9 @@ class PreviewTests(unittest.TestCase):
         dialog = self.window.settings_dialog.findChild(QDialog, "aboutDialog")
         self.assertIsNotNone(dialog)
         self.assertTrue(dialog.isVisible())
-        self.assertIn("0.0.6.0beta 4", dialog.findChild(QLabel, "aboutVersion").text())
+        self.assertIn("0.0.6.0beta 5", dialog.findChild(QLabel, "aboutVersion").text())
         self.assertIn("Wayland", dialog.findChild(QLabel, "aboutChanges").text())
-        self.assertIn("Beta 4", dialog.findChild(QLabel, "aboutNotice").text())
+        self.assertIn("Beta 5", dialog.findChild(QLabel, "aboutNotice").text())
         self.assertEqual(dialog.findChild(QLabel, "aboutRuntime").text(), self.window.runtime_info.text())
         for theme in ("light", "dark"):
             self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData(theme))

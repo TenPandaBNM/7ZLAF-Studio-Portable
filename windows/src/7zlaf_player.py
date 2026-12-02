@@ -33,7 +33,7 @@ import email.utils as _email_utils
 #   anonymous/default-library bucket (per-User-Agent caps are aggregate across callers).
 # - Neither User-Agent identification nor OAuth2 user login increases the ~1 req/sec/IP rate limit
 #   or guarantees zero HTTP 503 responses under server load; retain client pacing + Retry-After backoff.
-MUSICBRAINZ_USER_AGENT = "7ZLAF-Studio/0.0.6.0beta4 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
+MUSICBRAINZ_USER_AGENT = "7ZLAF-Studio/0.0.6.0beta5 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
 _Z7_USER_AGENT = MUSICBRAINZ_USER_AGENT
 _MB_RATE_LOCK = threading.Lock()
 _MB_NEXT_ALLOWED_T = 0.0

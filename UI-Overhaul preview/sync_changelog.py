@@ -10,6 +10,14 @@ import subprocess
 ROOT = Path(__file__).resolve().parent.parent
 
 PREVIEW_HISTORY = (
+    ("0.0.6.0 beta 5", (
+        "CPU/RAM-bounded parallel low-end v5 encoding is the new-settings default, preserving saved classic and single-worker choices.",
+        "Linux discovers kernel ALSA analog/USB outputs omitted by PortAudio and checks exact hardware stream formats.",
+        "CD ripping supports verified .7ZLAF output and Secure/Fast reads with independent C2/CTDB controls.",
+        "Manual online metadata and artwork selection is available for CD, single-track and batch conversion.",
+        "Separate saved automatic CD queue and online metadata/artwork toggles never start playback automatically.",
+        "MSI ProductVersion advances to 0.6.5 for upgrades from beta 4; physical DAC/optical-drive acceptance remains outstanding.",
+    )),
     ("0.0.6.0 beta 4", (
         "Selected shared endpoints are retained on both systems; WASAPI shared output permits Windows mixer format conversion without switching devices.",
         "Exclusive modes require the explicit native hardware backend; stream routing and sample-rate mismatches fail instead of being called bit-perfect.",

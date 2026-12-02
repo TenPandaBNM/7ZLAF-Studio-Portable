@@ -31,12 +31,14 @@ class ChangelogGenerationTests(unittest.TestCase):
         self.assertIn("<li>A &amp; B</li>", page)
         self.assertLess(page.index("beta &lt;2&gt;"), page.index("Master build source"))
 
-    def test_default_preview_history_includes_beta4_and_preserves_prior_builds(self):
+    def test_default_preview_history_includes_beta5_and_preserves_prior_builds(self):
         page = render_page("abc123", "2026-12-01", [])
         self.assertIn("beta 2 media hotfix 1 (0077a76)", page)
         self.assertIn("beta 1 (b2fb48c)", page)
         self.assertIn("beta 3 (3924233)", page)
         self.assertIn("0.0.6.0 beta 4", page)
+        self.assertIn("0.0.6.0 beta 5", page)
+        self.assertLess(page.index("0.0.6.0 beta 5"), page.index("0.0.6.0 beta 4"))
         self.assertLess(page.index("0.0.6.0 beta 4"), page.index("beta 3 (3924233)"))
 
 

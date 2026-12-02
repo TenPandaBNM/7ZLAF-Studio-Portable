@@ -2,6 +2,14 @@
 <h1>7ZLAF Studio - Full change log</h1>
 <h2>Experimental Qt preview test builds</h2>
 <p>These historical notes describe each preview at that stage, not the current feature status or a stable release.</p>
+<h3>0.0.6.0 beta 5</h3><ul>
+<li>CPU/RAM-bounded parallel low-end v5 encoding is the new-settings default, preserving saved classic and single-worker choices.</li>
+<li>Linux discovers kernel ALSA analog/USB outputs omitted by PortAudio and checks exact hardware stream formats.</li>
+<li>CD ripping supports verified .7ZLAF output and Secure/Fast reads with independent C2/CTDB controls.</li>
+<li>Manual online metadata and artwork selection is available for CD, single-track and batch conversion.</li>
+<li>Separate saved automatic CD queue and online metadata/artwork toggles never start playback automatically.</li>
+<li>MSI ProductVersion advances to 0.6.5 for upgrades from beta 4; physical DAC/optical-drive acceptance remains outstanding.</li>
+</ul>
 <h3>0.0.6.0 beta 4</h3><ul>
 <li>Selected shared endpoints are retained on both systems; WASAPI shared output permits Windows mixer format conversion without switching devices.</li>
 <li>Exclusive modes require the explicit native hardware backend; stream routing and sample-rate mismatches fail instead of being called bit-perfect.</li>
