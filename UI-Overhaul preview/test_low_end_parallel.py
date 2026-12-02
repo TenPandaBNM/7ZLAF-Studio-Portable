@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import hashlib
 import io
+import json
 from multiprocessing import shared_memory as mp_shm
 import os
 from pathlib import Path
@@ -107,6 +108,16 @@ class LowEndParallelEncoderTests(unittest.TestCase):
         write_wav_pcm(
             cls.multi_chunk_wav,
             cls.multi_chunk_pcm,
+            channels=2,
+            sample_width=2,
+            sample_rate=44100,
+        )
+        cls.single_chunk_frames = 12288
+        cls.single_chunk_pcm = build_synthetic_stereo_16bit_pcm(cls.single_chunk_frames, seed=202)
+        cls.single_chunk_wav = cls.shared_dir / "single_chunk_stereo16.wav"
+        write_wav_pcm(
+            cls.single_chunk_wav,
+            cls.single_chunk_pcm,
             channels=2,
             sample_width=2,
             sample_rate=44100,
@@ -568,13 +579,54 @@ class LowEndParallelEncoderTests(unittest.TestCase):
         )
         self.assertFalse(lee.ensure_frozen_multiprocessing_support())
 
+    def _assert_identical_v5_audio_container_excluding_provenance(
+        self,
+        bytes_a: bytes,
+        bytes_b: bytes,
+        *,
+        expected_backend_a: str,
+        expected_backend_b: str,
+    ) -> None:
+        sec_a = lee.unpack_v5_container_sections(self.core, bytes_a)
+        sec_b = lee.unpack_v5_container_sections(self.core, bytes_b)
+
+        self.assertEqual(sec_a["magic"], self.core.MAGIC_V5)
+        self.assertEqual(sec_b["magic"], self.core.MAGIC_V5)
+        self.assertEqual(sec_a["audio_header_fields"], sec_b["audio_header_fields"])
+        self.assertEqual(sec_a["art_len"], sec_b["art_len"])
+        self.assertEqual(sec_a["art_bytes_stored"], sec_b["art_bytes_stored"])
+        self.assertEqual(
+            hashlib.sha256(sec_a["audio_payload"]).hexdigest(),
+            hashlib.sha256(sec_b["audio_payload"]).hexdigest(),
+        )
+        self.assertEqual(sec_a["audio_payload"], sec_b["audio_payload"])
+
+        spec_a = lee.get_encoder_backend_spec(expected_backend_a)
+        spec_b = lee.get_encoder_backend_spec(expected_backend_b)
+        self.assertEqual(sec_a["tags"].get(lee.ENCODER_TAG_GENERATION), lee.ENCODER_GENERATION_V6)
+        self.assertEqual(sec_a["tags"].get(lee.ENCODER_TAG_BACKEND), spec_a.id)
+        self.assertEqual(sec_a["tags"].get(lee.ENCODER_TAG_MODE), spec_a.label)
+        self.assertEqual(sec_b["tags"].get(lee.ENCODER_TAG_GENERATION), lee.ENCODER_GENERATION_V6)
+        self.assertEqual(sec_b["tags"].get(lee.ENCODER_TAG_BACKEND), spec_b.id)
+        self.assertEqual(sec_b["tags"].get(lee.ENCODER_TAG_MODE), spec_b.label)
+
+        non_prov_a = {
+            k: v for k, v in sec_a["tags"].items() if k not in lee.ENCODER_PROVENANCE_TAG_KEYS
+        }
+        non_prov_b = {
+            k: v for k, v in sec_b["tags"].items() if k not in lee.ENCODER_PROVENANCE_TAG_KEYS
+        }
+        self.assertEqual(non_prov_a, non_prov_b)
+
     def test_bit_exact_equivalence_with_single_worker_and_legacy_decoders(self) -> None:
-        """Multi-chunk parallel encoding must produce bit-for-bit identical .7ZLAF containers
-        to single-worker low_end and decode losslessly under both C and pure-Python v5 decoders.
+        """Multi-chunk parallel encoding must produce bit-for-bit identical encoded audio payloads
+        to single-worker Potato (differing only in stored V6 mode provenance tags), identical full
+        containers across worker counts for the same V6 mode, and decode losslessly under C/Python.
         """
         for profile in ("Fast", "Aggressive", "Insane"):
             with self.subTest(profile=profile):
                 out_single = self.root / f"single_{profile}.7ZLAF"
+                out_parallel_1w = self.root / f"parallel_1w_{profile}.7ZLAF"
                 out_parallel = self.root / f"parallel_{profile}.7ZLAF"
 
                 res_s = lee.encode_audio_to_7zlaf_v5_low_end(
@@ -582,6 +634,13 @@ class LowEndParallelEncoderTests(unittest.TestCase):
                     str(self.multi_chunk_wav),
                     str(out_single),
                     profile,
+                )
+                res_p1 = lee.encode_audio_to_7zlaf_v5_low_end_parallel(
+                    self.core,
+                    str(self.multi_chunk_wav),
+                    str(out_parallel_1w),
+                    profile,
+                    max_workers=1,
                 )
                 res_p = lee.encode_audio_to_7zlaf_v5_low_end_parallel(
                     self.core,
@@ -592,28 +651,45 @@ class LowEndParallelEncoderTests(unittest.TestCase):
                 )
 
                 self.assertEqual(res_s["backend"], "v6_potato")
+                self.assertEqual(res_p1["backend"], "v6_standard")
                 self.assertEqual(res_p["backend"], "v6_standard")
+                self.assertFalse(res_p1["used_process_pool"])
                 self.assertTrue(res_p["used_process_pool"])
                 self.assertEqual(res_p["effective_workers"], 3)
                 self.assertTrue(res_s["lossless_ok"])
+                self.assertTrue(res_p1["lossless_ok"])
                 self.assertTrue(res_p["lossless_ok"])
 
                 bytes_single = out_single.read_bytes()
+                bytes_parallel_1w = out_parallel_1w.read_bytes()
                 bytes_parallel = out_parallel.read_bytes()
                 self.assertEqual(
                     hashlib.sha256(bytes_parallel).hexdigest(),
-                    hashlib.sha256(bytes_single).hexdigest(),
-                    f"Parallel output differed from deterministic single-worker container on {profile}",
+                    hashlib.sha256(bytes_parallel_1w).hexdigest(),
+                    f"Same-mode V6 Standard 3-worker container differed from 1-worker container on {profile}",
+                )
+                self._assert_identical_v5_audio_container_excluding_provenance(
+                    bytes_single,
+                    bytes_parallel,
+                    expected_backend_a="v6_potato",
+                    expected_backend_b="v6_standard",
                 )
 
                 meta_c, pcm_c = self.core.decode_7zlaf(str(out_parallel))
                 self.assertEqual(pcm_c, self.multi_chunk_pcm)
                 self.assertEqual(meta_c["num_frames"], self.multi_chunk_frames)
+                self.assertEqual(meta_c["version"], 5)
+                self.assertIn("V6 - Standard (8 Threads mode)", meta_c["mode_label"])
+                self.assertNotIn("v5", meta_c["mode_label"].lower())
 
                 with patch.object(self.core, "_FAST_LIB", None):
                     meta_py, pcm_py = self.core.decode_7zlaf(str(out_parallel))
                 self.assertEqual(pcm_py, self.multi_chunk_pcm)
                 self.assertEqual(meta_py["num_frames"], self.multi_chunk_frames)
+                self.assertEqual(meta_py["version"], 5)
+                self.assertIn("V6 - Standard (8 Threads mode)", meta_py["mode_label"])
+                self.assertTrue(meta_py["mode_label"].endswith("[Python-Slow]"))
+                self.assertNotIn("v5", meta_py["mode_label"].lower())
 
     def test_lossless_8_16_24_32bit_multichannel_tags_artwork_and_byte_planes(self) -> None:
         # 1) 8-bit unsigned mono WAV (single-chunk fast path)
@@ -1142,7 +1218,13 @@ class LowEndParallelEncoderTests(unittest.TestCase):
         self.assertTrue(res_1w["lossless_ok"])
         self.assertTrue(res_par["lossless_ok"])
         self.assertTrue(res_par["used_process_pool"])
-        self.assertEqual(out_1w.read_bytes(), out_par.read_bytes())
+        self._assert_identical_v5_audio_container_excluding_provenance(
+            out_1w.read_bytes(),
+            out_par.read_bytes(),
+            expected_backend_a="v6_potato",
+            expected_backend_b="v6_standard",
+        )
+        self.assertEqual(self.core.decode_7zlaf(str(out_par))[1], perf_pcm)
         self.assertLess(
             wall_par,
             wall_1w * 0.85,
@@ -1370,10 +1452,372 @@ class LowEndParallelEncoderTests(unittest.TestCase):
             lambda _msg: None,
             encoder_backend=lee.ENCODER_BACKEND_LOW_END,
         )
+        ref_std_svc = pyi_root / "unfrozen_ref_std_svc.7ZLAF"
+        ms.convert_track(
+            self.multi_chunk_wav,
+            ref_std_svc,
+            "Fast",
+            ms.Cancellation(),
+            lambda _msg: None,
+            encoder_backend=lee.ENCODER_BACKEND_V6_STANDARD,
+        )
 
-        self.assertEqual(out_svc.read_bytes(), ref_svc.read_bytes())
-        self.assertEqual(out_direct.read_bytes(), ref_direct.read_bytes())
+        self.assertEqual(out_svc.read_bytes(), ref_std_svc.read_bytes())
+        self._assert_identical_v5_audio_container_excluding_provenance(
+            out_svc.read_bytes(),
+            ref_svc.read_bytes(),
+            expected_backend_a="v6_standard",
+            expected_backend_b="v6_potato",
+        )
+        self._assert_identical_v5_audio_container_excluding_provenance(
+            out_direct.read_bytes(),
+            ref_direct.read_bytes(),
+            expected_backend_a="v6_standard",
+            expected_backend_b="v6_potato",
+        )
         self.assertEqual(self.core.decode_7zlaf(str(out_svc))[1], self.multi_chunk_pcm)
+        self.assertEqual(self.core.decode_7zlaf(str(out_direct))[1], self.multi_chunk_pcm)
+
+    def test_v6_four_modes_and_legacy_aliases_provenance_tags_and_c_python_mode_labels(self) -> None:
+        """Issue #24: All 4 V6 modes + legacy aliases must persist V6 generation/mode metadata
+        in the unchanged MAGIC_V5 container (version 5) and report V6 (never v5) in both C & Python decoders.
+        """
+        cases = [
+            ("v6_standard", "v6_standard", "V6 - Standard (8 Threads mode)"),
+            ("v6_potato", "v6_potato", "V6 - Potato (1 Thread Mode)"),
+            ("v6_high", "v6_high", "V6 - High (1/2 CPU Mode)"),
+            ("v6_experimental", "v6_experimental", "V6 - Experimental (ALL THE THREADS)"),
+            ("low_end", "v6_potato", "V6 - Potato (1 Thread Mode)"),
+            ("low_end_parallel", "v6_standard", "V6 - Standard (8 Threads mode)"),
+            (
+                "Low-end compatible v5 (single-worker, lower memory)",
+                "v6_potato",
+                "V6 - Potato (1 Thread Mode)",
+            ),
+            (
+                "Low-end v5 parallel (CPU/RAM-bounded multi-core)",
+                "v6_standard",
+                "V6 - Standard (8 Threads mode)",
+            ),
+        ]
+
+        for idx, (requested_backend, expected_id, expected_label) in enumerate(cases):
+            with self.subTest(requested_backend=requested_backend):
+                out_path = self.root / f"issue24_v6_{idx}_{expected_id}.7ZLAF"
+                mw = 1 if expected_id == "v6_potato" else 2
+                res = self.core.encode_audio_with_backend(
+                    str(self.single_chunk_wav),
+                    str(out_path),
+                    "Fast",
+                    encoder_backend=requested_backend,
+                    tags={"title": f"Track {idx}", "artist": "Issue24"},
+                    max_workers=mw,
+                )
+                self.assertTrue(res["lossless_ok"])
+                self.assertEqual(res["backend"], expected_id)
+
+                raw_bytes = out_path.read_bytes()
+                sec = lee.unpack_v5_container_sections(self.core, raw_bytes)
+                self.assertEqual(sec["magic"], self.core.MAGIC_V5)
+                self.assertEqual(sec["tags"].get("title"), f"Track {idx}")
+                self.assertEqual(sec["tags"].get("artist"), "Issue24")
+                self.assertEqual(sec["tags"].get(lee.ENCODER_TAG_GENERATION), "V6")
+                self.assertEqual(sec["tags"].get(lee.ENCODER_TAG_BACKEND), expected_id)
+                self.assertEqual(sec["tags"].get(lee.ENCODER_TAG_MODE), expected_label)
+
+                if self.core._FAST_LIB is not None:
+                    meta_c, pcm_c = self.core.decode_7zlaf(str(out_path))
+                    self.assertEqual(pcm_c, self.single_chunk_pcm)
+                    self.assertEqual(meta_c["version"], 5)
+                    self.assertTrue(
+                        meta_c["mode_label"].startswith(f"{expected_label}: Cov-LPC ("),
+                        meta_c["mode_label"],
+                    )
+                    self.assertTrue(meta_c["mode_label"].endswith("[C-SIMD]"), meta_c["mode_label"])
+                    self.assertNotIn("v5", meta_c["mode_label"].lower())
+
+                with patch.object(self.core, "_FAST_LIB", None):
+                    meta_py, pcm_py = self.core.decode_7zlaf(str(out_path))
+                self.assertEqual(pcm_py, self.single_chunk_pcm)
+                self.assertEqual(meta_py["version"], 5)
+                self.assertTrue(
+                    meta_py["mode_label"].startswith(f"{expected_label}: Cov-LPC ("),
+                    meta_py["mode_label"],
+                )
+                self.assertTrue(meta_py["mode_label"].endswith("[Python-Slow]"), meta_py["mode_label"])
+                self.assertNotIn("v5", meta_py["mode_label"].lower())
+
+    def test_unmarked_legacy_v5_and_classic_preserve_v5_label_and_clear_stale_provenance(self) -> None:
+        """Issue #24: Old unmarked v5 and classic files must stay labeled v5 even when settings
+        choose V6, and re-encoding a tagged V6 track with classic must clear stale V6 provenance.
+        """
+        import media_services as ms
+
+        studio_cfg = self.root / "studio_settings_v6.json"
+        lee.save_studio_encoder_settings(
+            "v6_experimental",
+            "Insane",
+            settings_path=studio_cfg,
+        )
+
+        # 1) Encode a V6 Experimental source track with user tags + cover art
+        art_buf = io.BytesIO()
+        self.core.Image.new("RGB", (16, 16), "navy").save(art_buf, format="PNG")
+        art_png = art_buf.getvalue()
+
+        v6_src = self.root / "source_v6_exp.7ZLAF"
+        self.core.encode_audio_with_backend(
+            str(self.single_chunk_wav),
+            str(v6_src),
+            "Fast",
+            encoder_backend="v6_experimental",
+            tags={"title": "V6 Origin", "artist": "Studio", "album": "Gen6", "year": "2026"},
+            art_bytes=art_png,
+            max_workers=2,
+        )
+        meta_v6, pcm_v6 = self.core.decode_7zlaf(str(v6_src))
+        self.assertEqual(pcm_v6, self.single_chunk_pcm)
+        self.assertEqual(meta_v6["tags"].get(lee.ENCODER_TAG_GENERATION), "V6")
+        self.assertEqual(meta_v6["tags"].get(lee.ENCODER_TAG_BACKEND), "v6_experimental")
+
+        # 2) Build an unmarked legacy pre-beta7 v5 file (same MAGIC_V5 + audio payload, no encoder_* tags)
+        sec_v6 = lee.unpack_v5_container_sections(self.core, v6_src.read_bytes())
+        legacy_tags = {"title": "PreBeta7 Track", "artist": "Legacy"}
+        legacy_tag_bytes = json.dumps(legacy_tags).encode("utf-8")
+        legacy_fields = list(sec_v6["header_fields"])
+        legacy_fields[10] = len(legacy_tag_bytes)
+        legacy_fields[11] = 0
+        legacy_v5_path = self.root / "legacy_unmarked_v5.7ZLAF"
+        legacy_v5_path.write_bytes(
+            self.core.MAGIC_V5
+            + struct.pack(self.core.HDR_V5_FMT, *legacy_fields)
+            + legacy_tag_bytes
+            + sec_v6["audio_payload"]
+        )
+
+        # Even when saved settings select V6 Experimental, unmarked v5 decodes as v5 in C & Python
+        with patch.object(lee, "default_studio_encoder_settings_path", return_value=studio_cfg):
+            if self.core._FAST_LIB is not None:
+                meta_leg_c, pcm_leg_c = self.core.decode_7zlaf(str(legacy_v5_path))
+                self.assertEqual(pcm_leg_c, self.single_chunk_pcm)
+                self.assertTrue(meta_leg_c["mode_label"].startswith("v5 Cov-LPC ("))
+                self.assertTrue(meta_leg_c["mode_label"].endswith("[C-SIMD]"))
+                self.assertNotIn("v6", meta_leg_c["mode_label"].lower())
+
+            with patch.object(self.core, "_FAST_LIB", None):
+                meta_leg_py, pcm_leg_py = self.core.decode_7zlaf(str(legacy_v5_path))
+            self.assertEqual(pcm_leg_py, self.single_chunk_pcm)
+            self.assertTrue(meta_leg_py["mode_label"].startswith("v5 Cov-LPC ("))
+            self.assertTrue(meta_leg_py["mode_label"].endswith("[Python-Slow]"))
+            self.assertNotIn("v6", meta_leg_py["mode_label"].lower())
+
+        # 3) Re-encode the tagged V6 source using classic (both via convert_track and with explicit stale tags)
+        classic_via_svc = self.root / "reencoded_classic_svc.7ZLAF"
+        ms.convert_track(
+            v6_src,
+            classic_via_svc,
+            "Fast",
+            ms.Cancellation(),
+            lambda _msg: None,
+            encoder_backend="classic",
+        )
+        classic_with_stale_tags = self.root / "reencoded_classic_stale_tags.7ZLAF"
+        self.core.encode_audio_with_backend(
+            str(v6_src),
+            str(classic_with_stale_tags),
+            "Fast",
+            encoder_backend="classic",
+            tags=dict(meta_v6["tags"]),
+        )
+
+        for classic_out in (classic_via_svc, classic_with_stale_tags):
+            sec_cls = lee.unpack_v5_container_sections(self.core, classic_out.read_bytes())
+            for prov_key in lee.ENCODER_PROVENANCE_TAG_KEYS:
+                self.assertNotIn(prov_key, sec_cls["tags"])
+            self.assertEqual(sec_cls["tags"].get("title"), "V6 Origin")
+            self.assertEqual(sec_cls["tags"].get("artist"), "Studio")
+
+            meta_cls, pcm_cls = self.core.decode_7zlaf(str(classic_out))
+            self.assertEqual(pcm_cls, self.single_chunk_pcm)
+            self.assertEqual(meta_cls["version"], 5)
+            self.assertTrue(meta_cls["mode_label"].startswith("v5 Cov-LPC ("), meta_cls["mode_label"])
+            self.assertNotIn("v6", meta_cls["mode_label"].lower())
+
+            with patch.object(self.core, "_FAST_LIB", None):
+                meta_cls_py, pcm_cls_py = self.core.decode_7zlaf(str(classic_out))
+            self.assertEqual(pcm_cls_py, self.single_chunk_pcm)
+            self.assertTrue(meta_cls_py["mode_label"].startswith("v5 Cov-LPC ("))
+            self.assertTrue(meta_cls_py["mode_label"].endswith("[Python-Slow]"))
+
+        # 4) Re-encoding a tagged V6 Experimental source using V6 Potato replaces provenance cleanly
+        reencoded_potato = self.root / "reencoded_potato.7ZLAF"
+        self.core.encode_audio_with_backend(
+            str(v6_src),
+            str(reencoded_potato),
+            "Fast",
+            encoder_backend="v6_potato",
+            tags=dict(meta_v6["tags"]),
+        )
+        meta_pot, pcm_pot = self.core.decode_7zlaf(str(reencoded_potato))
+        self.assertEqual(pcm_pot, self.single_chunk_pcm)
+        self.assertEqual(meta_pot["tags"].get(lee.ENCODER_TAG_GENERATION), "V6")
+        self.assertEqual(meta_pot["tags"].get(lee.ENCODER_TAG_BACKEND), "v6_potato")
+        self.assertEqual(meta_pot["tags"].get(lee.ENCODER_TAG_MODE), "V6 - Potato (1 Thread Mode)")
+        self.assertTrue(meta_pot["mode_label"].startswith("V6 - Potato (1 Thread Mode): Cov-LPC ("))
+
+    def test_metadata_and_artwork_copy_retains_provenance_and_legacy_v5_decoder_compat(self) -> None:
+        """Issue #24: Metadata/artwork-only copy & instant update paths must preserve V6 provenance
+        without re-encoding audio, keep classic files unmarked, and stay readable by v5 container parsers.
+        """
+        import media_services as ms
+
+        art_buf = io.BytesIO()
+        self.core.Image.new("RGB", (24, 24), "crimson").save(art_buf, format="PNG")
+        art_png = art_buf.getvalue()
+
+        v6_high = self.root / "meta_copy_v6_high.7ZLAF"
+        self.core.encode_audio_with_backend(
+            str(self.single_chunk_wav),
+            str(v6_high),
+            "Fast",
+            encoder_backend="v6_high",
+            tags={"title": "Original Title", "artist": "Original Artist", "year": "2025"},
+            art_bytes=art_png,
+            max_workers=2,
+        )
+        orig_sec = lee.unpack_v5_container_sections(self.core, v6_high.read_bytes())
+
+        # 1) Qt media_services.save_v5_metadata_copy with edited tags + removed artwork
+        meta_copy = self.root / "meta_copy_v6_high_edited.7ZLAF"
+        ms.save_v5_metadata_copy(
+            v6_high,
+            meta_copy,
+            {"title": "Remastered Title", "artist": "Updated Artist", "album": "New Album", "year": "2026"},
+            True,
+            None,
+            True,
+            True,
+            ms.Cancellation(),
+            lambda _msg: None,
+        )
+        copy_sec = lee.unpack_v5_container_sections(self.core, meta_copy.read_bytes())
+        self.assertEqual(copy_sec["audio_payload"], orig_sec["audio_payload"])
+        self.assertEqual(copy_sec["art_len"], 0)
+        self.assertEqual(copy_sec["tags"].get("title"), "Remastered Title")
+        self.assertEqual(copy_sec["tags"].get(lee.ENCODER_TAG_GENERATION), "V6")
+        self.assertEqual(copy_sec["tags"].get(lee.ENCODER_TAG_BACKEND), "v6_high")
+        self.assertEqual(copy_sec["tags"].get(lee.ENCODER_TAG_MODE), "V6 - High (1/2 CPU Mode)")
+
+        # 2) Direct Studio update_7zlaf_v5_tags_art when caller supplies only user tags
+        self.core.update_7zlaf_v5_tags_art(str(meta_copy), {"title": "Direct Tag Edit"}, art_png)
+        meta_after, pcm_after = self.core.decode_7zlaf(str(meta_copy))
+        self.assertEqual(pcm_after, self.single_chunk_pcm)
+        self.assertEqual(meta_after["tags"].get("title"), "Direct Tag Edit")
+        self.assertEqual(meta_after["tags"].get(lee.ENCODER_TAG_GENERATION), "V6")
+        self.assertEqual(meta_after["tags"].get(lee.ENCODER_TAG_BACKEND), "v6_high")
+        self.assertEqual(meta_after["tags"].get(lee.ENCODER_TAG_MODE), "V6 - High (1/2 CPU Mode)")
+        self.assertTrue(meta_after["mode_label"].startswith("V6 - High (1/2 CPU Mode): Cov-LPC ("))
+
+        # 3) Classic file edited via save_v5_metadata_copy stays unmarked v5
+        classic_src = self.root / "classic_meta_src.7ZLAF"
+        self.core.encode_audio_with_backend(
+            str(self.single_chunk_wav),
+            str(classic_src),
+            "Fast",
+            encoder_backend="classic",
+            tags={"title": "Classic Track"},
+        )
+        classic_copy = self.root / "classic_meta_copy.7ZLAF"
+        ms.save_v5_metadata_copy(
+            classic_src,
+            classic_copy,
+            {"title": "Classic Edited", "artist": "Classic Artist", "album": "", "year": ""},
+            True,
+            None,
+            False,
+            False,
+            ms.Cancellation(),
+            lambda _msg: None,
+        )
+        cls_sec = lee.unpack_v5_container_sections(self.core, classic_copy.read_bytes())
+        for prov_key in lee.ENCODER_PROVENANCE_TAG_KEYS:
+            self.assertNotIn(prov_key, cls_sec["tags"])
+        meta_cls_copy, pcm_cls_copy = self.core.decode_7zlaf(str(classic_copy))
+        self.assertEqual(pcm_cls_copy, self.single_chunk_pcm)
+        self.assertTrue(meta_cls_copy["mode_label"].startswith("v5 Cov-LPC ("))
+
+        # 4) Verify unchanged v5 container structure for older v5 decoders (standard MAGIC_V5 + 6 blobs)
+        v6_raw = meta_copy.read_bytes()
+        self.assertTrue(v6_raw.startswith(self.core.MAGIC_V5))
+        hdr_fields = struct.unpack(
+            self.core.HDR_V5_FMT,
+            v6_raw[len(self.core.MAGIC_V5) : self.core.HDR_V5_SIZE],
+        )
+        pos = self.core.HDR_V5_SIZE + hdr_fields[10] + hdr_fields[11]
+        for _ in range(6):
+            (blob_len,) = struct.unpack_from("<I", v6_raw, pos)
+            pos += 4 + blob_len
+        self.assertEqual(pos, len(v6_raw))
+
+    def test_safe_decoded_provenance_rejects_arbitrary_unsupported_or_corrupt_tags(self) -> None:
+        """Issue #24: Decoded provenance helper and _decode_v5 must safely ignore unsupported,
+        contradictory, or malformed tag payloads instead of trusting arbitrary strings or crashing.
+        """
+        v6_base = self.root / "safe_prov_base.7ZLAF"
+        self.core.encode_audio_with_backend(
+            str(self.single_chunk_wav),
+            str(v6_base),
+            "Fast",
+            encoder_backend="v6_potato",
+        )
+        base_sec = lee.unpack_v5_container_sections(self.core, v6_base.read_bytes())
+
+        bad_tag_payloads = [
+            json.dumps({"encoder_backend": "quantum_v99"}).encode("utf-8"),
+            json.dumps(
+                {
+                    "encoder_generation": "V6",
+                    "encoder_backend": "unsupported_custom_backend",
+                    "encoder_mode": "V6 - Standard (8 Threads mode)",
+                }
+            ).encode("utf-8"),
+            json.dumps({"encoder_generation": "V6", "encoder_backend": "classic"}).encode("utf-8"),
+            json.dumps({"encoder_generation": "V5", "encoder_backend": "v6_standard"}).encode("utf-8"),
+            json.dumps({"encoder_generation": "V6", "encoder_mode": "Arbitrary Injected Label"}).encode("utf-8"),
+            b'["unexpected", "json", "array"]',
+            b"{corrupt_json_bytes",
+        ]
+
+        for idx, raw_tag_bytes in enumerate(bad_tag_payloads):
+            with self.subTest(case_idx=idx, raw_tag_bytes=raw_tag_bytes):
+                fields = list(base_sec["header_fields"])
+                fields[10] = len(raw_tag_bytes)
+                fields[11] = 0
+                crafted = self.root / f"crafted_bad_tags_{idx}.7ZLAF"
+                crafted.write_bytes(
+                    self.core.MAGIC_V5
+                    + struct.pack(self.core.HDR_V5_FMT, *fields)
+                    + raw_tag_bytes
+                    + base_sec["audio_payload"]
+                )
+
+                if self.core._FAST_LIB is not None:
+                    meta_c, pcm_c = self.core.decode_7zlaf(str(crafted))
+                    self.assertEqual(pcm_c, self.single_chunk_pcm)
+                    self.assertTrue(meta_c["mode_label"].startswith("v5 Cov-LPC ("), meta_c["mode_label"])
+                    self.assertTrue(meta_c["mode_label"].endswith("[C-SIMD]"))
+                    self.assertNotIn("quantum", meta_c["mode_label"].lower())
+                    self.assertNotIn("arbitrary", meta_c["mode_label"].lower())
+                    self.assertNotIn("v6", meta_c["mode_label"].lower())
+
+                with patch.object(self.core, "_FAST_LIB", None):
+                    meta_py, pcm_py = self.core.decode_7zlaf(str(crafted))
+                self.assertEqual(pcm_py, self.single_chunk_pcm)
+                self.assertTrue(meta_py["mode_label"].startswith("v5 Cov-LPC ("), meta_py["mode_label"])
+                self.assertTrue(meta_py["mode_label"].endswith("[Python-Slow]"))
+                self.assertNotIn("quantum", meta_py["mode_label"].lower())
+                self.assertNotIn("arbitrary", meta_py["mode_label"].lower())
+                self.assertNotIn("v6", meta_py["mode_label"].lower())
 
 
 if __name__ == "__main__":

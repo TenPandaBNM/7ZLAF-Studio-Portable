@@ -6099,7 +6099,21 @@ def update_7zlaf_v5_tags_art(filepath: str, new_tags: dict, new_art_bytes: bytes
     old_tag_len, old_art_len = fields[10], fields[11]
     audio_payload = data[HDR_V5_SIZE + old_tag_len + old_art_len :]
 
-    clean_tags = {k: str(v).strip() for k, v in new_tags.items() if str(v).strip()}
+    existing_tags = {}
+    if old_tag_len > 0:
+        try:
+            parsed_existing = json.loads(
+                data[HDR_V5_SIZE : HDR_V5_SIZE + old_tag_len].decode("utf-8", errors="ignore")
+            )
+            if isinstance(parsed_existing, dict):
+                existing_tags = parsed_existing
+        except Exception:
+            existing_tags = {}
+
+    if "_SHARED_V6_ENCODER" in globals():
+        clean_tags = _SHARED_V6_ENCODER.preserve_existing_v5_provenance_tags(existing_tags, new_tags)
+    else:
+        clean_tags = {k: str(v).strip() for k, v in (new_tags or {}).items() if str(v).strip()}
     if new_art_bytes:
         stored_art, art_info = compress_artwork_lossless(new_art_bytes)
         clean_tags["art_mime"] = detect_image_mime(decompress_artwork(stored_art))
@@ -6224,7 +6238,10 @@ def _orig_encode_audio_to_7zlaf_v5(
 
     _, entropy_mode, flags_byte, winner_label, k_blob, q_main_blob, q_esc_blob, rem_blob = min(race_results, key=lambda x: x[0])
 
-    clean_tags = {k: str(v).strip() for k, v in (tags or {}).items() if str(v).strip()}
+    if "_SHARED_V6_ENCODER" in globals():
+        clean_tags = _SHARED_V6_ENCODER.apply_encoder_provenance_tags(tags, ENCODER_BACKEND_CLASSIC)
+    else:
+        clean_tags = {k: str(v).strip() for k, v in (tags or {}).items() if str(v).strip()}
     if art_bytes:
         if progress_cb:
             progress_cb("Stage 2b/3: Lossless artwork compression (racing JPEG/WebP/7ZART-LZMA2)...")
@@ -6311,9 +6328,18 @@ ENCODER_BACKEND_V6_EXPERIMENTAL = _SHARED_V6_ENCODER.ENCODER_BACKEND_V6_EXPERIME
 ENCODER_BACKEND_CLASSIC = _SHARED_V6_ENCODER.ENCODER_BACKEND_CLASSIC
 ENCODER_BACKEND_SPECS = _SHARED_V6_ENCODER.ENCODER_BACKEND_SPECS
 V6_DEFAULT_EFFECTIVE_PROFILE = _SHARED_V6_ENCODER.V6_DEFAULT_EFFECTIVE_PROFILE
+ENCODER_GENERATION_V6 = _SHARED_V6_ENCODER.ENCODER_GENERATION_V6
+ENCODER_TAG_GENERATION = _SHARED_V6_ENCODER.ENCODER_TAG_GENERATION
+ENCODER_TAG_BACKEND = _SHARED_V6_ENCODER.ENCODER_TAG_BACKEND
+ENCODER_TAG_MODE = _SHARED_V6_ENCODER.ENCODER_TAG_MODE
+ENCODER_PROVENANCE_TAG_KEYS = _SHARED_V6_ENCODER.ENCODER_PROVENANCE_TAG_KEYS
 get_encoder_backend_spec = _SHARED_V6_ENCODER.get_encoder_backend_spec
 normalize_encoder_backend = _SHARED_V6_ENCODER.normalize_encoder_backend
 resolve_saved_encoder_backend = _SHARED_V6_ENCODER.resolve_saved_encoder_backend
+apply_encoder_provenance_tags = _SHARED_V6_ENCODER.apply_encoder_provenance_tags
+preserve_existing_v5_provenance_tags = _SHARED_V6_ENCODER.preserve_existing_v5_provenance_tags
+resolve_decoded_v6_encoder_spec = _SHARED_V6_ENCODER.resolve_decoded_v6_encoder_spec
+format_v5_decoded_mode_label = _SHARED_V6_ENCODER.format_v5_decoded_mode_label
 backend_supports_profile_selection = _SHARED_V6_ENCODER.backend_supports_profile_selection
 resolve_effective_encoder_profile = _SHARED_V6_ENCODER.resolve_effective_encoder_profile
 detect_logical_cpu_threads = _SHARED_V6_ENCODER.detect_logical_cpu_threads
@@ -6516,8 +6542,13 @@ def _decode_v5(data: bytes) -> tuple[dict, bytes]:
         HDR_V5_FMT, data[len(MAGIC_V5) : HDR_V5_SIZE]
     )
     pos = HDR_V5_SIZE
-    tags = json.loads(data[pos : pos + tlen].decode("utf-8", errors="ignore")) if tlen > 0 else {}
+    raw_tag_bytes = data[pos : pos + tlen]
     pos += tlen
+    try:
+        parsed_tags = json.loads(raw_tag_bytes.decode("utf-8", errors="ignore")) if tlen > 0 else {}
+    except Exception:
+        parsed_tags = {}
+    tags = parsed_tags if isinstance(parsed_tags, dict) else {}
     art_bytes = decompress_artwork(data[pos : pos + alen]) if alen > 0 else b""
     pos += alen
 
@@ -6677,10 +6708,11 @@ def _decode_v5(data: bytes) -> tuple[dict, bytes]:
         if rc != 0:
             raise RuntimeError(f"Native v5 decoding failed (code {rc}).")
         if rc == 0:
+            avg_order = float(np.mean(od)) if od.size else 0.0
             return {
                 "version": 5, "channels": ch, "sample_width": sw, "sample_rate": sr,
                 "num_frames": frames, "duration": frames / sr if sr else 0.0,
-                "mode_label": f"v5 Cov-LPC ({np.mean(od):.1f}) + Cross + 2-LMS + {ent_tag} [C-SIMD]",
+                "mode_label": format_v5_decoded_mode_label(tags, avg_order, ent_tag, "C-SIMD"),
                 "tags": tags, "art_bytes": art_bytes,
                 "pcm_uncompressed_bytes": frames * ch * sw,
                 "audio_compressed_bytes": max(0, len(data) - tlen - alen),
@@ -6753,10 +6785,11 @@ def _decode_v5(data: bytes) -> tuple[dict, bytes]:
                 dch[it[0]][c] = dec[:, col]
 
     blks = [apply_stereo_inverse_v45(dch[b][0], dch[b][1], int(smodes[b])) if ch == 2 else np.column_stack(dch[b]) for b in range(n_blks)]
+    avg_order = float(np.mean(od)) if od.size else 0.0
     return {
         "version": 5, "channels": ch, "sample_width": sw, "sample_rate": sr,
         "num_frames": frames, "duration": frames / sr if sr else 0.0,
-        "mode_label": f"v5 Cov-LPC ({np.mean(od):.1f}) + Cross + 2-LMS + {ent_tag} [Python-Slow]",
+        "mode_label": format_v5_decoded_mode_label(tags, avg_order, ent_tag, "Python-Slow"),
         "tags": tags, "art_bytes": art_bytes,
         "pcm_uncompressed_bytes": frames * ch * sw,
         "audio_compressed_bytes": max(0, len(data) - tlen - alen),

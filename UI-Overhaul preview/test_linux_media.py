@@ -164,6 +164,143 @@ class LinuxAudioTests(unittest.TestCase):
                     self.assertTrue(raw.call_args.kwargs["dither_off"])
                     self.assertEqual(raw.call_args.kwargs["device"], 3)
 
+    def test_direct_alsa_s24_le_preserves_extrema_and_never_uses_portaudio(self):
+        import numpy as np
+        device = {"index": None, "direct_alsa": True, "is_alsa_hw": True,
+                  "hw_id": "hw:CARD=Generic_1,DEV=0", "card_idx": 1}
+        for width in (1, 2, 3):
+            with self.subTest(width=width):
+                maximum = (1 << (width * 8 - 1)) - 1
+                samples = np.array([[-maximum - 1, maximum], [1, -1], [0, 123]], dtype=np.int64)
+                original = self.core.int64_to_pcm(samples, width)
+                seg = np.frombuffer(original, dtype=np.uint8).reshape(-1, 2, 3) if width == 3 else np.frombuffer(
+                    original, dtype=np.uint8 if width == 1 else "<i2").reshape(-1, 2)
+                packed = self.core._pack_pcm_bitperfect(seg, width, "int24_32")
+                values = np.frombuffer(packed, dtype="<i4").reshape(-1, 2)
+                np.testing.assert_array_equal(values, samples << ((3 - width) * 8))
+                engine = self.engine()
+                stream = Mock(device=device["hw_id"], samplerate=96000)
+                attempts = []
+                def open_raw(**kwargs):
+                    attempts.append(kwargs["dtype"])
+                    if kwargs["dtype"] != "int24_32":
+                        raise RuntimeError("unsupported integer container")
+                    return stream
+                with patch.object(engine._pw_guard, "suspend_for_alsa_card"), \
+                     patch.object(self.core, "AlsaRawOutputStream", side_effect=open_raw), \
+                     patch.object(self.core.sd, "RawOutputStream") as pa, \
+                     patch.object(self.core, "PulseOutputStream") as pulse:
+                    engine._open_stream_internal(96000, 2, width, 1024, True, device)
+                    self.assertEqual(engine.stream_dtype, "int24_32")
+                    self.assertTrue(engine.get_output_status()[1])
+                    pa.assert_not_called()
+                    pulse.assert_not_called()
+                self.assertEqual(attempts[-1], "int24_32")
+        with self.assertRaises(ValueError):
+            self.core._pack_pcm_bitperfect(np.zeros((1, 2), dtype=np.int32), 4, "int24_32")
+
+    def test_failed_alsa_candidates_report_distinct_containers_without_shared_fallback(self):
+        engine = self.engine()
+        device = {"index": None, "direct_alsa": True, "is_alsa_hw": True,
+                  "hw_id": "hw:CARD=Generic_1,DEV=0", "card_idx": 1}
+        with patch.object(engine._pw_guard, "suspend_for_alsa_card"), \
+             patch.object(self.core, "AlsaRawOutputStream", side_effect=RuntimeError("rejected")), \
+             patch.object(self.core, "PulseOutputStream") as pulse:
+            with self.assertRaises(RuntimeError) as failure:
+                engine._open_stream_internal(96000, 2, 3, 1024, True, device)
+        for dtype in ("int24", "int32", "int24_32"):
+            self.assertIn(f"[{dtype}]", str(failure.exception))
+        self.assertIn("No output was opened", str(failure.exception))
+        self.assertFalse(engine.get_output_status()[1])
+        pulse.assert_not_called()
+
+    def test_idle_portaudio_alsa_endpoint_merges_kernel_direct_alsa_while_preserving_shared_option(self):
+        kernel = {"label": "[ALSA HW] Generic_1: ALC Analog (hw:CARD=Generic_1,DEV=0)",
+                  "index": None, "hw_id": "hw:CARD=Generic_1,DEV=0", "card_idx": 1,
+                  "pcm_device": 0, "direct_alsa": True, "is_alsa_hw": True,
+                  "is_wasapi": False, "hostapi": "ALSA"}
+        pa_devs = [{"name": "ALC Analog (hw:1,0)", "hostapi": 0, "max_output_channels": 2}]
+        with patch.object(self.core.sd, "query_hostapis", return_value=[{"name": "ALSA"}]), \
+             patch.object(self.core.sd, "query_devices", return_value=pa_devs), \
+             patch.object(self.core, "list_alsa_hardware_outputs", return_value=[kernel]):
+            merged = self.core.list_audio_output_devices()[1]
+        self.assertEqual(merged["index"], 0)
+        self.assertEqual(merged["hw_id"], "hw:CARD=Generic_1,DEV=0")
+        self.assertTrue(merged["direct_alsa"])
+
+        engine = self.engine()
+        raw_stream = Mock(device=merged["hw_id"], samplerate=96000)
+        with patch.object(engine._pw_guard, "suspend_for_alsa_card"), \
+             patch.object(self.core, "AlsaRawOutputStream", return_value=raw_stream) as direct_raw, \
+             patch.object(self.core.sd, "RawOutputStream") as pa_raw:
+            engine._open_stream_internal(96000, 2, 3, 1024, True, merged)
+            direct_raw.assert_called_once()
+            self.assertEqual(direct_raw.call_args.kwargs["device"], "hw:CARD=Generic_1,DEV=0")
+            pa_raw.assert_not_called()
+            self.assertNotIn("PortAudio device", engine.get_output_status()[0])
+
+        shared_stream = Mock(device=0, samplerate=96000)
+        with patch.object(self.core.sd, "OutputStream", return_value=shared_stream) as pa_shared:
+            engine._open_stream_internal(96000, 2, 3, 1024, False, merged)
+            pa_shared.assert_called_once()
+            self.assertEqual(pa_shared.call_args.kwargs["device"], 0)
+
+    def test_pipewire_guard_suspends_and_restores_sinks_and_duplex_sources_under_c_locale_and_retries_busy_once(self):
+        sinks_out = (
+            "Sink #41\n\tName: alsa_output.pci-0000_04_00.6.analog-stereo\n\tProperties:\n\t\talsa.card = \"1\"\n"
+            "Sink #42\n\tName: alsa_output.usb-DAC-00.analog-stereo\n\tProperties:\n\t\talsa.card = \"2\"\n"
+        )
+        sources_out = (
+            "Source #51\n\tName: alsa_output.pci-0000_04_00.6.analog-stereo.monitor\n\tProperties:\n\t\talsa.card = \"1\"\n"
+            "Source #52\n\tName: alsa_input.pci-0000_04_00.6.analog-stereo\n\tProperties:\n\t\talsa.card = \"1\"\n"
+        )
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append((tuple(cmd[1:]), kwargs.get("env", {}).get("LC_ALL")))
+            if cmd[1:] == ["list", "sinks"]:
+                return Mock(returncode=0, stdout=sinks_out)
+            if cmd[1:] == ["list", "sources"]:
+                return Mock(returncode=0, stdout=sources_out)
+            return Mock(returncode=0, stdout="")
+
+        guard = self.core._PipeWireExclusiveGuard()
+        with patch.object(self.core, "PACTL_BIN", "/usr/bin/pactl"), \
+             patch.object(self.core.subprocess, "run", side_effect=fake_run), \
+             patch.object(self.core.time, "sleep"):
+            guard.suspend_for_alsa_card(1)
+            self.assertEqual(guard.suspended_sinks, ["alsa_output.pci-0000_04_00.6.analog-stereo"])
+            self.assertEqual(guard.suspended_sources, ["alsa_input.pci-0000_04_00.6.analog-stereo"])
+            guard.release_all()
+            self.assertEqual(guard.suspended_sinks, [])
+            self.assertEqual(guard.suspended_sources, [])
+        self.assertTrue(all(locale == "C" for _, locale in calls))
+        self.assertIn((("suspend-source", "alsa_input.pci-0000_04_00.6.analog-stereo", "1"), "C"), calls)
+        self.assertIn((("suspend-source", "alsa_input.pci-0000_04_00.6.analog-stereo", "0"), "C"), calls)
+
+        engine = self.engine()
+        device = {"index": None, "direct_alsa": True, "is_alsa_hw": True,
+                  "hw_id": "hw:CARD=Generic_1,DEV=0", "card_idx": 1}
+        stream = Mock(device=device["hw_id"], samplerate=96000)
+        attempts = []
+
+        def flaky_open(**kwargs):
+            attempts.append(kwargs["dtype"])
+            if len(attempts) == 1:
+                raise RuntimeError("Direct ALSA open failed: Device or resource busy (-16).")
+            return stream
+
+        def mark_suspended(card):
+            engine._pw_guard.suspended_sinks = ["alsa_output.pci-0000_04_00.6.analog-stereo"]
+
+        with patch.object(engine._pw_guard, "suspend_for_alsa_card", side_effect=mark_suspended), \
+             patch.object(engine._pw_guard, "release_all"), \
+             patch.object(self.core.time, "sleep") as sleep_mock, \
+             patch.object(self.core, "AlsaRawOutputStream", side_effect=flaky_open):
+            engine._open_stream_internal(96000, 2, 2, 1024, True, device)
+        self.assertEqual(attempts, ["int16", "int16"])
+        sleep_mock.assert_called_once()
+
     def test_flac_does_not_spawn_ffmpeg_and_preserves_24bit_pcm(self):
         import numpy as np
         with tempfile.TemporaryDirectory() as directory:

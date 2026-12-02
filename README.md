@@ -14,6 +14,12 @@ The beta6 logo banner, Settings and About use the same release version. The play
 
 Beta6 audio-output discovery scans at startup without prompting for existing devices. Newly connected outputs offer a Yes/No selection prompt; No preserves the current route. Confirming a switch uses the selected output and existing exclusive/shared rules, not a silent fallback. Automated inventory tests do not replace physical DAC/hot-plug acceptance.
 
+### Beta7 work in progress
+
+Linux direct ALSA setup now checks exact rate, channels and integer format separately, adapting only period/buffer sizes to hardware limits. Exclusive playback suspends matching PipeWire card sinks and sources and restores them afterward. Rejected constraints report format/rate/channel details without shared-output or resampling fallback. Regression and silent libasound ABI tests are not physical Bazzite/DAC acceptance; issue #23 remains open pending that check.
+
+New V6 output stores encoder generation and selected mode in metadata, and playback identifies that V6 mode. The binary container remains v5-compatible; old unmarked files and classic-encoder output are not relabelled V6. Metadata/artwork-only copies retain encoder provenance. These source changes are for beta7; published beta6 packages are unchanged.
+
 ## Screenshots
 
 Captured from the v0.0.5.37 Linux Flatpak in an isolated virtual display with software OpenGL; no music files or CD were loaded. Appearance and available devices depend on your system.

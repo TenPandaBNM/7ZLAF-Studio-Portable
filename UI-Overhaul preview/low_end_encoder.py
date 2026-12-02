@@ -42,7 +42,8 @@ import threading
 import time
 import warnings
 import wave
-from typing import Callable
+from collections.abc import Mapping
+from typing import Any, Callable
 
 import numpy as np
 
@@ -58,6 +59,16 @@ ENCODER_BACKEND_V6_STANDARD = "v6_standard"
 ENCODER_BACKEND_V6_POTATO = "v6_potato"
 ENCODER_BACKEND_V6_HIGH = "v6_high"
 ENCODER_BACKEND_V6_EXPERIMENTAL = "v6_experimental"
+
+ENCODER_GENERATION_V6 = "V6"
+ENCODER_TAG_GENERATION = "encoder_generation"
+ENCODER_TAG_BACKEND = "encoder_backend"
+ENCODER_TAG_MODE = "encoder_mode"
+ENCODER_PROVENANCE_TAG_KEYS: tuple[str, ...] = (
+    ENCODER_TAG_GENERATION,
+    ENCODER_TAG_BACKEND,
+    ENCODER_TAG_MODE,
+)
 
 LEGACY_BACKEND_ID_LOW_END = "low_end"
 LEGACY_BACKEND_ID_LOW_END_PARALLEL = "low_end_parallel"
@@ -240,6 +251,14 @@ ENCODER_BACKEND_LABEL_TO_ID: dict[str, str] = {
     "Low-end v5 parallel (CPU/RAM-bounded multi-core)": ENCODER_BACKEND_V6_STANDARD,
 }
 
+V6_ENCODER_BACKENDS_BY_ID: dict[str, EncoderBackendSpec] = {
+    spec.id: spec for spec in V6_ENCODER_BACKEND_SPECS
+}
+
+V6_ENCODER_BACKENDS_BY_LABEL: dict[str, EncoderBackendSpec] = {
+    spec.label: spec for spec in V6_ENCODER_BACKEND_SPECS
+}
+
 
 def normalize_encoder_backend(backend: str | None) -> str:
     """Validate and resolve an encoder backend identifier or legacy alias without silent fallback."""
@@ -298,6 +317,129 @@ def is_v6_parallel_backend(backend: str | None) -> bool:
 
 def is_low_end_family_backend(backend: str | None) -> bool:
     return is_v6_family_backend(backend)
+
+
+def apply_encoder_provenance_tags(
+    tags: Mapping[str, Any] | None,
+    backend: str | None,
+) -> dict[str, str]:
+    """Prepare clean container JSON tags with authoritative encoder provenance for ``backend``.
+
+    Stale provenance keys inherited from a source track's metadata are always stripped first.
+    Newly encoded V6 outputs persist ``encoder_generation="V6"``, canonical ``encoder_backend``,
+    and exact ``encoder_mode`` label; ``classic`` outputs leave provenance keys absent.
+    """
+    resolved = normalize_encoder_backend(backend)
+    clean_tags: dict[str, str] = {}
+    if isinstance(tags, Mapping):
+        for k, v in tags.items():
+            key_s = str(k).strip()
+            val_s = str(v).strip() if v is not None else ""
+            if key_s and val_s:
+                clean_tags[key_s] = val_s
+    for prov_key in ENCODER_PROVENANCE_TAG_KEYS:
+        clean_tags.pop(prov_key, None)
+    spec = V6_ENCODER_BACKENDS_BY_ID.get(resolved)
+    if spec is not None:
+        clean_tags[ENCODER_TAG_GENERATION] = ENCODER_GENERATION_V6
+        clean_tags[ENCODER_TAG_BACKEND] = spec.id
+        clean_tags[ENCODER_TAG_MODE] = spec.label
+    return clean_tags
+
+
+def resolve_decoded_v6_encoder_spec(
+    tags: Mapping[str, Any] | None,
+) -> EncoderBackendSpec | None:
+    """Safely resolve stored V6 encoder provenance from decoded ``.7ZLAF`` v5 container tags.
+
+    Uses only stored metadata in the file (never current Studio/Qt runtime settings) and
+    ignores unmarked legacy v5 files, ``classic`` tags, or arbitrary unsupported tag values.
+    """
+    if not isinstance(tags, Mapping):
+        return None
+    raw_gen = str(tags.get(ENCODER_TAG_GENERATION) or "").strip()
+    raw_backend = str(tags.get(ENCODER_TAG_BACKEND) or "").strip()
+    raw_mode = str(tags.get(ENCODER_TAG_MODE) or "").strip()
+
+    if raw_gen and raw_gen.upper() != ENCODER_GENERATION_V6:
+        return None
+
+    if raw_backend:
+        mapped_id = LEGACY_ENCODER_BACKEND_ALIASES.get(raw_backend, raw_backend)
+        return V6_ENCODER_BACKENDS_BY_ID.get(mapped_id)
+
+    if raw_gen.upper() == ENCODER_GENERATION_V6 and raw_mode:
+        return V6_ENCODER_BACKENDS_BY_LABEL.get(raw_mode)
+
+    return None
+
+
+def preserve_existing_v5_provenance_tags(
+    existing_tags: Mapping[str, Any] | None,
+    updated_tags: Mapping[str, Any] | None,
+) -> dict[str, str]:
+    """Sanitize edited tags while preserving the existing file's audio encoder provenance."""
+    clean_tags: dict[str, str] = {}
+    if isinstance(updated_tags, Mapping):
+        for k, v in updated_tags.items():
+            key_s = str(k).strip()
+            val_s = str(v).strip() if v is not None else ""
+            if key_s and val_s:
+                clean_tags[key_s] = val_s
+    for prov_key in ENCODER_PROVENANCE_TAG_KEYS:
+        clean_tags.pop(prov_key, None)
+    existing_spec = resolve_decoded_v6_encoder_spec(existing_tags)
+    if existing_spec is not None:
+        clean_tags[ENCODER_TAG_GENERATION] = ENCODER_GENERATION_V6
+        clean_tags[ENCODER_TAG_BACKEND] = existing_spec.id
+        clean_tags[ENCODER_TAG_MODE] = existing_spec.label
+    return clean_tags
+
+
+def format_v5_decoded_mode_label(
+    tags: Mapping[str, Any] | None,
+    avg_order: float,
+    ent_tag: str,
+    decoder_impl: str,
+) -> str:
+    """Format playback ``mode_label`` from stored container provenance without mislabeling v5/V6."""
+    order_val = float(avg_order)
+    spec = resolve_decoded_v6_encoder_spec(tags)
+    if spec is not None:
+        return f"{spec.label}: Cov-LPC ({order_val:.1f}) + Cross + 2-LMS + {ent_tag} [{decoder_impl}]"
+    return f"v5 Cov-LPC ({order_val:.1f}) + Cross + 2-LMS + {ent_tag} [{decoder_impl}]"
+
+
+def unpack_v5_container_sections(core, data: bytes) -> dict[str, Any]:
+    """Unpack a ``.7ZLAF`` v5 container into header, JSON tags, artwork, and compressed audio payload."""
+    magic_len = len(core.MAGIC_V5)
+    if len(data) < core.HDR_V5_SIZE or data[:magic_len] != core.MAGIC_V5:
+        raise ValueError("Invalid .7ZLAF v5 container header.")
+    fields = struct.unpack(core.HDR_V5_FMT, data[magic_len : core.HDR_V5_SIZE])
+    tag_len = int(fields[10])
+    art_len = int(fields[11])
+    tag_start = core.HDR_V5_SIZE
+    tag_end = tag_start + tag_len
+    art_end = tag_end + art_len
+    if art_end > len(data):
+        raise ValueError("Truncated .7ZLAF v5 metadata/artwork section.")
+    tag_bytes = data[tag_start:tag_end]
+    parsed_tags: dict[str, Any] = {}
+    if tag_len > 0:
+        loaded = json.loads(tag_bytes.decode("utf-8", errors="ignore"))
+        if isinstance(loaded, dict):
+            parsed_tags = loaded
+    return {
+        "magic": data[:magic_len],
+        "header_fields": fields,
+        "audio_header_fields": fields[:10],
+        "tag_len": tag_len,
+        "art_len": art_len,
+        "tag_bytes": tag_bytes,
+        "tags": parsed_tags,
+        "art_bytes_stored": data[tag_end:art_end],
+        "audio_payload": data[art_end:],
+    }
 
 
 def backend_supports_profile_selection(backend: str | None) -> bool:
@@ -2458,7 +2600,7 @@ def encode_audio_to_7zlaf_v5_low_end(
     ) = _select_and_compress_entropy(zz_flat, per_ch_nrs, cfg, check_cancel)
     del zz_flat
 
-    clean_tags = {k: str(v).strip() for k, v in (tags or {}).items() if str(v).strip()}
+    clean_tags = apply_encoder_provenance_tags(tags, spec.id)
     if art_bytes:
         report(f"{spec.label} Stage 2b/3: Lossless artwork packaging...")
         stored_art, art_info = _compress_artwork_bounded(
@@ -3911,7 +4053,7 @@ def encode_audio_to_7zlaf_v5_low_end_parallel(
             shm_blk = None
         raise
 
-    clean_tags = {k: str(v).strip() for k, v in (tags or {}).items() if str(v).strip()}
+    clean_tags = apply_encoder_provenance_tags(tags, resolved_backend)
     if art_bytes:
         report(f"{mode_label} Stage 2b/3: Lossless artwork packaging...")
         stored_art, art_info = _compress_artwork_bounded(
@@ -4069,11 +4211,12 @@ def encode_audio_to_7zlaf_v5_for_backend(
                 if cand_name.lower().startswith(short_prof.lower()):
                     resolved_classic_prof = cand_name
                     break
+        classic_tags = apply_encoder_provenance_tags(tags, ENCODER_BACKEND_CLASSIC)
         res = core.encode_audio_to_7zlaf_v5(
             src_path,
             out_path,
             resolved_classic_prof,
-            tags=tags,
+            tags=classic_tags or None,
             art_bytes=art_bytes,
             progress_cb=progress_cb,
         )

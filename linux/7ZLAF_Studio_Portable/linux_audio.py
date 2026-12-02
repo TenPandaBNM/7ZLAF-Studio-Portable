@@ -105,15 +105,22 @@ class AlsaRawOutputStream:
 
     def __init__(self, *, device, samplerate, channels, dtype, blocksize=1024, latency=0.05,
                  clip_off=True, dither_off=True):
+        import errno
+        import math
         import re
 
         if not re.fullmatch(r"hw:(?:\d+,\d+|CARD=[A-Za-z0-9_-]+,DEV=\d+)", str(device)):
             raise ValueError("Direct ALSA requires an explicit hw device, never plug/default/dmix.")
-        formats = {"int16": ("S16_LE", 2), "int24": ("S24_3LE", 3), "int32": ("S32_LE", 4)}
-        if dtype not in formats or not 1 <= channels <= 32 or not 1 <= samplerate <= 768000:
+        formats = {"int16": ("S16_LE", 2), "int24": ("S24_3LE", 3),
+                   "int24_32": ("S24_LE", 4), "int32": ("S32_LE", 4)}
+        valid_ints = all(isinstance(v, int) and not isinstance(v, bool) for v in (samplerate, channels, blocksize))
+        valid_latency = isinstance(latency, (int, float)) and not isinstance(latency, bool) and math.isfinite(latency) and latency > 0
+        if dtype not in formats or not valid_ints or not valid_latency or not 1 <= channels <= 32 or not 1 <= samplerate <= 768000 or blocksize < 1:
             raise ValueError("Invalid direct ALSA PCM format.")
-        self.device, self.samplerate, self.channels = device, samplerate, channels
+        self.device, self.samplerate, self.channels = str(device), samplerate, channels
+        self.format_name = formats[dtype][0]
         self._frame_bytes = channels * formats[dtype][1]
+        self._eintr = -errno.EINTR
         self._pcm = ctypes.c_void_p()
         self._lib = ctypes.CDLL("libasound.so.2")
         pointer = ctypes.c_void_p
@@ -123,10 +130,17 @@ class AlsaRawOutputStream:
             "snd_pcm_drop": ([pointer], ctypes.c_int),
             "snd_pcm_prepare": ([pointer], ctypes.c_int),
             "snd_pcm_format_value": ([ctypes.c_char_p], ctypes.c_int),
-            "snd_pcm_set_params": ([pointer, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint,
-                                    ctypes.c_int, ctypes.c_uint], ctypes.c_int),
             "snd_pcm_hw_params_malloc": ([ctypes.POINTER(pointer)], ctypes.c_int),
             "snd_pcm_hw_params_free": ([pointer], None),
+            "snd_pcm_hw_params_any": ([pointer, pointer], ctypes.c_int),
+            "snd_pcm_hw_params_set_rate_resample": ([pointer, pointer, ctypes.c_uint], ctypes.c_int),
+            "snd_pcm_hw_params_set_access": ([pointer, pointer, ctypes.c_int], ctypes.c_int),
+            "snd_pcm_hw_params_set_format": ([pointer, pointer, ctypes.c_int], ctypes.c_int),
+            "snd_pcm_hw_params_set_channels": ([pointer, pointer, ctypes.c_uint], ctypes.c_int),
+            "snd_pcm_hw_params_set_rate": ([pointer, pointer, ctypes.c_uint, ctypes.c_int], ctypes.c_int),
+            "snd_pcm_hw_params_set_period_size_near": ([pointer, pointer, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int)], ctypes.c_int),
+            "snd_pcm_hw_params_set_buffer_size_near": ([pointer, pointer, ctypes.POINTER(ctypes.c_ulong)], ctypes.c_int),
+            "snd_pcm_hw_params": ([pointer, pointer], ctypes.c_int),
             "snd_pcm_hw_params_current": ([pointer, pointer], ctypes.c_int),
             "snd_pcm_hw_params_get_rate": ([pointer, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_int)], ctypes.c_int),
             "snd_pcm_hw_params_get_channels": ([pointer, ctypes.POINTER(ctypes.c_uint)], ctypes.c_int),
@@ -134,39 +148,162 @@ class AlsaRawOutputStream:
             "snd_pcm_writei": ([pointer, pointer, ctypes.c_ulong], ctypes.c_long),
             "snd_strerror": ([ctypes.c_int], ctypes.c_char_p),
         }
+        optional_signatures = {
+            "snd_pcm_hw_params_test_format": ([pointer, pointer, ctypes.c_int], ctypes.c_int),
+            "snd_pcm_hw_params_get_channels_min": ([pointer, ctypes.POINTER(ctypes.c_uint)], ctypes.c_int),
+            "snd_pcm_hw_params_get_channels_max": ([pointer, ctypes.POINTER(ctypes.c_uint)], ctypes.c_int),
+            "snd_pcm_hw_params_get_rate_min": ([pointer, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_int)], ctypes.c_int),
+            "snd_pcm_hw_params_get_rate_max": ([pointer, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_int)], ctypes.c_int),
+        }
         for name, (args, result) in signatures.items():
             fn = getattr(self._lib, name)
             fn.argtypes, fn.restype = args, result
+        for name, (args, result) in optional_signatures.items():
+            fn = getattr(self._lib, name, None)
+            if fn is not None:
+                fn.argtypes, fn.restype = args, result
         try:
-            self._check(self._lib.snd_pcm_open(ctypes.byref(self._pcm), device.encode("ascii"), 0, 0), "open")
+            open_rc = self._lib.snd_pcm_open(ctypes.byref(self._pcm), self.device.encode("ascii"), 0, 0)
+            if open_rc < 0:
+                self._pcm = ctypes.c_void_p()
+                self._check(open_rc, "open")
             fmt = self._lib.snd_pcm_format_value(formats[dtype][0].encode("ascii"))
             if fmt < 0:
                 raise RuntimeError(f"ALSA does not recognize {dtype}.")
-            # RW_INTERLEAVED and soft_resample=0: no ALSA conversion plugins or resampling.
-            self._check(self._lib.snd_pcm_set_params(self._pcm, fmt, 3, channels, samplerate, 0,
-                                                   max(20000, int(latency * 1000000))), "set exact format")
             params = pointer()
             self._check(self._lib.snd_pcm_hw_params_malloc(ctypes.byref(params)), "allocate hardware parameters")
             try:
+                def apply_exact_constraints():
+                    self._check(self._lib.snd_pcm_hw_params_any(self._pcm, params), "initialize hardware constraints")
+                    self._check(self._lib.snd_pcm_hw_params_set_rate_resample(self._pcm, params, 0), "disable resampling")
+                    self._check(self._lib.snd_pcm_hw_params_set_access(self._pcm, params, 3), "set interleaved access")
+                    rc_fmt = self._lib.snd_pcm_hw_params_set_format(self._pcm, params, fmt)
+                    if rc_fmt < 0:
+                        self._check(rc_fmt, "set integer sample format", self._probe_supported_formats(params, formats))
+                    rc_ch = self._lib.snd_pcm_hw_params_set_channels(self._pcm, params, channels)
+                    if rc_ch < 0:
+                        self._check(rc_ch, "set exact channel count", self._probe_channel_bounds(params, fmt))
+                    rc_rate = self._lib.snd_pcm_hw_params_set_rate(self._pcm, params, samplerate, 0)
+                    if rc_rate < 0:
+                        self._check(rc_rate, "set exact source rate", self._probe_rate_bounds(params, fmt, channels))
+
+                apply_exact_constraints()
+                # Only buffering may adapt to hardware limits; never rate, channels or sample precision.
+                min_buffer_frames = int(samplerate * max(0.02, float(latency)))
+                period, period_direction = ctypes.c_ulong(blocksize), ctypes.c_int()
+                rc = self._lib.snd_pcm_hw_params_set_period_size_near(
+                    self._pcm, params, ctypes.byref(period), ctypes.byref(period_direction))
+                stage = "set hardware period size"
+                if rc >= 0:
+                    buffer_size = ctypes.c_ulong(max(period.value * 3, min_buffer_frames))
+                    rc = self._lib.snd_pcm_hw_params_set_buffer_size_near(
+                        self._pcm, params, ctypes.byref(buffer_size))
+                    stage = "set hardware buffer size"
+                if rc >= 0:
+                    rc = self._lib.snd_pcm_hw_params(self._pcm, params)
+                    stage = "apply hardware parameters"
+                if rc < 0 and stage != "set hardware period size":
+                    # Retry buffer-first when locking period first over-constrains aligned DMA buffers.
+                    apply_exact_constraints()
+                    buffer_size = ctypes.c_ulong(max(blocksize * 3, min_buffer_frames))
+                    if self._lib.snd_pcm_hw_params_set_buffer_size_near(self._pcm, params, ctypes.byref(buffer_size)) >= 0:
+                        period = ctypes.c_ulong(min(blocksize, max(1, buffer_size.value // 2)))
+                        period_direction = ctypes.c_int()
+                        if self._lib.snd_pcm_hw_params_set_period_size_near(
+                                self._pcm, params, ctypes.byref(period), ctypes.byref(period_direction)) >= 0:
+                            if self._lib.snd_pcm_hw_params(self._pcm, params) >= 0:
+                                rc = 0
+                self._check(rc, stage)
                 rate, actual_channels, actual_format, direction = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_int(), ctypes.c_int()
                 self._check(self._lib.snd_pcm_hw_params_current(self._pcm, params), "read hardware parameters")
                 self._check(self._lib.snd_pcm_hw_params_get_rate(params, ctypes.byref(rate), ctypes.byref(direction)), "read rate")
                 self._check(self._lib.snd_pcm_hw_params_get_channels(params, ctypes.byref(actual_channels)), "read channels")
                 self._check(self._lib.snd_pcm_hw_params_get_format(params, ctypes.byref(actual_format)), "read format")
-                if (rate.value, actual_channels.value, actual_format.value) != (samplerate, channels, fmt):
-                    raise RuntimeError(f"ALSA hardware format mismatch: requested {samplerate} Hz/{channels} ch/{dtype}, "
-                                       f"opened {rate.value} Hz/{actual_channels.value} ch/format {actual_format.value}.")
+                if (rate.value, actual_channels.value, actual_format.value, direction.value) != (samplerate, channels, fmt, 0):
+                    raise RuntimeError(f"ALSA hardware format mismatch: requested {samplerate} Hz/{channels} ch/{self.format_name}, "
+                                       f"opened {rate.value} Hz/{actual_channels.value} ch/format {actual_format.value} (rate direction {direction.value}).")
             finally:
-                self._lib.snd_pcm_hw_params_free(params)
-        except Exception:
-            self.close()
+                if params:
+                    self._lib.snd_pcm_hw_params_free(params)
+        except Exception as error:
+            try:
+                self.close()
+            except Exception as cleanup_error:
+                raise RuntimeError(f"{error} ALSA cleanup also failed: {cleanup_error}") from error
             raise
 
-    def _check(self, result, operation):
+    def _probe_supported_formats(self, params, formats):
+        test_fn = getattr(self._lib, "snd_pcm_hw_params_test_format", None)
+        if test_fn is None:
+            return ""
+        if (self._lib.snd_pcm_hw_params_any(self._pcm, params) < 0
+                or self._lib.snd_pcm_hw_params_set_rate_resample(self._pcm, params, 0) < 0
+                or self._lib.snd_pcm_hw_params_set_access(self._pcm, params, 3) < 0):
+            return ""
+        accepted, checked = [], 0
+        for name, _ in formats.values():
+            code = self._lib.snd_pcm_format_value(name.encode("ascii"))
+            if type(code) is int and code >= 0:
+                res = test_fn(self._pcm, params, code)
+                if type(res) is int:
+                    checked += 1
+                    if res == 0:
+                        accepted.append(name)
+        if not checked:
+            return ""
+        return f"hardware integer formats: {', '.join(accepted) if accepted else 'none of S16_LE/S24_3LE/S24_LE/S32_LE'}"
+
+    def _probe_channel_bounds(self, params, fmt):
+        min_fn = getattr(self._lib, "snd_pcm_hw_params_get_channels_min", None)
+        max_fn = getattr(self._lib, "snd_pcm_hw_params_get_channels_max", None)
+        if min_fn is None or max_fn is None:
+            return ""
+        if (self._lib.snd_pcm_hw_params_any(self._pcm, params) < 0
+                or self._lib.snd_pcm_hw_params_set_rate_resample(self._pcm, params, 0) < 0
+                or self._lib.snd_pcm_hw_params_set_access(self._pcm, params, 3) < 0
+                or self._lib.snd_pcm_hw_params_set_format(self._pcm, params, fmt) < 0):
+            return ""
+        cmin, cmax = ctypes.c_uint(), ctypes.c_uint()
+        rc_min, rc_max = min_fn(params, ctypes.byref(cmin)), max_fn(params, ctypes.byref(cmax))
+        if type(rc_min) is int and type(rc_max) is int and rc_min == 0 and rc_max == 0 and cmin.value > 0 and cmax.value >= cmin.value:
+            return f"hardware channels: {cmin.value}" if cmin.value == cmax.value else f"hardware channels: {cmin.value}-{cmax.value}"
+        return ""
+
+    def _probe_rate_bounds(self, params, fmt, channels):
+        min_fn = getattr(self._lib, "snd_pcm_hw_params_get_rate_min", None)
+        max_fn = getattr(self._lib, "snd_pcm_hw_params_get_rate_max", None)
+        if min_fn is None or max_fn is None:
+            return ""
+        if (self._lib.snd_pcm_hw_params_any(self._pcm, params) < 0
+                or self._lib.snd_pcm_hw_params_set_rate_resample(self._pcm, params, 0) < 0
+                or self._lib.snd_pcm_hw_params_set_access(self._pcm, params, 3) < 0
+                or self._lib.snd_pcm_hw_params_set_format(self._pcm, params, fmt) < 0
+                or self._lib.snd_pcm_hw_params_set_channels(self._pcm, params, channels) < 0):
+            return ""
+        rmin, rmax, dmin, dmax = ctypes.c_uint(), ctypes.c_uint(), ctypes.c_int(), ctypes.c_int()
+        rc_min = min_fn(params, ctypes.byref(rmin), ctypes.byref(dmin))
+        rc_max = max_fn(params, ctypes.byref(rmax), ctypes.byref(dmax))
+        if type(rc_min) is int and type(rc_max) is int and rc_min == 0 and rc_max == 0 and rmin.value > 0 and rmax.value >= rmin.value:
+            return f"hardware rate range: {rmin.value} Hz" if rmin.value == rmax.value else f"hardware rate range: {rmin.value}-{rmax.value} Hz"
+        return ""
+
+    def _check(self, result, operation, capability_hint=""):
         if result < 0:
             detail = self._lib.snd_strerror(result).decode("utf-8", errors="replace")
-            raise RuntimeError(f"Direct ALSA {self.device} {operation} failed: {detail}. "
-                               "Check the selected DAC, its supported source rate and desktop audio ownership; no shared fallback is used.")
+            if operation == "set exact source rate":
+                advice = "The selected hardware does not accept this exact source rate with the requested format/channels (or a duplex stream locks the card clock). Choose a compatible output, or explicitly disable Bit-perfect for shared playback."
+            elif operation == "set integer sample format":
+                advice = "The selected hardware does not accept this integer container with the current constraints."
+            elif operation == "set exact channel count":
+                advice = "The selected hardware does not accept this exact channel count without upmixing/downmixing."
+            elif result == -16:
+                advice = "The device is busy. Release it from desktop audio or other applications and retry."
+            else:
+                advice = "Check this hardware constraint and the selected output; the device may not support the requested combination."
+            hint_suffix = f" [{capability_hint}]" if capability_hint else ""
+            raise RuntimeError(f"Direct ALSA {self.device} [{self.samplerate} Hz, {self.channels} ch, {self.format_name}] "
+                               f"{operation} failed: {detail} ({result}){hint_suffix}. {advice} "
+                               "no shared fallback is used; resampling is disabled.")
         return result
 
     def start(self):
@@ -179,14 +316,23 @@ class AlsaRawOutputStream:
             raise RuntimeError("Direct ALSA stream is closed.")
         if len(payload) % self._frame_bytes:
             raise ValueError("Incomplete direct ALSA PCM frame.")
-        buffer = ctypes.create_string_buffer(payload)
-        frames = len(payload) // self._frame_bytes
+        if not payload:
+            return False
+        raw = bytes(payload)
+        buffer = ctypes.create_string_buffer(raw, len(raw))
+        frames = len(raw) // self._frame_bytes
         written = 0
+        eintr_retries = 0
         while written < frames:
-            count = self._check(self._lib.snd_pcm_writei(self._pcm,
-                                ctypes.byref(buffer, written * self._frame_bytes), frames - written), "write")
+            rc = self._lib.snd_pcm_writei(
+                self._pcm, ctypes.byref(buffer, written * self._frame_bytes), frames - written)
+            if rc == self._eintr and eintr_retries < 8:
+                eintr_retries += 1
+                continue
+            count = self._check(rc, "write")
             if count == 0:
                 raise RuntimeError("Direct ALSA write made no progress; playback stopped.")
+            eintr_retries = 0
             written += count
         return False
 

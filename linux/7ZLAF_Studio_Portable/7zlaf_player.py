@@ -5908,7 +5908,21 @@ def update_7zlaf_v5_tags_art(filepath: str, new_tags: dict, new_art_bytes: bytes
     old_tag_len, old_art_len = fields[10], fields[11]
     audio_payload = data[HDR_V5_SIZE + old_tag_len + old_art_len :]
 
-    clean_tags = {k: str(v).strip() for k, v in new_tags.items() if str(v).strip()}
+    existing_tags = {}
+    if old_tag_len > 0:
+        try:
+            parsed_existing = json.loads(
+                data[HDR_V5_SIZE : HDR_V5_SIZE + old_tag_len].decode("utf-8", errors="ignore")
+            )
+            if isinstance(parsed_existing, dict):
+                existing_tags = parsed_existing
+        except Exception:
+            existing_tags = {}
+
+    if "_SHARED_V6_ENCODER" in globals():
+        clean_tags = _SHARED_V6_ENCODER.preserve_existing_v5_provenance_tags(existing_tags, new_tags)
+    else:
+        clean_tags = {k: str(v).strip() for k, v in (new_tags or {}).items() if str(v).strip()}
     if new_art_bytes:
         stored_art, art_info = compress_artwork_lossless(new_art_bytes)
         clean_tags["art_mime"] = detect_image_mime(decompress_artwork(stored_art))
@@ -6033,7 +6047,10 @@ def _orig_encode_audio_to_7zlaf_v5(
 
     _, entropy_mode, flags_byte, winner_label, k_blob, q_main_blob, q_esc_blob, rem_blob = min(race_results, key=lambda x: x[0])
 
-    clean_tags = {k: str(v).strip() for k, v in (tags or {}).items() if str(v).strip()}
+    if "_SHARED_V6_ENCODER" in globals():
+        clean_tags = _SHARED_V6_ENCODER.apply_encoder_provenance_tags(tags, ENCODER_BACKEND_CLASSIC)
+    else:
+        clean_tags = {k: str(v).strip() for k, v in (tags or {}).items() if str(v).strip()}
     if art_bytes:
         if progress_cb:
             progress_cb("Stage 2b/3: Lossless artwork compression (racing JPEG/WebP/7ZART-LZMA2)...")
@@ -6120,9 +6137,18 @@ ENCODER_BACKEND_V6_EXPERIMENTAL = _SHARED_V6_ENCODER.ENCODER_BACKEND_V6_EXPERIME
 ENCODER_BACKEND_CLASSIC = _SHARED_V6_ENCODER.ENCODER_BACKEND_CLASSIC
 ENCODER_BACKEND_SPECS = _SHARED_V6_ENCODER.ENCODER_BACKEND_SPECS
 V6_DEFAULT_EFFECTIVE_PROFILE = _SHARED_V6_ENCODER.V6_DEFAULT_EFFECTIVE_PROFILE
+ENCODER_GENERATION_V6 = _SHARED_V6_ENCODER.ENCODER_GENERATION_V6
+ENCODER_TAG_GENERATION = _SHARED_V6_ENCODER.ENCODER_TAG_GENERATION
+ENCODER_TAG_BACKEND = _SHARED_V6_ENCODER.ENCODER_TAG_BACKEND
+ENCODER_TAG_MODE = _SHARED_V6_ENCODER.ENCODER_TAG_MODE
+ENCODER_PROVENANCE_TAG_KEYS = _SHARED_V6_ENCODER.ENCODER_PROVENANCE_TAG_KEYS
 get_encoder_backend_spec = _SHARED_V6_ENCODER.get_encoder_backend_spec
 normalize_encoder_backend = _SHARED_V6_ENCODER.normalize_encoder_backend
 resolve_saved_encoder_backend = _SHARED_V6_ENCODER.resolve_saved_encoder_backend
+apply_encoder_provenance_tags = _SHARED_V6_ENCODER.apply_encoder_provenance_tags
+preserve_existing_v5_provenance_tags = _SHARED_V6_ENCODER.preserve_existing_v5_provenance_tags
+resolve_decoded_v6_encoder_spec = _SHARED_V6_ENCODER.resolve_decoded_v6_encoder_spec
+format_v5_decoded_mode_label = _SHARED_V6_ENCODER.format_v5_decoded_mode_label
 backend_supports_profile_selection = _SHARED_V6_ENCODER.backend_supports_profile_selection
 resolve_effective_encoder_profile = _SHARED_V6_ENCODER.resolve_effective_encoder_profile
 detect_logical_cpu_threads = _SHARED_V6_ENCODER.detect_logical_cpu_threads
@@ -6325,8 +6351,13 @@ def _decode_v5(data: bytes) -> tuple[dict, bytes]:
         HDR_V5_FMT, data[len(MAGIC_V5) : HDR_V5_SIZE]
     )
     pos = HDR_V5_SIZE
-    tags = json.loads(data[pos : pos + tlen].decode("utf-8", errors="ignore")) if tlen > 0 else {}
+    raw_tag_bytes = data[pos : pos + tlen]
     pos += tlen
+    try:
+        parsed_tags = json.loads(raw_tag_bytes.decode("utf-8", errors="ignore")) if tlen > 0 else {}
+    except Exception:
+        parsed_tags = {}
+    tags = parsed_tags if isinstance(parsed_tags, dict) else {}
     art_bytes = decompress_artwork(data[pos : pos + alen]) if alen > 0 else b""
     pos += alen
 
@@ -6482,10 +6513,11 @@ def _decode_v5(data: bytes) -> tuple[dict, bytes]:
         if rc == -99:
             raise DecodeCancelled()
         if rc == 0:
+            avg_order = float(np.mean(od)) if od.size else 0.0
             return {
                 "version": 5, "channels": ch, "sample_width": sw, "sample_rate": sr,
                 "num_frames": frames, "duration": frames / sr if sr else 0.0,
-                "mode_label": f"v5 Cov-LPC ({np.mean(od):.1f}) + Cross + 2-LMS + {ent_tag} [C-SIMD]",
+                "mode_label": format_v5_decoded_mode_label(tags, avg_order, ent_tag, "C-SIMD"),
                 "tags": tags, "art_bytes": art_bytes,
                 "pcm_uncompressed_bytes": frames * ch * sw,
                 "audio_compressed_bytes": max(0, len(data) - tlen - alen),
@@ -6558,10 +6590,11 @@ def _decode_v5(data: bytes) -> tuple[dict, bytes]:
                 dch[it[0]][c] = dec[:, col]
 
     blks = [apply_stereo_inverse_v45(dch[b][0], dch[b][1], int(smodes[b])) if ch == 2 else np.column_stack(dch[b]) for b in range(n_blks)]
+    avg_order = float(np.mean(od)) if od.size else 0.0
     return {
         "version": 5, "channels": ch, "sample_width": sw, "sample_rate": sr,
         "num_frames": frames, "duration": frames / sr if sr else 0.0,
-        "mode_label": f"v5 Cov-LPC ({np.mean(od):.1f}) + Cross + 2-LMS + {ent_tag} [Python-Slow]",
+        "mode_label": format_v5_decoded_mode_label(tags, avg_order, ent_tag, "Python-Slow"),
         "tags": tags, "art_bytes": art_bytes,
         "pcm_uncompressed_bytes": frames * ch * sw,
         "audio_compressed_bytes": max(0, len(data) - tlen - alen),
@@ -6883,7 +6916,7 @@ def list_audio_output_devices() -> list[dict]:
     except Exception as error:
         raise RuntimeError(f"Audio device enumeration failed: {error}") from error
 
-    kernel_devices = list_alsa_hardware_outputs()
+    kernel_devices = list_alsa_hardware_outputs() if "list_alsa_hardware_outputs" in globals() else []
     alsa_hw_items = []
     other_items = []
     for idx, d in enumerate(raw_devs):
@@ -6933,25 +6966,35 @@ def list_audio_output_devices() -> list[dict]:
                          and item.get("hw_id") == f"hw:{kernel_device['card_idx']},{kernel_device['pcm_device']}"), None)
         if existing is not None:
             existing["hw_id"] = kernel_device["hw_id"]
+            existing["pcm_device"] = kernel_device["pcm_device"]
+            existing["direct_alsa"] = True
         else:
             alsa_hw_items.append(kernel_device)
     return devices + alsa_hw_items + other_items
 
 
 class _PipeWireExclusiveGuard:
-    """Safely suspends PipeWire ALSA sinks for direct hw:X,Y takeover, or forces exact PipeWire clock rate."""
+    """Safely suspends PipeWire ALSA sinks/sources for direct hw:X,Y takeover, or forces exact PipeWire clock rate."""
 
     def __init__(self):
         self.suspended_sinks: list[str] = []
+        self.suspended_sources: list[str] = []
         self.forced_rate: int = 0
 
-    def _find_sinks_for_card(self, card_idx: int | None) -> list[str]:
-        if not PACTL_BIN:
+    @staticmethod
+    def _pactl_env() -> dict[str, str]:
+        env = dict(os.environ)
+        env["LC_ALL"] = "C"
+        return env
+
+    def _find_nodes_for_card(self, kind: str, card_idx: int | None) -> list[str]:
+        if not PACTL_BIN or card_idx is None:
             return []
         try:
             res = subprocess.run(
-                [PACTL_BIN, "list", "sinks"],
-                capture_output=True, text=True, timeout=2.0, creationflags=subprocess_flags(),
+                [PACTL_BIN, "list", kind],
+                capture_output=True, text=True, timeout=2.0,
+                env=self._pactl_env(), creationflags=subprocess_flags(),
             )
             if res.returncode != 0:
                 return []
@@ -6959,44 +7002,55 @@ class _PipeWireExclusiveGuard:
             return []
 
         matched = []
-        all_alsa = []
         cur_name = None
         cur_card = None
         for line in res.stdout.splitlines():
             s = line.strip()
             if s.startswith("Name:"):
-                if cur_name:
-                    if cur_name.startswith("alsa_output."):
-                        all_alsa.append(cur_name)
-                    if card_idx is not None and cur_card == str(card_idx):
+                if cur_name and cur_card == str(card_idx):
+                    if kind != "sources" or not cur_name.endswith(".monitor"):
                         matched.append(cur_name)
                 cur_name = s.split(":", 1)[1].strip()
                 cur_card = None
             elif s.startswith("alsa.card ="):
                 cur_card = s.split("=", 1)[1].strip().strip('"')
-        if cur_name:
-            if cur_name.startswith("alsa_output."):
-                all_alsa.append(cur_name)
-            if card_idx is not None and cur_card == str(card_idx):
+        if cur_name and cur_card == str(card_idx):
+            if kind != "sources" or not cur_name.endswith(".monitor"):
                 matched.append(cur_name)
         return matched
 
+    def _find_sinks_for_card(self, card_idx: int | None) -> list[str]:
+        return self._find_nodes_for_card("sinks", card_idx)
+
+    def _find_sources_for_card(self, card_idx: int | None) -> list[str]:
+        return self._find_nodes_for_card("sources", card_idx)
+
     def suspend_for_alsa_card(self, card_idx: int | None):
         self.release_all()
-        if not PACTL_BIN:
+        if not PACTL_BIN or card_idx is None:
             return
-        sinks = self._find_sinks_for_card(card_idx)
-        for snk in sinks:
+        env = self._pactl_env()
+        for snk in self._find_sinks_for_card(card_idx):
             try:
                 r = subprocess.run(
                     [PACTL_BIN, "suspend-sink", snk, "1"],
-                    capture_output=True, timeout=2.0, creationflags=subprocess_flags(),
+                    capture_output=True, timeout=2.0, env=env, creationflags=subprocess_flags(),
                 )
                 if r.returncode == 0:
                     self.suspended_sinks.append(snk)
             except Exception:
                 pass
-        if self.suspended_sinks:
+        for src in self._find_sources_for_card(card_idx):
+            try:
+                r = subprocess.run(
+                    [PACTL_BIN, "suspend-source", src, "1"],
+                    capture_output=True, timeout=2.0, env=env, creationflags=subprocess_flags(),
+                )
+                if r.returncode == 0:
+                    self.suspended_sources.append(src)
+            except Exception:
+                pass
+        if self.suspended_sinks or self.suspended_sources:
             time.sleep(0.14)  # Give WirePlumber a moment to close /dev/snd/pcm*
 
     def set_pipewire_force_rate(self, sr: int) -> bool:
@@ -7017,16 +7071,27 @@ class _PipeWireExclusiveGuard:
         return False
 
     def release_all(self):
+        env = self._pactl_env() if PACTL_BIN and (self.suspended_sinks or self.suspended_sources) else None
         if PACTL_BIN and self.suspended_sinks:
             for snk in self.suspended_sinks:
                 try:
                     subprocess.run(
                         [PACTL_BIN, "suspend-sink", snk, "0"],
-                        capture_output=True, timeout=2.0, creationflags=subprocess_flags(),
+                        capture_output=True, timeout=2.0, env=env, creationflags=subprocess_flags(),
                     )
                 except Exception:
                     pass
             self.suspended_sinks.clear()
+        if PACTL_BIN and self.suspended_sources:
+            for src in self.suspended_sources:
+                try:
+                    subprocess.run(
+                        [PACTL_BIN, "suspend-source", src, "0"],
+                        capture_output=True, timeout=2.0, env=env, creationflags=subprocess_flags(),
+                    )
+                except Exception:
+                    pass
+            self.suspended_sources.clear()
 
         if PWMETA_BIN and self.forced_rate != 0:
             try:
@@ -7063,6 +7128,17 @@ def _pack_pcm_bitperfect(seg: np.ndarray, src_sw: int, out_dtype: str) -> bytes:
             out[:, :, 0] = 0
             out[:, :, 1:3] = i16
             return out.tobytes()
+    elif out_dtype == "int24_32":
+        if src_sw == 3:
+            f, ch, _ = seg.shape
+            out = np.empty((f, ch, 4), dtype=np.uint8)
+            out[:, :, :3] = seg
+            out[:, :, 3] = np.where(seg[:, :, 2] & 0x80, 255, 0)
+            return out.tobytes()
+        if src_sw == 2:
+            return (seg.astype(np.int32) << 8).astype("<i4").tobytes()
+        if src_sw == 1:
+            return ((seg.astype(np.int32) - 128) << 16).astype("<i4").tobytes()
     elif out_dtype == "int32":
         if src_sw == 4:
             return np.ascontiguousarray(seg, dtype="<i4").tobytes()
@@ -7083,7 +7159,7 @@ class AudioEngine:
     """Zero-copy streaming, GIL-free blocking-write PortAudio engine with Bit-Perfect Exclusive Mode."""
 
     BLOCKSIZE = 1024
-    DTYPE_BYTES = {"int16": 2, "int24": 3, "int32": 4, "float32": 4}
+    DTYPE_BYTES = {"int16": 2, "int24": 3, "int24_32": 4, "int32": 4, "float32": 4}
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -7296,30 +7372,43 @@ class AudioEngine:
             self.output_is_bitperfect = False
             self.output_status_text = "Opening audio output..."
         direct_alsa = bool(dev_info.get("direct_alsa"))
-        if exclusive and (not dev_info.get("is_alsa_hw") or (dev_idx is None and not direct_alsa)):
+        if exclusive and (not dev_info.get("is_alsa_hw") or (dev_idx is None and not direct_alsa) or (direct_alsa and not hw_id)):
             raise RuntimeError("Bit-perfect output requires an explicit ALSA hw device. Select one in Settings > Playback; shared PipeWire/PulseAudio is not bit-perfect.")
-        if direct_alsa and not exclusive:
+        if direct_alsa and not exclusive and dev_idx is None:
             raise RuntimeError("This direct ALSA endpoint requires Bit-perfect output to be enabled. Select System Default for desktop shared audio.")
 
         errors = []
         if exclusive:
             self._pw_guard.suspend_for_alsa_card(dev_info.get("card_idx"))
             dtypes = ("int24", "int32") if sw == 3 else (("int32",) if sw == 4 else ("int16", "int32"))
+            if direct_alsa and sw <= 3:
+                dtypes += ("int24_32",)
             factory = AlsaRawOutputStream if direct_alsa else sd.RawOutputStream
             candidates = [(factory, {"dtype": dtype, "device": hw_id if direct_alsa else dev_idx, "latency": 0.05},
-                           f"ALSA hw {hw_id}") for dtype in dtypes]
+                           f"ALSA {hw_id} [{dtype}]") for dtype in dtypes]
         elif dev_idx is None:
             candidates = [(PulseOutputStream, {"dtype": "float32"}, "PipeWire/PulseAudio desktop"),
                           (sd.OutputStream, {"dtype": "float32", "latency": 0.05}, "PortAudio default")]
         else:
             candidates = [(sd.OutputStream, {"dtype": "float32", "device": dev_idx, "latency": 0.05},
                            dev_info.get("label") or hw_id or str(dev_idx))]
+        settle_retried = False
         for factory, options, backend in candidates:
             st = None
             try:
                 if exclusive:
                     options.update(clip_off=True, dither_off=True)
-                st = factory(samplerate=sr, channels=ch, blocksize=blocksize, **options)
+                try:
+                    st = factory(samplerate=sr, channels=ch, blocksize=blocksize, **options)
+                except Exception as first_err:
+                    if (exclusive and direct_alsa and not settle_retried and "(-16)" in str(first_err)
+                            and (getattr(self._pw_guard, "suspended_sinks", None)
+                                 or getattr(self._pw_guard, "suspended_sources", None))):
+                        settle_retried = True
+                        time.sleep(0.16)
+                        st = factory(samplerate=sr, channels=ch, blocksize=blocksize, **options)
+                    else:
+                        raise
                 actual_device = getattr(st, "device", dev_idx)
                 actual_rate = getattr(st, "samplerate", sr)
                 if isinstance(actual_device, int) and dev_idx is not None and actual_device != dev_idx:
@@ -7340,7 +7429,8 @@ class AudioEngine:
             self.stream_dtype = options["dtype"]
             self.stream_sr, self.stream_ch, self.stream_sw = sr, ch, sw
             self.stream_exclusive = exclusive
-            self.stream_dev_idx = actual_device if isinstance(actual_device, int) else dev_idx
+            used_direct_alsa = exclusive and direct_alsa
+            self.stream_dev_idx = None if used_direct_alsa else (actual_device if isinstance(actual_device, int) else dev_idx)
             route = f"{backend} (PortAudio device {self.stream_dev_idx})" if self.stream_dev_idx is not None else backend
             with self.lock:
                 self.output_is_bitperfect = exclusive
