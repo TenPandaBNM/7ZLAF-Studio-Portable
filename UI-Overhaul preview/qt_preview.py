@@ -10,16 +10,19 @@ from pathlib import Path
 if __name__ == "__main__":
     multiprocessing.freeze_support()
 
-from PySide6.QtCore import Qt, QRectF, QSettings, QSignalBlocker, QSysInfo, QTimer, qVersion
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QRectF, QSettings, QSignalBlocker, QSize, QSysInfo, QTimer, qVersion
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QImage, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGraphicsBlurEffect,
     QGraphicsOpacityEffect, QGraphicsScene, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QListWidget, QMainWindow, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider, QStackedWidget,
-    QTableWidget, QTableWidgetItem, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
+    QSizePolicy, QTableWidget, QTableWidgetItem, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
+from audio_devices import AudioDeviceMonitor
 from audio_queue import AUDIO_EXTENSIONS, AudioQueue
 from audio_spectrum import spectrum_levels
+from encoder_benchmark_ui import EncoderBenchmarkPanel
+import low_end_encoder as _low_end_encoder
 from low_end_encoder import (
     DEFAULT_ENCODER_BACKEND,
     ENCODER_BACKEND_SPECS,
@@ -29,11 +32,13 @@ from low_end_encoder import (
 )
 from media_controller import MediaController
 from media_pages import ConversionPage, DiscPage, LinuxPlaybackSettings, MetadataPage, music_folder
+from media_services import output_device_key
 from system_info import SystemInfoWorker
 
 
-PREVIEW_VERSION = "0.0.6.0beta 5 (Wayland alpha)"
+PREVIEW_VERSION = "0.0.6.0beta 6"
 PREVIEW_CHANGES = (
+    "Beta 6: synchronized version/layouts, shared CD metadata and player controls, V6 encoder modes, local scored benchmark and confirmed audio hot-plug selection.\n"
     "Beta 5: parallel encoding, direct .7ZLAF CD ripping, selectable read modes and manual online metadata/artwork selection.\n"
     "Beta 4: same-endpoint Windows shared playback with WASAPI conversion; no silent output-device fallback.\n"
     "Strict exclusive output checks and honest shared output status on Windows and Linux.\n"
@@ -71,8 +76,8 @@ LEGACY_TOGGLES = (
     ("Playback", "exclusive_var", "Exclusive output (bit-perfect)", False),
     ("Playback", "autoload_sibling_folder_var", "Folder queue", True),
     ("Playback", "eq_on_var", "10-band equalizer", True),
-    ("CD ripper", "cd_auto_load_var", "Auto-load inserted CD", True),
-    ("CD ripper", "cd_bitperfect_var", "Bit-perfect CD playback", True),
+    ("Playback", "cd_auto_load_var", "Auto-load inserted CD", True),
+    ("Playback", "cd_bitperfect_var", "Bit-perfect CD playback", True),
     ("CD ripper", "cd_use_c2_var", "C2 pointers", False),
     ("CD ripper", "cd_ctdb_var", "CTDB verify and RS repair", False),
     ("CD ripper", "cd_embed_art_var", "Embed album art in ripped tracks", True),
@@ -526,9 +531,16 @@ class SpectrumPreview(QWidget):
     def __init__(self):
         super().__init__()
         self.setObjectName("spectrumPreview")
-        self.setMinimumHeight(126)
+        self.setMinimumSize(240, 126)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setAccessibleName("Audio spectrum visualizer")
         self.heights = [0] * 15
+
+    def sizeHint(self):
+        return QSize(640, 126)
+
+    def minimumSizeHint(self):
+        return QSize(240, 126)
 
     @staticmethod
     def levels(samples, sample_rate=44100):
@@ -589,6 +601,7 @@ class WrappingSettingsTabs(QWidget):
         button.setAccessibleName(title)
         button.setCheckable(True)
         button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.group.addButton(button, index)
         self.buttons.append(button)
         self.columns = 0
@@ -713,6 +726,10 @@ class PreviewWindow(QMainWindow):
         super().__init__()
         self.settings = settings if settings is not None else QSettings("7ZLAF Studio", "Qt Preview")
         self.system_info_worker = None
+        self.linux_output = None
+        self.audio_device_monitor = None
+        self._close_after_audio_monitor = False
+        self._audio_monitor_close_wait_ms = 250
         self.appearance_dialogs = []
         self.audio_queue = AudioQueue()
         self.media = MediaController(self.audio_queue, self)
@@ -761,7 +778,7 @@ class PreviewWindow(QMainWindow):
         brand.setObjectName("brand")
         header_row.addWidget(brand)
         header_row.addStretch()
-        notice = QLabel("BETA 4 PREVIEW - Parallel encoding, manual metadata/artwork lookup and CD WAV/7ZLAF ripping")
+        notice = QLabel(f"{PREVIEW_VERSION} PREVIEW - Parallel encoding, metadata/artwork lookup and CD WAV/7ZLAF ripping")
         notice.setObjectName("notice")
         notice.setWordWrap(True)
         header_row.addWidget(notice, 1)
@@ -860,9 +877,87 @@ class PreviewWindow(QMainWindow):
         for label in self.findChildren(QLabel):
             if label.objectName() in ("currentTrack", "currentArtist", "terminal"):
                 label.setTextFormat(Qt.TextFormat.PlainText)
-                label.setWordWrap(True)
+                label.setWordWrap(not label.property("singleLine"))
         self.audio_format.setTextFormat(Qt.TextFormat.PlainText)
         self.refresh_playback()
+        if self.linux_output is not None:
+            self.audio_device_monitor = AudioDeviceMonitor(self)
+            self.audio_device_monitor.inventory_changed.connect(self._on_audio_inventory_changed)
+            self.audio_device_monitor.device_added.connect(self._on_audio_device_added)
+            self.audio_device_monitor.failed.connect(self.report_media_status)
+            self.audio_device_monitor.stopped.connect(self._on_audio_monitor_stopped)
+            self.audio_device_monitor.start()
+
+    def _on_audio_inventory_changed(self, devices):
+        if self.linux_output is None or self.media.closing:
+            return
+        self.linux_output.set_device_inventory(devices)
+
+    def _on_audio_device_added(self, device):
+        if self.linux_output is None or self.media.closing or self._close_after_audio_monitor:
+            return
+        key = output_device_key(device)
+        if not key:
+            return
+        label = str(device.get("label") or device.get("name") or key).strip()
+        exclusive_active = self.linux_output.exclusive.isChecked()
+        supports_exclusive = bool(device.get(self.linux_output.device_flag))
+        backend = self.linux_output.backend
+        if exclusive_active and supports_exclusive:
+            mode_hint = f"bit-perfect {backend} exclusive output"
+        elif exclusive_active:
+            mode_hint = f"currently in {backend} exclusive mode"
+        else:
+            mode_hint = "shared output"
+        answer = self.show_message(
+            self,
+            QMessageBox.Icon.Question,
+            "New audio output detected",
+            f"New audio output detected:\n{label}\n\nSwitch playback output to this device ({mode_hint})?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if self.linux_output.exclusive.isChecked() and not bool(device.get(self.linux_output.device_flag)):
+            msg = (
+                f"'{label}' does not support bit-perfect {backend} exclusive mode. "
+                "Kept current audio output and exclusive mode unchanged; disable Exclusive mode in Settings > Playback first to use shared output."
+            )
+            self.report_media_status(msg)
+            self.show_message(
+                self,
+                QMessageBox.Icon.Warning,
+                "Incompatible exclusive output",
+                msg,
+                QMessageBox.StandardButton.Ok,
+                QMessageBox.StandardButton.Ok,
+            )
+            return
+        index = self.linux_output.devices.findData(key)
+        if index < 0:
+            self.report_media_status(f"Audio output '{label}' disconnected before it could be selected.")
+            return
+        if self.linux_output.devices.currentIndex() == index:
+            self.linux_output.apply()
+        else:
+            self.linux_output.devices.setCurrentIndex(index)
+        self.report_media_status(f"Switched audio output to {label}.")
+
+    def _dispose_audio_monitor(self):
+        monitor = self.audio_device_monitor
+        if monitor is None:
+            return
+        self.audio_device_monitor = None
+        monitor.deleteLater()
+        QCoreApplication.sendPostedEvents(monitor, QEvent.Type.DeferredDelete)
+
+    def _on_audio_monitor_stopped(self):
+        retry_close = self._close_after_audio_monitor
+        self._close_after_audio_monitor = False
+        self._dispose_audio_monitor()
+        if retry_close:
+            self.close()
 
     def _infer_diagnostic_category(self, message):
         lower = message.lower()
@@ -1003,8 +1098,10 @@ class PreviewWindow(QMainWindow):
             duration = 0.0
         for label in self.findChildren(QLabel, "currentTrack"):
             label.setText(str(title))
+            label.setToolTip(str(title))
         for label in self.findChildren(QLabel, "currentArtist"):
             label.setText(artist)
+            label.setToolTip(artist)
         self.audio_format.setText(format_text)
         position = engine.get_time() if engine is not None and path else 0
         playing = False
@@ -1150,7 +1247,7 @@ class PreviewWindow(QMainWindow):
         return dialog
 
     def create_full_screen_player(self):
-        dialog = self.create_appearance_dialog(self, Qt.WindowType.Window)
+        dialog = self.create_appearance_dialog(self, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         dialog.setObjectName("fullScreenPlayer")
         dialog.setWindowTitle("7ZLAF Studio - Full-screen playback preview")
         layout = QVBoxLayout(dialog)
@@ -1175,6 +1272,7 @@ class PreviewWindow(QMainWindow):
         track.setObjectName("currentTrack")
         track.setAlignment(Qt.AlignmentFlag.AlignCenter)
         track.setStyleSheet("font-size: 24px; font-weight: 600;")
+        track.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         stage_layout.addWidget(track)
         artist = QLabel()
         artist.setObjectName("currentArtist")
@@ -1182,7 +1280,12 @@ class PreviewWindow(QMainWindow):
         stage_layout.addWidget(artist)
         visualizer = SpectrumPreview()
         visualizer.setMaximumSize(640, 126)
-        stage_layout.addWidget(visualizer, 0, Qt.AlignmentFlag.AlignHCenter)
+        vis_row = QHBoxLayout()
+        vis_row.setContentsMargins(0, 0, 0, 0)
+        vis_row.addStretch(1)
+        vis_row.addWidget(visualizer, 4)
+        vis_row.addStretch(1)
+        stage_layout.addLayout(vis_row)
         notice = QLabel("Shared playback and artwork with the main player")
         notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
         notice.setWordWrap(True)
@@ -1204,6 +1307,7 @@ class PreviewWindow(QMainWindow):
 
     def open_full_screen(self):
         self.mini_player.close()
+        self.full_screen_player.setScreen(self.screen())
         self.full_screen_player.showFullScreen()
         self.full_screen_player.raise_()
         self.full_screen_player.activateWindow()
@@ -1307,7 +1411,7 @@ class PreviewWindow(QMainWindow):
         custom_labels = {
             "exclusive_var": f"Bit-perfect output ({backend})",
             "cd_eject_done_var": "Auto-eject after successful rip",
-            "cd_auto_load_var": "Automatically load inserted CDs into queue (never auto-play)",
+            "cd_auto_load_var": "Automatically load inserted CDs into player queue (never auto-play)",
             "cd_bitperfect_var": "Direct CD DSP bypass (bypass volume & EQ)",
             "cd_use_c2_var": "C2 error pointers (Windows SPTD / Linux SG_IO)",
             "cd_ctdb_var": "CTDB whole-disc verify and Reed-Solomon repair (online)",
@@ -1319,11 +1423,11 @@ class PreviewWindow(QMainWindow):
             "exclusive_var": f"Requires a selected {backend} device; bypasses volume and EQ. No shared fallback.",
             "autoload_sibling_folder_var": "When opening a single audio file into an empty queue or via CLI, also queue sibling audio files from its folder.",
             "eq_on_var": "10-band software equalizer (bypassed during exclusive bit-perfect or direct CD DSP-bypass playback).",
-            "cd_auto_load_var": "Automatically detect inserted audio CDs and load their tracks into the play queue in stopped state without auto-playing.",
+            "cd_auto_load_var": "Automatically load inserted audio CDs into the player queue in stopped state (never auto-plays). Turning this off leaves CD ripper disc detection and online metadata lookup active.",
             "cd_bitperfect_var": "Bypass software volume and EQ for direct CD playback. Hardware bit-perfect output also requires exclusive WASAPI or direct ALSA.",
             "cd_use_c2_var": "Probe optical drive C2 error pointers via Windows SCSI pass-through or Linux SG_IO; fail rather than silently downgrading if unsupported.",
-            "cd_ctdb_var": "Stage all disc audio tracks, query CUETools DB (db.cuetools.net) over HTTP to verify CRCs, and attempt GF(2^16) RS repair before publishing WAVs.",
-            "cd_embed_art_var": "Embed available online artwork in ripped WAV tracks without changing audio.",
+            "cd_ctdb_var": "Stage all disc audio tracks, query CUETools DB (db.cuetools.net) over HTTPS to verify CRCs, and attempt GF(2^16) RS repair before publishing WAV or .7ZLAF tracks. Certificate failures stop verification.",
+            "cd_embed_art_var": "Embed available artwork in ripped WAV or .7ZLAF tracks without changing audio.",
             "cd_savelog_var": "Save a new log after all selected tracks succeed; existing logs are never overwritten.",
             "cd_eject_done_var": "Eject only after all tracks and the requested log are saved.",
             "cd_autoload_var": "Add newly completed tracks to the player queue without starting playback.",
@@ -1340,6 +1444,14 @@ class PreviewWindow(QMainWindow):
             "terminal_encoder_all": "Pin live Single-track encoder and Metadata events to the cross-tab diagnostics bar.",
             "terminal_changelog_all": "Pin Change-log viewer events to the cross-tab diagnostics bar.",
         }
+        self.cd_playback_settings_section = QFrame()
+        self.cd_playback_settings_section.setObjectName("cdPlaybackSettingsSection")
+        cd_playback_sec_layout = QVBoxLayout(self.cd_playback_settings_section)
+        cd_playback_sec_layout.setContentsMargins(0, 8, 0, 0)
+        cd_playback_sec_layout.setSpacing(6)
+        cd_playback_heading = QLabel("CD playback")
+        cd_playback_heading.setObjectName("sectionTitle")
+        cd_playback_sec_layout.addWidget(cd_playback_heading)
         for category, key, label, default in LEGACY_TOGGLES:
             if category not in category_layouts:
                 category_layouts[category] = self.create_settings_tab(category)
@@ -1362,22 +1474,35 @@ class PreviewWindow(QMainWindow):
                 toggle.toggled.connect(lambda checked: self.media.set_cd_playback_options(dsp_bypass=checked))
             elif key.startswith("terminal_"):
                 toggle.toggled.connect(self.refresh_diagnostics_views)
-            category_layouts[category].addWidget(toggle)
+            if key in ("cd_auto_load_var", "cd_bitperfect_var"):
+                cd_playback_sec_layout.addWidget(toggle)
+            else:
+                category_layouts[category].addWidget(toggle)
             self.placeholder_toggles[key] = toggle
         self.cd_auto_metadata_checkbox = QCheckBox("Automatically look up CD metadata and cover art online")
         self.cd_auto_metadata_checkbox.setObjectName("cdAutoMetadata")
         self.cd_auto_metadata_checkbox.setToolTip(
             "When an audio CD is scanned or auto-detected, send only the disc table of contents (never audio) "
-            "to online providers to populate track titles, artist, album, year, and cover art."
+            "to online providers to populate track titles, artist, album, year, and cover art for player and ripper."
         )
-        auto_meta_fallback = self.settings.value("placeholders/cd_auto_load_var", True, type=bool)
         self.cd_auto_metadata_checkbox.setChecked(
-            self.settings.value("cd/auto_online_metadata", auto_meta_fallback, type=bool)
+            self.settings.value("cd/auto_online_metadata", True, type=bool)
         )
-        self.cd_auto_metadata_checkbox.toggled.connect(self.save_cd_auto_metadata_setting)
+        self.cd_playback_auto_metadata_checkbox = QCheckBox("Automatically look up CD metadata and cover art online")
+        self.cd_playback_auto_metadata_checkbox.setObjectName("cdPlaybackAutoMetadata")
+        self.cd_playback_auto_metadata_checkbox.setToolTip(self.cd_auto_metadata_checkbox.toolTip())
+        self.cd_playback_auto_metadata_checkbox.setChecked(self.cd_auto_metadata_checkbox.isChecked())
+        self.cd_auto_metadata_checkbox.toggled.connect(self._on_ripper_auto_metadata_toggled)
+        self.cd_playback_auto_metadata_checkbox.toggled.connect(self._on_playback_auto_metadata_toggled)
+        cd_playback_sec_layout.addWidget(self.cd_playback_auto_metadata_checkbox)
+        self.cd_playback_c2_checkbox = QCheckBox("C2 error pointers for direct CD playback (Windows SPTD / Linux SG_IO)")
+        self.cd_playback_c2_checkbox.setObjectName("cdPlaybackUseC2")
+        self.cd_playback_c2_checkbox.setToolTip(custom_tooltips["cd_use_c2_var"])
+        self.cd_playback_c2_checkbox.setChecked(self.placeholder_toggles["cd_use_c2_var"].isChecked())
+        self.cd_playback_c2_checkbox.toggled.connect(self._on_playback_c2_toggled)
+        cd_playback_sec_layout.addWidget(self.cd_playback_c2_checkbox)
         cd_layout = category_layouts["CD ripper"]
-        cd_auto_idx = cd_layout.indexOf(self.placeholder_toggles["cd_auto_load_var"])
-        cd_layout.insertWidget(cd_auto_idx + 1 if cd_auto_idx >= 0 else cd_layout.count(), self.cd_auto_metadata_checkbox)
+        cd_layout.insertWidget(0, self.cd_auto_metadata_checkbox)
         self.media.set_cd_playback_options(
             use_c2=self.placeholder_toggles["cd_use_c2_var"].isChecked(),
             dsp_bypass=self.placeholder_toggles["cd_bitperfect_var"].isChecked(),
@@ -1386,9 +1511,11 @@ class PreviewWindow(QMainWindow):
             self.linux_output = LinuxPlaybackSettings(self.media, self.settings, self.placeholder_toggles["exclusive_var"])
             category_layouts["Playback"].addWidget(self.linux_output)
             self.placeholder_toggles["exclusive_var"].toggled.connect(self.sync_settings)
+        category_layouts["Playback"].addWidget(self.cd_playback_settings_section)
         self.placeholder_toggles["eq_on_var"].toggled.connect(self.apply_equalizer)
         conv_layout = category_layouts["Conversion"]
-        enc_label = QLabel("Encoder backend (applies to single-track and batch conversion):")
+        enc_label = QLabel("Encoder backend (single-track, batch conversion and .7ZLAF CD ripping):")
+        enc_label.setObjectName("encoderBackendLabel")
         enc_label.setWordWrap(True)
         conv_layout.addWidget(enc_label)
         self.encoder_backend_combo = QComboBox()
@@ -1396,10 +1523,22 @@ class PreviewWindow(QMainWindow):
         self.encoder_backend_combo.setAccessibleName("Encoder backend")
         for spec in ENCODER_BACKEND_SPECS:
             self.encoder_backend_combo.addItem(spec.label, spec.id)
-        saved_backend = str(self.settings.value("conversion/encoder_backend", DEFAULT_ENCODER_BACKEND, type=str) or DEFAULT_ENCODER_BACKEND).strip()
-        invalid_saved_backend = saved_backend not in ENCODER_BACKENDS_BY_ID
-        initial_backend = DEFAULT_ENCODER_BACKEND if invalid_saved_backend else saved_backend
-        self.encoder_backend_combo.setCurrentIndex(self.encoder_backend_combo.findData(initial_backend))
+        raw_saved_backend = self.settings.value("conversion/encoder_backend", None, type=str)
+        saved_backend = str(raw_saved_backend or DEFAULT_ENCODER_BACKEND).strip()
+        resolve_saved_fn = getattr(_low_end_encoder, "resolve_saved_encoder_backend", None)
+        if callable(resolve_saved_fn):
+            initial_backend, invalid_saved_backend, resolved_warning = resolve_saved_fn(
+                raw_saved_backend if raw_saved_backend is not None else DEFAULT_ENCODER_BACKEND
+            )
+        else:
+            invalid_saved_backend = saved_backend not in ENCODER_BACKENDS_BY_ID
+            initial_backend = DEFAULT_ENCODER_BACKEND if invalid_saved_backend else saved_backend
+            resolved_warning = (
+                f"Unrecognized saved encoder backend '{saved_backend}' was ignored; using {get_encoder_backend_spec(DEFAULT_ENCODER_BACKEND).label}."
+                if invalid_saved_backend
+                else ""
+            )
+        self.encoder_backend_combo.setCurrentIndex(max(0, self.encoder_backend_combo.findData(initial_backend)))
         conv_layout.addWidget(self.encoder_backend_combo)
         self.encoder_backend_note = QLabel()
         self.encoder_backend_note.setObjectName("encoderBackendNote")
@@ -1407,6 +1546,12 @@ class PreviewWindow(QMainWindow):
         conv_layout.addWidget(self.encoder_backend_note)
         self.update_encoder_backend_note()
         self.encoder_backend_combo.currentIndexChanged.connect(self.save_encoder_backend_setting)
+        self.encoder_benchmark = EncoderBenchmarkPanel(
+            self.media, self.encoder_backend_combo.currentData,
+            lambda: self.single_conversion.profile.currentText(),
+            lambda: getattr(self, "_hwinfo_report", None),
+        )
+        conv_layout.addWidget(self.encoder_benchmark)
         diag_layout = category_layouts["Diagnostics"]
         diag_note = QLabel("Live session diagnostics log. Enable any category above to pin its latest event across all tabs.")
         diag_note.setWordWrap(True)
@@ -1428,11 +1573,7 @@ class PreviewWindow(QMainWindow):
         self.settings_status = QLabel(self.settings_dialog)
         self.settings_status.setObjectName("settingsStatus")
         self.settings_status.setWordWrap(True)
-        self._startup_settings_warning = (
-            f"Unrecognized saved encoder backend '{saved_backend}' was ignored; using {get_encoder_backend_spec(DEFAULT_ENCODER_BACKEND).label}."
-            if invalid_saved_backend
-            else ""
-        )
+        self._startup_settings_warning = resolved_warning if invalid_saved_backend else ""
         if self._startup_settings_warning:
             self.settings_status.setText(self._startup_settings_warning)
         dialog_layout.addWidget(self.settings_status)
@@ -1521,9 +1662,12 @@ class PreviewWindow(QMainWindow):
         worker.start()
 
     def show_system_info(self, report):
+        self._hwinfo_report = report
+        _low_end_encoder.set_cached_hwinfo_report(report)
         self.system_info_report.setPlainText(f"{self.runtime_info.text()}\n\n{report}")
         self.system_info_copy.setEnabled(True)
         self.system_info_status.setText("Detection finished. Source and any provider failures are listed in the report.")
+        self.update_encoder_backend_note()
 
     def finish_system_info(self):
         worker = self.system_info_worker
@@ -1534,9 +1678,13 @@ class PreviewWindow(QMainWindow):
         worker.deleteLater()
 
     def update_encoder_backend_note(self):
-        spec = get_encoder_backend_spec(self.encoder_backend_combo.currentData())
+        backend = self.encoder_backend_combo.currentData()
+        spec = get_encoder_backend_spec(backend)
         self.encoder_backend_combo.setToolTip(spec.description)
-        self.encoder_backend_note.setText(spec.description)
+        budget_note = _low_end_encoder.encoder_backend_notice_text(
+            backend, hwinfo_report=getattr(self, "_hwinfo_report", None),
+        )
+        self.encoder_backend_note.setText(f"{spec.description}\n\n{budget_note}")
 
     def save_encoder_backend_setting(self):
         self._startup_settings_warning = ""
@@ -1547,10 +1695,20 @@ class PreviewWindow(QMainWindow):
             self.single_conversion.refresh_encoder_notice()
         if hasattr(self, "batch_conversion"):
             self.batch_conversion.refresh_encoder_notice()
+        if hasattr(self, "disc_page"):
+            self.disc_page._update_format_ui()
         self.sync_settings()
+
+    def _on_playback_c2_toggled(self, checked: bool):
+        with QSignalBlocker(self.placeholder_toggles["cd_use_c2_var"]):
+            self.placeholder_toggles["cd_use_c2_var"].setChecked(checked)
+        self.save_cd_c2_setting()
 
     def save_cd_c2_setting(self):
         checked = self.placeholder_toggles["cd_use_c2_var"].isChecked()
+        if hasattr(self, "cd_playback_c2_checkbox"):
+            with QSignalBlocker(self.cd_playback_c2_checkbox):
+                self.cd_playback_c2_checkbox.setChecked(checked)
         self.settings.setValue("cd/use_c2", checked)
         self.media.set_cd_playback_options(use_c2=checked)
         self.sync_settings()
@@ -1571,8 +1729,21 @@ class PreviewWindow(QMainWindow):
         else:
             self.settings_status.clear()
 
+    def _on_ripper_auto_metadata_toggled(self, checked: bool):
+        if hasattr(self, "cd_playback_auto_metadata_checkbox"):
+            with QSignalBlocker(self.cd_playback_auto_metadata_checkbox):
+                self.cd_playback_auto_metadata_checkbox.setChecked(checked)
+        self.save_cd_auto_metadata_setting()
+
+    def _on_playback_auto_metadata_toggled(self, checked: bool):
+        self.cd_auto_metadata_checkbox.setChecked(checked)
+
     def save_cd_auto_metadata_setting(self):
-        self.settings.setValue("cd/auto_online_metadata", self.cd_auto_metadata_checkbox.isChecked())
+        checked = self.cd_auto_metadata_checkbox.isChecked()
+        if hasattr(self, "cd_playback_auto_metadata_checkbox"):
+            with QSignalBlocker(self.cd_playback_auto_metadata_checkbox):
+                self.cd_playback_auto_metadata_checkbox.setChecked(checked)
+        self.settings.setValue("cd/auto_online_metadata", checked)
         self.sync_settings()
 
     def reset_all_settings(self):
@@ -1587,7 +1758,9 @@ class PreviewWindow(QMainWindow):
             return
         controls = [self.theme_combo, self.mica_checkbox, self.glass_checkbox, self.opacity_slider,
                     self.shaft_checkbox, self.shaft_slider, self.blur_slider, self.edge_slider,
-                    self.encoder_backend_combo, self.cd_auto_metadata_checkbox, *self.placeholder_toggles.values()]
+                    self.encoder_backend_combo, self.cd_auto_metadata_checkbox,
+                    self.cd_playback_auto_metadata_checkbox, self.cd_playback_c2_checkbox,
+                    *self.placeholder_toggles.values()]
         blockers = [QSignalBlocker(control) for control in controls]
         self.theme_combo.setCurrentIndex(self.theme_combo.findData("system"))
         self.mica_checkbox.setChecked(True)
@@ -1599,8 +1772,10 @@ class PreviewWindow(QMainWindow):
         self.edge_slider.setValue(60)
         self.encoder_backend_combo.setCurrentIndex(self.encoder_backend_combo.findData(DEFAULT_ENCODER_BACKEND))
         self.cd_auto_metadata_checkbox.setChecked(True)
+        self.cd_playback_auto_metadata_checkbox.setChecked(True)
         for category, key, label, default in LEGACY_TOGGLES:
             self.placeholder_toggles[key].setChecked(default)
+        self.cd_playback_c2_checkbox.setChecked(self.placeholder_toggles["cd_use_c2_var"].isChecked())
         del blockers
         if sys.platform.startswith("linux") or sys.platform == "win32":
             self.linux_output.reset()
@@ -1636,7 +1811,7 @@ class PreviewWindow(QMainWindow):
         details.setWordWrap(True)
         heading.addWidget(details, 1)
         layout.addLayout(heading)
-        notice = QLabel("Beta 5: parallel encoding, direct .7ZLAF CD ripping, Secure/Fast reads, manual metadata/artwork search and configurable CD loading without autoplay.", dialog)
+        notice = QLabel(f"{PREVIEW_VERSION}: responsive player and full-screen controls, parallel encoding, direct .7ZLAF CD ripping and configurable CD loading without autoplay.", dialog)
         notice.setObjectName("aboutNotice")
         notice.setWordWrap(True)
         layout.addWidget(notice)
@@ -1740,6 +1915,19 @@ class PreviewWindow(QMainWindow):
             self.windows_media = WindowsMediaIntegration(self, self.media)
 
     def closeEvent(self, event):
+        monitor = self.audio_device_monitor
+        if monitor is not None:
+            if not monitor.stop():
+                pending = monitor._worker
+                wait_ms = max(0, int(getattr(self, "_audio_monitor_close_wait_ms", 250)))
+                if pending is not None and wait_ms > 0 and pending.wait(wait_ms):
+                    QCoreApplication.processEvents()
+                if self.audio_device_monitor is not None and self.audio_device_monitor._worker is not None:
+                    self._close_after_audio_monitor = True
+                    self.report_media_status("Audio-device scan is stopping. Closing when the scan finishes.")
+                    event.ignore()
+                    return
+            self._dispose_audio_monitor()
         if not self.media.shutdown():
             self.report_media_status("Stopping media workers. Please close again when the operation has finished.")
             event.ignore()
@@ -1853,11 +2041,12 @@ class PreviewWindow(QMainWindow):
 
         stage = QFrame()
         stage.setObjectName("stage")
+        stage.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         stage_layout = QHBoxLayout(stage)
         stage_layout.setContentsMargins(16, 16, 16, 16)
         album_art = AlbumArt()
         content.set_artwork(album_art.artwork)
-        stage_layout.addWidget(album_art)
+        stage_layout.addWidget(album_art, 0, Qt.AlignmentFlag.AlignTop)
         details = QVBoxLayout()
         title = QLabel("No track loaded")
         title.setObjectName("currentTrack")
@@ -1866,6 +2055,7 @@ class PreviewWindow(QMainWindow):
         artist.setObjectName("currentArtist")
         details.addWidget(artist)
         self.audio_format = QLabel("Select a queued track to play")
+        self.audio_format.setWordWrap(True)
         details.addWidget(self.audio_format)
         audio_actions = QHBoxLayout()
         for text, name, callback in (("Add audio files", "addAudioFiles", self.add_audio_files),
@@ -1884,6 +2074,53 @@ class PreviewWindow(QMainWindow):
         details.addStretch()
         stage_layout.addLayout(details, 1)
         main_layout.addWidget(stage)
+
+        cd_panel, cd_panel_layout = panel()
+        cd_panel.setObjectName("playerCdPanel")
+        self.player_cd_panel = cd_panel
+        cd_panel_header = QHBoxLayout()
+        cd_panel_title = QLabel("CD playback")
+        cd_panel_title.setObjectName("sectionTitle")
+        cd_panel_header.addWidget(cd_panel_title)
+        cd_panel_header.addStretch()
+        cd_settings_hint = QLabel("Settings > Playback > CD playback")
+        cd_panel_header.addWidget(cd_settings_hint)
+        cd_panel_layout.addLayout(cd_panel_header)
+        cd_body = QHBoxLayout()
+        self.player_cd_art = QLabel()
+        self.player_cd_art.setObjectName("playerCdArt")
+        self.player_cd_art.setFixedSize(56, 56)
+        self.player_cd_art.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.player_cd_art.setAccessibleName("Default CD artwork")
+        cd_body.addWidget(self.player_cd_art, 0, Qt.AlignmentFlag.AlignTop)
+        cd_info_col = QVBoxLayout()
+        self.player_cd_status = QLabel("No audio CD loaded.")
+        self.player_cd_status.setObjectName("playerCdStatus")
+        self.player_cd_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.player_cd_status.setWordWrap(True)
+        cd_info_col.addWidget(self.player_cd_status)
+        cd_controls = QHBoxLayout()
+        self.player_cd_drives = QComboBox()
+        self.player_cd_drives.setObjectName("playerCdDrive")
+        self.player_cd_drives.setAccessibleName("CD playback optical drive")
+        self.player_cd_drives.currentIndexChanged.connect(self.on_player_cd_drive_changed)
+        cd_controls.addWidget(self.player_cd_drives, 1)
+        self.player_cd_buttons = []
+        for text, name, callback in (
+            ("Refresh drives", "refreshPlayerCdDrives", self.refresh_player_cd_drives),
+            ("Load CD", "loadCdToQueue", self.load_cd_from_player),
+            ("Play CD", "playCdNow", self.play_cd_now),
+            ("Eject", "ejectPlayerCd", self.eject_player_cd),
+        ):
+            btn = QPushButton(text)
+            btn.setObjectName(name)
+            btn.clicked.connect(callback)
+            cd_controls.addWidget(btn)
+            self.player_cd_buttons.append(btn)
+        cd_info_col.addLayout(cd_controls)
+        cd_body.addLayout(cd_info_col, 1)
+        cd_panel_layout.addLayout(cd_body)
+        main_layout.addWidget(cd_panel)
 
         box, box_layout = panel()
         label = QLabel("Visualizer")
@@ -1939,7 +2176,9 @@ class PreviewWindow(QMainWindow):
         equalizer_title = QLabel("Equalizer")
         equalizer_title.setObjectName("sectionTitle")
         equalizer_layout.addWidget(equalizer_title)
-        equalizer_layout.addWidget(QLabel("Shared output only; bypassed in bit-perfect mode."))
+        equalizer_notice = QLabel("Shared output only; bypassed in bit-perfect and direct CD DSP-bypass modes.")
+        equalizer_notice.setWordWrap(True)
+        equalizer_layout.addWidget(equalizer_notice)
         bands = QHBoxLayout()
         self.eq_sliders = []
         for index, frequency in enumerate((31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)):
@@ -2074,10 +2313,88 @@ class PreviewWindow(QMainWindow):
         else:
             self.report_media_status("Metadata editor opened. Select a .7ZLAF v5 file to inspect or save a verified copy.")
 
+    def on_player_cd_drive_changed(self, _index: int = -1):
+        if not hasattr(self, "disc_page"):
+            return
+        device = self.player_cd_drives.currentText()
+        if device and self.disc_page.drives.currentText() != device:
+            self.disc_page.select_drive(device)
+
+    def refresh_player_cd_drives(self):
+        if hasattr(self, "disc_page"):
+            self.disc_page.refresh_drives()
+
+    def load_cd_from_player(self):
+        if hasattr(self, "disc_page"):
+            self.disc_page.load_or_play_from_player(play_immediately=False)
+
+    def play_cd_now(self):
+        if hasattr(self, "disc_page"):
+            self.disc_page.load_or_play_from_player(play_immediately=True)
+
+    def eject_player_cd(self):
+        if hasattr(self, "disc_page"):
+            self.disc_page.eject()
+
+    def refresh_player_cd_panel(self):
+        if not hasattr(self, "player_cd_status") or not hasattr(self, "disc_page"):
+            return
+        disc = self.disc_page
+        busy = "Task" in self.media.jobs or "DiscMonitor" in self.media.jobs
+        drives = [disc.drives.itemText(i) for i in range(disc.drives.count())]
+        current_drive = disc.drives.currentText()
+        with QSignalBlocker(self.player_cd_drives):
+            existing = [self.player_cd_drives.itemText(i) for i in range(self.player_cd_drives.count())]
+            if existing != drives:
+                self.player_cd_drives.clear()
+                if drives:
+                    self.player_cd_drives.addItems(drives)
+            if current_drive:
+                idx = self.player_cd_drives.findText(current_drive)
+                if idx >= 0:
+                    self.player_cd_drives.setCurrentIndex(idx)
+        self.player_cd_drives.setEnabled((not busy) and bool(drives))
+        for btn in self.player_cd_buttons:
+            if btn.objectName() == "refreshPlayerCdDrives":
+                btn.setEnabled(not busy)
+            elif btn.objectName() == "ejectPlayerCd":
+                btn.setEnabled((not busy) and bool(current_drive))
+            else:
+                btn.setEnabled((not busy) and bool(current_drive))
+        artwork = disc.disc_artwork
+        if artwork != getattr(self, "_player_cd_artwork", None):
+            self._player_cd_artwork = artwork
+            pix = QPixmap()
+            has_custom_art = bool(artwork) and pix.loadFromData(artwork)
+            if not has_custom_art:
+                pix = QPixmap(str(Path(__file__).with_name("default-album-art.png")))
+            if not pix.isNull():
+                self.player_cd_art.setPixmap(
+                    pix.scaled(56, 56, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                )
+            self.player_cd_art.setAccessibleName("CD album artwork" if has_custom_art else "Default CD artwork")
+        if disc.toc is not None and disc.toc.get("tracks"):
+            count = len(disc.toc["tracks"])
+            meta = disc.disc_meta_result if isinstance(disc.disc_meta_result, dict) else {}
+            parts = [str(meta.get(k) or "").strip() for k in ("artist", "album", "year")]
+            meta_summary = " - ".join(p for p in parts if p)
+            drive_label = str(disc.toc.get("device") or current_drive or "Optical drive")
+            if meta_summary:
+                self.player_cd_status.setText(f"{drive_label}: {meta_summary} ({count} audio tracks)")
+            else:
+                self.player_cd_status.setText(f"{drive_label}: Audio CD ready ({count} audio tracks)")
+        elif current_drive:
+            self.player_cd_status.setText(f"{current_drive}: No audio CD loaded.")
+        else:
+            self.player_cd_status.setText("No optical drive selected. Click Refresh drives to scan.")
+
     def play_cd_tracks_from_disc(self, toc, tracks, metadata=None, artwork=b""):
         created_holder = []
         def op():
-            _, created = self.audio_queue.add_cd_tracks(toc, tracks, metadata=metadata, artwork=artwork)
+            if self.audio_queue.has_cd_tracks(toc["device"]):
+                _, created = self.audio_queue.sync_cd_disc_tracks(toc, tracks, metadata=metadata, artwork=artwork)
+            else:
+                _, created = self.audio_queue.add_cd_tracks(toc, tracks, metadata=metadata, artwork=artwork)
             created_holder.extend(created)
         self.add_to_queue(op)
         if created_holder:
@@ -2087,10 +2404,14 @@ class PreviewWindow(QMainWindow):
                 self.media.play_index(self.audio_queue.paths.index(first_item))
 
     def sync_cd_disc_queue(self, toc, tracks, metadata=None, artwork=b"", *, only_if_present=False):
-        has_existing = self.audio_queue.has_cd_tracks(toc["device"])
-        if only_if_present and not has_existing:
-            return
-        _added, items = self.audio_queue.sync_cd_disc_tracks(toc, tracks, metadata=metadata, artwork=artwork)
+        if only_if_present:
+            if not self.audio_queue.has_cd_tracks(toc["device"]):
+                return
+            items = self.audio_queue.update_matching_cd_tracks(toc, metadata=metadata, artwork=artwork)
+            if not items:
+                return
+        else:
+            _added, items = self.audio_queue.sync_cd_disc_tracks(toc, tracks, metadata=metadata, artwork=artwork)
         if self.media.path is not None and getattr(self.media.path, "is_cd_track", False):
             by_id = {it.identity: it for it in items}
             updated_playing = by_id.get(self.media.path.identity)
@@ -2105,20 +2426,23 @@ class PreviewWindow(QMainWindow):
                 self.media.meta["art_bytes"] = updated_playing.art_bytes
                 self.display_track(updated_playing, dict(self.media.meta))
                 return
+        self._previewed_cd_art_sig = object()
         self.update_queue_view()
 
     def remove_cd_disc_queue(self, device):
         if not device:
             return
-        if self.media.uses_cd_device(device):
+        was_playing_cd = self.media.uses_cd_device(device)
+        if was_playing_cd:
             self.media.release_cd_device(device)
-        if self.audio_queue.remove_cd_tracks(device):
+        removed = self.audio_queue.remove_cd_tracks(device)
+        if was_playing_cd or removed:
+            self._previewed_cd_art_sig = object()
             self.update_queue_view()
+            self.refresh_playback()
 
     def release_cd_drive_for_disc_op(self, device):
-        self.media.release_cd_device(device)
-        if self.audio_queue.remove_cd_tracks(device):
-            self.update_queue_view()
+        self.remove_cd_disc_queue(device)
 
     def add_audio_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Add audio folder", music_folder())
@@ -2169,7 +2493,9 @@ class PreviewWindow(QMainWindow):
             release_drive=self.release_cd_drive_for_disc_op,
             settings=self.settings,
             encoder_backend=self.encoder_backend_combo,
+            on_disc_state_changed=self.refresh_player_cd_panel,
         )
+        self.refresh_player_cd_panel()
         return self.service_page(self.disc_page)
 
     def single_page(self):
@@ -2196,20 +2522,26 @@ class PreviewWindow(QMainWindow):
     def transport(self, compact=False):
         frame = QFrame()
         frame.setObjectName("transport")
+        frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout = QVBoxLayout(frame)
+        if not compact:
+            layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         layout.setContentsMargins(8, 3, 8, 3)
         progress = QSlider(Qt.Orientation.Horizontal)
         progress.setRange(0, 1)
         progress.setAccessibleName("Playback position")
         progress.valueChanged.connect(self.media.seek)
         layout.addWidget(progress)
-        row = QHBoxLayout()
-        layout.addLayout(row)
+        metadata_row = QHBoxLayout()
         if not compact:
             track_label = QLabel("No track loaded")
             track_label.setObjectName("currentTrack")
-            track_label.setWordWrap(True)
-            row.addWidget(track_label)
+            track_label.setProperty("singleLine", True)
+            track_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            metadata_row.addWidget(track_label, 1)
+            layout.addLayout(metadata_row)
+        row = QHBoxLayout()
+        layout.addLayout(row)
         row.addStretch()
         shuffle_btn = QToolButton()
         shuffle_btn.setObjectName("shuffleMode")
@@ -2226,16 +2558,18 @@ class PreviewWindow(QMainWindow):
         time_label = QLabel("0:00 / 0:00")
         if compact:
             time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            time_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            shuffle_btn.setFixedWidth(40)
+            loop_btn.setFixedWidth(56)
             compact_meta = QHBoxLayout()
             compact_meta.setContentsMargins(0, 0, 0, 0)
+            compact_meta.setSpacing(0)
             compact_meta.addWidget(shuffle_btn)
-            compact_meta.addStretch()
-            compact_meta.addWidget(time_label)
-            compact_meta.addStretch()
+            compact_meta.addWidget(time_label, 1)
             compact_meta.addWidget(loop_btn)
             layout.insertLayout(1, compact_meta)
         else:
-            row.addWidget(time_label)
+            metadata_row.addWidget(time_label)
             row.addWidget(shuffle_btn)
         controls = {"progress": progress, "time": time_label, "shuffle": shuffle_btn, "loop": loop_btn, "compact": compact}
         specs = (

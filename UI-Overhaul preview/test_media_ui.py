@@ -55,6 +55,9 @@ class MediaUITests(unittest.TestCase):
         image = QImage(8, 8, QImage.Format.Format_RGB32)
         image.fill(QColor("red"))
         image.save(str(self.root / "cover.png"))
+        self.audio_monitor_patch = patch("qt_preview.AudioDeviceMonitor.start")
+        self.audio_monitor_patch.start()
+        self.addCleanup(self.audio_monitor_patch.stop)
         self.window = PreviewWindow(QSettings(str(self.root / "settings.ini"), QSettings.Format.IniFormat))
         self.window.disc_page.monitor_timer.stop()
         self.errors = []
@@ -319,7 +322,7 @@ class MediaUITests(unittest.TestCase):
         tracks = [{"track": 1, "sectors": 1, "start_lba": 0, "duration": 1 / 75, "title": "Track 01"}]
         toc = {"device": "test-device", "leadout_lba": 1, "tracks": tracks}
         metadata = {"artist": "Artist", "album": "Album", "source": "Test", "tracks": [{"title": "Song"}]}
-        with patch("media_pages.disc_presence", side_effect=["empty", "ready", "ready", "ready", "empty", "ready", "ready"]) as presence, \
+        with patch("media_pages.disc_presence", side_effect=["empty", "ready", "ready", "ready", "empty", "ready", "ready", "empty", "ready"]) as presence, \
              patch.object(self.core, "read_cd_toc", return_value=toc), \
              patch.object(self.core, "fetch_cd_metadata_and_art_full", return_value=metadata) as lookup:
             page.poll_disc()
@@ -338,10 +341,17 @@ class MediaUITests(unittest.TestCase):
             page.poll_disc()
             self.wait_jobs()
             self.assertEqual(lookup.call_count, 2)
+            # Disabling cd_auto_load_var still polls drive for Ripper, while cd_auto_metadata_checkbox gates online lookup
             self.window.placeholder_toggles["cd_auto_load_var"].setChecked(False)
-            page.poll_disc()
+            self.window.cd_auto_metadata_checkbox.setChecked(False)
+            page.poll_disc()  # empty -> clears
             self.wait_jobs()
-            self.assertEqual(presence.call_count, 7)
+            self.window.clear_queue()
+            page.poll_disc()  # ready -> detects disc for Ripper, does NOT queue in Player, does NOT lookup online
+            self.wait_jobs()
+            self.assertIs(page.toc, toc)
+            self.assertFalse(self.window.audio_queue.has_cd_tracks())
+            self.assertEqual(presence.call_count, 9)
             self.assertEqual(lookup.call_count, 2)
 
     def test_auto_cd_timer_discovers_drive_and_reports_lookup_failure_once(self):
@@ -395,7 +405,7 @@ class MediaUITests(unittest.TestCase):
         self.assertEqual(page.table.item(0, 3).text(), "Online title")
         self.assertIn("Artist - Album - 2026", page.disc_metadata.text())
         self.assertEqual(tracks[0]["title"], "Track 01")
-        self.assertIn("not written", self.window.activity.text())
+        self.assertIn("embedded in ripped WAV files", self.window.activity.text())
         with patch("media_pages.disc_presence", return_value="ready"), \
              patch.object(self.core, "read_cd_toc", return_value=toc), \
              patch.object(self.core, "fetch_cd_metadata_and_art_full", return_value={"album": "Other", "tracks": []}):
@@ -674,7 +684,7 @@ class MediaUITests(unittest.TestCase):
                  "media_controller.open_direct_cd_track",
                  side_effect=lambda *args, **kw: orig_open(*args, reader=good_pcm, **kw),
              ):
-            page.play_selected()
+            self.window.play_cd_now()
             self.wait_jobs()
             self.assertTrue(self.window.audio_queue.has_cd_tracks())
             self.assertTrue(self.window.media.uses_cd_device("E:"))
@@ -715,25 +725,25 @@ class MediaUITests(unittest.TestCase):
                 self.app.processEvents()
             self.assertFalse(self.window.media.jobs)
 
-        from low_end_encoder import DEFAULT_ENCODER_BACKEND
+        from low_end_encoder import DEFAULT_ENCODER_BACKEND, ENCODER_BACKEND_V6_POTATO
 
         wait_python_jobs()
         combo = self.window.encoder_backend_combo
         self.assertEqual(combo.currentData(), DEFAULT_ENCODER_BACKEND)
-        self.assertIn("parallel low-end v5 encoder", self.window.single_conversion.notice.text())
-        self.assertIn("parallel low-end v5 encoder", self.window.batch_conversion.notice.text())
+        self.assertIn("V6 - Standard (8 Threads mode)", self.window.single_conversion.notice.text())
+        self.assertIn("V6 - Standard (8 Threads mode)", self.window.batch_conversion.notice.text())
 
         # Explicit classic remains selectable and updates notices
         combo.setCurrentIndex(combo.findData("classic"))
         self.assertEqual(combo.currentData(), "classic")
-        self.assertIn("classic v5 encoder", self.window.single_conversion.notice.text())
-        self.assertIn("classic v5 encoder", self.window.batch_conversion.notice.text())
+        self.assertIn("Standard v5 (multi-core) classic encoder", self.window.single_conversion.notice.text())
+        self.assertIn("Standard v5 (multi-core) classic encoder", self.window.batch_conversion.notice.text())
 
-        # Switch Settings > Conversion selector to low_end
-        combo.setCurrentIndex(combo.findData("low_end"))
-        self.assertEqual(combo.currentData(), "low_end")
-        self.assertIn("opt-in low-end v5 encoder", self.window.single_conversion.notice.text())
-        self.assertIn("opt-in low-end v5 encoder", self.window.batch_conversion.notice.text())
+        # Switch Settings > Conversion selector to V6 Potato (single-worker successor to low_end)
+        combo.setCurrentIndex(combo.findData(ENCODER_BACKEND_V6_POTATO))
+        self.assertEqual(combo.currentData(), ENCODER_BACKEND_V6_POTATO)
+        self.assertIn("V6 - Potato (1 Thread Mode)", self.window.single_conversion.notice.text())
+        self.assertIn("V6 - Potato (1 Thread Mode)", self.window.batch_conversion.notice.text())
 
         single_src = self.root / "SingleIn.wav"
         orig_track_pcm = write_wav(single_src, 8192)
@@ -831,6 +841,116 @@ class MediaUITests(unittest.TestCase):
                 page.source.setText("changed")
                 self.assertIsNone(page.lookup_artwork)
         self.assertEqual(self.errors, [])
+
+    def test_beta6_cd_player_controls_manual_edit_propagation_and_immediate_eject_invalidation(self):
+        import io
+        import threading
+        import PIL.Image
+        from PySide6.QtWidgets import QPushButton
+
+        img = PIL.Image.new("RGB", (6, 6), (40, 170, 90))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        art_bytes = buf.getvalue()
+
+        page = self.window.disc_page
+        self.assertIsNone(page.findChild(QPushButton, "playSelectedCdTracks"))
+        self.assertIsNotNone(self.window.player_cd_panel)
+        self.window.clear_queue()
+
+        # Pre-existing completed ripped file on disk & in queue must survive eject untouched
+        completed_rip = self.root / "01 - Saved Rip.wav"
+        write_wav(completed_rip, 1024)
+        self.window.audio_queue.add_files([completed_rip])
+
+        page.drives.addItem("D:")
+        self.window.refresh_player_cd_panel()
+        load_cd_btn = self.window.player_cd_panel.findChild(QPushButton, "loadCdToQueue")
+        eject_cd_btn = self.window.player_cd_panel.findChild(QPushButton, "ejectPlayerCd")
+        self.assertIsNotNone(load_cd_btn)
+        self.assertIsNotNone(eject_cd_btn)
+        toc = {
+            "device": "D:",
+            "leadout_lba": 100,
+            "tracks": [
+                {"track": 1, "start_lba": 0, "sectors": 50, "duration": 50 / 75.0, "is_audio": True, "title": "Track 01"},
+                {"track": 2, "start_lba": 50, "sectors": 50, "duration": 50 / 75.0, "is_audio": True, "title": "Track 02"},
+            ],
+        }
+        online_meta = {
+            "artist": "Initial Artist",
+            "album": "Initial Album",
+            "year": "2024",
+            "source": "MusicBrainz",
+            "art_bytes": art_bytes,
+            "tracks": [{"title": "Auto One"}, {"title": "Auto Two"}],
+        }
+
+        # 1) Auto-load OFF + Auto-metadata ON: Ripper detects disc & fetches metadata/art, Player queue NOT modified, NO autoplay
+        self.window.placeholder_toggles["cd_auto_load_var"].setChecked(False)
+        self.window.cd_auto_metadata_checkbox.setChecked(True)
+        with patch("media_pages.disc_presence", return_value="ready"), \
+             patch.object(self.core, "read_cd_toc", return_value=toc), \
+             patch.object(self.core, "fetch_cd_metadata_and_art_full", return_value=online_meta):
+            page.poll_disc()
+            self.wait_jobs()
+
+        self.assertIs(page.toc, toc)
+        self.assertEqual(page.artist_entry.text(), "Initial Artist")
+        self.assertEqual(page.table.item(0, 3).text(), "Auto One")
+        self.assertEqual(self.window.audio_queue.paths, (completed_rip,))
+        self.assertEqual(self.window.media.playback_state, "stopped")
+        self.assertIn("Initial Album", self.window.player_cd_status.text())
+
+        # Manual edit while NOT queued in Player must NOT add CD tracks to Player queue
+        page.artist_entry.setText("Edited Unqueued Artist")
+        page.artist_entry.editingFinished.emit()
+        self.assertEqual(self.window.audio_queue.paths, (completed_rip,))
+
+        # 2) Media Player "Load CD" loads disc into queue without autoplay
+        load_cd_btn.click()
+        self.wait_jobs()
+        self.assertEqual(len(self.window.audio_queue.paths), 3)
+        self.assertEqual(self.window.media.playback_state, "stopped")
+        self.assertEqual(self.window.audio_queue.paths[1].artist, "Edited Unqueued Artist")
+        self.assertEqual(self.window.audio_queue.paths[1].title, "Auto One")
+
+        # 3) Ripper manual release & inline track title edits propagate to queued same-disc tracks and block late auto results
+        page.album_entry.setText("Corrected Album")
+        page.album_entry.editingFinished.emit()
+        page.year_entry.setText("2026")
+        page.year_entry.editingFinished.emit()
+        page.table.item(0, 3).setText("Corrected Track 1")
+        self.assertEqual(self.window.audio_queue.paths[1].album, "Corrected Album")
+        self.assertEqual(self.window.audio_queue.paths[1].year, "2026")
+        self.assertEqual(self.window.audio_queue.paths[1].title, "Corrected Track 1")
+
+        # 4) Eject immediately invalidates cached metadata/art & resets displayed info before worker completes,
+        #    blocks stale async responses, and preserves completed ripped files
+        eject_gate = threading.Event()
+        eject_entered = threading.Event()
+
+        def slow_eject(_dev):
+            eject_entered.set()
+            eject_gate.wait(timeout=5.0)
+            return "tray opened"
+
+        stale_epoch = page._disc_epoch
+        with patch("media_pages.eject_disc", side_effect=slow_eject):
+            eject_cd_btn.click()
+            # Immediately synchronous invalidation before slow_eject finishes:
+            self.assertIsNone(page.toc)
+            self.assertIsNone(page.disc_meta_result)
+            self.assertEqual(page.disc_artwork, b"")
+            self.assertEqual(page.table.rowCount(), 0)
+            self.assertEqual(self.window.audio_queue.paths, (completed_rip,))
+            self.assertIn("No audio CD loaded", self.window.player_cd_status.text())
+            self.assertGreater(page._disc_epoch, stale_epoch)
+            eject_gate.set()
+            self.wait_jobs()
+
+        self.assertTrue(completed_rip.is_file())
+        self.assertEqual(self.window.audio_queue.paths, (completed_rip,))
 
 
 if __name__ == "__main__":

@@ -595,7 +595,7 @@ class ServiceTests(unittest.TestCase):
         import threading
         import urllib.error
 
-        expected_ua = "7ZLAF-Studio/0.0.6.0beta5 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
+        expected_ua = "7ZLAF-Studio/0.0.6.0beta6 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
         self.assertEqual(self.core.MUSICBRAINZ_USER_AGENT, expected_ua)
         self.assertEqual(self.core.USER_AGENT, expected_ua)
         self.assertEqual(self.core._Z7_USER_AGENT, expected_ua)
@@ -1170,9 +1170,9 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(edited_pcm, expected_pcm24)
 
     def test_encoder_backend_default_classic_validation_and_cancellation(self):
-        from low_end_encoder import DEFAULT_ENCODER_BACKEND
+        from low_end_encoder import DEFAULT_ENCODER_BACKEND, ENCODER_BACKEND_V6_STANDARD
 
-        self.assertEqual(DEFAULT_ENCODER_BACKEND, "low_end_parallel")
+        self.assertEqual(DEFAULT_ENCODER_BACKEND, ENCODER_BACKEND_V6_STANDARD)
 
         # 1) Invalid backend fails explicitly with no silent fallback
         bad_out = self.root / "bad.7ZLAF"
@@ -1184,12 +1184,12 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unknown encoder backend"):
             convert_folder(self.root, batch_out, "Fast", False, self.cancel, lambda _: None, encoder_backend="turbo_gpu")
 
-        # 2) Default backend is low_end_parallel (does not invoke classic encoder unless explicitly selected)
+        # 2) Default backend is v6_standard (does not invoke classic encoder unless explicitly selected)
         default_out = self.root / "default_parallel.7ZLAF"
         default_msgs = []
         with patch.object(self.core, "encode_audio_to_7zlaf_v5", side_effect=AssertionError("must not call classic by default")):
             convert_track(self.source, default_out, "Fast", self.cancel, default_msgs.append)
-        self.assertTrue(any("Low-end v5 parallel" in m for m in default_msgs), default_msgs[:4])
+        self.assertTrue(any("V6" in m for m in default_msgs), default_msgs[:4])
         _, dec_default_pcm = self.core.decode_7zlaf(str(default_out))
         self.assertEqual(dec_default_pcm, self.pcm)
 
@@ -1541,6 +1541,96 @@ class ServiceTests(unittest.TestCase):
                 self.assertTrue(np.allclose(G_xy, naive_G_xy, rtol=1e-12, atol=1e-6), f"G_xy mismatch p={p}, rad={rad}")
                 self.assertTrue(np.allclose(G_yy, naive_G_yy, rtol=1e-12, atol=1e-6), f"G_yy mismatch p={p}, rad={rad}")
                 self.assertTrue(np.allclose(rhs_y, naive_rhs_y, rtol=1e-12, atol=1e-6), f"rhs_y mismatch p={p}, rad={rad}")
+
+    def test_cd_rip_output_filename_sanitization_and_wav_metadata_embedding(self):
+        import io
+        import PIL.Image
+        from media_services import (
+            CD_RIP_FORMAT_WAV,
+            cd_rip_output_filename,
+            decode_track,
+            rip_tracks,
+        )
+
+        # Generic or empty titles fall back to Track NN.<ext>
+        self.assertEqual(cd_rip_output_filename(1, CD_RIP_FORMAT_WAV, None), "Track 01.wav")
+        self.assertEqual(cd_rip_output_filename(1, CD_RIP_FORMAT_WAV, "Track 01"), "Track 01.wav")
+        self.assertEqual(cd_rip_output_filename(2, ".7zlaf", "Audio Track 2"), "Track 02.7ZLAF")
+        self.assertEqual(cd_rip_output_filename(3, CD_RIP_FORMAT_WAV, "   ...   "), "Track 03.wav")
+
+        # Resolved/manual titles produce sanitized NN - <Title>.<ext> safe on Windows & Linux
+        self.assertEqual(
+            cd_rip_output_filename(1, CD_RIP_FORMAT_WAV, 'Prelude: Dawn / " Dusk "?* . '),
+            "01 - Prelude_ Dawn _ _ Dusk ___.wav",
+        )
+        self.assertEqual(cd_rip_output_filename(4, ".7zlaf", "CON"), "04 - _CON.7ZLAF")
+
+        # End-to-end WAV rip embeds ID3v2 tags + artwork with bit-exact PCM and title-based filename
+        img = PIL.Image.new("RGB", (6, 6), (20, 110, 210))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        art_png = buf.getvalue()
+
+        cd_pcm = (b"\x10\x02\xf0\xfd" * (588 * 2))
+        tracks = [
+            {"track": 1, "start_lba": 0, "sectors": 2, "duration": 2 / 75, "title": "Track 01"},
+            {"track": 2, "start_lba": 2, "sectors": 2, "duration": 2 / 75, "title": "Track 02"},
+        ]
+        toc = {"device": "wav-meta-cd", "leadout_lba": 4, "tracks": tracks}
+        resolved_meta = {
+            "artist": "Studio Ensemble",
+            "album": "Beta6 Sessions",
+            "year": "2026",
+            "manual_override": True,
+            "tracks": [
+                {"track": 1, "title": 'Overture: Part 1/2?'},
+                {"track": 2, "title": ""},
+            ],
+        }
+        wav_dir = self.root / "wav_tagged_rips"
+
+        def fake_rip(_dev, _info, wav_out, *_a, **_kw):
+            with wave.open(str(wav_out), "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(2)
+                wf.setframerate(44100)
+                wf.writeframes(cd_pcm)
+            return {"crc32": "1234abcd", "engine": "mock-cd", "retries": 0}
+
+        with patch("media_services.disc_presence", return_value="ready"), \
+             patch.object(self.core, "read_cd_toc", return_value=toc), \
+             patch.object(self.core, "rip_cd_track_to_wav", side_effect=fake_rip):
+            summary = rip_tracks(
+                toc,
+                tracks,
+                wav_dir,
+                self.cancel,
+                lambda _m: None,
+                artwork=art_png,
+                output_format=CD_RIP_FORMAT_WAV,
+                metadata=resolved_meta,
+            )
+        self.assertIn("Ripped 2 tracks", summary)
+        wav1 = wav_dir / "01 - Overture_ Part 1_2_.wav"
+        wav2 = wav_dir / "Track 02.wav"
+        self.assertTrue(wav1.is_file())
+        self.assertTrue(wav2.is_file())
+        self.assertFalse((wav_dir / "Track 01.wav").exists())
+
+        from mutagen.wave import WAVE
+
+        meta1, dec1 = decode_track(wav1, self.cancel, lambda _m: None)
+        meta2, dec2 = decode_track(wav2, self.cancel, lambda _m: None)
+        self.assertEqual(dec1, cd_pcm)
+        self.assertEqual(dec2, cd_pcm)
+        self.assertEqual(meta1["tags"]["title"], "Overture: Part 1/2?")
+        self.assertEqual(meta1["tags"]["artist"], "Studio Ensemble")
+        self.assertEqual(meta1["tags"]["album"], "Beta6 Sessions")
+        self.assertEqual(meta1["tags"]["year"], "2026")
+        self.assertEqual(WAVE(str(wav1)).tags["TRCK"].text[0], "01/02")
+        self.assertEqual(meta1["art_bytes"], art_png)
+        self.assertEqual(meta2["tags"]["artist"], "Studio Ensemble")
+        self.assertEqual(meta2["tags"]["album"], "Beta6 Sessions")
 
 
 class ControllerTests(unittest.TestCase):

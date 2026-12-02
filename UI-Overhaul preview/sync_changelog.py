@@ -10,6 +10,17 @@ import subprocess
 ROOT = Path(__file__).resolve().parent.parent
 
 PREVIEW_HISTORY = (
+    ("0.0.6.0 beta 6", (
+        "The logo banner, Settings and About share one release version; Windows no longer displays a Wayland alpha version suffix.",
+        "Player artwork and metadata stay top-aligned in a compact card; full-screen transport reserves space for controls and separates long titles from buttons.",
+        "Settings category buttons fill aligned grid cells, CD actions use multiple rows, and Cancel is disabled when idle.",
+        "Direct CD playback lives in Media Player with Playback > CD Playback settings; auto-load never disables ripper detection or starts playback.",
+        "Shared disc metadata/artwork and manual corrections update queued tracks; ejection invalidates stale results, and resolved tags/titles persist to WAV and .7ZLAF rips.",
+        "V6 Standard, Potato, High and Experimental modes provide CPU/RAM-bounded thread budgets; Potato retains Low-End Compatible and compression profiles remain editable only for classic Standard v5.",
+        "A local encoder benchmark provides raw text/JSON logs and a verified 1-10 speed/compression score; audio outputs scan on launch and new devices require Yes/No confirmation.",
+        "Encoder and CD help text covers .7ZLAF ripping, HTTPS verification and DSP bypass accurately; saved user settings are preserved.",
+        "MSI ProductVersion advances to 0.6.6; native Wayland remains the only Linux preview display backend.",
+    )),
     ("0.0.6.0 beta 5", (
         "CPU/RAM-bounded parallel low-end v5 encoding is the new-settings default, preserving saved classic and single-worker choices.",
         "Linux discovers kernel ALSA analog/USB outputs omitted by PortAudio and checks exact hardware stream formats.",

@@ -33,7 +33,7 @@ import email.utils as _email_utils
 #   anonymous/default-library bucket (per-User-Agent caps are aggregate across callers).
 # - Neither User-Agent identification nor OAuth2 user login increases the ~1 req/sec/IP rate limit
 #   or guarantees zero HTTP 503 responses under server load; retain client pacing + Retry-After backoff.
-MUSICBRAINZ_USER_AGENT = "7ZLAF-Studio/0.0.6.0beta5 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
+MUSICBRAINZ_USER_AGENT = "7ZLAF-Studio/0.0.6.0beta6 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
 _Z7_USER_AGENT = MUSICBRAINZ_USER_AGENT
 _MB_RATE_LOCK = threading.Lock()
 _MB_NEXT_ALLOWED_T = 0.0
@@ -6282,7 +6282,181 @@ def _orig_encode_audio_to_7zlaf_v5(
     }
 
 
+def _bootstrap_shared_v6_encoder():
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.abspath(os.path.join(here, "..", "..", "UI-Overhaul preview")),
+        os.path.abspath(os.path.join(here, "..", "UI-Overhaul preview")),
+        os.path.abspath(os.path.join(here, "UI-Overhaul preview")),
+    ]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.insert(0, os.path.abspath(os.path.join(meipass, "UI-Overhaul preview")))
+        candidates.insert(1, os.path.abspath(meipass))
+    for cand in candidates:
+        if os.path.isdir(cand) and cand not in sys.path:
+            sys.path.insert(0, cand)
+    import low_end_encoder as _lee
+    import encoder_benchmark as _eb
+    return _lee, _eb
+
+
+_SHARED_V6_ENCODER, _SHARED_ENCODER_BENCHMARK = _bootstrap_shared_v6_encoder()
+
+DEFAULT_ENCODER_BACKEND = _SHARED_V6_ENCODER.DEFAULT_ENCODER_BACKEND
+ENCODER_BACKEND_V6_STANDARD = _SHARED_V6_ENCODER.ENCODER_BACKEND_V6_STANDARD
+ENCODER_BACKEND_V6_POTATO = _SHARED_V6_ENCODER.ENCODER_BACKEND_V6_POTATO
+ENCODER_BACKEND_V6_HIGH = _SHARED_V6_ENCODER.ENCODER_BACKEND_V6_HIGH
+ENCODER_BACKEND_V6_EXPERIMENTAL = _SHARED_V6_ENCODER.ENCODER_BACKEND_V6_EXPERIMENTAL
+ENCODER_BACKEND_CLASSIC = _SHARED_V6_ENCODER.ENCODER_BACKEND_CLASSIC
+ENCODER_BACKEND_SPECS = _SHARED_V6_ENCODER.ENCODER_BACKEND_SPECS
+V6_DEFAULT_EFFECTIVE_PROFILE = _SHARED_V6_ENCODER.V6_DEFAULT_EFFECTIVE_PROFILE
+get_encoder_backend_spec = _SHARED_V6_ENCODER.get_encoder_backend_spec
+normalize_encoder_backend = _SHARED_V6_ENCODER.normalize_encoder_backend
+resolve_saved_encoder_backend = _SHARED_V6_ENCODER.resolve_saved_encoder_backend
+backend_supports_profile_selection = _SHARED_V6_ENCODER.backend_supports_profile_selection
+resolve_effective_encoder_profile = _SHARED_V6_ENCODER.resolve_effective_encoder_profile
+detect_logical_cpu_threads = _SHARED_V6_ENCODER.detect_logical_cpu_threads
+detect_parallel_worker_budget = _SHARED_V6_ENCODER.detect_parallel_worker_budget
+encoder_backend_notice_text = _SHARED_V6_ENCODER.encoder_backend_notice_text
+load_studio_encoder_settings = _SHARED_V6_ENCODER.load_studio_encoder_settings
+save_studio_encoder_settings = _SHARED_V6_ENCODER.save_studio_encoder_settings
+compute_encoder_benchmark_score = _SHARED_ENCODER_BENCHMARK.compute_encoder_benchmark_score
+
+
+def _resolve_studio_profile_to_short(profile_label_or_short: str) -> str:
+    raw = str(profile_label_or_short or "").strip()
+    if raw in PROFILES:
+        for short in ("Fast", "Aggressive", "Insane"):
+            if raw.lower().startswith(short.lower()):
+                return short
+    return raw or V6_DEFAULT_EFFECTIVE_PROFILE
+
+
+def _resolve_short_to_studio_profile(profile_label_or_short: str) -> str:
+    raw = str(profile_label_or_short or "").strip()
+    if raw in PROFILES:
+        return raw
+    low = raw.lower()
+    for full_key in PROFILES:
+        if full_key.lower().startswith(low) and low:
+            return full_key
+    return list(PROFILES.keys())[0]
+
+
+def encode_audio_with_backend(
+    src_path: str,
+    out_path: str,
+    profile_name: str,
+    *,
+    encoder_backend: str | None = DEFAULT_ENCODER_BACKEND,
+    respect_ui_profile_gating: bool = True,
+    tags: dict | None = None,
+    art_bytes: bytes = b"",
+    progress_cb=None,
+    cancel_check=None,
+    max_workers: int | None = None,
+    hwinfo_report: str | None = None,
+) -> dict:
+    resolved_backend = normalize_encoder_backend(encoder_backend)
+    if resolved_backend == ENCODER_BACKEND_CLASSIC:
+        classic_prof = _resolve_short_to_studio_profile(profile_name)
+        return encode_audio_to_7zlaf_v5(
+            src_path, out_path, classic_prof, tags=tags, art_bytes=art_bytes, progress_cb=progress_cb
+        )
+
+    short_prof = _resolve_studio_profile_to_short(profile_name)
+    eff_prof = (
+        resolve_effective_encoder_profile(resolved_backend, short_prof)
+        if respect_ui_profile_gating
+        else short_prof
+    )
+    core_mod = sys.modules[__name__]
+
+    def _run():
+        return _SHARED_V6_ENCODER.encode_audio_to_7zlaf_v5_for_backend(
+            resolved_backend,
+            core_mod,
+            src_path,
+            out_path,
+            eff_prof,
+            tags=tags,
+            art_bytes=art_bytes,
+            progress_cb=progress_cb,
+            cancel_check=cancel_check,
+            max_workers=max_workers,
+            hwinfo_report=hwinfo_report,
+        )
+
+    if _ONE_AT_A_TIME_ENABLED:
+        with _ONE_AT_A_TIME_LOCK:
+            try:
+                return _run()
+            finally:
+                _z7_gc.collect()
+    return _run()
+
+
+def run_studio_encoder_benchmark(
+    src_path: str | None = None,
+    *,
+    encoder_backend: str | None = DEFAULT_ENCODER_BACKEND,
+    profile: str | None = None,
+    respect_ui_profile_gating: bool = True,
+    max_workers: int | None = None,
+    max_excerpt_seconds: float = 30.0,
+    hwinfo_report: str | None = None,
+    work_dir: str | None = None,
+    report_dir: str | None = None,
+    progress_cb=None,
+    cancel_check=None,
+):
+    resolved_backend = normalize_encoder_backend(encoder_backend)
+    prof_arg = (
+        _resolve_short_to_studio_profile(profile or V6_DEFAULT_EFFECTIVE_PROFILE)
+        if resolved_backend == ENCODER_BACKEND_CLASSIC
+        else _resolve_studio_profile_to_short(profile or V6_DEFAULT_EFFECTIVE_PROFILE)
+    )
+    return _SHARED_ENCODER_BENCHMARK.run_encoder_benchmark(
+        sys.modules[__name__],
+        src_path,
+        backend=resolved_backend,
+        profile=prof_arg,
+        respect_ui_profile_gating=respect_ui_profile_gating if resolved_backend != ENCODER_BACKEND_CLASSIC else False,
+        max_workers=max_workers,
+        max_excerpt_seconds=max_excerpt_seconds,
+        hwinfo_report=hwinfo_report,
+        work_dir=work_dir,
+        report_dir=report_dir,
+        progress_cb=progress_cb,
+        cancel_check=cancel_check,
+    )
+
+
 def encode_audio_to_7zlaf_v5(*args, **kwargs):
+    explicit_backend = kwargs.pop("encoder_backend", None)
+    respect_gating = kwargs.pop("respect_ui_profile_gating", False)
+    max_workers = kwargs.pop("max_workers", None)
+    hwinfo_report = kwargs.pop("hwinfo_report", None)
+    cancel_check = kwargs.pop("cancel_check", None)
+    if explicit_backend is not None:
+        src_path, out_path, profile_name = args[0], args[1], args[2]
+        tags = kwargs.get("tags", args[3] if len(args) > 3 else None)
+        art_bytes = kwargs.get("art_bytes", args[4] if len(args) > 4 else b"")
+        progress_cb = kwargs.get("progress_cb", args[5] if len(args) > 5 else None)
+        return encode_audio_with_backend(
+            src_path,
+            out_path,
+            profile_name,
+            encoder_backend=explicit_backend,
+            respect_ui_profile_gating=respect_gating,
+            tags=tags,
+            art_bytes=art_bytes,
+            progress_cb=progress_cb,
+            cancel_check=cancel_check,
+            max_workers=max_workers,
+            hwinfo_report=hwinfo_report,
+        )
     if _ONE_AT_A_TIME_ENABLED:
         with _ONE_AT_A_TIME_LOCK:
             try:
@@ -11121,7 +11295,22 @@ class SevenZLAFStudioApp:
         self.one_at_a_time_var = tk.BooleanVar(value=False)
         self.cd_auto_load_var = tk.BooleanVar(value=True)
         self.cd_bitperfect_var = tk.BooleanVar(value=True)
+        self._encoder_settings_path = None
+        saved_backend, saved_prof, saved_workers, saved_warn = load_studio_encoder_settings()
+        self._encoder_backend_id = saved_backend
+        self._encoder_max_workers_override = saved_workers
+        default_classic_label = (
+            saved_prof if saved_prof in PROFILES else _resolve_short_to_studio_profile(saved_prof or list(PROFILES.keys())[2])
+        )
+        if default_classic_label not in PROFILES:
+            default_classic_label = list(PROFILES.keys())[2]
+        self._stored_classic_profile = default_classic_label
+        self.encoder_backend_var = tk.StringVar(value=get_encoder_backend_spec(saved_backend).label)
+        self._benchmark_running = False
         self._build_ui()
+        self._apply_encoder_backend_ui_state(persist=False)
+        if saved_warn:
+            _v_log("encoder", "WARN", saved_warn)
         self._bind_shortcuts()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._tick()
@@ -11140,6 +11329,70 @@ class SevenZLAFStudioApp:
         _set_one_at_a_time_mode(enabled)
         if enabled:
             _v_log(tab_key, "INFO", "Sequential mode active: ripping & compressing 1 track at a time.")
+
+    def _current_encoder_backend_id(self) -> str:
+        raw_lbl = self.encoder_backend_var.get() if hasattr(self, "encoder_backend_var") else self._encoder_backend_id
+        resolved = normalize_encoder_backend(raw_lbl)
+        self._encoder_backend_id = resolved
+        return resolved
+
+    def _effective_profile_description(self, backend_id: str, ui_profile: str) -> str:
+        if backend_supports_profile_selection(backend_id):
+            return _resolve_short_to_studio_profile(ui_profile)
+        return f"{resolve_effective_encoder_profile(backend_id, ui_profile)} (V6 fixed; profile UI disabled)"
+
+    def _apply_encoder_backend_ui_state(self, persist: bool = False):
+        backend_id = self._current_encoder_backend_id()
+        spec = get_encoder_backend_spec(backend_id)
+        if hasattr(self, "encoder_backend_var") and self.encoder_backend_var.get() != spec.label:
+            self.encoder_backend_var.set(spec.label)
+        supports_prof = backend_supports_profile_selection(backend_id)
+        combo_state = "readonly" if supports_prof else "disabled"
+        lbl_style = "TLabel" if supports_prof else "Muted.TLabel"
+        for combo_attr in ("batch_profile_combo", "single_profile_combo", "cd_profile_combo"):
+            combo = getattr(self, combo_attr, None)
+            if combo is not None:
+                combo.config(state=combo_state)
+        for lbl_attr in ("batch_profile_lbl", "single_profile_lbl", "cd_profile_lbl"):
+            lbl_w = getattr(self, lbl_attr, None)
+            if lbl_w is not None:
+                lbl_w.config(style=lbl_style)
+        notice = encoder_backend_notice_text(backend_id)
+        for notice_attr in ("enc_mode_notice_lbl", "batch_mode_notice_lbl"):
+            nlbl = getattr(self, notice_attr, None)
+            if nlbl is not None:
+                nlbl.config(text=notice)
+        if persist:
+            try:
+                save_studio_encoder_settings(
+                    backend_id,
+                    self._stored_classic_profile,
+                    max_workers_override=self._encoder_max_workers_override,
+                    settings_path=self._encoder_settings_path,
+                )
+            except OSError as exc:
+                _v_log("encoder", "WARN", f"Could not save encoder settings: {exc}")
+
+    def _on_encoder_backend_selected(self, _event=None):
+        self._apply_encoder_backend_ui_state(persist=True)
+
+    def _on_classic_profile_changed(self, source_var: tk.StringVar):
+        chosen = source_var.get()
+        if chosen in PROFILES:
+            self._stored_classic_profile = chosen
+            for v_attr in ("profile_var", "batch_profile_var", "cd_profile_var"):
+                var_obj = getattr(self, v_attr, None)
+                if var_obj is not None and var_obj.get() != chosen:
+                    var_obj.set(chosen)
+            try:
+                save_studio_encoder_settings(
+                    self._current_encoder_backend_id(),
+                    self._stored_classic_profile,
+                    max_workers_override=self._encoder_max_workers_override,
+                    settings_path=self._encoder_settings_path,
+                )
+            except OSError as exc:
+                _v_log("encoder", "WARN", f"Could not save classic profile preference: {exc}")
 
     def _apply_dark_theme(self):
         self._apply_visual_theme(aero=True)
@@ -11966,13 +12219,32 @@ class SevenZLAFStudioApp:
         ttk.Entry(r_out, textvariable=self.batch_out_var).pack(side="left", fill="x", expand=True, padx=6)
         ttk.Button(r_out, text="Browse...", command=self._select_batch_output).pack(side="right")
 
+        r_mode = ttk.Frame(fld)
+        r_mode.pack(fill="x", padx=10, pady=4)
+        ttk.Label(r_mode, text="Encoder Mode:", width=13).pack(side="left")
+        self.batch_backend_combo = ttk.Combobox(
+            r_mode,
+            textvariable=self.encoder_backend_var,
+            values=[s.label for s in ENCODER_BACKEND_SPECS],
+            state="readonly",
+        )
+        self.batch_backend_combo.pack(side="left", fill="x", expand=True, padx=6)
+        self.batch_backend_combo.bind("<<ComboboxSelected>>", self._on_encoder_backend_selected)
+
         r_prof = ttk.Frame(fld)
         r_prof.pack(fill="x", padx=10, pady=4)
-        ttk.Label(r_prof, text="Profile:", width=13).pack(side="left")
-        self.batch_profile_var = tk.StringVar(value=list(PROFILES.keys())[2])
-        ttk.Combobox(r_prof, textvariable=self.batch_profile_var, values=list(PROFILES.keys()), state="readonly").pack(
-            side="left", fill="x", expand=True, padx=6
+        self.batch_profile_lbl = ttk.Label(r_prof, text="Profile:", width=13)
+        self.batch_profile_lbl.pack(side="left")
+        self.batch_profile_var = tk.StringVar(value=self._stored_classic_profile)
+        self.batch_profile_combo = ttk.Combobox(
+            r_prof, textvariable=self.batch_profile_var, values=list(PROFILES.keys()), state="readonly"
         )
+        self.batch_profile_combo.pack(side="left", fill="x", expand=True, padx=6)
+        self.batch_profile_combo.bind(
+            "<<ComboboxSelected>>", lambda _e: self._on_classic_profile_changed(self.batch_profile_var)
+        )
+        self.batch_mode_notice_lbl = ttk.Label(fld, text="", style="Muted.TLabel", wraplength=760, justify="left")
+        self.batch_mode_notice_lbl.pack(anchor="w", padx=10, pady=(0, 2))
 
         r_opts = ttk.Frame(fld)
         r_opts.pack(fill="x", padx=10, pady=(4, 8))
@@ -12075,13 +12347,32 @@ class SevenZLAFStudioApp:
         ttk.Entry(r1, textvariable=self.src_var, state="readonly").pack(side="left", fill="x", expand=True, padx=(0, 6))
         ttk.Button(r1, text="Select Audio...", command=self._select_encode_src).pack(side="right")
 
-        r2 = ttk.Frame(src)
-        r2.pack(fill="x", padx=10, pady=(4, 8))
-        ttk.Label(r2, text="Profile:").pack(side="left")
-        self.profile_var = tk.StringVar(value=list(PROFILES.keys())[2])
-        ttk.Combobox(r2, textvariable=self.profile_var, values=list(PROFILES.keys()), state="readonly").pack(
-            side="left", fill="x", expand=True, padx=6
+        r_mode_s = ttk.Frame(src)
+        r_mode_s.pack(fill="x", padx=10, pady=(4, 2))
+        ttk.Label(r_mode_s, text="Encoder Mode:", width=12).pack(side="left")
+        self.single_backend_combo = ttk.Combobox(
+            r_mode_s,
+            textvariable=self.encoder_backend_var,
+            values=[s.label for s in ENCODER_BACKEND_SPECS],
+            state="readonly",
         )
+        self.single_backend_combo.pack(side="left", fill="x", expand=True, padx=6)
+        self.single_backend_combo.bind("<<ComboboxSelected>>", self._on_encoder_backend_selected)
+
+        r2 = ttk.Frame(src)
+        r2.pack(fill="x", padx=10, pady=(2, 4))
+        self.single_profile_lbl = ttk.Label(r2, text="Profile:", width=12)
+        self.single_profile_lbl.pack(side="left")
+        self.profile_var = tk.StringVar(value=self._stored_classic_profile)
+        self.single_profile_combo = ttk.Combobox(
+            r2, textvariable=self.profile_var, values=list(PROFILES.keys()), state="readonly"
+        )
+        self.single_profile_combo.pack(side="left", fill="x", expand=True, padx=6)
+        self.single_profile_combo.bind(
+            "<<ComboboxSelected>>", lambda _e: self._on_classic_profile_changed(self.profile_var)
+        )
+        self.enc_mode_notice_lbl = ttk.Label(src, text="", style="Muted.TLabel", wraplength=760, justify="left")
+        self.enc_mode_notice_lbl.pack(anchor="w", padx=10, pady=(0, 6))
 
         meta = ttk.LabelFrame(self.encoder_tab, text="2. Tags & Album Art (Auto-pulled locally or via Online Lookup)")
         meta.pack(fill="x", **pad)
@@ -12127,14 +12418,23 @@ class SevenZLAFStudioApp:
         run_frame = ttk.LabelFrame(self.encoder_tab, text="3. Compress & Benchmark")
         run_frame.pack(fill="both", expand=True, **pad)
 
+        run_btns = ttk.Frame(run_frame)
+        run_btns.pack(fill="x", padx=10, pady=(8, 6))
         self.encode_btn = ttk.Button(
-            run_frame, text="Encode to .7ZLAF v5 (SHA-256 Verified)", style="Accent.TButton", command=self._start_encode
+            run_btns, text="Encode to .7ZLAF v5 (SHA-256 Verified)", style="Accent.TButton", command=self._start_encode
         )
-        self.encode_btn.pack(fill="x", padx=10, pady=(8, 6))
+        self.encode_btn.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.benchmark_btn = ttk.Button(
+            run_btns, text="Run Encoder Benchmark (1-10 Score)", command=self._start_encoder_benchmark
+        )
+        self.benchmark_btn.pack(side="right")
 
+        cpu_det = detect_logical_cpu_threads()
         pil_note = "" if HAS_PIL else "  |  Tip: pip install pillow for JPEG/WebP covers"
         self.enc_status = ttk.Label(
-            run_frame, text=f"Ready ({os.cpu_count() or 1} CPU threads detected){pil_note}", style="Muted.TLabel"
+            run_frame,
+            text=f"Ready ({cpu_det.logical_cpus} logical CPU threads via {cpu_det.source}){pil_note}",
+            style="Muted.TLabel",
         )
         self.enc_status.pack(anchor="w", padx=10)
 
@@ -12906,7 +13206,7 @@ class SevenZLAFStudioApp:
         self.cd_album_var = tk.StringVar()
         self.cd_year_var = tk.StringVar()
         self.cd_out_var = tk.StringVar(value=get_default_output_dir())
-        self.cd_profile_var = tk.StringVar(value=list(PROFILES.keys())[2])
+        self.cd_profile_var = tk.StringVar(value=self._stored_classic_profile)
 
         ttk.Label(fields, text="Artist:", width=9).grid(row=0, column=0, sticky="w", pady=2)
         ttk.Entry(fields, textvariable=self.cd_artist_var).grid(row=0, column=1, sticky="ew", pady=2, padx=(4, 8))
@@ -12922,9 +13222,26 @@ class SevenZLAFStudioApp:
         ttk.Entry(out_wrap, textvariable=self.cd_out_var).pack(side="left", fill="x", expand=True, padx=(0, 4))
         ttk.Button(out_wrap, text="Browse...", command=self._select_cd_output).pack(side="right")
 
-        ttk.Label(fields, text="Profile:", width=9).grid(row=3, column=0, sticky="w", pady=2)
-        ttk.Combobox(fields, textvariable=self.cd_profile_var, values=list(PROFILES.keys()), state="readonly").grid(
-            row=3, column=1, columnspan=3, sticky="ew", pady=2, padx=(4, 0)
+        enc_row = ttk.Frame(fields)
+        enc_row.grid(row=3, column=0, columnspan=4, sticky="ew", pady=2)
+        ttk.Label(enc_row, text="Encoder:", width=9).pack(side="left")
+        self.cd_backend_combo = ttk.Combobox(
+            enc_row,
+            textvariable=self.encoder_backend_var,
+            values=[s.label for s in ENCODER_BACKEND_SPECS],
+            state="readonly",
+            width=30,
+        )
+        self.cd_backend_combo.pack(side="left", padx=(4, 10))
+        self.cd_backend_combo.bind("<<ComboboxSelected>>", self._on_encoder_backend_selected)
+        self.cd_profile_lbl = ttk.Label(enc_row, text="Profile:")
+        self.cd_profile_lbl.pack(side="left")
+        self.cd_profile_combo = ttk.Combobox(
+            enc_row, textvariable=self.cd_profile_var, values=list(PROFILES.keys()), state="readonly"
+        )
+        self.cd_profile_combo.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        self.cd_profile_combo.bind(
+            "<<ComboboxSelected>>", lambda _e: self._on_classic_profile_changed(self.cd_profile_var)
         )
 
         opts = ttk.Frame(fields)
@@ -13376,6 +13693,10 @@ class SevenZLAFStudioApp:
             self.cd_out_var.set(out_dir)
 
         profile = self.cd_profile_var.get()
+        backend_id = self._current_encoder_backend_id()
+        backend_label = get_encoder_backend_spec(backend_id).label
+        profile_desc = self._effective_profile_description(backend_id, profile)
+        max_workers_ov = self._encoder_max_workers_override
         engine_choice = self.cd_engine_var.get()
         ec_mode = self.cd_ec_var.get()
         use_c2 = self.cd_use_c2_var.get()
@@ -13428,7 +13749,7 @@ class SevenZLAFStudioApp:
                 f"Device: {dev}  |  DiscID: {self.cd_disc_id or 'N/A'}  |  CTDB TOC: {ctdb_toc or 'N/A'}",
                 f"EC Mode: {ec_mode}  |  C2 Pointers: {c2_desc}  |  Read Offset: {read_offset:+d} samples",
                 f"Album: {artist or 'Unknown'} - {album or 'Unknown'} ({year or 'N/A'})",
-                f"Profile: {profile}",
+                f"Encoder Mode: {backend_label}  |  Profile: {profile_desc}",
                 "-" * 82,
             ]
             tot_wav = tot_audio = tot_file = 0
@@ -13569,8 +13890,21 @@ class SevenZLAFStudioApp:
                             "year": year,
                             "tracknumber": f"{t_num:02d}/{len(self.cd_tracks):02d}",
                         }
-                        stats = encode_audio_to_7zlaf_v5(
-                            tmp_wav, out_path, profile, tags=tags, art_bytes=art, progress_cb=set_enc_status
+                        def _cd_cancel_chk():
+                            if self.cd_cancel_event.is_set():
+                                raise RuntimeError("CD encoding cancelled.")
+
+                        stats = encode_audio_with_backend(
+                            tmp_wav,
+                            out_path,
+                            profile,
+                            encoder_backend=backend_id,
+                            respect_ui_profile_gating=True,
+                            tags=tags,
+                            art_bytes=art,
+                            progress_cb=set_enc_status,
+                            cancel_check=_cd_cancel_chk,
+                            max_workers=max_workers_ov,
                         )
                         try:
                             os.remove(tmp_wav)
@@ -14101,6 +14435,10 @@ class SevenZLAFStudioApp:
 
         files = list(self.batch_files)
         profile = self.batch_profile_var.get()
+        backend_id = self._current_encoder_backend_id()
+        backend_label = get_encoder_backend_spec(backend_id).label
+        profile_desc = self._effective_profile_description(backend_id, profile)
+        max_workers_ov = self._encoder_max_workers_override
         skip_existing = self.batch_skip_var.get()
         embed_art = self.batch_embed_art_var.get()
         online_missing = self.batch_online_missing_var.get()
@@ -14116,7 +14454,10 @@ class SevenZLAFStudioApp:
         self.batch_start_btn.config(state="disabled")
         self.batch_cancel_btn.config(state="normal")
         self.batch_progress_var.set(0.0)
-        self._batch_log_append(f"=== Starting Batch Conversion ({len(files)} tracks | {profile}) ===", clear=True)
+        self._batch_log_append(
+            f"=== Starting Batch Conversion ({len(files)} tracks | {backend_label} | {profile_desc}) ===",
+            clear=True,
+        )
 
         def worker():
             t_start = time.perf_counter()
@@ -14179,8 +14520,21 @@ class SevenZLAFStudioApp:
                         except Exception:
                             pass
 
-                    stats = encode_audio_to_7zlaf_v5(
-                        src_path, out_path, profile, tags=tags, art_bytes=art_to_use, progress_cb=prog
+                    def _batch_cancel_chk():
+                        if self.batch_cancel_event.is_set():
+                            raise RuntimeError("Batch conversion cancelled.")
+
+                    stats = encode_audio_with_backend(
+                        src_path,
+                        out_path,
+                        profile,
+                        encoder_backend=backend_id,
+                        respect_ui_profile_gating=True,
+                        tags=tags,
+                        art_bytes=art_to_use,
+                        progress_cb=prog,
+                        cancel_check=_batch_cancel_chk,
+                        max_workers=max_workers_ov,
                     )
                     ok_cnt += 1
                     converted_paths.append(out_path)
@@ -14406,7 +14760,12 @@ class SevenZLAFStudioApp:
             return
 
         self.encode_btn.config(state="disabled")
-        self._set_stats("Running .7ZLAF v5 pipeline...")
+        if hasattr(self, "benchmark_btn"):
+            self.benchmark_btn.config(state="disabled")
+        backend_id = self._current_encoder_backend_id()
+        backend_label = get_encoder_backend_spec(backend_id).label
+        max_workers_ov = self._encoder_max_workers_override
+        self._set_stats(f"Running .7ZLAF v5 pipeline ({backend_label})...")
         profile = self.profile_var.get()
         tags = {
             "title": self.tag_title.get().strip(),
@@ -14423,7 +14782,17 @@ class SevenZLAFStudioApp:
 
         def worker():
             try:
-                stats = encode_audio_to_7zlaf_v5(src_path, out_path, profile, tags=tags, art_bytes=art, progress_cb=on_progress)
+                stats = encode_audio_with_backend(
+                    src_path,
+                    out_path,
+                    profile,
+                    encoder_backend=backend_id,
+                    respect_ui_profile_gating=True,
+                    tags=tags,
+                    art_bytes=art,
+                    progress_cb=on_progress,
+                    max_workers=max_workers_ov,
+                )
                 self.root.after(0, lambda: self._on_encode_done(out_path, stats))
             except Exception as exc:
                 self.root.after(0, lambda exc=str(exc): self._on_encode_error(str(exc)))
@@ -14432,6 +14801,8 @@ class SevenZLAFStudioApp:
 
     def _on_encode_done(self, out_path: str, stats: dict):
         self.encode_btn.config(state="normal")
+        if hasattr(self, "benchmark_btn"):
+            self.benchmark_btn.config(state="normal")
         badge = "SHA-256 LOSSLESS VERIFIED" if stats["lossless_ok"] else "HASH MISMATCH!"
         if stats["art_bytes_len"]:
             ao = stats.get("art_orig_len", stats["art_bytes_len"])
@@ -14455,6 +14826,12 @@ class SevenZLAFStudioApp:
             f"Block Split: {stats['blk_summary']}",
             f"Top 4 Race -> {race}",
         ]
+        if stats.get("effective_workers") is not None:
+            clamp_txt = f" [clamped: {', '.join(stats.get('clamp_reasons') or [])}]" if stats.get("clamped") else ""
+            lines.append(
+                f"V6 Concurrency: effective={stats.get('effective_workers')} / budget={stats.get('max_workers')} "
+                f"(logical CPUs={stats.get('logical_cpus')} via {stats.get('logical_cpu_source')}){clamp_txt}"
+            )
         self._set_stats("\n".join(lines))
         _v_log("encoder", "ENC", f"Done: {fmt_mb(stats['pcm_size'])} -> {fmt_mb(stats['audio_only_size'])} (-{stats['savings_pcm']:.2f}%) | {stats['winner_label']} | {badge}")
         self._append_paths_to_playlist([out_path])
@@ -14463,8 +14840,66 @@ class SevenZLAFStudioApp:
 
     def _on_encode_error(self, msg: str):
         self.encode_btn.config(state="normal")
+        if hasattr(self, "benchmark_btn"):
+            self.benchmark_btn.config(state="normal")
         self.enc_status.config(text="Encoding failed.")
         messagebox.showerror("Encoding Error", msg)
+
+    def _start_encoder_benchmark(self):
+        if getattr(self, "_benchmark_running", False):
+            return
+        self._benchmark_running = True
+        self.encode_btn.config(state="disabled")
+        if hasattr(self, "benchmark_btn"):
+            self.benchmark_btn.config(state="disabled")
+        backend_id = self._current_encoder_backend_id()
+        backend_label = get_encoder_backend_spec(backend_id).label
+        stored_prof = self.profile_var.get()
+        src_candidate = getattr(self, "enc_src_path", None)
+        if src_candidate and not os.path.isfile(src_candidate):
+            src_candidate = None
+        bench_dir = os.path.join(get_default_output_dir(), "Benchmarks")
+        max_workers_ov = self._encoder_max_workers_override
+        self._set_stats(f"Running local encoder benchmark ({backend_label})...")
+
+        def on_progress(msg: str):
+            _v_log("encoder", "BENCH", msg)
+            self.root.after(0, lambda m=msg: self.enc_status.config(text=m))
+
+        def worker():
+            res = run_studio_encoder_benchmark(
+                src_candidate,
+                encoder_backend=backend_id,
+                profile=stored_prof,
+                respect_ui_profile_gating=True,
+                max_workers=max_workers_ov,
+                work_dir=bench_dir,
+                report_dir=bench_dir,
+                progress_cb=on_progress,
+            )
+            self.root.after(0, lambda r=res: self._on_benchmark_done(r))
+
+        threading.Thread(target=worker, name="StudioEncoderBenchmark", daemon=True).start()
+
+    def _on_benchmark_done(self, result):
+        self._benchmark_running = False
+        self.encode_btn.config(state="normal")
+        if hasattr(self, "benchmark_btn"):
+            self.benchmark_btn.config(state="normal")
+        self._set_stats(result.raw_log)
+        if result.passed and result.score is not None:
+            rep_note = f" | Saved: {os.path.basename(result.txt_report_path)}" if result.txt_report_path else ""
+            self.enc_status.config(
+                text=(
+                    f"Benchmark Score: {result.score:.2f} / 10.00 | {result.backend_label} | "
+                    f"{result.throughput_mib_s:.2f} MiB/s ({result.realtime_factor:.1f}x RT), "
+                    f"{result.compression_ratio:.3f}:1 ({result.space_savings_pct:+.1f}%) | SHA-256 VERIFIED{rep_note}"
+                )
+            )
+            _v_log("encoder", "BENCH", f"Score {result.score:.2f}/10.00 | {result.backend_label}")
+        else:
+            self.enc_status.config(text=f"Benchmark FAILED (no score awarded): {result.error}")
+            messagebox.showerror("Encoder Benchmark Failed", result.error or "Benchmark verification failed.")
 
     # -----------------------------------------------------------------------
     # Playlist & Player Controls
@@ -16230,9 +16665,9 @@ class SevenZLAFStudioApp:
 
 
 if __name__ == "__main__":
+    mp.freeze_support()
     if _send_to_existing_instance(sys.argv[1:]):
         sys.exit(0)
-    mp.freeze_support()
     root = tk.Tk()
     SevenZLAFStudioApp(root, initial_files=sys.argv[1:])
     root.mainloop()

@@ -41,7 +41,12 @@ class CDTrackItem:
 
     @property
     def identity(self) -> tuple:
-        return ("cd", str(self.device).strip().upper(), self.disc_signature, int(self.track_number))
+        sig_tracks = (
+            self.disc_signature[1:]
+            if isinstance(self.disc_signature, tuple) and len(self.disc_signature) >= 2
+            else self.disc_signature
+        )
+        return ("cd", AudioQueue._norm_cd_device(self.device), sig_tracks, int(self.track_number))
 
     @property
     def stem(self) -> str:
@@ -65,7 +70,12 @@ class CDTrackItem:
 
 def _identity(item):
     if getattr(item, "is_cd_track", False):
-        return ("cd", str(item.device).strip().upper(), item.disc_signature, int(item.track_number))
+        sig_tracks = (
+            item.disc_signature[1:]
+            if isinstance(item.disc_signature, tuple) and len(item.disc_signature) >= 2
+            else item.disc_signature
+        )
+        return ("cd", AudioQueue._norm_cd_device(item.device), sig_tracks, int(item.track_number))
     return os.path.normcase(os.path.realpath(item))
 
 
@@ -214,6 +224,24 @@ class AudioQueue:
         self._identities = {_identity(entry) for entry in self._paths}
         added = sum(1 for item in created if _identity(item) not in prior_identities)
         return added, created
+
+    def update_matching_cd_tracks(self, toc, metadata=None, artwork=b""):
+        """Update already-queued CDTrackItems matching toc's exact disc signature in-place without adding tracks."""
+        created = self._build_cd_items(toc, toc.get("tracks", []), metadata=metadata, artwork=artwork)
+        if not created:
+            return []
+        by_identity = {_identity(item): item for item in created}
+        updated = []
+        for idx, existing in enumerate(self._paths):
+            if not getattr(existing, "is_cd_track", False):
+                continue
+            replacement = by_identity.get(_identity(existing))
+            if replacement is not None:
+                self._paths[idx] = replacement
+                updated.append(replacement)
+        if updated:
+            self._identities = {_identity(entry) for entry in self._paths}
+        return updated
 
     def has_cd_tracks(self, device=None) -> bool:
         norm = self._norm_cd_device(device) if device else None

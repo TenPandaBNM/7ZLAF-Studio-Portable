@@ -6,6 +6,7 @@ import importlib
 import io
 import json
 import os
+import re
 import shutil
 import struct
 import sys
@@ -38,7 +39,8 @@ _core_lock = threading.Lock()
 def output_device_key(device):
     if device.get("index") is None and not device.get("direct_alsa"):
         return ""
-    return device.get("hw_id") or "shared:" + json.dumps([device.get("hostapi", ""), device["label"]], ensure_ascii=True)
+    label = device.get("label") or device.get("name") or ""
+    return device.get("hw_id") or "shared:" + json.dumps([device.get("hostapi", ""), label], ensure_ascii=True)
 
 
 def classic_core():
@@ -220,9 +222,34 @@ def normalize_cd_read_mode(read_mode: str | None) -> str:
     raise ValueError(f"Unknown CD read mode: {read_mode!r} (expected 'secure' or 'fast')")
 
 
-def cd_rip_output_filename(track_number: int, output_format: str | None = DEFAULT_CD_RIP_FORMAT) -> str:
+_GENERIC_CD_TRACK_TITLE_RE = re.compile(r"^(?:audio\s+)?track\s*0*\d+$", re.IGNORECASE)
+_WINDOWS_RESERVED_FILENAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+)
+
+
+def sanitize_cd_filename_part(value: str) -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(value or ""))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    if len(cleaned) > 120:
+        cleaned = cleaned[:120].strip(" .")
+    if cleaned.upper() in _WINDOWS_RESERVED_FILENAMES:
+        cleaned = f"_{cleaned}"
+    return cleaned
+
+
+def cd_rip_output_filename(
+    track_number: int,
+    output_format: str | None = DEFAULT_CD_RIP_FORMAT,
+    title: str | None = None,
+) -> str:
     fmt = normalize_cd_rip_format(output_format)
     ext = ".7ZLAF" if fmt == CD_RIP_FORMAT_7ZLAF else ".wav"
+    raw_title = str(title or "").strip()
+    if raw_title and not _GENERIC_CD_TRACK_TITLE_RE.fullmatch(raw_title):
+        safe_title = sanitize_cd_filename_part(raw_title)
+        if any(ch.isalnum() for ch in safe_title):
+            return f"{int(track_number):02d} - {safe_title}{ext}"
     return f"Track {int(track_number):02d}{ext}"
 
 
@@ -563,30 +590,79 @@ def _wav_audio_identity(path, cancellation):
     return params, digest.digest()
 
 
-def _embed_wav_artwork(path, artwork, cancellation):
-    from mutagen.id3 import APIC
+def _has_nondefault_wav_tags(track_number: int, tags: dict[str, str] | None) -> bool:
+    if not isinstance(tags, dict) or not tags:
+        return False
+    for key in ("artist", "album", "year"):
+        if str(tags.get(key) or "").strip():
+            return True
+    title = str(tags.get("title") or "").strip()
+    if title and title != f"Track {int(track_number):02d}" and not _GENERIC_CD_TRACK_TITLE_RE.fullmatch(title):
+        return True
+    return False
+
+
+def _embed_wav_metadata(path, cancellation, *, tags: dict[str, str] | None = None, artwork: bytes | None = None):
+    from mutagen.id3 import APIC, TALB, TDRC, TIT2, TPE1, TRCK
     from mutagen.wave import WAVE
 
-    with PIL.Image.open(io.BytesIO(artwork)) as image:
-        mime = PIL.Image.MIME.get(image.format)
-        image.verify()
-    if not mime:
-        raise ValueError("The CD artwork image format is not supported.")
+    mime = ""
+    if artwork:
+        with PIL.Image.open(io.BytesIO(artwork)) as image:
+            mime = PIL.Image.MIME.get(image.format) or ""
+            image.verify()
+        if not mime:
+            raise ValueError("The CD artwork image format is not supported.")
+    if not artwork and not tags:
+        return
     before = _wav_audio_identity(path, cancellation)
     audio = WAVE(str(path))
     if audio.tags is None:
         audio.add_tags()
-    audio.tags.delall("APIC")
-    audio.tags.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=artwork))
+    if tags:
+        title = str(tags.get("title") or "").strip()
+        artist = str(tags.get("artist") or "").strip()
+        album = str(tags.get("album") or "").strip()
+        year = str(tags.get("year") or "").strip()
+        tracknumber = str(tags.get("tracknumber") or "").strip()
+        for frame_id in ("TIT2", "TPE1", "TALB", "TDRC", "TYER", "TRCK"):
+            audio.tags.delall(frame_id)
+        if title:
+            audio.tags.add(TIT2(encoding=3, text=[title]))
+        if artist:
+            audio.tags.add(TPE1(encoding=3, text=[artist]))
+        if album:
+            audio.tags.add(TALB(encoding=3, text=[album]))
+        if year:
+            audio.tags.add(TDRC(encoding=3, text=[year]))
+        if tracknumber:
+            audio.tags.add(TRCK(encoding=3, text=[tracknumber]))
+    if artwork:
+        audio.tags.delall("APIC")
+        audio.tags.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=artwork))
     audio.save()
     cancellation.check()
     if _wav_audio_identity(path, cancellation) != before:
-        raise RuntimeError("WAV audio changed while embedding artwork; output was not published.")
-    covers = WAVE(str(path)).tags.getall("APIC")
-    if len(covers) != 1 or covers[0].data != artwork or covers[0].mime != mime:
-        raise RuntimeError("WAV artwork verification failed; output was not published.")
-    if classic_core()._extract_wav_tags_art(str(path))[1] != artwork:
-        raise RuntimeError("WAV artwork cannot be read by the player; output was not published.")
+        raise RuntimeError("WAV audio changed while embedding metadata/artwork; output was not published.")
+    extracted_tags, extracted_art, _source = classic_core()._extract_wav_tags_art(str(path))
+    if artwork:
+        covers = WAVE(str(path)).tags.getall("APIC")
+        if len(covers) != 1 or covers[0].data != artwork or covers[0].mime != mime:
+            raise RuntimeError("WAV artwork verification failed; output was not published.")
+        if extracted_art != artwork:
+            raise RuntimeError("WAV artwork cannot be read by the player; output was not published.")
+    if tags:
+        for key in ("title", "artist", "album"):
+            expected_val = str(tags.get(key) or "").strip()
+            if expected_val and str(extracted_tags.get(key) or "") != expected_val:
+                raise RuntimeError(f"WAV metadata verification failed for {key!r}; output was not published.")
+        expected_year = str(tags.get("year") or "").strip()[:4]
+        if expected_year and str(extracted_tags.get("year") or "") != expected_year:
+            raise RuntimeError("WAV metadata verification failed for 'year'; output was not published.")
+
+
+def _embed_wav_artwork(path, artwork, cancellation):
+    _embed_wav_metadata(path, cancellation, artwork=artwork)
 
 
 def _c2_action_hint(detail: str) -> str:
@@ -595,12 +671,12 @@ def _c2_action_hint(detail: str) -> str:
         return (
             "Drive reported an uncorrectable sector read error (SCSI sense 3/11) or an incompatible raw C2 READ CD "
             "transfer; no silent fallback or error concealment was used. Clean/inspect the disc, or disable "
-            "'C2 pointers' in Settings > CD ripper if this drive or USB bridge rejects C2 reads."
+            "'C2 pointers' in Settings > Playback > CD playback or Settings > CD ripper if this drive or USB bridge rejects C2 reads."
         )
     if "winerror 5" in low or "access is denied" in low or "permission" in low:
         return (
             "Raw SCSI pass-through requires device access permission; no silent fallback was used. "
-            "Check optical drive permissions or disable 'C2 pointers' in Settings > CD ripper."
+            "Check optical drive permissions or disable 'C2 pointers' in Settings > Playback > CD playback or Settings > CD ripper."
         )
     if any(
         token in low
@@ -871,7 +947,19 @@ def _cd_track_tags(toc, track, selected_tracks, metadata) -> dict[str, str]:
                     cand = str(meta_item.get("title") or "").strip()
                     if cand:
                         title_by_num[int(ref_track["track"])] = cand
-        elif not metadata.get("manual_override"):
+        elif metadata.get("manual_override"):
+            for idx, meta_item in enumerate(meta_tracks):
+                if not isinstance(meta_item, dict):
+                    continue
+                cand = str(meta_item.get("title") or "").strip()
+                if not cand:
+                    continue
+                explicit_num = meta_item.get("track")
+                if explicit_num is not None:
+                    title_by_num[int(explicit_num)] = cand
+                elif idx < len(ref_tracks):
+                    title_by_num[int(ref_tracks[idx]["track"])] = cand
+        else:
             return tags
     if number in title_by_num:
         tags["title"] = title_by_num[number]
@@ -1036,7 +1124,7 @@ def _rip_tracks_claimed(
     if save_log and log_path.exists():
         raise FileExistsError(f"Rip log already exists: {log_path}. Choose another output folder.")
     completed = []
-    has_live_metadata = bool(is_7zlaf and isinstance(metadata, dict) and metadata and toc.get("tracks"))
+    has_live_metadata = bool(isinstance(metadata, dict) and metadata and toc.get("tracks"))
 
     def check_artwork_disc():
         if (artwork or has_live_metadata) and (
@@ -1100,7 +1188,8 @@ def _rip_tracks_claimed(
             cancellation.check()
             check_artwork_disc()
             number = int(track["track"])
-            output = destination / cd_rip_output_filename(number, fmt)
+            track_tags = _cd_track_tags(toc, track, tracks, metadata)
+            output = destination / cd_rip_output_filename(number, fmt, title=track_tags.get("title"))
             if output.exists():
                 raise FileExistsError(f"Output already exists: {output}. Completed tracks are retained.")
             with tempfile.TemporaryDirectory(prefix=".7zlaf-rip-", dir=destination) as stage:
@@ -1122,7 +1211,6 @@ def _rip_tracks_claimed(
                     art_bytes = bytes(artwork) if artwork else b""
                     if art_bytes:
                         _validate_cd_artwork_bytes(art_bytes)
-                    track_tags = _cd_track_tags(toc, track, tracks, metadata)
                     staged_7zlaf = Path(stage) / output.name
                     progress(f"Encoding track {number:02d} to .7ZLAF ({profile_short}, {backend_label})...")
                     convert_track(
@@ -1151,9 +1239,10 @@ def _rip_tracks_claimed(
                     cancellation.check()
                     _publish(staged_7zlaf, output)
                 else:
-                    if artwork:
-                        progress(f"Embedding and verifying artwork for track {number}...")
-                        _embed_wav_artwork(temporary, artwork, cancellation)
+                    wav_tags = track_tags if _has_nondefault_wav_tags(number, track_tags) else None
+                    if artwork or wav_tags:
+                        progress(f"Embedding and verifying metadata/artwork for track {number}...")
+                        _embed_wav_metadata(temporary, cancellation, tags=wav_tags, artwork=artwork)
                     cancellation.check()
                     _publish(temporary, output)
             completed.append(str(output))
@@ -1185,7 +1274,8 @@ def _rip_tracks_claimed(
     planned_outputs = []
     for track in tracks:
         number = int(track["track"])
-        output = destination / cd_rip_output_filename(number, fmt)
+        track_tags = _cd_track_tags(toc, track, tracks, metadata)
+        output = destination / cd_rip_output_filename(number, fmt, title=track_tags.get("title"))
         if output.exists():
             raise FileExistsError(f"Output already exists: {output}. Choose another output folder.")
         planned_outputs.append((track, number, output))
@@ -1339,11 +1429,16 @@ def _rip_tracks_claimed(
             read_prefix = "Fast/burst 1-pass" if is_fast_read else "Secure"
             mode_line = f"Mode: {read_prefix} whole-disc .7ZLAF v5 rip ({profile_short}, {backend_label}); {ctdb_summary}"
         else:
-            if artwork:
-                for (_track, number, _output), wav_src in zip(planned_outputs, publish_sources):
-                    cancellation.check()
-                    progress(f"Embedding and verifying artwork for track {number}...")
-                    _embed_wav_artwork(wav_src, artwork, cancellation)
+            embedded_any = False
+            for (track, number, _output), wav_src in zip(planned_outputs, publish_sources):
+                cancellation.check()
+                track_tags = _cd_track_tags(toc, track, tracks, metadata)
+                wav_tags = track_tags if _has_nondefault_wav_tags(number, track_tags) else None
+                if artwork or wav_tags:
+                    progress(f"Embedding and verifying metadata/artwork for track {number}...")
+                    _embed_wav_metadata(wav_src, cancellation, tags=wav_tags, artwork=artwork)
+                    embedded_any = True
+            if embedded_any:
                 check_artwork_disc()
             publish_files = publish_sources
             read_prefix = "Fast/burst 1-pass" if is_fast_read else "Secure"
@@ -1738,7 +1833,13 @@ def open_direct_cd_track(item, cancellation, progress, use_c2: bool = False, rea
         if disc_presence(item.device) != "ready":
             raise RuntimeError(f"No ready audio CD in {item.device}.")
         live_toc = core.read_cd_toc(item.device)
-        if disc_signature(live_toc) != item.disc_signature:
+        live_sig = disc_signature(live_toc)
+        item_sig = item.disc_signature
+        if (
+            live_sig != item_sig
+            and (normalize_optical_device(live_sig[0]), *live_sig[1:])
+            != (normalize_optical_device(item_sig[0]), *item_sig[1:])
+        ):
             raise RuntimeError("The audio CD changed since scanning; rescan the disc before playing.")
         cancellation.check()
         c2_cfg = None

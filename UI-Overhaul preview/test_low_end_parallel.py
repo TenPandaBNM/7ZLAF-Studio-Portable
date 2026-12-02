@@ -120,47 +120,202 @@ class LowEndParallelEncoderTests(unittest.TestCase):
         self.cancel = Cancellation()
 
     def tearDown(self) -> None:
+        lee.clear_cached_hwinfo_state()
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def test_registry_preserves_classic_and_single_worker_low_end_with_parallel_default(self) -> None:
-        self.assertEqual(lee.DEFAULT_ENCODER_BACKEND, "low_end_parallel")
+    def test_registry_preserves_classic_and_v6_modes_with_profile_gating_and_persistence(self) -> None:
+        self.assertEqual(lee.DEFAULT_ENCODER_BACKEND, "v6_standard")
         self.assertEqual(lee.ENCODER_BACKEND_CLASSIC, "classic")
-        self.assertEqual(lee.ENCODER_BACKEND_LOW_END, "low_end")
-        self.assertEqual(lee.ENCODER_BACKEND_LOW_END_PARALLEL, "low_end_parallel")
+        self.assertEqual(lee.ENCODER_BACKEND_V6_STANDARD, "v6_standard")
+        self.assertEqual(lee.ENCODER_BACKEND_V6_POTATO, "v6_potato")
+        self.assertEqual(lee.ENCODER_BACKEND_V6_HIGH, "v6_high")
+        self.assertEqual(lee.ENCODER_BACKEND_V6_EXPERIMENTAL, "v6_experimental")
+        self.assertEqual(lee.ENCODER_BACKEND_LOW_END, "v6_potato")
+        self.assertEqual(lee.ENCODER_BACKEND_LOW_END_PARALLEL, "v6_standard")
         self.assertEqual(lee.MAX_WORKERS, 1)
         self.assertFalse(lee.USES_MULTIPROCESSING)
 
         ids = [spec.id for spec in lee.ENCODER_BACKEND_SPECS]
-        self.assertEqual(ids, ["classic", "low_end", "low_end_parallel"])
+        self.assertEqual(
+            ids,
+            ["v6_standard", "v6_potato", "v6_high", "v6_experimental", "classic"],
+        )
+        labels = [spec.label for spec in lee.ENCODER_BACKEND_SPECS]
+        self.assertEqual(
+            labels,
+            [
+                "V6 - Standard (8 Threads mode)",
+                "V6 - Potato (1 Thread Mode)",
+                "V6 - High (1/2 CPU Mode)",
+                "V6 - Experimental (ALL THE THREADS)",
+                "Standard v5 (multi-core)",
+            ],
+        )
+
+        # Legacy saved IDs & labels migrate cleanly without silent fallback on unknown names
+        self.assertEqual(lee.normalize_encoder_backend(None), "v6_standard")
+        self.assertEqual(lee.normalize_encoder_backend("  classic  "), "classic")
+        self.assertEqual(lee.normalize_encoder_backend("low_end"), "v6_potato")
+        self.assertEqual(lee.normalize_encoder_backend("low_end_parallel"), "v6_standard")
+        self.assertEqual(lee.resolve_saved_encoder_backend("low_end"), ("v6_potato", False, ""))
+        self.assertEqual(lee.resolve_saved_encoder_backend("low_end_parallel"), ("v6_standard", False, ""))
+        self.assertEqual(lee.resolve_saved_encoder_backend("classic"), ("classic", False, ""))
+        bad_id, bad_flag, bad_warn = lee.resolve_saved_encoder_backend("quantum_v9")
+        self.assertEqual(bad_id, "v6_standard")
+        self.assertTrue(bad_flag)
+        self.assertIn("quantum_v9", bad_warn)
+
+        potato_spec = lee.get_encoder_backend_spec("v6_potato")
+        self.assertEqual(potato_spec.max_workers, 1)
+        self.assertFalse(potato_spec.uses_multiprocessing)
+        self.assertEqual(potato_spec.max_dict_bytes, 8 * 1024 * 1024)
+        self.assertFalse(potato_spec.supports_profile_selection)
+
+        std_spec = lee.get_encoder_backend_spec("v6_standard")
+        self.assertEqual(std_spec.max_workers, 8)
+        self.assertTrue(std_spec.uses_multiprocessing)
+        self.assertEqual(std_spec.max_dict_bytes, 8 * 1024 * 1024)
+        self.assertFalse(std_spec.supports_profile_selection)
 
         classic_spec = lee.get_encoder_backend_spec("classic")
-        self.assertNotIn("default", classic_spec.description.lower())
-        self.assertEqual(lee.normalize_encoder_backend("classic"), "classic")
-        self.assertEqual(lee.normalize_encoder_backend("  classic  "), "classic")
-        self.assertEqual(lee.normalize_encoder_backend(None), "low_end_parallel")
+        self.assertTrue(classic_spec.supports_profile_selection)
 
-        single_spec = lee.get_encoder_backend_spec("low_end")
-        self.assertEqual(single_spec.max_workers, 1)
-        self.assertFalse(single_spec.uses_multiprocessing)
-        self.assertEqual(single_spec.max_dict_bytes, 8 * 1024 * 1024)
-
-        par_spec = lee.get_encoder_backend_spec("low_end_parallel")
-        self.assertEqual(par_spec.max_workers, lee.PARALLEL_MAX_WORKERS_CAP)
-        self.assertTrue(par_spec.uses_multiprocessing)
-        self.assertEqual(par_spec.max_dict_bytes, 8 * 1024 * 1024)
-        self.assertIn("default", par_spec.description.lower())
-
-        self.assertTrue(lee.is_low_end_family_backend("low_end"))
-        self.assertTrue(lee.is_low_end_family_backend("low_end_parallel"))
+        # Compression profile UI gating: enabled ONLY for classic ("Standard v5 (multi-core)")
+        self.assertTrue(lee.backend_supports_profile_selection("classic"))
+        for v6_mode in ("v6_standard", "v6_potato", "v6_high", "v6_experimental", "low_end", "low_end_parallel"):
+            self.assertFalse(lee.backend_supports_profile_selection(v6_mode), v6_mode)
+            self.assertTrue(lee.is_low_end_family_backend(v6_mode), v6_mode)
+            self.assertEqual(lee.resolve_effective_encoder_profile(v6_mode, "Insane"), "Fast")
         self.assertFalse(lee.is_low_end_family_backend("classic"))
-        self.assertTrue(lee.is_low_end_family_backend(None))
+        self.assertEqual(lee.resolve_effective_encoder_profile("classic", "Insane"), "Insane")
+        self.assertEqual(lee.resolve_effective_encoder_profile("classic", ""), "Fast")
 
-        self.assertIn("1-8 workers", lee.encoder_backend_notice_text("low_end_parallel"))
-        self.assertIn("1 worker", lee.encoder_backend_notice_text("low_end"))
-        self.assertIn("classic v5", lee.encoder_backend_notice_text("classic"))
+        # Studio JSON settings persistence preserves stored classic profile across V6 mode switches
+        settings_file = self.root / "studio_encoder_settings.json"
+        avail_profs = (
+            "Fast v5 (Quickest, Still Beats FLAC)",
+            "Aggressive v5 (Recommended — Best Balance)",
+            "Insane v5 (Archival Maximum — Slow)",
+        )
+        lee.save_studio_encoder_settings("classic", avail_profs[2], settings_path=settings_file)
+        loaded_cls = lee.load_studio_encoder_settings(settings_file, available_profiles=avail_profs)
+        self.assertEqual(loaded_cls["encoder_backend"], "classic")
+        self.assertTrue(loaded_cls["supports_profile_selection"])
+        self.assertEqual(loaded_cls["stored_profile"], avail_profs[2])
+        self.assertEqual(loaded_cls["effective_profile"], avail_profs[2])
+
+        # Switching to V6 Standard disables profile UI & uses Fast effectively, WITHOUT deleting stored Insane choice
+        lee.save_studio_encoder_settings("v6_standard", None, settings_path=settings_file)
+        loaded_v6 = lee.load_studio_encoder_settings(settings_file, available_profiles=avail_profs)
+        self.assertEqual(loaded_v6["encoder_backend"], "v6_standard")
+        self.assertFalse(loaded_v6["supports_profile_selection"])
+        self.assertEqual(loaded_v6["stored_profile"], avail_profs[2])
+        self.assertEqual(loaded_v6["effective_profile"], "Fast")
+
+        # Switching back to Classic restores stored Insane profile intact
+        lee.save_studio_encoder_settings("classic", None, settings_path=settings_file)
+        loaded_back = lee.load_studio_encoder_settings(settings_file, available_profiles=avail_profs)
+        self.assertEqual(loaded_back["stored_profile"], avail_profs[2])
+        self.assertEqual(loaded_back["effective_profile"], avail_profs[2])
+
+        self.assertIn("V6 - Standard (8 Threads mode)", lee.encoder_backend_notice_text("v6_standard"))
+        self.assertIn("1 worker", lee.encoder_backend_notice_text("v6_potato"))
+        self.assertIn("Standard v5 (multi-core)", lee.encoder_backend_notice_text("classic"))
 
         with self.assertRaisesRegex(ValueError, "Unknown encoder backend"):
             lee.normalize_encoder_backend("low_end_gpu")
+
+    def test_hwi_logical_thread_detection_and_os_fallback_across_v6_modes(self) -> None:
+        gib = 1024**3
+        hwi_single = (
+            "7ZLAF-HWINFO/1\n"
+            "System: Custom Desktop\n"
+            "RAM: 32.00 GiB\n"
+            "CPU: AMD Ryzen 7 7800X3D | cores: 8 | logical: 16\n"
+            "GPU: AMD Radeon RX 7900 XTX | vram_mib: 24560\n"
+        )
+        det = lee.detect_logical_cpu_threads(hwinfo_report=hwi_single)
+        self.assertEqual(det.logical_cpus, 16)
+        self.assertEqual(det.source, "hwi")
+        self.assertEqual(det.cpu_models, ("AMD Ryzen 7 7800X3D",))
+
+        # Multi-socket HWI report sums logical threads across sockets
+        hwi_dual = (
+            "7ZLAF-HWINFO/1\n"
+            "CPU: Xeon Socket 0 | cores: 12 | logical: 24\n"
+            "CPU: Xeon Socket 1 | cores: 12 | logical: 24\n"
+        )
+        det_dual = lee.detect_logical_cpu_threads(hwinfo_report=hwi_dual)
+        self.assertEqual(det_dual.logical_cpus, 48)
+        self.assertEqual(det_dual.source, "hwi")
+
+        # Cached system_info report is preferred when present, and falls back cleanly to os.cpu_count() when absent
+        lee.set_cached_hwinfo_report("7ZLAF-HWINFO/1\nCPU: Core i9 | cores: 10 | logical: 20\n")
+        self.assertEqual(lee.detect_logical_cpu_threads().logical_cpus, 20)
+        self.assertEqual(lee.detect_logical_cpu_threads().source, "hwi")
+        lee.clear_cached_hwinfo_state()
+
+        with patch.dict(os.environ, {"Z7_HWINFO_BIN": "off"}), patch.object(os, "cpu_count", return_value=12):
+            det_os = lee.detect_logical_cpu_threads(force_refresh=True)
+        self.assertEqual(det_os.logical_cpus, 12)
+        self.assertEqual(det_os.source, "os_fallback")
+        self.assertIn("os.cpu_count()=12", det_os.detail)
+
+        # V6 mode concurrency targets across 1, 16, and 32 logical threads
+        self.assertEqual(lee.resolve_v6_target_threads("v6_potato", 32), 1)
+        self.assertEqual(lee.resolve_v6_target_threads("v6_standard", 32), 8)
+        self.assertEqual(lee.resolve_v6_target_threads("v6_high", 1), 1)
+        self.assertEqual(lee.resolve_v6_target_threads("v6_high", 16), 8)
+        self.assertEqual(lee.resolve_v6_target_threads("v6_high", 32), 16)
+        self.assertEqual(lee.resolve_v6_target_threads("v6_experimental", 1), 1)
+        self.assertEqual(lee.resolve_v6_target_threads("v6_experimental", 16), 16)
+        self.assertEqual(lee.resolve_v6_target_threads("v6_experimental", 32), 32)
+
+        # V6 Experimental budgets all 24 logical threads when affinity & RAM permit, and surfaces clamping when restricted
+        b_exp = lee.detect_parallel_worker_budget(
+            backend="v6_experimental",
+            logical_cpus=24,
+            affinity_cpus=24,
+            avail_memory_bytes=32 * gib,
+            total_memory_bytes=64 * gib,
+        )
+        self.assertEqual(b_exp.target_workers, 24)
+        self.assertEqual(b_exp.max_workers, 24)
+        self.assertFalse(b_exp.clamped)
+
+        b_exp_clamped = lee.detect_parallel_worker_budget(
+            backend="v6_experimental",
+            logical_cpus=24,
+            affinity_cpus=6,
+            avail_memory_bytes=32 * gib,
+            total_memory_bytes=64 * gib,
+        )
+        self.assertEqual(b_exp_clamped.target_workers, 24)
+        self.assertEqual(b_exp_clamped.max_workers, 6)
+        self.assertTrue(b_exp_clamped.clamped)
+        self.assertIn("cpu_affinity", b_exp_clamped.clamp_reasons)
+        self.assertIn("clamped from 24 -> 6", b_exp_clamped.format_summary())
+
+        b_high = lee.detect_parallel_worker_budget(
+            backend="v6_high",
+            logical_cpus=20,
+            affinity_cpus=20,
+            avail_memory_bytes=32 * gib,
+            total_memory_bytes=64 * gib,
+        )
+        self.assertEqual(b_high.target_workers, 10)
+        self.assertEqual(b_high.max_workers, 10)
+
+        b_potato = lee.detect_parallel_worker_budget(
+            backend="v6_potato",
+            logical_cpus=32,
+            affinity_cpus=32,
+            avail_memory_bytes=64 * gib,
+            total_memory_bytes=128 * gib,
+        )
+        self.assertEqual(b_potato.target_workers, 1)
+        self.assertEqual(b_potato.max_workers, 1)
+        self.assertEqual(b_potato.reason, "potato_single_thread(1)")
 
     def test_worker_budget_respects_cpu_affinity_and_available_memory(self) -> None:
         gib = 1024**3
@@ -172,28 +327,33 @@ class LowEndParallelEncoderTests(unittest.TestCase):
         )
         self.assertEqual(b1.max_workers, 1)
         self.assertEqual(b1.reason, "single_cpu_affinity")
+        self.assertTrue(b1.clamped)
 
-        # 2) 2 and 4 cores with ample RAM -> 2 and 4 workers
+        # 2) 2 and 4 cores with ample RAM clamp V6 Standard (target 8) to 2 and 4 workers
         b2 = lee.detect_parallel_worker_budget(
             affinity_cpus=2, avail_memory_bytes=8 * gib, total_memory_bytes=16 * gib
         )
         self.assertEqual(b2.max_workers, 2)
+        self.assertTrue(b2.clamped)
 
         b4 = lee.detect_parallel_worker_budget(
             affinity_cpus=4, avail_memory_bytes=8 * gib, total_memory_bytes=16 * gib
         )
         self.assertEqual(b4.max_workers, 4)
+        self.assertTrue(b4.clamped)
 
-        # 3) 8 cores leaves 1 core headroom (7); 16 and 64 cores cap at PARALLEL_MAX_WORKERS_CAP (8)
+        # 3) V6 Standard targets 8 threads on 8, 16, and 64 cores with ample RAM
         b8 = lee.detect_parallel_worker_budget(
             affinity_cpus=8, avail_memory_bytes=16 * gib, total_memory_bytes=32 * gib
         )
-        self.assertEqual(b8.max_workers, 7)
+        self.assertEqual(b8.max_workers, 8)
+        self.assertFalse(b8.clamped)
 
         b64 = lee.detect_parallel_worker_budget(
             affinity_cpus=64, avail_memory_bytes=128 * gib, total_memory_bytes=256 * gib
         )
         self.assertEqual(b64.max_workers, lee.PARALLEL_MAX_WORKERS_CAP)
+        self.assertFalse(b64.clamped)
 
         # 4) Low total physical RAM (< 3 GiB) -> forced 1 worker even on 8 cores
         b_low_tot = lee.detect_parallel_worker_budget(
@@ -329,8 +489,8 @@ class LowEndParallelEncoderTests(unittest.TestCase):
             "    if vendor in sys.path:\n"
             "        raise RuntimeError(f'Legacy vendor path leaked into Linux preview workers: {vendor}')\n"
             "    msgs = []\n"
-            "    convert_track(Path(sys.argv[1]), Path(sys.argv[2]), 'Fast', Cancellation(), msgs.append, encoder_backend='low_end_parallel')\n"
-            "    print('LINUX_BRIDGE:' + json.dumps({'msgs_count': len(msgs), 'has_parallel': any('Low-end v5 parallel' in m for m in msgs)}), flush=True)\n"
+            "    convert_track(Path(sys.argv[1]), Path(sys.argv[2]), 'Fast', Cancellation(), msgs.append, encoder_backend='v6_standard')\n"
+            "    print('LINUX_BRIDGE:' + json.dumps({'msgs_count': len(msgs), 'has_parallel': any('V6 - Standard (8 Threads mode)' in m for m in msgs)}), flush=True)\n"
             "if __name__ == '__main__':\n"
             "    multiprocessing.freeze_support()\n"
             "    main()\n"
@@ -431,8 +591,8 @@ class LowEndParallelEncoderTests(unittest.TestCase):
                     max_workers=3,
                 )
 
-                self.assertEqual(res_s["backend"], "low_end")
-                self.assertEqual(res_p["backend"], "low_end_parallel")
+                self.assertEqual(res_s["backend"], "v6_potato")
+                self.assertEqual(res_p["backend"], "v6_standard")
                 self.assertTrue(res_p["used_process_pool"])
                 self.assertEqual(res_p["effective_workers"], 3)
                 self.assertTrue(res_s["lossless_ok"])
@@ -587,21 +747,21 @@ class LowEndParallelEncoderTests(unittest.TestCase):
             _, dec_1w = self.core.decode_7zlaf(str(out_1w))
             self.assertEqual(dec_1w, self.multi_chunk_pcm)
 
-    def test_media_services_convert_track_and_folder_support_low_end_parallel(self) -> None:
-        # 1) Default convert_track (omitting encoder_backend) uses low_end_parallel + auto worker budget
+    def test_media_services_convert_track_and_folder_support_v6_modes_and_legacy_aliases(self) -> None:
+        # 1) Default convert_track (omitting encoder_backend) uses v6_standard + auto worker budget
         out_default = self.root / "service_default_parallel.7ZLAF"
         default_msgs: list[str] = []
-        observed_overrides: list[int | None] = []
+        observed_backends: list[str | None] = []
         real_detect = lee.detect_parallel_worker_budget
 
         def spy_budget(*args, **kwargs):
-            observed_overrides.append(kwargs.get("max_workers_override"))
+            observed_backends.append(kwargs.get("backend"))
             return real_detect(*args, **kwargs)
 
         with patch.object(lee, "detect_parallel_worker_budget", side_effect=spy_budget), patch.object(
             self.core,
             "encode_audio_to_7zlaf_v5",
-            side_effect=AssertionError("classic encoder must not run on default backend"),
+            side_effect=AssertionError("classic encoder must not run on default V6 backend"),
         ):
             convert_track(
                 self.multi_chunk_wav,
@@ -611,14 +771,37 @@ class LowEndParallelEncoderTests(unittest.TestCase):
                 default_msgs.append,
             )
         self.assertTrue(out_default.exists())
-        self.assertIn(None, observed_overrides)
-        self.assertTrue(any("Low-end v5 parallel" in m for m in default_msgs), default_msgs[:5])
+        self.assertIn("v6_standard", observed_backends)
+        self.assertTrue(any("V6 - Standard (8 Threads mode)" in m for m in default_msgs), default_msgs[:5])
         self.assertEqual(self.core.decode_7zlaf(str(out_default))[1], self.multi_chunk_pcm)
 
-        # 2) Explicit classic backend remains preserved without calling low_end family
+        # 2) V6 Potato retains single-worker Low-End Compatible algorithm and NEVER invokes classic or ProcessPoolExecutor
         short_wav = self.root / "short_classic_in.wav"
         short_pcm = build_synthetic_stereo_16bit_pcm(8192, seed=21)
         write_wav_pcm(short_wav, short_pcm, channels=2, sample_width=2, sample_rate=44100)
+        out_potato = self.root / "service_v6_potato.7ZLAF"
+        potato_msgs: list[str] = []
+        with patch.object(
+            self.core,
+            "encode_audio_to_7zlaf_v5",
+            side_effect=AssertionError("V6 Potato must never invoke classic encoder"),
+        ), patch.object(
+            concurrent.futures,
+            "ProcessPoolExecutor",
+            side_effect=AssertionError("V6 Potato must never spawn ProcessPoolExecutor"),
+        ):
+            convert_track(
+                short_wav,
+                out_potato,
+                "Fast",
+                self.cancel,
+                potato_msgs.append,
+                encoder_backend="v6_potato",
+            )
+        self.assertTrue(any("V6 - Potato (1 Thread Mode)" in m for m in potato_msgs), potato_msgs[:5])
+        self.assertEqual(self.core.decode_7zlaf(str(out_potato))[1], short_pcm)
+
+        # 3) Explicit classic backend remains preserved without calling V6/low_end family
         out_classic = self.root / "service_explicit_classic.7ZLAF"
         with patch(
             "media_services.encode_audio_to_7zlaf_v5_low_end",
@@ -634,7 +817,7 @@ class LowEndParallelEncoderTests(unittest.TestCase):
             )
         self.assertEqual(self.core.decode_7zlaf(str(out_classic))[1], short_pcm)
 
-        # 3) Explicit low_end_parallel track & batch folder conversion
+        # 4) Legacy low_end_parallel alias + V6 High / V6 Experimental dispatch cleanly
         out_file = self.root / "service_parallel.7ZLAF"
         msgs: list[str] = []
         convert_track(
@@ -646,11 +829,28 @@ class LowEndParallelEncoderTests(unittest.TestCase):
             encoder_backend="low_end_parallel",
         )
         self.assertTrue(out_file.exists())
-        self.assertTrue(any("Low-end v5 parallel" in m for m in msgs), msgs[:5])
+        self.assertTrue(any("V6 - Standard (8 Threads mode)" in m for m in msgs), msgs[:5])
         _, dec_pcm = self.core.decode_7zlaf(str(out_file))
         self.assertEqual(dec_pcm, self.multi_chunk_pcm)
 
-        # Batch folder conversion with low_end_parallel
+        for v6_mode, expected_lbl in (
+            ("v6_high", "V6 - High (1/2 CPU Mode)"),
+            ("v6_experimental", "V6 - Experimental (ALL THE THREADS)"),
+        ):
+            out_m = self.root / f"service_{v6_mode}.7ZLAF"
+            m_msgs: list[str] = []
+            convert_track(
+                short_wav,
+                out_m,
+                "Fast",
+                self.cancel,
+                m_msgs.append,
+                encoder_backend=v6_mode,
+            )
+            self.assertTrue(any(expected_lbl in m for m in m_msgs), m_msgs[:5])
+            self.assertEqual(self.core.decode_7zlaf(str(out_m))[1], short_pcm)
+
+        # Batch folder conversion with v6_standard
         src_batch = self.root / "batch_in"
         out_batch = self.root / "batch_out"
         src_batch.mkdir()
@@ -665,10 +865,73 @@ class LowEndParallelEncoderTests(unittest.TestCase):
             False,
             self.cancel,
             lambda _: None,
-            encoder_backend="low_end_parallel",
+            encoder_backend="v6_standard",
         )
         self.assertEqual(self.core.decode_7zlaf(str(out_batch / "a.7ZLAF"))[1], p1)
         self.assertEqual(self.core.decode_7zlaf(str(out_batch / "b.7ZLAF"))[1], p2)
+
+    def test_windows_and_linux_studio_player_v6_pipeline_and_beta6_preservation(self) -> None:
+        import ast
+
+        repo_root = _PREVIEW_DIR.parent
+        win_player = repo_root / "windows" / "src" / "7zlaf_player.py"
+        lin_player = repo_root / "linux" / "7ZLAF_Studio_Portable" / "7zlaf_player.py"
+
+        for platform_path in (win_player, lin_player):
+            src_text = platform_path.read_text(encoding="utf-8")
+            ast.parse(src_text, filename=str(platform_path))
+            self.assertIn("7ZLAF-Studio/0.0.6.0beta6", src_text, str(platform_path))
+            self.assertIn("def encode_audio_with_backend(", src_text, str(platform_path))
+            self.assertIn("def run_studio_encoder_benchmark(", src_text, str(platform_path))
+            self.assertIn("def list_audio_output_devices(", src_text, str(platform_path))
+            self.assertIn("Run Encoder Benchmark (1-10 Score)", src_text, str(platform_path))
+            freeze_idx = src_text.index("mp.freeze_support()")
+            single_inst_idx = src_text.index("if _send_to_existing_instance(")
+            self.assertLess(freeze_idx, single_inst_idx, str(platform_path))
+
+        # Exercise loaded platform player's encode_audio_with_backend across V6 + Classic modes
+        clip_wav = self.root / "studio_clip.wav"
+        clip_pcm = build_synthetic_stereo_16bit_pcm(12288, seed=77)
+        write_wav_pcm(clip_wav, clip_pcm, channels=2, sample_width=2, sample_rate=44100)
+        art_buf = io.BytesIO()
+        self.core.Image.new("RGB", (16, 16), "navy").save(art_buf, format="PNG")
+        art_png = art_buf.getvalue()
+        tags = {"title": "Studio V6 Track", "artist": "7ZLAF", "album": "Beta6"}
+
+        # V6 modes enforce profile gating (stored Insane -> effective Fast) while preserving tags/art & lossless PCM
+        for mode_id in ("v6_potato", "v6_standard", "v6_high", "v6_experimental"):
+            out_z7 = self.root / f"studio_{mode_id}.7ZLAF"
+            res = self.core.encode_audio_with_backend(
+                str(clip_wav),
+                str(out_z7),
+                "Insane v5 (Archival Maximum — Slow)",
+                encoder_backend=mode_id,
+                respect_ui_profile_gating=True,
+                tags=tags,
+                art_bytes=art_png,
+                max_workers=1 if mode_id == "v6_potato" else 2,
+            )
+            self.assertEqual(res["backend"], mode_id)
+            self.assertEqual(res["profile"], "Fast")
+            self.assertTrue(res["lossless_ok"])
+            self.assertEqual(self.core.decode_7zlaf(str(out_z7))[1], clip_pcm)
+            got_tags, got_art = read_v5_metadata(out_z7, self.cancel, lambda _: None)
+            self.assertEqual(got_tags["title"], "Studio V6 Track")
+            self.assertTrue(len(got_art) > 0)
+
+        # Classic mode honors explicit profile selection and bare encode_audio_to_7zlaf_v5 stays pure classic
+        out_cls = self.root / "studio_classic.7ZLAF"
+        with patch.object(self.core.os, "cpu_count", return_value=2):
+            res_cls = self.core.encode_audio_with_backend(
+                str(clip_wav),
+                str(out_cls),
+                "Fast v5 (Quickest, Still Beats FLAC)",
+                encoder_backend="classic",
+                tags=tags,
+                art_bytes=art_png,
+            )
+        self.assertTrue(res_cls["lossless_ok"])
+        self.assertEqual(self.core.decode_7zlaf(str(out_cls))[1], clip_pcm)
 
     def test_cancellation_cleans_up_workers_shared_memory_and_partial_outputs(self) -> None:
         # Build a 6-chunk WAV so workers are actively busy during Stage 1 and Stage 2

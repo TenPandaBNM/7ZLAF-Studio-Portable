@@ -25,9 +25,18 @@ Linux and audio behavior
 - Never silently switch audio outputs or claim shared output is bit-perfect. Require exact native hardware routing and format checks for exclusive/bit-perfect output.
 - Keep TLS certificate verification enabled. Report external metadata/verification service failures honestly; do not bypass certificate checks to make a lookup or rip appear successful.
 - Keep CD auto-load and automatic online metadata/artwork separately configurable. Loading a CD must never automatically start playback.
+- CD auto-load controls only the Media Player queue, not ripper detection or lookup. Direct CD playback belongs in Media Player, with settings under Playback > CD Playback.
+- Share inserted-disc metadata/artwork between ripper and player, propagate manual ripper corrections to matching queued tracks, and discard that disc's cached data and late lookups on ejection without deleting completed outputs.
 - Preserve manual metadata/artwork choices against late automatic lookup results. Provide manual online selection for CD, single-track and batch conversion.
 - Keep Secure/Fast CD reading choices and independent C2/CTDB controls explicit. Never conceal unreadable audio or publish failed verified rips as successful.
-- Preserve lossless PCM verification and metadata/artwork when using parallel or single-worker encoding and direct .7ZLAF CD output.
+- Preserve lossless PCM verification and metadata/artwork when using parallel or single-worker encoding and direct .7ZLAF CD output. Ripped filenames must use resolved track titles when available.
+- Scan audio outputs on launch without prompting for existing devices. Offer Yes/No selection for newly connected outputs, preserve the current route on No, and never silently switch.
+
+V6 encoder modes
+----------------
+- Use the exact labels V6 - Standard (8 Threads mode), V6 - Potato (1 Thread Mode), V6 - High (1/2 CPU Mode), and V6 - Experimental (ALL THE THREADS).
+- Potato retains the existing Low-End Compatible algorithm; it is not the parallel encoder restricted to one worker. Standard replaces Low-End V5 Parallel.
+- High targets half the detected logical CPU threads (minimum one); Experimental targets all of them. Prefer available HWI data and explicitly document the fallback. Preserve memory safety and expose resource clamping; thread budgets are not guaranteed measured CPU utilization.
 
 Verification and disclosure
 ---------------------------

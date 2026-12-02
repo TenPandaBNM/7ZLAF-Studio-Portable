@@ -1,27 +1,22 @@
-"""Low-end-compatible .7ZLAF v5 lossless audio encoder backends (``low_end_parallel`` and ``low_end``).
+"""Beta6 V6 .7ZLAF lossless audio encoder backends and resource-bounded concurrency engine.
 
-Provides both the default CPU/RAM-bounded multi-core ``low_end_parallel`` backend and
-the single-worker ``low_end`` backend while preserving explicit ``classic`` selection,
-the standard ``.7ZLAF\\x05`` container, metadata/artwork layout, and bit-exact PCM
-losslessness across 8/16/24/32-bit mono, stereo, and multichannel integer PCM:
+Provides the four V6 encoder modes plus explicit ``classic`` backward compatibility while
+preserving the standard ``.7ZLAF\\x05`` container, metadata/artwork layout, and bit-exact
+SHA-256 PCM losslessness across 8/16/24/32-bit mono, stereo, and multichannel integer PCM:
 
-* ``low_end_parallel`` (default for new installs / settings reset): 1-8 spawned workers
-  bounded by OS CPU affinity and available RAM, worker BLAS threads pinned to 1,
-  single shared-memory Rice pilot evaluation (no per-CPU residual duplication), and
-  threaded bounded 4-8 MiB LZMA2 stream compression, producing bit-exact containers
-  identical to single-worker ``low_end``.
-* ``low_end`` (single-worker): ``MAX_WORKERS = 1`` with zero ``multiprocessing``
-  subprocesses or duplicate Python/NumPy worker heaps.
-* Baseline CPU integer/float64 1D dot-product & small Cholesky operations
-  (no GPU, OpenGL, or AVX/AVX-512 requirement).
-* Streaming source decode chunking (262,144 frames per chunk) with cooperative
-  cancellation checks at every chunk and superframe boundary.
-* Strictly bounded LZMA2 dictionary sizes (4 MiB Fast / 6 MiB Aggressive /
-  8 MiB Insane) and single-winner entropy compression guided by a lightweight
-  strided micro-pilot instead of parallel multi-stream Extreme races.
-* Lower peak memory than ``classic`` multi-process encoding, though whole-track encoded
-  residual buffers and final ``decode_7zlaf`` SHA-256 round-trip verification
-  still scale with track duration (not constant total RAM).
+* ``v6_standard`` (``V6 - Standard (8 Threads mode)``, default): replaces Low-End V5 Parallel
+  with an 8-thread concurrency target clamped by OS CPU affinity and available RAM.
+* ``v6_potato`` (``V6 - Potato (1 Thread Mode)``): retains the Low-End Compatible single-worker
+  algorithm (``MAX_WORKERS = 1``, zero ``multiprocessing`` subprocesses, bounded 4-8 MiB LZMA2);
+  never routes to ``classic``.
+* ``v6_high`` (``V6 - High (1/2 CPU Mode)``): targets ``max(1, logical_threads // 2)`` threads
+  using HWI logical thread count when available (or documented ``os.cpu_count()`` fallback),
+  clamped by OS CPU affinity and available RAM.
+* ``v6_experimental`` (``V6 - Experimental (ALL THE THREADS)``): targets all detected logical
+  CPU threads ``max(1, logical_threads)`` (HWI preferred, ``os.cpu_count()`` fallback), clamped
+  by OS CPU affinity and available RAM.
+* ``classic`` (``Standard v5 (multi-core)``): preserved explicit legacy multi-process LZMA2
+  stream-racing encoder; compression profile UI controls are enabled only in ``classic`` mode.
 """
 
 from __future__ import annotations
@@ -37,6 +32,7 @@ import lzma
 import multiprocessing as mp
 from multiprocessing import shared_memory as _mp_shm
 import os
+from pathlib import Path
 import re
 import struct
 import subprocess
@@ -58,15 +54,28 @@ except ImportError:  # pragma: no cover
 
 
 ENCODER_BACKEND_CLASSIC = "classic"
-ENCODER_BACKEND_LOW_END = "low_end"
-ENCODER_BACKEND_LOW_END_PARALLEL = "low_end_parallel"
-DEFAULT_ENCODER_BACKEND = ENCODER_BACKEND_LOW_END_PARALLEL
+ENCODER_BACKEND_V6_STANDARD = "v6_standard"
+ENCODER_BACKEND_V6_POTATO = "v6_potato"
+ENCODER_BACKEND_V6_HIGH = "v6_high"
+ENCODER_BACKEND_V6_EXPERIMENTAL = "v6_experimental"
+
+LEGACY_BACKEND_ID_LOW_END = "low_end"
+LEGACY_BACKEND_ID_LOW_END_PARALLEL = "low_end_parallel"
+
+# Compatibility constants pointing to their direct V6 successors
+ENCODER_BACKEND_LOW_END = ENCODER_BACKEND_V6_POTATO
+ENCODER_BACKEND_LOW_END_PARALLEL = ENCODER_BACKEND_V6_STANDARD
+DEFAULT_ENCODER_BACKEND = ENCODER_BACKEND_V6_STANDARD
+
+V6_STANDARD_TARGET_THREADS = 8
+V6_DEFAULT_EFFECTIVE_PROFILE = "Fast"
 
 MAX_WORKERS = 1
 USES_MULTIPROCESSING = False
 STREAM_FRAMES_PER_CHUNK = 262144
 
-PARALLEL_MAX_WORKERS_CAP = 8
+PARALLEL_MAX_WORKERS_CAP = V6_STANDARD_TARGET_THREADS
+PARALLEL_STAGE2_MAX_LZMA_STREAMS = 9
 PARALLEL_MIN_TOTAL_RAM_BYTES = 3 * 1024 * 1024 * 1024
 PARALLEL_MAIN_RESERVE_BYTES = 384 * 1024 * 1024
 PARALLEL_PER_WORKER_BYTES = 160 * 1024 * 1024
@@ -83,6 +92,16 @@ class EncoderBackendSpec:
     max_workers: int | None
     max_dict_bytes: int | None
     uses_multiprocessing: bool
+    supports_profile_selection: bool = False
+
+
+@dataclass(frozen=True)
+class LogicalCpuDetection:
+    logical_cpus: int
+    source: str
+    provider: str
+    cpu_models: tuple[str, ...] = ()
+    detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -95,99 +114,382 @@ class ParallelWorkerBudget:
     memory_cap: int
     max_workers: int
     reason: str
+    mode: str = ENCODER_BACKEND_V6_STANDARD
+    mode_label: str = "V6 - Standard (8 Threads mode)"
+    target_workers: int = V6_STANDARD_TARGET_THREADS
+    logical_cpu_source: str = "os_fallback"
+    logical_cpu_detail: str = ""
+    clamped: bool = False
+    clamp_reasons: tuple[str, ...] = ()
+
+    def format_summary(self) -> str:
+        src_tag = "HWI" if self.logical_cpu_source == "hwi" else "OS fallback"
+        if self.clamped and self.clamp_reasons:
+            clamp_txt = f"clamped from {self.target_workers} -> {self.max_workers} ({', '.join(self.clamp_reasons)})"
+        else:
+            clamp_txt = f"{self.max_workers}/{self.target_workers} target workers"
+        return (
+            f"{self.mode_label}: budget {clamp_txt} "
+            f"[logical={self.logical_cpus} via {src_tag}, affinity={self.affinity_cpus}]"
+        )
 
 
-ENCODER_BACKEND_SPECS: tuple[EncoderBackendSpec, ...] = (
+V6_ENCODER_BACKEND_SPECS: tuple[EncoderBackendSpec, ...] = (
     EncoderBackendSpec(
-        id=ENCODER_BACKEND_CLASSIC,
-        label="Standard v5 (multi-core)",
-        short_label="Standard v5",
+        id=ENCODER_BACKEND_V6_STANDARD,
+        label="V6 - Standard (8 Threads mode)",
+        short_label="V6 Standard (8T)",
         description=(
-            "Classic .7ZLAF v5 encoder using multi-process worker pools "
-            "and parallel LZMA2 stream racing across CPU cores."
+            "Default V6 parallel .7ZLAF v5 encoder replacing Low-End V5 Parallel. "
+            "Targets 8 worker threads (clamped by OS CPU affinity and available RAM, "
+            "with worker BLAS/OpenMP pinned to 1 thread to prevent nested oversubscription), "
+            "shared-memory Rice pilot evaluation, bounded 4-8 MiB LZMA2 dictionaries, "
+            "and SHA-256 lossless verification. Concurrency target, not guaranteed CPU %."
         ),
-        max_workers=None,
-        max_dict_bytes=128 * 1024 * 1024,
+        max_workers=V6_STANDARD_TARGET_THREADS,
+        max_dict_bytes=8 * 1024 * 1024,
         uses_multiprocessing=True,
+        supports_profile_selection=False,
     ),
     EncoderBackendSpec(
-        id=ENCODER_BACKEND_LOW_END,
-        label="Low-end compatible v5 (single-worker, lower memory)",
-        short_label="Low-end v5",
+        id=ENCODER_BACKEND_V6_POTATO,
+        label="V6 - Potato (1 Thread Mode)",
+        short_label="V6 Potato (1T)",
         description=(
-            "Opt-in single-worker .7ZLAF v5 encoder with zero worker subprocesses, "
-            "256K-frame source decode chunks, baseline CPU Cholesky LPC + grouped Sign-LMS, "
-            "calibrated Rice partitioning, and bounded 4-8 MiB LZMA2 dictionaries "
-            "(lower peak memory; whole-track residual buffers and SHA-256 verification still scale with duration). "
-            "Produces standard bit-exact .7ZLAF v5 files readable by all v5 decoders; "
-            "compression ratio and wall-clock speed remain content- and hardware-dependent."
+            "Single-thread V6 .7ZLAF v5 encoder retaining the Low-End Compatible single-worker "
+            "algorithm (1 worker, zero multiprocessing subprocesses, 256K-frame source decode "
+            "chunks, baseline CPU Cholesky LPC + grouped Sign-LMS, calibrated Rice partitioning, "
+            "and bounded 4-8 MiB LZMA2 dictionaries; never routes to classic). "
+            "Produces bit-exact .7ZLAF v5 files readable by all v5 decoders."
         ),
         max_workers=MAX_WORKERS,
         max_dict_bytes=8 * 1024 * 1024,
         uses_multiprocessing=USES_MULTIPROCESSING,
+        supports_profile_selection=False,
     ),
     EncoderBackendSpec(
-        id=ENCODER_BACKEND_LOW_END_PARALLEL,
-        label="Low-end v5 parallel (CPU/RAM-bounded multi-core)",
-        short_label="Low-end v5 (parallel)",
+        id=ENCODER_BACKEND_V6_HIGH,
+        label="V6 - High (1/2 CPU Mode)",
+        short_label="V6 High (1/2 CPU)",
         description=(
-            "Default CPU/RAM-aware parallel .7ZLAF v5 encoder using the deterministic low-end v5 "
-            "Cholesky LPC + grouped Sign-LMS + calibrated Rice pipeline across bounded workers "
-            "(1-8 workers capped by OS CPU affinity and available RAM), single shared-memory Rice "
-            "pilot evaluation (no per-CPU residual duplication), and threaded bounded 4-8 MiB LZMA2 "
-            "stream compression. Produces bit-exact .7ZLAF v5 files readable by all v5 decoders."
+            "Parallel V6 .7ZLAF v5 encoder targeting half of detected logical CPU threads "
+            "(minimum 1; prefers bundled HWI logical thread count with documented os.cpu_count() "
+            "fallback), clamped by OS CPU affinity and available RAM with zero nested BLAS "
+            "oversubscription. Concurrency target, not guaranteed CPU %."
         ),
-        max_workers=PARALLEL_MAX_WORKERS_CAP,
+        max_workers=None,
         max_dict_bytes=8 * 1024 * 1024,
         uses_multiprocessing=True,
+        supports_profile_selection=False,
+    ),
+    EncoderBackendSpec(
+        id=ENCODER_BACKEND_V6_EXPERIMENTAL,
+        label="V6 - Experimental (ALL THE THREADS)",
+        short_label="V6 Experimental (ALL)",
+        description=(
+            "Parallel V6 .7ZLAF v5 encoder targeting all detected logical CPU threads "
+            "(prefers bundled HWI logical thread count with documented os.cpu_count() fallback), "
+            "clamped by OS CPU affinity and available RAM safety limits with zero nested BLAS "
+            "oversubscription. Concurrency target, not guaranteed CPU %."
+        ),
+        max_workers=None,
+        max_dict_bytes=8 * 1024 * 1024,
+        uses_multiprocessing=True,
+        supports_profile_selection=False,
     ),
 )
 
-ENCODER_BACKENDS_BY_ID: dict[str, EncoderBackendSpec] = {
+CLASSIC_ENCODER_BACKEND_SPEC = EncoderBackendSpec(
+    id=ENCODER_BACKEND_CLASSIC,
+    label="Standard v5 (multi-core)",
+    short_label="Standard v5",
+    description=(
+        "Classic .7ZLAF v5 encoder using multi-process worker pools "
+        "and parallel LZMA2 stream racing across CPU cores (supports Fast/Aggressive/Insane "
+        "compression profile selection)."
+    ),
+    max_workers=None,
+    max_dict_bytes=128 * 1024 * 1024,
+    uses_multiprocessing=True,
+    supports_profile_selection=True,
+)
+
+ENCODER_BACKEND_SPECS: tuple[EncoderBackendSpec, ...] = (
+    *V6_ENCODER_BACKEND_SPECS,
+    CLASSIC_ENCODER_BACKEND_SPEC,
+)
+
+LEGACY_ENCODER_BACKEND_ALIASES: dict[str, str] = {
+    LEGACY_BACKEND_ID_LOW_END_PARALLEL: ENCODER_BACKEND_V6_STANDARD,
+    LEGACY_BACKEND_ID_LOW_END: ENCODER_BACKEND_V6_POTATO,
+}
+
+CANONICAL_ENCODER_BACKENDS_BY_ID: dict[str, EncoderBackendSpec] = {
     spec.id: spec for spec in ENCODER_BACKEND_SPECS
+}
+
+ENCODER_BACKENDS_BY_ID: dict[str, EncoderBackendSpec] = {
+    **CANONICAL_ENCODER_BACKENDS_BY_ID,
+    LEGACY_BACKEND_ID_LOW_END_PARALLEL: CANONICAL_ENCODER_BACKENDS_BY_ID[ENCODER_BACKEND_V6_STANDARD],
+    LEGACY_BACKEND_ID_LOW_END: CANONICAL_ENCODER_BACKENDS_BY_ID[ENCODER_BACKEND_V6_POTATO],
+}
+
+ENCODER_BACKEND_LABEL_TO_ID: dict[str, str] = {
+    **{spec.label: spec.id for spec in ENCODER_BACKEND_SPECS},
+    "Low-end compatible v5 (single-worker, lower memory)": ENCODER_BACKEND_V6_POTATO,
+    "Low-end v5 parallel (CPU/RAM-bounded multi-core)": ENCODER_BACKEND_V6_STANDARD,
 }
 
 
 def normalize_encoder_backend(backend: str | None) -> str:
-    """Validate an encoder backend identifier without silent fallback."""
+    """Validate and resolve an encoder backend identifier or legacy alias without silent fallback."""
     if backend is None:
         return DEFAULT_ENCODER_BACKEND
     key = str(backend).strip()
-    if key not in ENCODER_BACKENDS_BY_ID:
-        valid = ", ".join(sorted(ENCODER_BACKENDS_BY_ID))
-        raise ValueError(f"Unknown encoder backend: {backend!r} (expected one of: {valid})")
-    return key
+    if key in CANONICAL_ENCODER_BACKENDS_BY_ID:
+        return key
+    if key in LEGACY_ENCODER_BACKEND_ALIASES:
+        return LEGACY_ENCODER_BACKEND_ALIASES[key]
+    if key in ENCODER_BACKEND_LABEL_TO_ID:
+        return ENCODER_BACKEND_LABEL_TO_ID[key]
+    if key in ENCODER_BACKENDS_BY_ID:
+        return ENCODER_BACKENDS_BY_ID[key].id
+    valid = ", ".join(sorted(ENCODER_BACKENDS_BY_ID))
+    raise ValueError(f"Unknown encoder backend: {backend!r} (expected one of: {valid})")
+
+
+def resolve_saved_encoder_backend(saved_backend: str | None) -> tuple[str, bool, str]:
+    """Resolve a persisted backend setting cleanly, migrating legacy IDs and flagging invalid values."""
+    raw = str(saved_backend or "").strip()
+    if not raw:
+        return DEFAULT_ENCODER_BACKEND, False, ""
+    try:
+        return normalize_encoder_backend(raw), False, ""
+    except ValueError:
+        default_spec = get_encoder_backend_spec(DEFAULT_ENCODER_BACKEND)
+        return (
+            DEFAULT_ENCODER_BACKEND,
+            True,
+            f"Unrecognized saved encoder backend '{raw}' was ignored; using {default_spec.label}.",
+        )
 
 
 def get_encoder_backend_spec(backend: str | None) -> EncoderBackendSpec:
-    return ENCODER_BACKENDS_BY_ID[normalize_encoder_backend(backend)]
+    resolved = normalize_encoder_backend(backend)
+    return ENCODER_BACKENDS_BY_ID[resolved]
 
 
-def is_low_end_family_backend(backend: str | None) -> bool:
+def is_v6_family_backend(backend: str | None) -> bool:
     return normalize_encoder_backend(backend) in (
-        ENCODER_BACKEND_LOW_END,
-        ENCODER_BACKEND_LOW_END_PARALLEL,
+        ENCODER_BACKEND_V6_STANDARD,
+        ENCODER_BACKEND_V6_POTATO,
+        ENCODER_BACKEND_V6_HIGH,
+        ENCODER_BACKEND_V6_EXPERIMENTAL,
     )
 
 
-def encoder_backend_notice_text(backend: str | None) -> str:
+def is_v6_parallel_backend(backend: str | None) -> bool:
+    return normalize_encoder_backend(backend) in (
+        ENCODER_BACKEND_V6_STANDARD,
+        ENCODER_BACKEND_V6_HIGH,
+        ENCODER_BACKEND_V6_EXPERIMENTAL,
+    )
+
+
+def is_low_end_family_backend(backend: str | None) -> bool:
+    return is_v6_family_backend(backend)
+
+
+def backend_supports_profile_selection(backend: str | None) -> bool:
+    """Return True iff the compression profile UI section should be enabled for ``backend``."""
+    spec = get_encoder_backend_spec(backend)
+    return bool(spec.supports_profile_selection)
+
+
+def resolve_effective_encoder_profile(
+    backend: str | None,
+    stored_profile: str | None = None,
+) -> str:
+    """Return the effective encoding profile while preserving stored user profile state.
+
+    Compression profile UI controls are enabled ONLY for ``classic`` (``Standard v5 (multi-core)``).
+    When any V6 mode is selected, UI profile controls are disabled/grayed out and encoding uses
+    ``V6_DEFAULT_EFFECTIVE_PROFILE`` (``"Fast"``) deterministically without deleting or mutating
+    the user's stored ``classic`` profile choice.
+    """
+    if not backend_supports_profile_selection(backend):
+        return V6_DEFAULT_EFFECTIVE_PROFILE
+    candidate = str(stored_profile or "").strip()
+    return candidate if candidate else V6_DEFAULT_EFFECTIVE_PROFILE
+
+
+def default_studio_encoder_settings_path() -> Path:
+    """Return the local per-user JSON settings path for classic 7ZLAF Studio."""
+    override = os.environ.get("Z7_STUDIO_SETTINGS_PATH", "").strip()
+    if override:
+        return Path(override).expanduser()
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or os.path.expanduser("~")
+        return Path(base) / "TenPandaBNM" / "7ZLAFStudio" / "encoder_settings.json"
+    cfg_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return Path(cfg_home) / "7zlaf-studio" / "encoder_settings.json"
+
+
+def load_studio_encoder_settings(
+    settings_path: str | Path | None = None,
+    *,
+    available_profiles: tuple[str, ...] | list[str] = (),
+) -> dict[str, object]:
+    """Load persisted classic Studio encoder backend and stored classic profile without silent loss."""
+    path = Path(settings_path) if settings_path is not None else default_studio_encoder_settings_path()
+    raw_backend: str | None = None
+    raw_profile: str | None = None
+    raw_workers: int | None = None
+    warning_msgs: list[str] = []
+
+    if path.is_file():
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict):
+                if payload.get("encoder_backend") is not None:
+                    raw_backend = str(payload.get("encoder_backend"))
+                if payload.get("classic_profile") is not None:
+                    raw_profile = str(payload.get("classic_profile"))
+                elif payload.get("compression_profile") is not None:
+                    raw_profile = str(payload.get("compression_profile"))
+                mw = payload.get("max_workers_override")
+                if mw is not None:
+                    if not isinstance(mw, bool) and isinstance(mw, int) and mw >= 1:
+                        raw_workers = mw
+                    else:
+                        warning_msgs.append(f"Ignored invalid saved max_workers_override {mw!r}.")
+        except (OSError, ValueError, TypeError) as exc:
+            warning_msgs.append(f"Could not read saved encoder settings ({exc}); using defaults.")
+
+    resolved_backend, invalid_backend, backend_warn = resolve_saved_encoder_backend(raw_backend)
+    if backend_warn:
+        warning_msgs.append(backend_warn)
+
+    default_prof = available_profiles[0] if available_profiles else V6_DEFAULT_EFFECTIVE_PROFILE
+    stored_profile = (raw_profile or "").strip() or default_prof
+    if available_profiles and stored_profile not in available_profiles:
+        matched = next(
+            (cand for cand in available_profiles if cand.lower().startswith(stored_profile.lower())),
+            None,
+        )
+        if matched is not None:
+            stored_profile = matched
+        else:
+            warning_msgs.append(
+                f"Unrecognized saved compression profile '{stored_profile}' was ignored; using {default_prof}."
+            )
+            stored_profile = default_prof
+
+    return {
+        "path": str(path),
+        "encoder_backend": resolved_backend,
+        "raw_saved_backend": raw_backend,
+        "invalid_saved_backend": invalid_backend,
+        "stored_profile": stored_profile,
+        "effective_profile": resolve_effective_encoder_profile(resolved_backend, stored_profile),
+        "supports_profile_selection": backend_supports_profile_selection(resolved_backend),
+        "max_workers_override": raw_workers,
+        "warning": " ".join(warning_msgs),
+    }
+
+
+def save_studio_encoder_settings(
+    encoder_backend: str,
+    stored_profile: str | None = None,
+    *,
+    max_workers_override: int | None = None,
+    settings_path: str | Path | None = None,
+) -> Path:
+    """Atomically persist classic Studio encoder backend while preserving stored classic profile."""
+    resolved_backend = normalize_encoder_backend(encoder_backend)
+    if max_workers_override is not None:
+        if isinstance(max_workers_override, bool) or not isinstance(max_workers_override, int) or max_workers_override < 1:
+            raise ValueError(f"max_workers_override must be a positive integer, got {max_workers_override!r}")
+
+    path = Path(settings_path) if settings_path is not None else default_studio_encoder_settings_path()
+    existing: dict[str, object] = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = dict(loaded)
+        except (OSError, ValueError):
+            existing = {}
+
+    preserved_profile = (
+        str(stored_profile).strip()
+        if stored_profile is not None and str(stored_profile).strip()
+        else str(existing.get("classic_profile") or existing.get("compression_profile") or V6_DEFAULT_EFFECTIVE_PROFILE)
+    )
+    existing["schema_version"] = 2
+    existing["encoder_backend"] = resolved_backend
+    existing["classic_profile"] = preserved_profile
+    if max_workers_override is not None:
+        existing["max_workers_override"] = max_workers_override
+    elif "max_workers_override" in existing and max_workers_override is None:
+        existing.pop("max_workers_override", None)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".encoder-settings-", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(existing, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.remove(tmp_name)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def encoder_backend_notice_text(
+    backend: str | None,
+    *,
+    hwinfo_report: str | None = None,
+) -> str:
     resolved = normalize_encoder_backend(backend)
-    if resolved == ENCODER_BACKEND_LOW_END:
+    spec = get_encoder_backend_spec(resolved)
+    if resolved == ENCODER_BACKEND_V6_POTATO:
+        cpu_det = detect_logical_cpu_threads(hwinfo_report=hwinfo_report)
+        src_lbl = "HWI" if cpu_det.source == "hwi" else "OS fallback"
         return (
-            "Uses the opt-in low-end v5 encoder (1 worker, zero worker subprocesses, 256K-frame decode chunks, "
-            "bounded 4-8 MiB LZMA2 dictionary, lower memory; whole-track residuals and SHA-256 verification scale with duration). "
+            f"Uses {spec.label} — Low-End Compatible single-worker algorithm "
+            f"(1 worker target, zero worker subprocesses, 256K-frame decode chunks, "
+            f"bounded 4-8 MiB LZMA2 dictionary, SHA-256 verification; detected {cpu_det.logical_cpus} logical threads via {src_lbl}). "
+            "Compression profile selection is fixed in V6 modes; stored Classic profile is preserved. "
             "Existing files are never overwritten.\n"
             "Cancellation takes effect at streaming block/chunk boundaries; completed files are retained."
         )
-    if resolved == ENCODER_BACKEND_LOW_END_PARALLEL:
+    if is_v6_parallel_backend(resolved):
+        budget = detect_parallel_worker_budget(backend=resolved, hwinfo_report=hwinfo_report)
+        src_lbl = "HWI" if budget.logical_cpu_source == "hwi" else "OS fallback"
+        clamp_note = (
+            f" Resource clamp active: target {budget.target_workers} -> {budget.max_workers} worker(s) "
+            f"({', '.join(budget.clamp_reasons)})."
+            if budget.clamped
+            else ""
+        )
         return (
-            "Uses the default CPU/RAM-bounded parallel low-end v5 encoder (1-8 workers from OS CPU affinity and available RAM, "
-            "256K-frame streaming chunks, shared-memory Rice pilot, threaded bounded 4-8 MiB LZMA2 streams, SHA-256 verification). "
+            f"Uses {spec.label} (target {budget.target_workers} thread(s), resolved budget {budget.max_workers} worker(s); "
+            f"{budget.logical_cpus} logical threads via {src_lbl}, {budget.affinity_cpus} OS-affinity CPUs; "
+            f"256K-frame streaming chunks, shared-memory Rice pilot, bounded 4-8 MiB LZMA2 streams, "
+            f"worker BLAS pinned to 1 thread, SHA-256 verification).{clamp_note} "
+            "Thread counts are concurrency targets, not guaranteed CPU %. "
+            "Compression profile selection is disabled in V6 modes (stored Classic profile is preserved). "
             "Existing files are never overwritten.\n"
             "Cancellation stops worker pools and cleans staging buffers promptly; completed files are retained."
         )
     return (
-        "Uses the classic v5 encoder with SHA-256 lossless verification. Existing files are never overwritten.\n"
+        "Uses Standard v5 (multi-core) classic encoder with Fast/Aggressive/Insane compression profile selection "
+        "and SHA-256 lossless verification. Existing files are never overwritten.\n"
         "Cancellation takes effect at codec stage boundaries; completed files are retained."
     )
 
@@ -1977,12 +2279,13 @@ def encode_audio_to_7zlaf_v5_low_end(
     progress_cb: Callable[[str], None] | None = None,
     cancel_check: Callable[[], None] | None = None,
     *,
-    backend: str = ENCODER_BACKEND_LOW_END,
+    backend: str = ENCODER_BACKEND_V6_POTATO,
     max_workers: int | None = None,
+    hwinfo_report: str | None = None,
 ) -> dict:
-    """Encode ``src_path`` to a standard ``.7ZLAF`` v5 file using bounded low-end resources."""
+    """Encode ``src_path`` to a standard ``.7ZLAF`` v5 file using V6 Potato (1 worker) or V6 parallel modes."""
     resolved_backend = normalize_encoder_backend(backend)
-    if resolved_backend == ENCODER_BACKEND_LOW_END_PARALLEL:
+    if is_v6_parallel_backend(resolved_backend):
         return encode_audio_to_7zlaf_v5_low_end_parallel(
             core,
             src_path,
@@ -1992,19 +2295,25 @@ def encode_audio_to_7zlaf_v5_low_end(
             art_bytes=art_bytes,
             progress_cb=progress_cb,
             cancel_check=cancel_check,
+            backend=resolved_backend,
             max_workers=max_workers,
+            hwinfo_report=hwinfo_report,
         )
-    if resolved_backend != ENCODER_BACKEND_LOW_END:
+    if resolved_backend != ENCODER_BACKEND_V6_POTATO:
         raise ValueError(
-            f"encode_audio_to_7zlaf_v5_low_end only supports low-end backends, got {backend!r}"
+            f"encode_audio_to_7zlaf_v5_low_end only supports V6/low-end backends, got {backend!r}"
         )
     if max_workers is not None and max_workers != 1:
         raise ValueError(
-            f"Single-worker backend {ENCODER_BACKEND_LOW_END!r} requires max_workers=1, got {max_workers!r}"
+            f"Single-worker backend {ENCODER_BACKEND_V6_POTATO!r} requires max_workers=1, got {max_workers!r}"
         )
 
     t0 = time.perf_counter()
     short_profile, cfg = resolve_low_end_profile(profile_name)
+    spec = get_encoder_backend_spec(ENCODER_BACKEND_V6_POTATO)
+    cpu_det = detect_logical_cpu_threads(hwinfo_report=hwinfo_report)
+    _, aff_cpus = _detect_cpu_counts()
+    avail_mem_b, total_mem_b = _detect_memory_bytes()
 
     def check_cancel():
         if cancel_check is not None:
@@ -2017,7 +2326,7 @@ def encode_audio_to_7zlaf_v5_low_end(
         if progress_cb is not None:
             progress_cb(msg)
 
-    report(f"Low-end v5 ({short_profile}, 1 worker): streaming {os.path.basename(src_path)}...")
+    report(f"{spec.label} ({short_profile}, 1 worker): streaming {os.path.basename(src_path)}...")
 
     out_dir = os.path.dirname(os.path.abspath(out_path))
     os.makedirs(out_dir, exist_ok=True)
@@ -2049,9 +2358,9 @@ def encode_audio_to_7zlaf_v5_low_end(
         est_total = int(info.get("num_frames") or 0)
         if est_total > 0:
             pct = min(99, int(num_frames * 100 / est_total))
-            report(f"Low-end v5 Stage 1/3: LPC+LMS streaming ({pct}%, 1 worker)...")
+            report(f"{spec.label} Stage 1/3: LPC+LMS streaming ({pct}%, 1 worker)...")
         else:
-            report(f"Low-end v5 Stage 1/3: LPC+LMS chunk {chunk_idx + 1} (1 worker)...")
+            report(f"{spec.label} Stage 1/3: LPC+LMS chunk {chunk_idx + 1} (1 worker)...")
 
         tup = _process_streaming_chunk(samples_chunk, cfg, sample_width, check_cancel)
         if tup[0].size:
@@ -2123,7 +2432,7 @@ def encode_audio_to_7zlaf_v5_low_end(
     warmup_raw = all_warmups.astype("<i4" if sample_width <= 3 else "<i8").tobytes()
 
     report(
-        f"Low-end v5 Stage 2/3: Bounded LZMA2 entropy coding "
+        f"{spec.label} Stage 2/3: Bounded LZMA2 entropy coding "
         f"(dict <= {cfg['max_dict'] // (1024 * 1024)} MiB, 1 worker)..."
     )
 
@@ -2151,7 +2460,7 @@ def encode_audio_to_7zlaf_v5_low_end(
 
     clean_tags = {k: str(v).strip() for k, v in (tags or {}).items() if str(v).strip()}
     if art_bytes:
-        report("Low-end v5 Stage 2b/3: Lossless artwork packaging...")
+        report(f"{spec.label} Stage 2b/3: Lossless artwork packaging...")
         stored_art, art_info = _compress_artwork_bounded(
             core, art_bytes, cfg["art_max_dict"], check_cancel, warn_cb=report
         )
@@ -2188,7 +2497,7 @@ def encode_audio_to_7zlaf_v5_low_end(
             f.write(struct.pack("<I", len(blob)))
             f.write(blob)
 
-    report("Low-end v5 Stage 3/3: Independent SHA-256 lossless verification...")
+    report(f"{spec.label} Stage 3/3: Independent SHA-256 lossless verification...")
     try:
         lossless_ok = _verify_decoded_sha256(core, out_path, orig_hash, check_cancel)
     except BaseException:
@@ -2215,8 +2524,23 @@ def encode_audio_to_7zlaf_v5_low_end(
     uniq_bl, cnt_bl = np.unique(block_lens, return_counts=True)
 
     return {
-        "backend": ENCODER_BACKEND_LOW_END,
+        "backend": ENCODER_BACKEND_V6_POTATO,
+        "backend_label": spec.label,
+        "profile": short_profile,
+        "target_workers": MAX_WORKERS,
         "max_workers": MAX_WORKERS,
+        "effective_workers": MAX_WORKERS,
+        "used_process_pool": False,
+        "clamped": False,
+        "clamp_reasons": (),
+        "worker_budget_reason": "potato_single_thread(1)",
+        "logical_cpus": cpu_det.logical_cpus,
+        "logical_cpu_source": cpu_det.source,
+        "logical_cpu_detail": cpu_det.detail,
+        "cpu_models": cpu_det.cpu_models,
+        "affinity_cpus": aff_cpus,
+        "avail_memory_bytes": avail_mem_b,
+        "total_memory_bytes": total_mem_b,
         "max_dict": cfg["max_dict"],
         "orig_size": orig_size,
         "pcm_size": pcm_size,
@@ -2363,38 +2687,293 @@ def _detect_memory_bytes() -> tuple[int | None, int | None]:
     return None, None
 
 
+_HWINFO_CPU_RE = re.compile(
+    r"^CPU:\s*(?P<model>[^|]+?)\s*\|\s*cores:\s*(?P<cores>[^|]+?)\s*\|\s*logical:\s*(?P<logical>-?\d+)\s*$"
+)
+_HWINFO_CACHE_LOCK = threading.Lock()
+_CACHED_USER_HWINFO_REPORT: str | None = None
+_CACHED_PROBED_HWINFO_DETECTION: LogicalCpuDetection | None = None
+_PROBED_HWINFO_KEY: tuple[str, str] | None = None
+
+
+def parse_hwinfo_cpu_report(
+    report_text: str | None,
+    *,
+    provider: str = "zlaf-hwinfo",
+) -> LogicalCpuDetection | None:
+    """Parse ``CPU: <model> | cores: <N> | logical: <M>`` lines from ``7ZLAF-HWINFO/1`` or ``system_info`` reports."""
+    if not report_text or not isinstance(report_text, str):
+        return None
+    lines = [ln.strip() for ln in report_text.splitlines() if ln.strip()]
+    if not lines:
+        return None
+    if lines[0].startswith("7ZLAF-HWINFO/") and lines[0] != "7ZLAF-HWINFO/1":
+        return None
+
+    total_logical = 0
+    cpu_models: list[str] = []
+    matched_any = False
+    for line in lines:
+        match = _HWINFO_CPU_RE.match(line)
+        if not match:
+            continue
+        matched_any = True
+        try:
+            logical_val = int(match.group("logical"))
+        except ValueError:
+            return None
+        if logical_val <= 0:
+            return None
+        total_logical += logical_val
+        model = match.group("model").strip()
+        if model:
+            cpu_models.append(model)
+
+    if not matched_any or total_logical <= 0:
+        return None
+    models_tup = tuple(cpu_models)
+    model_txt = ", ".join(models_tup) if models_tup else "CPU"
+    return LogicalCpuDetection(
+        logical_cpus=total_logical,
+        source="hwi",
+        provider=provider,
+        cpu_models=models_tup,
+        detail=f"{provider} ({model_txt}; {total_logical} logical threads)",
+    )
+
+
+def set_cached_hwinfo_report(report_text: str | None) -> None:
+    """Register a collected HWI / System Info report so V6 mode resolution reuses it without respawning helpers."""
+    global _CACHED_USER_HWINFO_REPORT
+    with _HWINFO_CACHE_LOCK:
+        _CACHED_USER_HWINFO_REPORT = report_text
+
+
+def clear_cached_hwinfo_state() -> None:
+    """Clear cached HWI report and binary probe results (primarily for deterministic testing)."""
+    global _CACHED_USER_HWINFO_REPORT, _CACHED_PROBED_HWINFO_DETECTION, _PROBED_HWINFO_KEY
+    with _HWINFO_CACHE_LOCK:
+        _CACHED_USER_HWINFO_REPORT = None
+        _CACHED_PROBED_HWINFO_DETECTION = None
+        _PROBED_HWINFO_KEY = None
+
+
+def find_bundled_hwinfo_binary() -> str | None:
+    """Locate the existing bundled ``zlaf-hwinfo`` helper (or ``Z7_HWINFO_BIN`` override) if present."""
+    env_override = os.environ.get("Z7_HWINFO_BIN")
+    if env_override is not None:
+        cleaned = env_override.strip()
+        if not cleaned or cleaned.lower() in ("0", "off", "none", "false"):
+            return None
+        cand_env = Path(cleaned)
+        return str(cand_env) if cand_env.is_file() else None
+
+    helper_name = "zlaf-hwinfo.exe" if sys.platform == "win32" else "zlaf-hwinfo"
+    candidates: list[Path] = [Path(_MODULE_DIR) / "hardware" / helper_name]
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    if isinstance(meipass, str) and meipass:
+        candidates.append(Path(meipass) / "hardware" / helper_name)
+
+    exe_dir = Path(sys.executable).resolve().parent if getattr(sys, "executable", None) else None
+    if exe_dir is not None:
+        candidates.extend(
+            (
+                exe_dir / "hardware" / helper_name,
+                exe_dir / "_internal" / "hardware" / helper_name,
+                exe_dir / "Qt Preview" / "_internal" / "hardware" / helper_name,
+                exe_dir / "Qt Preview" / "hardware" / helper_name,
+                exe_dir.parent / "zlaf-qt-preview" / "_internal" / "hardware" / helper_name,
+                exe_dir.parent / "zlaf-qt-preview" / "hardware" / helper_name,
+            )
+        )
+
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return str(cand)
+        except OSError:
+            continue
+    return None
+
+
+def _probe_bundled_hwinfo_once(executable: str, timeout: float = 5.0) -> tuple[LogicalCpuDetection | None, str]:
+    """Invoke ``zlaf-hwinfo`` once using the existing ``7ZLAF-HWINFO/1`` protocol without GUI/X11 side effects."""
+    env = dict(os.environ)
+    if sys.platform.startswith("linux"):
+        env.pop("DISPLAY", None)
+        env["LC_ALL"] = "C"
+        if getattr(sys, "frozen", False):
+            orig_ld = env.get("LD_LIBRARY_PATH_ORIG")
+            if orig_ld is None:
+                env.pop("LD_LIBRARY_PATH", None)
+            else:
+                env["LD_LIBRARY_PATH"] = orig_ld
+    popen_kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+    try:
+        completed = subprocess.run(
+            [executable],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            timeout=timeout,
+            check=False,
+            **popen_kwargs,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"zlaf-hwinfo execution failed: {exc}"
+
+    if completed.returncode != 0:
+        err_snip = completed.stderr.decode("utf-8", errors="replace").strip()[:200]
+        return None, f"zlaf-hwinfo exited with code {completed.returncode}" + (f" ({err_snip})" if err_snip else "")
+
+    stdout_text = completed.stdout.decode("utf-8-sig", errors="replace")
+    lines = stdout_text.splitlines()
+    if not lines or lines[0].strip() != "7ZLAF-HWINFO/1":
+        return None, "zlaf-hwinfo returned an unsupported header"
+
+    parsed = parse_hwinfo_cpu_report(stdout_text, provider="zlaf-hwinfo")
+    if parsed is None:
+        return None, "zlaf-hwinfo did not report a positive logical CPU thread count"
+    return parsed, ""
+
+
+def detect_logical_cpu_threads(
+    *,
+    hwinfo_report: str | None = None,
+    hwinfo_logical_cpus: int | None = None,
+    force_refresh: bool = False,
+) -> LogicalCpuDetection:
+    """Resolve logical CPU thread count preferring HWI, with documented ``os.cpu_count()`` fallback."""
+    global _CACHED_PROBED_HWINFO_DETECTION, _PROBED_HWINFO_KEY
+
+    if hwinfo_logical_cpus is not None:
+        if isinstance(hwinfo_logical_cpus, bool) or not isinstance(hwinfo_logical_cpus, int) or hwinfo_logical_cpus < 1:
+            raise ValueError(f"hwinfo_logical_cpus must be a positive integer, got {hwinfo_logical_cpus!r}")
+        return LogicalCpuDetection(
+            logical_cpus=hwinfo_logical_cpus,
+            source="hwi",
+            provider="hwinfo_override",
+            cpu_models=(),
+            detail=f"HWI override ({hwinfo_logical_cpus} logical threads)",
+        )
+
+    if hwinfo_report is not None:
+        parsed_arg = parse_hwinfo_cpu_report(hwinfo_report, provider="hwinfo_report")
+        if parsed_arg is not None:
+            return parsed_arg
+        os_cnt = max(1, int(os.cpu_count() or 1))
+        return LogicalCpuDetection(
+            logical_cpus=os_cnt,
+            source="os_fallback",
+            provider="os.cpu_count",
+            cpu_models=(),
+            detail=f"Supplied HWI report lacked positive logical CPU count; using os.cpu_count()={os_cnt}",
+        )
+
+    with _HWINFO_CACHE_LOCK:
+        cached_report = _CACHED_USER_HWINFO_REPORT
+    if cached_report:
+        parsed_cached = parse_hwinfo_cpu_report(cached_report, provider="system_info_cache")
+        if parsed_cached is not None:
+            return parsed_cached
+
+    env_key = os.environ.get("Z7_HWINFO_BIN", "<default>")
+    helper_bin = find_bundled_hwinfo_binary()
+    probe_key = (env_key, helper_bin or "")
+
+    fallback_reason = "bundled zlaf-hwinfo helper not found"
+    if helper_bin is not None:
+        with _HWINFO_CACHE_LOCK:
+            if not force_refresh and _PROBED_HWINFO_KEY == probe_key and _CACHED_PROBED_HWINFO_DETECTION is not None:
+                return _CACHED_PROBED_HWINFO_DETECTION
+        probed, probe_err = _probe_bundled_hwinfo_once(helper_bin)
+        if probed is not None:
+            with _HWINFO_CACHE_LOCK:
+                _PROBED_HWINFO_KEY = probe_key
+                _CACHED_PROBED_HWINFO_DETECTION = probed
+            return probed
+        fallback_reason = probe_err or "zlaf-hwinfo probe unavailable"
+    elif os.environ.get("Z7_HWINFO_BIN") is not None:
+        fallback_reason = f"Z7_HWINFO_BIN={os.environ.get('Z7_HWINFO_BIN')!r} unavailable"
+
+    os_logical = max(1, int(os.cpu_count() or 1))
+    return LogicalCpuDetection(
+        logical_cpus=os_logical,
+        source="os_fallback",
+        provider="os.cpu_count",
+        cpu_models=(),
+        detail=f"HWI logical thread count unavailable ({fallback_reason}); using os.cpu_count()={os_logical}",
+    )
+
+
+def resolve_v6_target_threads(backend: str | None, logical_cpus: int) -> int:
+    """Return the unclamped V6 mode concurrency target for ``backend`` given ``logical_cpus``."""
+    if isinstance(logical_cpus, bool) or not isinstance(logical_cpus, int) or logical_cpus < 1:
+        raise ValueError(f"logical_cpus must be a positive integer, got {logical_cpus!r}")
+    resolved = normalize_encoder_backend(backend)
+    if resolved == ENCODER_BACKEND_V6_POTATO:
+        return MAX_WORKERS
+    if resolved == ENCODER_BACKEND_V6_STANDARD:
+        return V6_STANDARD_TARGET_THREADS
+    if resolved == ENCODER_BACKEND_V6_HIGH:
+        return max(1, logical_cpus // 2)
+    if resolved == ENCODER_BACKEND_V6_EXPERIMENTAL:
+        return max(1, logical_cpus)
+    raise ValueError(f"resolve_v6_target_threads requires a V6 encoder backend, got {backend!r}")
+
+
 def detect_parallel_worker_budget(
     *,
+    backend: str | None = None,
     max_workers_override: int | None = None,
+    logical_cpus: int | None = None,
+    hwinfo_report: str | None = None,
     affinity_cpus: int | None = None,
     avail_memory_bytes: int | None = None,
     total_memory_bytes: int | None = None,
 ) -> ParallelWorkerBudget:
-    """Compute a bounded worker count from CPU affinity and available physical memory."""
+    """Compute a bounded worker count for V6 encoder modes from HWI/OS logical threads, CPU affinity, and RAM."""
+    resolved_mode = normalize_encoder_backend(backend)
+    if resolved_mode == ENCODER_BACKEND_CLASSIC:
+        raise ValueError("detect_parallel_worker_budget applies to V6 backends, not 'classic'")
+    mode_spec = get_encoder_backend_spec(resolved_mode)
+
     if max_workers_override is not None:
         if isinstance(max_workers_override, bool) or not isinstance(max_workers_override, int) or max_workers_override < 1:
             raise ValueError(f"max_workers must be a positive integer, got {max_workers_override!r}")
+    if logical_cpus is not None:
+        if isinstance(logical_cpus, bool) or not isinstance(logical_cpus, int) or logical_cpus < 1:
+            raise ValueError(f"logical_cpus must be a positive integer, got {logical_cpus!r}")
 
-    det_logical, det_affinity = _detect_cpu_counts()
+    os_logical, det_affinity = _detect_cpu_counts()
+    if logical_cpus is not None:
+        cpu_det = LogicalCpuDetection(
+            logical_cpus=logical_cpus,
+            source="hwi",
+            provider="explicit_logical_cpus",
+            cpu_models=(),
+            detail=f"explicit logical_cpus={logical_cpus}",
+        )
+    else:
+        cpu_det = detect_logical_cpu_threads(hwinfo_report=hwinfo_report)
+
     if affinity_cpus is not None:
         if isinstance(affinity_cpus, bool) or not isinstance(affinity_cpus, int) or affinity_cpus < 1:
             raise ValueError(f"affinity_cpus must be a positive integer, got {affinity_cpus!r}")
         eff_affinity = affinity_cpus
-        eff_logical = max(det_logical, eff_affinity)
+        eff_logical = logical_cpus if logical_cpus is not None else max(cpu_det.logical_cpus, os_logical, eff_affinity)
     else:
-        eff_logical, eff_affinity = det_logical, det_affinity
+        eff_affinity = det_affinity
+        eff_logical = cpu_det.logical_cpus
 
     if avail_memory_bytes is None and total_memory_bytes is None:
         det_avail_mem, det_total_mem = _detect_memory_bytes()
     else:
         det_avail_mem, det_total_mem = avail_memory_bytes, total_memory_bytes
 
-    if eff_affinity <= 1:
-        cpu_cap = 1
-    elif eff_affinity <= 4:
-        cpu_cap = eff_affinity
-    else:
-        cpu_cap = min(PARALLEL_MAX_WORKERS_CAP, eff_affinity - 1)
+    target_workers = resolve_v6_target_threads(resolved_mode, eff_logical)
+    cpu_cap = max(1, eff_affinity)
 
     mem_reason = "ram_ok"
     if det_total_mem is not None and det_total_mem < PARALLEL_MIN_TOTAL_RAM_BYTES:
@@ -2407,33 +2986,47 @@ def detect_parallel_worker_budget(
         else:
             memory_cap = max(
                 1,
-                min(
-                    PARALLEL_MAX_WORKERS_CAP,
-                    int((det_avail_mem - PARALLEL_MAIN_RESERVE_BYTES) // PARALLEL_PER_WORKER_BYTES),
-                ),
+                int((det_avail_mem - PARALLEL_MAIN_RESERVE_BYTES) // PARALLEL_PER_WORKER_BYTES),
             )
     else:
-        memory_cap = min(4, PARALLEL_MAX_WORKERS_CAP)
+        memory_cap = 1 if resolved_mode == ENCODER_BACKEND_V6_POTATO else 4
         mem_reason = "unknown_ram_conservative"
 
-    hw_cap = max(1, min(PARALLEL_MAX_WORKERS_CAP, cpu_cap, memory_cap))
+    if resolved_mode == ENCODER_BACKEND_V6_POTATO:
+        hw_cap = 1
+    else:
+        hw_cap = max(1, min(target_workers, cpu_cap, memory_cap))
+
+    clamp_reasons: list[str] = []
+    if cpu_cap < target_workers:
+        clamp_reasons.append("cpu_affinity")
+    if memory_cap < target_workers:
+        clamp_reasons.append(mem_reason if mem_reason != "ram_ok" else "avail_ram")
+
     if max_workers_override is not None:
         chosen = max(1, min(max_workers_override, hw_cap))
-        reason = (
-            f"override({max_workers_override})"
-            if max_workers_override <= hw_cap
-            else f"override_capped({max_workers_override}->{chosen})"
-        )
+        if max_workers_override > chosen:
+            if max_workers_override > target_workers and "mode_target_cap" not in clamp_reasons:
+                clamp_reasons.append("mode_target_cap")
+            reason = f"override_capped({max_workers_override}->{chosen})"
+        else:
+            reason = f"override({max_workers_override})"
     else:
         chosen = hw_cap
-        if chosen == 1 and eff_affinity <= 1:
+        if resolved_mode == ENCODER_BACKEND_V6_POTATO:
+            reason = "potato_single_thread(1)"
+        elif chosen == 1 and eff_affinity <= 1:
             reason = "single_cpu_affinity"
-        elif mem_reason != "ram_ok" and memory_cap <= cpu_cap:
+        elif mem_reason != "ram_ok" and memory_cap <= cpu_cap and memory_cap < target_workers:
             reason = mem_reason
-        elif cpu_cap < memory_cap:
+        elif memory_cap < target_workers and memory_cap <= cpu_cap:
+            reason = f"avail_ram_bounded({target_workers}->{chosen})"
+        elif cpu_cap < target_workers:
             reason = f"cpu_bounded({eff_affinity}_cpus->{chosen})"
         else:
-            reason = f"mem_or_cap_bounded({chosen})"
+            reason = f"mode_target({resolved_mode}:{chosen})"
+
+    clamped = chosen < (max_workers_override if max_workers_override is not None else target_workers)
 
     return ParallelWorkerBudget(
         logical_cpus=eff_logical,
@@ -2444,6 +3037,13 @@ def detect_parallel_worker_budget(
         memory_cap=memory_cap,
         max_workers=chosen,
         reason=reason,
+        mode=resolved_mode,
+        mode_label=mode_spec.label,
+        target_workers=target_workers,
+        logical_cpu_source=cpu_det.source,
+        logical_cpu_detail=cpu_det.detail,
+        clamped=clamped,
+        clamp_reasons=tuple(clamp_reasons),
     )
 
 
@@ -2917,12 +3517,44 @@ def encode_audio_to_7zlaf_v5_low_end_parallel(
     progress_cb: Callable[[str], None] | None = None,
     cancel_check: Callable[[], None] | None = None,
     *,
+    backend: str = ENCODER_BACKEND_V6_STANDARD,
     max_workers: int | None = None,
+    hwinfo_report: str | None = None,
 ) -> dict:
-    """Encode ``src_path`` to a bit-exact ``.7ZLAF`` v5 file using CPU/RAM-bounded parallelism."""
+    """Encode ``src_path`` to a bit-exact ``.7ZLAF`` v5 file using V6 CPU/RAM-bounded parallelism."""
+    resolved_backend = normalize_encoder_backend(backend)
+    if resolved_backend == ENCODER_BACKEND_V6_POTATO:
+        return encode_audio_to_7zlaf_v5_low_end(
+            core,
+            src_path,
+            out_path,
+            profile_name,
+            tags=tags,
+            art_bytes=art_bytes,
+            progress_cb=progress_cb,
+            cancel_check=cancel_check,
+            backend=ENCODER_BACKEND_V6_POTATO,
+            max_workers=max_workers,
+            hwinfo_report=hwinfo_report,
+        )
+    if not is_v6_parallel_backend(resolved_backend):
+        raise ValueError(
+            f"encode_audio_to_7zlaf_v5_low_end_parallel requires a V6 parallel backend, got {backend!r}"
+        )
+
     t0 = time.perf_counter()
     short_profile, cfg = resolve_low_end_profile(profile_name)
-    budget = detect_parallel_worker_budget(max_workers_override=max_workers)
+    budget = detect_parallel_worker_budget(
+        backend=resolved_backend,
+        max_workers_override=max_workers,
+        hwinfo_report=hwinfo_report,
+    )
+    mode_label = budget.mode_label
+    clamp_suffix = (
+        f" [clamped from {budget.target_workers} -> {budget.max_workers}: {', '.join(budget.clamp_reasons)}]"
+        if budget.clamped and budget.clamp_reasons
+        else ""
+    )
 
     tls_obj = getattr(core, "_DECODE_TLS", None)
     parent_cancel_flag = getattr(tls_obj, "cancel_flag", None) if tls_obj is not None else None
@@ -2989,9 +3621,9 @@ def encode_audio_to_7zlaf_v5_low_end_parallel(
         if second_item is None or budget.max_workers <= 1:
             # Single-chunk clip (<= 256K frames) or single-worker hardware budget:
             # stay in-process for Stage 1 (zero mp.spawn overhead); use threads for Stage 2 LZMA2 when >1 CPU.
-            effective_workers = 1 if budget.max_workers <= 1 else min(budget.max_workers, 4)
+            effective_workers = 1 if budget.max_workers <= 1 else min(budget.max_workers, PARALLEL_STAGE2_MAX_LZMA_STREAMS)
             w_lbl = "1 worker" if effective_workers == 1 else f"1 chunk + {effective_workers} LZMA threads"
-            report(f"Low-end v5 parallel ({short_profile}, {w_lbl}): streaming {os.path.basename(src_path)}...")
+            report(f"{mode_label} ({short_profile}, {w_lbl}){clamp_suffix}: streaming {os.path.basename(src_path)}...")
             ordered_tuples.append(_process_streaming_chunk(samples0, cfg, sample_width, check_cancel))
             del samples0, raw0
 
@@ -3006,9 +3638,9 @@ def encode_audio_to_7zlaf_v5_low_end_parallel(
                     c_est = int(c_info.get("num_frames") or est_total or 0)
                     if c_est > 0:
                         pct = min(99, int(num_frames * 100 / c_est))
-                        report(f"Low-end v5 parallel Stage 1/3: LPC+LMS streaming ({pct}%, 1 worker)...")
+                        report(f"{mode_label} Stage 1/3: LPC+LMS streaming ({pct}%, 1 worker){clamp_suffix}...")
                     else:
-                        report(f"Low-end v5 parallel Stage 1/3: LPC+LMS chunk {chunk_idx + 1} (1 worker)...")
+                        report(f"{mode_label} Stage 1/3: LPC+LMS chunk {chunk_idx + 1} (1 worker){clamp_suffix}...")
                     ordered_tuples.append(_process_streaming_chunk(c_samples, cfg, sample_width, check_cancel))
                     del c_samples, c_raw
                     chunk_idx += 1
@@ -3024,7 +3656,7 @@ def encode_audio_to_7zlaf_v5_low_end_parallel(
                 effective_workers = budget.max_workers
 
             report(
-                f"Low-end v5 parallel ({short_profile}, {effective_workers} workers): "
+                f"{mode_label} ({short_profile}, {effective_workers} workers){clamp_suffix}: "
                 f"streaming {os.path.basename(src_path)}..."
             )
             for env_key in (
@@ -3109,7 +3741,7 @@ def encode_audio_to_7zlaf_v5_low_end_parallel(
                     )
                     pct = min(99, int(done_chunks * 100 / max(1, denom_chunks)))
                     report(
-                        f"Low-end v5 parallel Stage 1/3: LPC+LMS ({pct}%, {effective_workers} workers)..."
+                        f"{mode_label} Stage 1/3: LPC+LMS ({pct}%, {effective_workers} workers)..."
                     )
 
             ordered_tuples = [completed_map.pop(i) for i in range(submitted_chunks)]
@@ -3210,9 +3842,9 @@ def encode_audio_to_7zlaf_v5_low_end_parallel(
         warm_elem_bytes = 4 if sample_width <= 3 else 8
         warmup_raw = all_warmups.astype("<i4" if sample_width <= 3 else "<i8").tobytes()
 
-        thread_workers = 1 if effective_workers <= 1 else min(effective_workers, 6)
+        thread_workers = 1 if budget.max_workers <= 1 else min(budget.max_workers, PARALLEL_STAGE2_MAX_LZMA_STREAMS)
         report(
-            f"Low-end v5 parallel Stage 2/3: Bounded LZMA2 entropy coding "
+            f"{mode_label} Stage 2/3: Bounded LZMA2 entropy coding "
             f"(dict <= {cfg['max_dict'] // (1024 * 1024)} MiB, {effective_workers} workers)..."
         )
 
@@ -3281,7 +3913,7 @@ def encode_audio_to_7zlaf_v5_low_end_parallel(
 
     clean_tags = {k: str(v).strip() for k, v in (tags or {}).items() if str(v).strip()}
     if art_bytes:
-        report("Low-end v5 parallel Stage 2b/3: Lossless artwork packaging...")
+        report(f"{mode_label} Stage 2b/3: Lossless artwork packaging...")
         stored_art, art_info = _compress_artwork_bounded(
             core, art_bytes, cfg["art_max_dict"], check_cancel, warn_cb=report
         )
@@ -3318,7 +3950,7 @@ def encode_audio_to_7zlaf_v5_low_end_parallel(
             f.write(struct.pack("<I", len(blob)))
             f.write(blob)
 
-    report("Low-end v5 parallel Stage 3/3: Independent SHA-256 lossless verification...")
+    report(f"{mode_label} Stage 3/3: Independent SHA-256 lossless verification...")
     try:
         lossless_ok = _verify_decoded_sha256(core, out_path, orig_hash, check_cancel)
     except BaseException:
@@ -3345,14 +3977,22 @@ def encode_audio_to_7zlaf_v5_low_end_parallel(
     uniq_bl, cnt_bl = np.unique(block_lens, return_counts=True)
 
     return {
-        "backend": ENCODER_BACKEND_LOW_END_PARALLEL,
+        "backend": resolved_backend,
+        "backend_label": mode_label,
+        "profile": short_profile,
+        "target_workers": budget.target_workers,
         "max_workers": budget.max_workers,
         "effective_workers": effective_workers,
         "used_process_pool": used_process_pool,
+        "clamped": budget.clamped,
+        "clamp_reasons": budget.clamp_reasons,
         "worker_budget_reason": budget.reason,
         "affinity_cpus": budget.affinity_cpus,
         "logical_cpus": budget.logical_cpus,
+        "logical_cpu_source": budget.logical_cpu_source,
+        "logical_cpu_detail": budget.logical_cpu_detail,
         "avail_memory_bytes": budget.avail_memory_bytes,
+        "total_memory_bytes": budget.total_memory_bytes,
         "max_dict": cfg["max_dict"],
         "orig_size": orig_size,
         "pcm_size": pcm_size,
@@ -3388,10 +4028,11 @@ def encode_audio_to_7zlaf_v5_for_backend(
     cancel_check: Callable[[], None] | None = None,
     *,
     max_workers: int | None = None,
+    hwinfo_report: str | None = None,
 ) -> dict:
-    """Dispatch encoding explicitly to ``classic``, ``low_end``, or ``low_end_parallel`` without silent fallback."""
+    """Dispatch encoding explicitly to V6 modes or ``classic`` without silent fallback."""
     resolved = normalize_encoder_backend(backend)
-    if resolved == ENCODER_BACKEND_LOW_END:
+    if resolved == ENCODER_BACKEND_V6_POTATO:
         return encode_audio_to_7zlaf_v5_low_end(
             core,
             src_path,
@@ -3401,8 +4042,11 @@ def encode_audio_to_7zlaf_v5_for_backend(
             art_bytes=art_bytes,
             progress_cb=progress_cb,
             cancel_check=cancel_check,
+            backend=ENCODER_BACKEND_V6_POTATO,
+            max_workers=max_workers,
+            hwinfo_report=hwinfo_report,
         )
-    if resolved == ENCODER_BACKEND_LOW_END_PARALLEL:
+    if is_v6_parallel_backend(resolved):
         return encode_audio_to_7zlaf_v5_low_end_parallel(
             core,
             src_path,
@@ -3412,7 +4056,9 @@ def encode_audio_to_7zlaf_v5_for_backend(
             art_bytes=art_bytes,
             progress_cb=progress_cb,
             cancel_check=cancel_check,
+            backend=resolved,
             max_workers=max_workers,
+            hwinfo_report=hwinfo_report,
         )
     if resolved == ENCODER_BACKEND_CLASSIC:
         short_prof, _ = resolve_low_end_profile(profile_name)
@@ -3423,7 +4069,7 @@ def encode_audio_to_7zlaf_v5_for_backend(
                 if cand_name.lower().startswith(short_prof.lower()):
                     resolved_classic_prof = cand_name
                     break
-        return core.encode_audio_to_7zlaf_v5(
+        res = core.encode_audio_to_7zlaf_v5(
             src_path,
             out_path,
             resolved_classic_prof,
@@ -3431,6 +4077,10 @@ def encode_audio_to_7zlaf_v5_for_backend(
             art_bytes=art_bytes,
             progress_cb=progress_cb,
         )
+        if isinstance(res, dict):
+            res.setdefault("backend", ENCODER_BACKEND_CLASSIC)
+            res.setdefault("backend_label", CLASSIC_ENCODER_BACKEND_SPEC.label)
+        return res
     raise ValueError(f"Unsupported encoder backend: {resolved!r}")
 
 
@@ -3475,6 +4125,28 @@ def ensure_frozen_multiprocessing_support() -> bool:
     _FREEZE_SUPPORT_HANDLED = True
     mp.freeze_support()
     return True
+
+
+_BENCHMARK_EXPORTS = (
+    "BENCHMARK_DISCLOSURE",
+    "BenchmarkScoreBreakdown",
+    "EncoderBenchmarkResult",
+    "build_deterministic_reference_pcm",
+    "compute_encoder_benchmark_score",
+    "format_encoder_benchmark_log",
+    "run_encoder_benchmark",
+    "write_encoder_benchmark_reports",
+)
+
+
+def __getattr__(name: str):
+    if name in _BENCHMARK_EXPORTS:
+        import encoder_benchmark as _eb
+
+        val = getattr(_eb, name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if getattr(sys, "frozen", False) and is_multiprocessing_fork_child():

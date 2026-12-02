@@ -10,12 +10,12 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QRectF, QSettings, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QRectF, QSettings, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QPalette, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QToolButton, QWidget
 
-from qt_preview import AlbumArt, GlassBackground, HeaderLogo, LEGACY_TOGGLES, PreviewWindow
+from qt_preview import AlbumArt, GlassBackground, HeaderLogo, LEGACY_TOGGLES, PREVIEW_VERSION, PreviewWindow
 
 
 class StartupTests(unittest.TestCase):
@@ -57,6 +57,9 @@ class PreviewTests(unittest.TestCase):
         monitor = patch("media_pages.DiscPage.poll_disc")
         monitor.start()
         self.addCleanup(monitor.stop)
+        self.audio_monitor_patch = patch("qt_preview.AudioDeviceMonitor.start")
+        self.audio_monitor_patch.start()
+        self.addCleanup(self.audio_monitor_patch.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.settings = QSettings(os.path.join(self.directory.name, "preview.ini"), QSettings.Format.IniFormat)
         self.window = PreviewWindow(self.settings)
@@ -241,6 +244,83 @@ class PreviewTests(unittest.TestCase):
         self.window.close()
         self.app.processEvents()
         self.assertFalse(self.window.full_screen_player.isVisible())
+
+    def test_beta6_banner_settings_and_about_versions_match(self):
+        self.assertEqual(PREVIEW_VERSION, "0.0.6.0beta 6")
+        banner = self.window.findChild(QLabel, "notice")
+        self.assertTrue(banner.text().startswith(PREVIEW_VERSION + " PREVIEW"))
+        self.assertEqual(self.window.runtime_info.text().splitlines()[0], PREVIEW_VERSION)
+        self.window.open_about()
+        about = self.window.settings_dialog.findChild(QWidget, "aboutDialog")
+        self.assertIn(PREVIEW_VERSION, about.findChild(QLabel, "aboutVersion").text())
+        self.assertIn(PREVIEW_VERSION, about.findChild(QLabel, "aboutNotice").text())
+        self.assertNotIn("Wayland alpha", self.window.runtime_info.text())
+        self.assertIn("CD ripping", self.window.findChild(QLabel, "encoderBackendLabel").text())
+
+    def test_cd_artwork_is_not_reloaded_on_each_playback_poll(self):
+        self.window.refresh_player_cd_panel()
+        with patch.object(self.window.player_cd_art, "setPixmap") as set_pixmap:
+            for _ in range(5):
+                self.window.disc_page.update_buttons()
+            set_pixmap.assert_not_called()
+            self.window.disc_page.disc_artwork = b"new-invalid-art"
+            self.window.disc_page.update_buttons()
+            set_pixmap.assert_called_once()
+            self.window.disc_page.clear_disc()
+            self.assertEqual(self.window._player_cd_artwork, b"")
+
+    def test_player_track_card_artwork_stays_top_aligned_and_compact(self):
+        self.window.show()
+        for width, height in ((1200, 800), (1600, 900), (2560, 1440)):
+            self.window.resize(width, height)
+            self.app.processEvents()
+            stage = self.window.findChild(QWidget, "stage")
+            art = stage.findChild(AlbumArt)
+            title = stage.findChild(QLabel, "currentTrack")
+            title_top = title.mapTo(stage, title.rect().topLeft()).y()
+            self.assertLessEqual(abs(art.y() - title_top), 4)
+            self.assertLess(stage.height(), art.height() + 70)
+            self.assertFalse(art.geometry().intersects(title.rect().translated(title.mapTo(stage, title.rect().topLeft()))))
+
+    def test_full_screen_transport_stays_visible_with_long_metadata(self):
+        full = self.window.full_screen_player
+        full.showNormal()
+        long_title = "Long album title and performer " * 100
+        for label in full.findChildren(QLabel, "currentTrack"):
+            label.setText(long_title)
+        for width, height in ((800, 480), (1280, 720), (1920, 1080)):
+            full.resize(width, height)
+            self.app.processEvents()
+            self.assertLessEqual(full.width(), width)
+            self.assertLessEqual(full.height(), height)
+            frame = full.findChild(QWidget, "transport")
+            self.assertTrue(full.rect().contains(frame.geometry()))
+            for control in frame.findChildren(QWidget):
+                if control.objectName() in ("play", "mediaControl", "shuffleMode", "loopMode"):
+                    position = control.mapTo(frame, control.rect().topLeft())
+                    self.assertTrue(frame.rect().contains(control.rect().translated(position)))
+                    self.assertTrue(control.isVisible())
+            label = frame.findChild(QLabel, "currentTrack")
+            self.assertFalse(label.wordWrap())
+            self.assertLessEqual(label.height(), label.fontMetrics().height() + 4)
+
+    def test_cd_actions_use_multiple_rows_and_cancel_reflects_work(self):
+        self.window.show()
+        self.window.select_page(2)
+        self.app.processEvents()
+        page = self.window.disc_page
+        positions = {button.y() for button in page.buttons}
+        self.assertEqual(len(positions), 2)
+        self.assertFalse(page.cancel_button.isEnabled())
+        self.window.media.jobs["Task"] = object()
+        try:
+            page.update_buttons()
+            self.assertTrue(page.cancel_button.isEnabled())
+            self.assertTrue(all(not button.isEnabled() for button in page.buttons))
+        finally:
+            del self.window.media.jobs["Task"]
+            page.update_buttons()
+        self.assertFalse(page.cancel_button.isEnabled())
 
     def test_player_components_and_responsive_layout(self):
         self.assertIsNotNone(self.window.findChild(QScrollArea, "playerScroll"))
@@ -470,7 +550,7 @@ class PreviewTests(unittest.TestCase):
                     self.assertTrue(window.glass_checkbox.isEnabled())
                     self.assertIn(distro, window.runtime_info.text())
                     self.assertIn(f"Display backend: {backend}", window.runtime_info.text())
-                    self.assertIn("Wayland alpha", window.runtime_info.text())
+                    self.assertIn(PREVIEW_VERSION, window.runtime_info.text())
                     window.glass_checkbox.click()
                     self.assertTrue(window.opacity_slider.isEnabled())
                     self.assertTrue(window.content_opacity.isEnabled())
@@ -581,9 +661,9 @@ class PreviewTests(unittest.TestCase):
         dialog = self.window.settings_dialog.findChild(QDialog, "aboutDialog")
         self.assertIsNotNone(dialog)
         self.assertTrue(dialog.isVisible())
-        self.assertIn("0.0.6.0beta 5", dialog.findChild(QLabel, "aboutVersion").text())
+        self.assertIn(PREVIEW_VERSION, dialog.findChild(QLabel, "aboutVersion").text())
         self.assertIn("Wayland", dialog.findChild(QLabel, "aboutChanges").text())
-        self.assertIn("Beta 5", dialog.findChild(QLabel, "aboutNotice").text())
+        self.assertIn(PREVIEW_VERSION, dialog.findChild(QLabel, "aboutNotice").text())
         self.assertEqual(dialog.findChild(QLabel, "aboutRuntime").text(), self.window.runtime_info.text())
         for theme in ("light", "dark"):
             self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData(theme))
@@ -921,6 +1001,8 @@ class PreviewTests(unittest.TestCase):
             for index, button in enumerate(buttons):
                 self.assertTrue(button.isVisible())
                 self.assertGreaterEqual(button.width(), button.sizeHint().width())
+                cell = tabs.tab_grid.cellRect(index // tabs.columns, index % tabs.columns)
+                self.assertLessEqual(abs(button.width() - cell.width()), 1)
                 self.assertTrue(tabs.tab_strip.rect().contains(button.geometry()))
                 for other in buttons[index + 1:]:
                     self.assertFalse(button.geometry().intersects(other.geometry()))
@@ -1044,8 +1126,13 @@ class PreviewTests(unittest.TestCase):
         buttons = self.window.centralWidget().findChildren(QPushButton)
         self.assertTrue(buttons)
         enabled = {button.objectName() for button in buttons if button.isEnabled()}
+        all_names = {button.objectName() for button in buttons}
         self.assertTrue({"addAudioFiles", "addAudioFolder", "openArtworkTags", "removeQueueTracks", "clearQueue",
-                         "startSingleConversion", "startBatchConversion", "playSelectedCdTracks"}.issubset(enabled))
+                         "startSingleConversion", "startBatchConversion",
+                         "refreshPlayerCdDrives"}.issubset(enabled))
+        self.assertTrue({"loadCdToQueue", "playCdNow", "ejectPlayerCd"}.issubset(all_names))
+        self.assertIsNone(self.window.disc_page.findChild(QPushButton, "playSelectedCdTracks"))
+        self.assertIsNotNone(self.window.settings_dialog.findChild(QWidget, "cdPlaybackSettingsSection"))
         artwork = next(button for button in buttons if button.text() == "Artwork & tags")
         self.assertTrue(artwork.isEnabled())
         artwork.click()
@@ -1091,17 +1178,25 @@ class PreviewTests(unittest.TestCase):
         self.assertTrue(self.window.shared_diagnostics_bar.isHidden())
 
     def test_encoder_backend_setting_persists_warns_on_invalid_and_resets(self):
-        from PySide6.QtWidgets import QComboBox
-        from low_end_encoder import DEFAULT_ENCODER_BACKEND
+        from PySide6.QtWidgets import QComboBox, QSizePolicy
+        from low_end_encoder import (
+            DEFAULT_ENCODER_BACKEND,
+            ENCODER_BACKEND_CLASSIC,
+            ENCODER_BACKEND_V6_EXPERIMENTAL,
+            ENCODER_BACKEND_V6_HIGH,
+            ENCODER_BACKEND_V6_POTATO,
+            ENCODER_BACKEND_V6_STANDARD,
+        )
 
-        self.assertEqual(DEFAULT_ENCODER_BACKEND, "low_end_parallel")
+        self.assertEqual(DEFAULT_ENCODER_BACKEND, ENCODER_BACKEND_V6_STANDARD)
         combo = self.window.settings_dialog.findChild(QComboBox, "encoderBackend")
         note = self.window.settings_dialog.findChild(QLabel, "encoderBackendNote")
         self.assertIsNotNone(combo)
         self.assertIsNotNone(note)
         self.assertEqual(combo.currentData(), DEFAULT_ENCODER_BACKEND)
-        self.assertIn("CPU/RAM-aware parallel", note.text())
-        self.assertIn("parallel low-end v5 encoder", self.window.single_conversion.notice.text())
+        self.assertIn("target 8 thread(s)", note.text())
+        self.assertIn("resolved budget", note.text())
+        self.assertIn("V6 - Standard (8 Threads mode)", self.window.single_conversion.notice.text())
 
         # Existing saved classic setting must be preserved across upgrades/restarts
         saved_classic_ini = os.path.join(self.directory.name, "saved_classic.ini")
@@ -1114,26 +1209,36 @@ class PreviewTests(unittest.TestCase):
         classic_note = preserved_classic.settings_dialog.findChild(QLabel, "encoderBackendNote")
         self.assertNotIn("default", classic_note.text().lower())
         self.assertIn("multi-process", classic_note.text())
-        self.assertIn("classic v5 encoder", preserved_classic.single_conversion.notice.text())
+        self.assertIn("Standard v5 (multi-core) classic encoder", preserved_classic.single_conversion.notice.text())
 
-        # Select opt-in low_end backend and verify QSettings persistence across restart
-        combo.setCurrentIndex(combo.findData("low_end"))
-        self.assertEqual(self.settings.value("conversion/encoder_backend"), "low_end")
+        # Legacy saved low_end migrates cleanly to v6_potato without false corruption warnings
+        legacy_ini = os.path.join(self.directory.name, "legacy_low_end.ini")
+        legacy_settings = QSettings(legacy_ini, QSettings.Format.IniFormat)
+        legacy_settings.setValue("conversion/encoder_backend", "low_end")
+        legacy_settings.sync()
+        migrated = PreviewWindow(QSettings(legacy_ini, QSettings.Format.IniFormat))
+        self.addCleanup(migrated.close)
+        self.assertEqual(migrated.encoder_backend_combo.currentData(), ENCODER_BACKEND_V6_POTATO)
+        self.assertNotIn("Unrecognized saved encoder backend", migrated.settings_status.text())
+
+        # Select V6 Potato backend and verify QSettings persistence across restart
+        combo.setCurrentIndex(combo.findData(ENCODER_BACKEND_V6_POTATO))
+        self.assertEqual(self.settings.value("conversion/encoder_backend"), ENCODER_BACKEND_V6_POTATO)
         self.assertIn("single-worker", note.text())
-        self.assertIn("opt-in low-end v5 encoder", self.window.single_conversion.notice.text())
-        self.assertIn("opt-in low-end v5 encoder", self.window.batch_conversion.notice.text())
+        self.assertIn("V6 - Potato (1 Thread Mode)", self.window.single_conversion.notice.text())
+        self.assertIn("V6 - Potato (1 Thread Mode)", self.window.batch_conversion.notice.text())
 
         restored = PreviewWindow(QSettings(self.settings.fileName(), QSettings.Format.IniFormat))
         self.addCleanup(restored.close)
-        self.assertEqual(restored.encoder_backend_combo.currentData(), "low_end")
-        self.assertIn("opt-in low-end v5 encoder", restored.single_conversion.notice.text())
+        self.assertEqual(restored.encoder_backend_combo.currentData(), ENCODER_BACKEND_V6_POTATO)
+        self.assertIn("V6 - Potato (1 Thread Mode)", restored.single_conversion.notice.text())
 
-        # Reset all settings restores DEFAULT_ENCODER_BACKEND (low_end_parallel)
+        # Reset all settings restores DEFAULT_ENCODER_BACKEND (v6_standard)
         with patch.object(self.window, "show_message", return_value=QMessageBox.StandardButton.Yes):
             self.window.reset_all_settings()
         self.assertEqual(self.window.encoder_backend_combo.currentData(), DEFAULT_ENCODER_BACKEND)
         self.assertEqual(self.settings.value("conversion/encoder_backend"), DEFAULT_ENCODER_BACKEND)
-        self.assertIn("parallel low-end v5 encoder", self.window.single_conversion.notice.text())
+        self.assertIn("V6 - Standard (8 Threads mode)", self.window.single_conversion.notice.text())
 
         # Unrecognized persisted value surfaces explicit warning and defaults safely to DEFAULT_ENCODER_BACKEND
         corrupt_ini = os.path.join(self.directory.name, "corrupt_encoder.ini")
@@ -1144,6 +1249,242 @@ class PreviewTests(unittest.TestCase):
         self.addCleanup(warned.close)
         self.assertEqual(warned.encoder_backend_combo.currentData(), DEFAULT_ENCODER_BACKEND)
         self.assertIn("Unrecognized saved encoder backend", warned.settings_status.text())
+
+        # Verify compression profile controls are enabled ONLY for Standard v5 (multi-core) ("classic")
+        single = self.window.single_conversion
+        batch = self.window.batch_conversion
+        disc = self.window.disc_page
+        disc.output_format.setCurrentIndex(disc.output_format.findData("7zlaf"))
+
+        # Switch to classic -> all 3 profile combos enable; set non-default profiles
+        combo.setCurrentIndex(combo.findData(ENCODER_BACKEND_CLASSIC))
+        self.assertEqual(combo.currentText(), "Standard v5 (multi-core)")
+        self.assertTrue(single.profile.isEnabled())
+        self.assertTrue(batch.profile.isEnabled())
+        self.assertTrue(disc.profile.isEnabled())
+        single.profile.setCurrentText("Insane")
+        batch.profile.setCurrentText("Aggressive")
+        disc.profile.setCurrentText("Insane")
+
+        # Every V6 mode disables profile controls while preserving stored selections
+        for v6_id in (
+            ENCODER_BACKEND_V6_STANDARD,
+            ENCODER_BACKEND_V6_POTATO,
+            ENCODER_BACKEND_V6_HIGH,
+            ENCODER_BACKEND_V6_EXPERIMENTAL,
+        ):
+            combo.setCurrentIndex(combo.findData(v6_id))
+            self.assertFalse(single.profile.isEnabled(), v6_id)
+            self.assertFalse(batch.profile.isEnabled(), v6_id)
+            self.assertFalse(disc.profile.isEnabled(), v6_id)
+            self.assertEqual(single.profile.currentText(), "Insane")
+            self.assertEqual(batch.profile.currentText(), "Aggressive")
+            self.assertEqual(disc.profile.currentText(), "Insane")
+            self.assertEqual(self.settings.value("cd/compression_profile", type=str), "Insane")
+
+        # Switching back to Standard v5 (multi-core) re-enables profile controls with saved values intact
+        combo.setCurrentIndex(combo.findData(ENCODER_BACKEND_CLASSIC))
+        self.assertTrue(single.profile.isEnabled())
+        self.assertTrue(batch.profile.isEnabled())
+        self.assertTrue(disc.profile.isEnabled())
+        self.assertEqual(single.profile.currentText(), "Insane")
+        self.assertEqual(batch.profile.currentText(), "Aggressive")
+        self.assertEqual(disc.profile.currentText(), "Insane")
+
+        # WAV output on CD Ripper disables CD profile even when classic is active
+        disc.output_format.setCurrentIndex(disc.output_format.findData("wav"))
+        self.assertFalse(disc.profile.isEnabled())
+        disc.output_format.setCurrentIndex(disc.output_format.findData("7zlaf"))
+        self.assertTrue(disc.profile.isEnabled())
+
+        # Reset all settings returns backend to v6_standard and immediately disables profile controls
+        with patch.object(self.window, "show_message", return_value=QMessageBox.StandardButton.Yes):
+            self.window.reset_all_settings()
+        disc.output_format.setCurrentIndex(disc.output_format.findData("7zlaf"))
+        self.assertFalse(single.profile.isEnabled())
+        self.assertFalse(batch.profile.isEnabled())
+        self.assertFalse(disc.profile.isEnabled())
+
+        # Issue #16: Full-screen SpectrumPreview maintains wide Expanding geometry instead of collapsing
+        from qt_preview import SpectrumPreview
+        fs_spec_list = self.window.full_screen_player.findChildren(SpectrumPreview)
+        self.assertEqual(len(fs_spec_list), 1)
+        fs_spec = fs_spec_list[0]
+        self.assertEqual(fs_spec.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Expanding)
+        self.assertGreaterEqual(fs_spec.sizeHint().width(), 600)
+        self.assertGreaterEqual(fs_spec.minimumSizeHint().width(), 200)
+        self.window.full_screen_player.resize(1280, 720)
+        self.window.full_screen_player.show()
+        self.app.processEvents()
+        try:
+            self.assertGreaterEqual(fs_spec.width(), 500)
+        finally:
+            self.window.full_screen_player.hide()
+
+    def test_audio_device_monitor_startup_hotplug_yes_no_exclusive_and_close_retry(self):
+        import threading
+        import time
+
+        # Exercise REAL AudioDeviceMonitor.start() inside PreviewWindow
+        self.audio_monitor_patch.stop()
+        try:
+            dev_flag = "is_wasapi" if sys.platform == "win32" else "is_alsa_hw"
+            dev_key_setting = "audio/wasapi_id" if sys.platform == "win32" else "audio/hw_id"
+            initial_dev = {
+                "hw_id": "dac-initial",
+                "label": "Initial Studio DAC",
+                "name": "Initial Studio DAC",
+                "index": 1,
+                dev_flag: True,
+            }
+            hotplug_shared_only = {
+                "hw_id": "bt-headset",
+                "label": "Bluetooth Headset (Shared Only)",
+                "name": "Bluetooth Headset (Shared Only)",
+                "index": 2,
+                dev_flag: False,
+            }
+            hotplug_usb_dac = {
+                "hw_id": "usb-dac-pro",
+                "label": "USB Reference DAC",
+                "name": "USB Reference DAC",
+                "index": 3,
+                dev_flag: True,
+            }
+
+            current_inventory = [initial_dev]
+            enum_gate = None
+            enum_entered = threading.Event()
+
+            def fake_enum():
+                enum_entered.set()
+                if enum_gate is not None:
+                    enum_gate.wait(timeout=5.0)
+                return list(current_inventory)
+
+            ini_path = os.path.join(self.directory.name, "audio_monitor_test.ini")
+            mon_settings = QSettings(ini_path, QSettings.Format.IniFormat)
+            mon_settings.setValue(dev_key_setting, "dac-initial")
+            mon_settings.sync()
+
+            prompts = []
+
+            with patch("audio_devices.AudioDeviceMonitor._enumerate", side_effect=fake_enum):
+                win = PreviewWindow(mon_settings)
+                win.disc_page.monitor_timer.stop()
+                self.assertIsNotNone(win.audio_device_monitor)
+                self.assertEqual(win.audio_device_monitor.timer.interval(), 3000)
+                self.assertTrue(win.audio_device_monitor.timer.isActive())
+
+                def wait_monitor_idle():
+                    deadline = time.monotonic() + 5.0
+                    while win.audio_device_monitor is not None and win.audio_device_monitor._worker is not None and time.monotonic() < deadline:
+                        self.app.processEvents()
+                        time.sleep(0.005)
+                    if win.audio_device_monitor is not None:
+                        self.assertIsNone(win.audio_device_monitor._worker)
+
+                # 1) Startup async scan populates combo, preserves saved key, emits ZERO prompts & ZERO extra configure_output calls
+                with patch.object(win, "show_message", side_effect=lambda *a: prompts.append(a) or QMessageBox.StandardButton.No), \
+                     patch.object(win.media, "configure_output", wraps=win.media.configure_output) as cfg_spy:
+                    wait_monitor_idle()
+                    self.app.processEvents()
+                    self.assertEqual(prompts, [])
+                    cfg_spy.assert_not_called()
+                    self.assertEqual(win.linux_output.devices.currentData(), "dac-initial")
+                    self.assertEqual(win.linux_output.devices.currentText(), "Initial Studio DAC")
+
+                    # Inventory-only rescan (same devices) never calls configure_output or prompts
+                    win.audio_device_monitor.scan()
+                    wait_monitor_idle()
+                    self.app.processEvents()
+                    self.assertEqual(prompts, [])
+                    cfg_spy.assert_not_called()
+
+                # 2) Hot-plug with default No leaves selection, QSettings, and playback untouched
+                current_inventory = [initial_dev, hotplug_usb_dac]
+                seen_defaults = []
+
+                def choose_no(_parent, _icon, title, text, buttons, default):
+                    seen_defaults.append((title, text, buttons, default))
+                    return QMessageBox.StandardButton.No
+
+                with patch.object(win, "show_message", side_effect=choose_no), \
+                     patch.object(win.media, "configure_output", wraps=win.media.configure_output) as cfg_no_spy:
+                    win.audio_device_monitor.scan()
+                    wait_monitor_idle()
+                    self.app.processEvents()
+                    self.assertEqual(len(seen_defaults), 1)
+                    self.assertEqual(seen_defaults[0][3], QMessageBox.StandardButton.No)
+                    cfg_no_spy.assert_not_called()
+                    self.assertEqual(win.linux_output.devices.currentData(), "dac-initial")
+                    self.assertEqual(mon_settings.value(dev_key_setting, type=str), "dac-initial")
+
+                # 3) Unplug + reconnect USB DAC and choose Yes -> selects exact route via existing apply()
+                current_inventory = [initial_dev]
+                win.audio_device_monitor.scan()
+                wait_monitor_idle()
+                self.app.processEvents()
+
+                current_inventory = [initial_dev, hotplug_usb_dac]
+                with patch.object(win, "show_message", return_value=QMessageBox.StandardButton.Yes), \
+                     patch.object(win.media, "configure_output", wraps=win.media.configure_output) as cfg_yes_spy:
+                    win.audio_device_monitor.scan()
+                    wait_monitor_idle()
+                    self.app.processEvents()
+                    cfg_yes_spy.assert_called_once_with(False, "usb-dac-pro")
+                    self.assertEqual(win.linux_output.devices.currentData(), "usb-dac-pro")
+                    self.assertEqual(mon_settings.value(dev_key_setting, type=str), "usb-dac-pro")
+
+                # 4) Enable Exclusive mode, then hot-plug shared-only headset and choose Yes -> explicitly rejected, no silent mode change
+                win.linux_output.exclusive.setChecked(True)
+                self.assertTrue(win.media.exclusive)
+                current_inventory = [initial_dev, hotplug_usb_dac, hotplug_shared_only]
+                dialog_calls = []
+
+                def yes_then_ok(_parent, icon, title, text, buttons, default):
+                    dialog_calls.append((icon, title, text, default))
+                    if buttons & QMessageBox.StandardButton.Yes:
+                        return QMessageBox.StandardButton.Yes
+                    return QMessageBox.StandardButton.Ok
+
+                with patch.object(win, "show_message", side_effect=yes_then_ok), \
+                     patch.object(win.media, "configure_output", wraps=win.media.configure_output) as cfg_excl_spy:
+                    win.audio_device_monitor.scan()
+                    wait_monitor_idle()
+                    self.app.processEvents()
+                    cfg_excl_spy.assert_not_called()
+                    self.assertEqual(len(dialog_calls), 2)
+                    self.assertEqual(dialog_calls[1][1], "Incompatible exclusive output")
+                    self.assertTrue(win.linux_output.exclusive.isChecked())
+                    self.assertTrue(win.media.exclusive)
+                    self.assertEqual(win.linux_output.devices.currentData(), "usb-dac-pro")
+
+                # 5) Close while worker is pending -> defers safely, then stopped signal retries close automatically
+                win.show()
+                self.app.processEvents()
+                win._audio_monitor_close_wait_ms = 0
+                enum_gate = threading.Event()
+                enum_entered.clear()
+                win.audio_device_monitor.scan()
+                deadline = time.monotonic() + 3.0
+                while not enum_entered.is_set() and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                self.assertTrue(enum_entered.is_set())
+
+                self.assertFalse(win.close())
+                self.assertTrue(win.isVisible())
+                enum_gate.set()
+                deadline = time.monotonic() + 5.0
+                while win.isVisible() and time.monotonic() < deadline:
+                    self.app.processEvents()
+                    time.sleep(0.005)
+                self.assertFalse(win.isVisible())
+                self.assertIsNone(win.audio_device_monitor)
+                win.deleteLater()
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        finally:
+            self.audio_monitor_patch.start()
 
 
 if __name__ == "__main__":

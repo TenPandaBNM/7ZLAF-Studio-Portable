@@ -30,6 +30,7 @@ from audio_queue import CDTrackItem
 from low_end_encoder import (
     ENCODER_BACKEND_CLASSIC,
     ENCODER_BACKEND_LOW_END,
+    ENCODER_BACKEND_LOW_END_PARALLEL,
     ENCODER_BACKENDS_BY_ID,
     EncoderBackendSpec,
     encode_audio_to_7zlaf_v5_low_end,
@@ -254,7 +255,7 @@ class CdRip7zlafServiceTests(unittest.TestCase):
             self.assertIn("Ripped 2 tracks to .7ZLAF", summary)
             self.assertFalse((out_dir / "Track 01.wav").exists())
             self._assert_7zlaf_matches(
-                out_dir / "Track 01.7ZLAF",
+                out_dir / "01 - Laser Prelude.7ZLAF",
                 pcms[0],
                 {
                     "title": "Laser Prelude",
@@ -266,7 +267,7 @@ class CdRip7zlafServiceTests(unittest.TestCase):
                 expected_art=self.art_png,
             )
             self._assert_7zlaf_matches(
-                out_dir / "Track 02.7ZLAF",
+                out_dir / "02 - Subcode Finale.7ZLAF",
                 pcms[1],
                 {
                     "title": "Subcode Finale",
@@ -279,14 +280,14 @@ class CdRip7zlafServiceTests(unittest.TestCase):
             )
             log_text = (out_dir / "rip_log.txt").read_text(encoding="utf-8")
             self.assertIn(".7ZLAF v5 rip", log_text)
-            self.assertIn("Track 01.7ZLAF", log_text)
+            self.assertIn("01 - Laser Prelude.7ZLAF", log_text)
             self._assert_no_staging_leftovers(out_dir)
 
     def test_future_backend_dispatches_via_normalize_backend_and_convert_track(self):
         pcms = _make_fake_cd_track_pcms((2,))
         tracks = [{"track": 1, "start_lba": 0, "sectors": 2}]
         toc = {"device": "fake-cd0", "leadout_lba": 2, "tracks": tracks}
-        future_id = "low_end_parallel"
+        future_id = "v6_synthetic_future"
         future_spec = EncoderBackendSpec(
             id=future_id,
             label="Parallel low-end v5 (test)",
@@ -393,13 +394,13 @@ class CdRip7zlafServiceTests(unittest.TestCase):
         self.assertIn("Ripped 2 tracks to .7ZLAF", ver_summary)
         self.assertIn("CTDB Verified", ver_summary)
         self._assert_7zlaf_matches(
-            verified_dir / "Track 01.7ZLAF",
+            verified_dir / "01 - Clean Stride.7ZLAF",
             track_pcms[0],
             {"title": "Clean Stride", "artist": "Parity Quartet", "album": "Syndrome Recovery", "year": "2025", "tracknumber": "01/02"},
             expected_art=self.art_png,
         )
         self._assert_7zlaf_matches(
-            verified_dir / "Track 02.7ZLAF",
+            verified_dir / "02 - Recovered Sector.7ZLAF",
             track_pcms[1],
             {"title": "Recovered Sector", "artist": "Parity Quartet", "album": "Syndrome Recovery", "year": "2025", "tracknumber": "02/02"},
             expected_art=self.art_png,
@@ -443,20 +444,20 @@ class CdRip7zlafServiceTests(unittest.TestCase):
             )
         self.assertIn("CTDB Repaired & Verified", rep_summary)
         self._assert_7zlaf_matches(
-            repaired_dir / "Track 01.7ZLAF",
+            repaired_dir / "01 - Clean Stride.7ZLAF",
             track_pcms[0],
             {"title": "Clean Stride", "artist": "Parity Quartet", "album": "Syndrome Recovery", "year": "2025", "tracknumber": "01/02"},
             expected_art=self.art_png,
         )
         self._assert_7zlaf_matches(
-            repaired_dir / "Track 02.7ZLAF",
+            repaired_dir / "02 - Recovered Sector.7ZLAF",
             track_pcms[1],
             {"title": "Recovered Sector", "artist": "Parity Quartet", "album": "Syndrome Recovery", "year": "2025", "tracknumber": "02/02"},
             expected_art=self.art_png,
         )
         rep_log = (repaired_dir / "rip_log.txt").read_text(encoding="utf-8")
         self.assertIn("Secure whole-disc .7ZLAF v5 rip", rep_log)
-        self.assertIn("Track 01.7ZLAF", rep_log)
+        self.assertIn("01 - Clean Stride.7ZLAF", rep_log)
         self._assert_no_staging_leftovers(repaired_dir)
 
     def test_no_overwrite_corrupt_artwork_pcm_verification_failure_and_cancellation_cleanup(self):
@@ -933,6 +934,9 @@ class CdRip7zlafUiTests(unittest.TestCase):
             p_sd.start()
             self.addCleanup(p_sd.stop)
 
+        p_audio_mon = patch("qt_preview.AudioDeviceMonitor.start")
+        p_audio_mon.start()
+        self.addCleanup(p_audio_mon.stop)
         with patch("media_pages.LinuxPlaybackSettings.refresh_devices", lambda self: None):
             self.window = PreviewWindow(self.settings)
         self.window.disc_page.monitor_timer.stop()
@@ -960,22 +964,31 @@ class CdRip7zlafUiTests(unittest.TestCase):
         self.assertFalse(page.profile.isEnabled())
         self.assertEqual(page.rip_button.text(), "Rip selected tracks to WAV")
 
-        # Switch global conversion backend in Settings > Conversion to Low-end v5
+        # Switch global conversion backend to classic first to choose Aggressive profile, then switch to V6 Potato (ENCODER_BACKEND_LOW_END)
+        classic_idx = self.window.encoder_backend_combo.findData(ENCODER_BACKEND_CLASSIC)
+        self.assertGreaterEqual(classic_idx, 0)
+        self.window.encoder_backend_combo.setCurrentIndex(classic_idx)
+
+        # Select .7ZLAF format and Aggressive profile on DiscPage (enabled for classic)
+        z7_idx = page.output_format.findData(CD_RIP_FORMAT_7ZLAF)
+        self.assertGreaterEqual(z7_idx, 0)
+        page.output_format.setCurrentIndex(z7_idx)
+        self.assertTrue(page.profile.isEnabled())
+        page.profile.setCurrentText("Aggressive")
+        self.assertEqual(self.settings.value("cd/output_format", type=str), CD_RIP_FORMAT_7ZLAF)
+        self.assertEqual(self.settings.value("cd/compression_profile", type=str), "Aggressive")
+
+        # Switch global conversion backend in Settings > Conversion to V6 Potato (ENCODER_BACKEND_LOW_END):
+        # profile combo disables while preserving stored Aggressive selection
         low_end_idx = self.window.encoder_backend_combo.findData(ENCODER_BACKEND_LOW_END)
         self.assertGreaterEqual(low_end_idx, 0)
         self.window.encoder_backend_combo.setCurrentIndex(low_end_idx)
         self.assertEqual(page.selected_encoder_backend(), ENCODER_BACKEND_LOW_END)
-
-        # Select .7ZLAF format and Aggressive profile on DiscPage
-        z7_idx = page.output_format.findData(CD_RIP_FORMAT_7ZLAF)
-        self.assertGreaterEqual(z7_idx, 0)
-        page.output_format.setCurrentIndex(z7_idx)
-        page.profile.setCurrentText("Aggressive")
-        self.assertTrue(page.profile.isEnabled())
-        self.assertEqual(page.rip_button.text(), "Rip selected tracks to .7ZLAF")
-        self.assertIn("Low-end v5", page.format_notice.text())
-        self.assertEqual(self.settings.value("cd/output_format", type=str), CD_RIP_FORMAT_7ZLAF)
+        self.assertFalse(page.profile.isEnabled())
+        self.assertEqual(page.profile.currentText(), "Aggressive")
         self.assertEqual(self.settings.value("cd/compression_profile", type=str), "Aggressive")
+        self.assertEqual(page.rip_button.text(), "Rip selected tracks to .7ZLAF")
+        self.assertIn("V6 Potato", page.format_notice.text())
 
         pcms = _make_fake_cd_track_pcms((3, 2))
         tracks = [
@@ -1013,8 +1026,8 @@ class CdRip7zlafUiTests(unittest.TestCase):
             self._wait_jobs()
 
         self.assertEqual(self.errors, [])
-        t1_path = out_dir / "Track 01.7ZLAF"
-        t2_path = out_dir / "Track 02.7ZLAF"
+        t1_path = out_dir / "01 - Glass Overture.7ZLAF"
+        t2_path = out_dir / "02 - Prism Finale.7ZLAF"
         self.assertTrue(t1_path.is_file())
         self.assertTrue(t2_path.is_file())
         self.assertIn(t1_path, self.window.audio_queue.paths)
@@ -1031,8 +1044,8 @@ class CdRip7zlafUiTests(unittest.TestCase):
         self.assertEqual(meta2["tags"]["title"], "Prism Finale")
         self.assertTrue(meta1["art_bytes"])
 
-        # Also verify real low_end_parallel CD rip when available in ENCODER_BACKENDS_BY_ID
-        if "low_end_parallel" in ENCODER_BACKENDS_BY_ID:
+        # Also verify real low_end_parallel / v6_standard CD rip
+        if ENCODER_BACKEND_LOW_END_PARALLEL in ENCODER_BACKENDS_BY_ID:
             par_dir = self.root / "ui-parallel-rips"
             with patch("media_services.disc_presence", return_value="ready"), \
                  patch.object(self.core, "read_cd_toc", return_value=toc), \
@@ -1046,11 +1059,11 @@ class CdRip7zlafUiTests(unittest.TestCase):
                     artwork=self.art_png,
                     output_format=CD_RIP_FORMAT_7ZLAF,
                     profile="Fast",
-                    encoder_backend="low_end_parallel",
+                    encoder_backend=ENCODER_BACKEND_LOW_END_PARALLEL,
                     metadata=provider_meta,
                 )
             self.assertIn("Ripped 1 tracks to .7ZLAF", par_summary)
-            par_meta, par_pcm = self.core.decode_7zlaf(str(par_dir / "Track 01.7ZLAF"))
+            par_meta, par_pcm = self.core.decode_7zlaf(str(par_dir / "01 - Glass Overture.7ZLAF"))
             self.assertEqual(par_pcm, pcms[0])
             self.assertEqual(par_meta["tags"]["title"], "Glass Overture")
 
@@ -1529,13 +1542,13 @@ class CdRip7zlafUiTests(unittest.TestCase):
             disc_page.rip()
             self._wait_jobs()
         self.assertEqual(self.errors, [])
-        cd1_meta, cd1_pcm = self.core.decode_7zlaf(str(cd_out_dir / "Track 01.7ZLAF"))
+        cd1_meta, cd1_pcm = self.core.decode_7zlaf(str(cd_out_dir / "01 - Moonlit Overture.7ZLAF"))
         self.assertEqual(cd1_pcm, pcms[0])
         self.assertEqual(cd1_meta["tags"]["title"], "Moonlit Overture")
         self.assertEqual(cd1_meta["tags"]["artist"], "Vespera")
         self.assertEqual(cd1_meta["tags"]["album"], "Nocturne Op. 7")
         self.assertEqual(cd1_meta["tags"]["year"], "2026")
-        _, cd1_art = read_v5_metadata(cd_out_dir / "Track 01.7ZLAF", Cancellation(), lambda _m: None)
+        _, cd1_art = read_v5_metadata(cd_out_dir / "01 - Moonlit Overture.7ZLAF", Cancellation(), lambda _m: None)
         assert_rgba_matches(chosen_cd_art, cd1_art)
 
         # Applying an album-only candidate (0 track titles) clears stale wrong track titles while still applying artist/album/year
@@ -1773,18 +1786,21 @@ class CdRip7zlafUiTests(unittest.TestCase):
         self.assertEqual(self.window.audio_queue.paths[0].title, "Track 01")
         self.assertEqual(self.window.media.playback_state, "stopped")
 
-        # 2) Auto-load OFF -> poll_disc makes ZERO queue changes and ZERO network calls
+        # 2) Auto-load OFF + Auto-metadata OFF -> Ripper still detects inserted disc, Player queue stays empty, ZERO network calls
         self.window.clear_queue()
         disc_page.clear_disc()
         disc_page.detected_signature = None
         auto_load_cb.setChecked(False)
         with patch("media_pages.disc_presence", return_value="ready") as pres_spy, \
+             patch.object(self.core, "read_cd_toc", return_value=toc), \
              patch.object(self.core, "fetch_cd_metadata_and_art_full") as net_spy2:
             disc_page.poll_disc()
             self._wait_jobs()
-            pres_spy.assert_not_called()
+            pres_spy.assert_called_once()
             net_spy2.assert_not_called()
+        self.assertIs(disc_page.toc, toc)
         self.assertEqual(list(self.window.audio_queue.paths), [])
+        self.assertEqual(self.window.media.playback_state, "stopped")
 
         # 3) Persistence across window recreate
         reopened_settings = QSettings(str(self.root / "preview.ini"), QSettings.Format.IniFormat)
