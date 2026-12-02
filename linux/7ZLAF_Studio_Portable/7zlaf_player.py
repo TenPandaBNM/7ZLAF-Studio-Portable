@@ -190,7 +190,7 @@ if os.path.isdir(_BUNDLE_LIBS):
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 import sounddevice as sd
-from linux_audio import PulseOutputStream
+from linux_audio import PulseOutputStream, AlsaRawOutputStream, list_alsa_hardware_outputs
 
 try:
     from PIL import Image, ImageDraw as _PILImageDraw, ImageFilter as _PILImageFilter
@@ -645,8 +645,20 @@ def http_get_bytes(
             _RestrictedRedirectHandler(allowed_hosts=allowed_hosts, require_https=require_https)
         )
         opener.addheaders = [("User-Agent", MUSICBRAINZ_USER_AGENT)]
-        with opener.open(req, timeout=timeout) as resp:
-            return _read_bounded(resp)
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                return _read_bounded(resp)
+        except urllib.error.URLError as error:
+            import ssl
+            if host == "db.cuetools.net" and isinstance(error.reason, ssl.SSLCertVerificationError):
+                raise RuntimeError(
+                    "CTDB server TLS certificate validation failed. Its HTTPS identity could not be verified; "
+                    "verification/repair was not performed and staged audio was not published. "
+                    "Retry when the provider fixes HTTPS, or explicitly disable CTDB verify and RS repair "
+                    "in Settings > CD ripper to create an unverified secure rip. "
+                    "Certificate checks are not bypassed and no HTTP fallback is used."
+                ) from error
+            raise
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return _read_bounded(resp)
 
@@ -2663,7 +2675,14 @@ def _read_sectors_raw(fd: int, lba: int, n_sectors: int) -> bytes:
 
 
 def _read_block_subchunked(
-    fd: int, start_lba: int, n_sectors: int, chunk_size: int = 16, c2_cfg: dict | None = None
+    fd: int,
+    start_lba: int,
+    n_sectors: int,
+    chunk_size: int = 16,
+    c2_cfg: dict | None = None,
+    *,
+    retry_subchunks: bool = True,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[list[bytes | None], list[bytes | None]]:
     """Read n_sectors into individual 2352B sectors + optional 294B hardware C2 pointer masks."""
     out_a: list[bytes | None] = [None] * n_sectors
@@ -2671,33 +2690,52 @@ def _read_block_subchunked(
     use_c2 = bool(c2_cfg and c2_cfg.get("supported"))
     off = 0
     while off < n_sectors:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("CD rip cancelled by user.")
         step = min(chunk_size, n_sectors - off)
         try:
             if use_c2:
                 pairs = _read_sectors_sgio_c2(fd, start_lba + off, step, c2_cfg)
+                if len(pairs) != step:
+                    raise OSError(f"Short C2 sector read at LBA {start_lba + off} ({len(pairs)}/{step} sectors)")
                 for j, (aud, c2) in enumerate(pairs):
+                    if len(aud) != CD_FRAMESIZE_RAW or len(c2) != C2_BYTES_PER_SECTOR:
+                        raise OSError(f"Short C2 sector payload at LBA {start_lba + off + j}")
                     out_a[off + j] = aud
                     out_c2[off + j] = c2
             else:
                 blob = _read_sectors_raw(fd, start_lba + off, step)
+                if len(blob) != step * CD_FRAMESIZE_RAW:
+                    raise OSError(f"Short CD sector read at LBA {start_lba + off} ({len(blob)}/{step * CD_FRAMESIZE_RAW} bytes)")
                 for j in range(step):
                     out_a[off + j] = blob[j * CD_FRAMESIZE_RAW : (j + 1) * CD_FRAMESIZE_RAW]
             off += step
         except OSError:
-            if step > 1:
+            if step > 1 and retry_subchunks:
                 for j in range(step):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise RuntimeError("CD rip cancelled by user.")
                     try:
                         if use_c2:
-                            aud, c2 = _read_sectors_sgio_c2(fd, start_lba + off + j, 1, c2_cfg)[0]
+                            pairs1 = _read_sectors_sgio_c2(fd, start_lba + off + j, 1, c2_cfg)
+                            if len(pairs1) != 1:
+                                raise OSError("Short single-sector C2 read")
+                            aud, c2 = pairs1[0]
+                            if len(aud) != CD_FRAMESIZE_RAW or len(c2) != C2_BYTES_PER_SECTOR:
+                                raise OSError("Short single-sector C2 payload")
                             out_a[off + j], out_c2[off + j] = aud, c2
                         else:
-                            out_a[off + j] = _read_sectors_raw(fd, start_lba + off + j, 1)
+                            cand = _read_sectors_raw(fd, start_lba + off + j, 1)
+                            if len(cand) != CD_FRAMESIZE_RAW:
+                                raise OSError("Short single-sector CD read")
+                            out_a[off + j] = cand
                     except OSError:
                         out_a[off + j] = None
                         out_c2[off + j] = None
             else:
-                out_a[off] = None
-                out_c2[off] = None
+                for j in range(step):
+                    out_a[off + j] = None
+                    out_c2[off + j] = None
             off += step
     return out_a, out_c2
 
@@ -2829,7 +2867,7 @@ def _rip_track_native_secure(
     else:
         min_passes = 1 if is_burst else (3 if is_paranoid else 2)
 
-    max_retries = 4 if is_burst else (24 if is_paranoid else 12)
+    max_retries = 0 if is_burst else (24 if is_paranoid else 12)
     block_sectors = 64 if is_burst else 96
     zero_c2 = b"\x00" * C2_BYTES_PER_SECTOR
 
@@ -2863,7 +2901,9 @@ def _rip_track_native_secure(
             pre_ov = 2 if use_ov else 0
             post_ov = 1 if (use_ov and lba + n_sec < read_end) else 0
 
-            p1_a, p1_c2 = _read_block_subchunked(fd, lba - pre_ov, pre_ov + n_sec + post_ov, c2_cfg=c2_cfg)
+            p1_a, p1_c2 = _read_block_subchunked(
+                fd, lba - pre_ov, pre_ov + n_sec + post_ov, c2_cfg=c2_cfg, retry_subchunks=(not is_burst), cancel_event=cancel_event
+            )
             if use_ov and all(s is not None for s in p1_a):
                 ab, hj = _align_overlap_jitter(prev_last_sector, b"".join(p1_a), n_sec, pre_ov)
                 if hj:
@@ -2880,7 +2920,9 @@ def _rip_track_native_secure(
                 if cancel_event.is_set():
                     raise RuntimeError("CD rip cancelled by user.")
                 _defeat_drive_cache(fd, lba, leadout_lba)
-                px_a, px_c2 = _read_block_subchunked(fd, lba - pre_ov, pre_ov + n_sec + post_ov, c2_cfg=c2_cfg)
+                px_a, px_c2 = _read_block_subchunked(
+                    fd, lba - pre_ov, pre_ov + n_sec + post_ov, c2_cfg=c2_cfg, retry_subchunks=(not is_burst), cancel_event=cancel_event
+                )
                 if use_ov and all(s is not None for s in px_a):
                     ab, hj = _align_overlap_jitter(prev_last_sector, b"".join(px_a), n_sec, pre_ov)
                     if hj:
@@ -3070,7 +3112,7 @@ def _run_cdparanoia_once(
     if read_offset:
         cmd.extend(["-O", str(int(read_offset))])
     if burst:
-        cmd.append("-Z")
+        cmd.extend(["-Z", "-X"])
     cmd.extend([str(t_num), wav_out])
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=subprocess_flags())
 
@@ -3174,6 +3216,7 @@ def rip_cd_track_to_wav(
             "engine": f"cdparanoia ({'2-Pass Verified' if is_paranoid and pass_verified else ec_mode.split(' ')[0]})",
             "sectors": sectors,
             "retries": p_stats["retries"] + p_stats["read_errs"],
+            "read_errs": p_stats["read_errs"],
             "jitter_fixes": p_stats["jitter_fixes"],
             "consensus_fixes": 0,
             "concealed_sectors": skips,
@@ -6663,9 +6706,10 @@ def list_audio_output_devices() -> list[dict]:
     try:
         hostapis = sd.query_hostapis()
         raw_devs = sd.query_devices()
-    except Exception:
-        return devices
+    except Exception as error:
+        raise RuntimeError(f"Audio device enumeration failed: {error}") from error
 
+    kernel_devices = list_alsa_hardware_outputs()
     alsa_hw_items = []
     other_items = []
     for idx, d in enumerate(raw_devs):
@@ -6709,6 +6753,14 @@ def list_audio_output_devices() -> list[dict]:
                 "hostapi": ha_name,
             })
 
+    for kernel_device in kernel_devices:
+        existing = next((item for item in alsa_hw_items
+                         if item.get("card_idx") == kernel_device["card_idx"]
+                         and item.get("hw_id") == f"hw:{kernel_device['card_idx']},{kernel_device['pcm_device']}"), None)
+        if existing is not None:
+            existing["hw_id"] = kernel_device["hw_id"]
+        else:
+            alsa_hw_items.append(kernel_device)
     return devices + alsa_hw_items + other_items
 
 
@@ -7069,14 +7121,18 @@ class AudioEngine:
         with self.lock:
             self.output_is_bitperfect = False
             self.output_status_text = "Opening audio output..."
-        if exclusive and (not dev_info.get("is_alsa_hw") or dev_idx is None):
+        direct_alsa = bool(dev_info.get("direct_alsa"))
+        if exclusive and (not dev_info.get("is_alsa_hw") or (dev_idx is None and not direct_alsa)):
             raise RuntimeError("Bit-perfect output requires an explicit ALSA hw device. Select one in Settings > Playback; shared PipeWire/PulseAudio is not bit-perfect.")
+        if direct_alsa and not exclusive:
+            raise RuntimeError("This direct ALSA endpoint requires Bit-perfect output to be enabled. Select System Default for desktop shared audio.")
 
         errors = []
         if exclusive:
             self._pw_guard.suspend_for_alsa_card(dev_info.get("card_idx"))
             dtypes = ("int24", "int32") if sw == 3 else (("int32",) if sw == 4 else ("int16", "int32"))
-            candidates = [(sd.RawOutputStream, {"dtype": dtype, "device": dev_idx, "latency": 0.05},
+            factory = AlsaRawOutputStream if direct_alsa else sd.RawOutputStream
+            candidates = [(factory, {"dtype": dtype, "device": hw_id if direct_alsa else dev_idx, "latency": 0.05},
                            f"ALSA hw {hw_id}") for dtype in dtypes]
         elif dev_idx is None:
             candidates = [(PulseOutputStream, {"dtype": "float32"}, "PipeWire/PulseAudio desktop"),

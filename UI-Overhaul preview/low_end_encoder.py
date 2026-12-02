@@ -1,11 +1,17 @@
-"""Opt-in low-end-compatible .7ZLAF v5 lossless audio encoder backend.
+"""Low-end-compatible .7ZLAF v5 lossless audio encoder backends (``low_end_parallel`` and ``low_end``).
 
-Designed for lower-memory and low-core systems while preserving the standard
-``.7ZLAF\\x05`` container, metadata/artwork layout, and bit-exact PCM
+Provides both the default CPU/RAM-bounded multi-core ``low_end_parallel`` backend and
+the single-worker ``low_end`` backend while preserving explicit ``classic`` selection,
+the standard ``.7ZLAF\\x05`` container, metadata/artwork layout, and bit-exact PCM
 losslessness across 8/16/24/32-bit mono, stereo, and multichannel integer PCM:
 
-* Single in-process worker (``MAX_WORKERS = 1``, zero ``multiprocessing``
-  subprocesses or duplicate Python/NumPy worker heaps).
+* ``low_end_parallel`` (default for new installs / settings reset): 1-8 spawned workers
+  bounded by OS CPU affinity and available RAM, worker BLAS threads pinned to 1,
+  single shared-memory Rice pilot evaluation (no per-CPU residual duplication), and
+  threaded bounded 4-8 MiB LZMA2 stream compression, producing bit-exact containers
+  identical to single-worker ``low_end``.
+* ``low_end`` (single-worker): ``MAX_WORKERS = 1`` with zero ``multiprocessing``
+  subprocesses or duplicate Python/NumPy worker heaps.
 * Baseline CPU integer/float64 1D dot-product & small Cholesky operations
   (no GPU, OpenGL, or AVX/AVX-512 requirement).
 * Streaming source decode chunking (262,144 frames per chunk) with cooperative
@@ -13,23 +19,32 @@ losslessness across 8/16/24/32-bit mono, stereo, and multichannel integer PCM:
 * Strictly bounded LZMA2 dictionary sizes (4 MiB Fast / 6 MiB Aggressive /
   8 MiB Insane) and single-winner entropy compression guided by a lightweight
   strided micro-pilot instead of parallel multi-stream Extreme races.
-* Lower peak memory than multi-process encoding, though whole-track encoded
+* Lower peak memory than ``classic`` multi-process encoding, though whole-track encoded
   residual buffers and final ``decode_7zlaf`` SHA-256 round-trip verification
   still scale with track duration (not constant total RAM).
 """
 
 from __future__ import annotations
 
+import concurrent.futures
+import ctypes
 from dataclasses import dataclass
+import glob as _glob
 import hashlib
 import io
 import json
 import lzma
+import multiprocessing as mp
+from multiprocessing import shared_memory as _mp_shm
 import os
+import re
 import struct
 import subprocess
+import sys
 import tempfile
+import threading
 import time
+import warnings
 import wave
 from typing import Callable
 
@@ -44,11 +59,19 @@ except ImportError:  # pragma: no cover
 
 ENCODER_BACKEND_CLASSIC = "classic"
 ENCODER_BACKEND_LOW_END = "low_end"
-DEFAULT_ENCODER_BACKEND = ENCODER_BACKEND_CLASSIC
+ENCODER_BACKEND_LOW_END_PARALLEL = "low_end_parallel"
+DEFAULT_ENCODER_BACKEND = ENCODER_BACKEND_LOW_END_PARALLEL
 
 MAX_WORKERS = 1
 USES_MULTIPROCESSING = False
 STREAM_FRAMES_PER_CHUNK = 262144
+
+PARALLEL_MAX_WORKERS_CAP = 8
+PARALLEL_MIN_TOTAL_RAM_BYTES = 3 * 1024 * 1024 * 1024
+PARALLEL_MAIN_RESERVE_BYTES = 384 * 1024 * 1024
+PARALLEL_PER_WORKER_BYTES = 160 * 1024 * 1024
+
+_MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 @dataclass(frozen=True)
@@ -62,13 +85,25 @@ class EncoderBackendSpec:
     uses_multiprocessing: bool
 
 
+@dataclass(frozen=True)
+class ParallelWorkerBudget:
+    logical_cpus: int
+    affinity_cpus: int
+    avail_memory_bytes: int | None
+    total_memory_bytes: int | None
+    cpu_cap: int
+    memory_cap: int
+    max_workers: int
+    reason: str
+
+
 ENCODER_BACKEND_SPECS: tuple[EncoderBackendSpec, ...] = (
     EncoderBackendSpec(
         id=ENCODER_BACKEND_CLASSIC,
         label="Standard v5 (multi-core)",
         short_label="Standard v5",
         description=(
-            "Default classic .7ZLAF v5 encoder using multi-process worker pools "
+            "Classic .7ZLAF v5 encoder using multi-process worker pools "
             "and parallel LZMA2 stream racing across CPU cores."
         ),
         max_workers=None,
@@ -91,6 +126,21 @@ ENCODER_BACKEND_SPECS: tuple[EncoderBackendSpec, ...] = (
         max_dict_bytes=8 * 1024 * 1024,
         uses_multiprocessing=USES_MULTIPROCESSING,
     ),
+    EncoderBackendSpec(
+        id=ENCODER_BACKEND_LOW_END_PARALLEL,
+        label="Low-end v5 parallel (CPU/RAM-bounded multi-core)",
+        short_label="Low-end v5 (parallel)",
+        description=(
+            "Default CPU/RAM-aware parallel .7ZLAF v5 encoder using the deterministic low-end v5 "
+            "Cholesky LPC + grouped Sign-LMS + calibrated Rice pipeline across bounded workers "
+            "(1-8 workers capped by OS CPU affinity and available RAM), single shared-memory Rice "
+            "pilot evaluation (no per-CPU residual duplication), and threaded bounded 4-8 MiB LZMA2 "
+            "stream compression. Produces bit-exact .7ZLAF v5 files readable by all v5 decoders."
+        ),
+        max_workers=PARALLEL_MAX_WORKERS_CAP,
+        max_dict_bytes=8 * 1024 * 1024,
+        uses_multiprocessing=True,
+    ),
 )
 
 ENCODER_BACKENDS_BY_ID: dict[str, EncoderBackendSpec] = {
@@ -111,6 +161,35 @@ def normalize_encoder_backend(backend: str | None) -> str:
 
 def get_encoder_backend_spec(backend: str | None) -> EncoderBackendSpec:
     return ENCODER_BACKENDS_BY_ID[normalize_encoder_backend(backend)]
+
+
+def is_low_end_family_backend(backend: str | None) -> bool:
+    return normalize_encoder_backend(backend) in (
+        ENCODER_BACKEND_LOW_END,
+        ENCODER_BACKEND_LOW_END_PARALLEL,
+    )
+
+
+def encoder_backend_notice_text(backend: str | None) -> str:
+    resolved = normalize_encoder_backend(backend)
+    if resolved == ENCODER_BACKEND_LOW_END:
+        return (
+            "Uses the opt-in low-end v5 encoder (1 worker, zero worker subprocesses, 256K-frame decode chunks, "
+            "bounded 4-8 MiB LZMA2 dictionary, lower memory; whole-track residuals and SHA-256 verification scale with duration). "
+            "Existing files are never overwritten.\n"
+            "Cancellation takes effect at streaming block/chunk boundaries; completed files are retained."
+        )
+    if resolved == ENCODER_BACKEND_LOW_END_PARALLEL:
+        return (
+            "Uses the default CPU/RAM-bounded parallel low-end v5 encoder (1-8 workers from OS CPU affinity and available RAM, "
+            "256K-frame streaming chunks, shared-memory Rice pilot, threaded bounded 4-8 MiB LZMA2 streams, SHA-256 verification). "
+            "Existing files are never overwritten.\n"
+            "Cancellation stops worker pools and cleans staging buffers promptly; completed files are retained."
+        )
+    return (
+        "Uses the classic v5 encoder with SHA-256 lossless verification. Existing files are never overwritten.\n"
+        "Cancellation takes effect at codec stage boundaries; completed files are retained."
+    )
 
 
 LOW_END_PROFILES: dict[str, dict] = {
@@ -1897,8 +1976,33 @@ def encode_audio_to_7zlaf_v5_low_end(
     art_bytes: bytes = b"",
     progress_cb: Callable[[str], None] | None = None,
     cancel_check: Callable[[], None] | None = None,
+    *,
+    backend: str = ENCODER_BACKEND_LOW_END,
+    max_workers: int | None = None,
 ) -> dict:
     """Encode ``src_path`` to a standard ``.7ZLAF`` v5 file using bounded low-end resources."""
+    resolved_backend = normalize_encoder_backend(backend)
+    if resolved_backend == ENCODER_BACKEND_LOW_END_PARALLEL:
+        return encode_audio_to_7zlaf_v5_low_end_parallel(
+            core,
+            src_path,
+            out_path,
+            profile_name,
+            tags=tags,
+            art_bytes=art_bytes,
+            progress_cb=progress_cb,
+            cancel_check=cancel_check,
+            max_workers=max_workers,
+        )
+    if resolved_backend != ENCODER_BACKEND_LOW_END:
+        raise ValueError(
+            f"encode_audio_to_7zlaf_v5_low_end only supports low-end backends, got {backend!r}"
+        )
+    if max_workers is not None and max_workers != 1:
+        raise ValueError(
+            f"Single-worker backend {ENCODER_BACKEND_LOW_END!r} requires max_workers=1, got {max_workers!r}"
+        )
+
     t0 = time.perf_counter()
     short_profile, cfg = resolve_low_end_profile(profile_name)
 
@@ -2098,7 +2202,9 @@ def encode_audio_to_7zlaf_v5_low_end(
             os.remove(out_path)
         except OSError:
             pass
-        raise RuntimeError("Lossless SHA-256 verification failed; encoded output did not match source PCM.")
+        raise RuntimeError(
+            "Lossless verification failed: SHA-256 verification failed (SHA-256 mismatch against source PCM)."
+        )
 
     elapsed = time.perf_counter() - t0
     new_size = os.path.getsize(out_path)
@@ -2132,3 +2238,1244 @@ def encode_audio_to_7zlaf_v5_low_end(
         "casc_pct": float(np.mean(all_lms_modes >= 6) * 100.0),
         "blk_summary": ", ".join(f"{b}x{c}" for b, c in zip(uniq_bl.tolist(), cnt_bl.tolist())),
     }
+
+
+class _WinMemoryStatusEx(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_ulong),
+        ("dwMemoryLoad", ctypes.c_ulong),
+        ("ullTotalPhys", ctypes.c_ulonglong),
+        ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong),
+        ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong),
+        ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
+
+
+class _ParallelSiblingAborted(Exception):
+    """Internal fast-unwind marker when another thread cancelled or failed."""
+
+
+def _detect_cpu_counts() -> tuple[int, int]:
+    """Return ``(logical_cpus, affinity_available_cpus)`` respecting OS affinity masks and job limits."""
+    logical = max(1, int(os.cpu_count() or 1))
+    avail = logical
+
+    proc_cpu_fn = getattr(os, "process_cpu_count", None)
+    if callable(proc_cpu_fn):
+        try:
+            proc_cnt = proc_cpu_fn()
+            if isinstance(proc_cnt, int) and proc_cnt > 0:
+                avail = min(avail, proc_cnt)
+        except OSError:
+            pass
+
+    sched_fn = getattr(os, "sched_getaffinity", None)
+    if callable(sched_fn):
+        try:
+            aff = sched_fn(0)
+            if aff:
+                avail = min(avail, len(aff))
+        except OSError:
+            pass
+
+    if sys.platform == "win32" and hasattr(ctypes, "windll"):
+        try:
+            k32 = ctypes.windll.kernel32
+            get_cur = k32.GetCurrentProcess
+            get_cur.argtypes = []
+            get_cur.restype = ctypes.c_void_p
+            get_aff = k32.GetProcessAffinityMask
+            get_aff.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_size_t),
+                ctypes.POINTER(ctypes.c_size_t),
+            ]
+            get_aff.restype = ctypes.c_int
+            proc_mask = ctypes.c_size_t(0)
+            sys_mask = ctypes.c_size_t(0)
+            if get_aff(get_cur(), ctypes.byref(proc_mask), ctypes.byref(sys_mask)) and proc_mask.value > 0:
+                avail = min(avail, proc_mask.value.bit_count())
+        except (AttributeError, OSError):
+            pass
+
+    return logical, max(1, avail)
+
+
+def _detect_memory_bytes() -> tuple[int | None, int | None]:
+    """Return ``(avail_bytes, total_bytes)`` from OS virtual memory interfaces without subprocesses."""
+    if sys.platform == "win32" and hasattr(ctypes, "windll"):
+        try:
+            mem = _WinMemoryStatusEx()
+            mem.dwLength = ctypes.sizeof(_WinMemoryStatusEx)
+            gmse = ctypes.windll.kernel32.GlobalMemoryStatusEx
+            gmse.argtypes = [ctypes.POINTER(_WinMemoryStatusEx)]
+            gmse.restype = ctypes.c_int
+            if gmse(ctypes.byref(mem)) and mem.ullTotalPhys > 0:
+                return int(mem.ullAvailPhys), int(mem.ullTotalPhys)
+        except (AttributeError, OSError):
+            pass
+        return None, None
+
+    if sys.platform.startswith("linux"):
+        avail_b: int | None = None
+        total_b: int | None = None
+        try:
+            with open("/proc/meminfo", "r", encoding="utf-8", errors="replace") as fp:
+                info = fp.read()
+            m_tot = re.search(r"^MemTotal:\s+(\d+)\s+kB", info, re.MULTILINE)
+            m_avl = re.search(r"^MemAvailable:\s+(\d+)\s+kB", info, re.MULTILINE)
+            if m_tot:
+                total_b = int(m_tot.group(1)) * 1024
+            if m_avl:
+                avail_b = int(m_avl.group(1)) * 1024
+            else:
+                free_kb = sum(
+                    int(m.group(1))
+                    for key in ("MemFree", "Buffers", "Cached")
+                    if (m := re.search(rf"^{key}:\s+(\d+)\s+kB", info, re.MULTILINE))
+                )
+                if free_kb > 0:
+                    avail_b = free_kb * 1024
+        except OSError:
+            pass
+
+        # Respect cgroup v2 container memory ceilings when present
+        try:
+            with open("/sys/fs/cgroup/memory.max", "r", encoding="utf-8") as fp:
+                raw_max = fp.read().strip()
+            if raw_max.isdigit():
+                cg_max = int(raw_max)
+                if cg_max > 0:
+                    total_b = cg_max if total_b is None else min(total_b, cg_max)
+                    with open("/sys/fs/cgroup/memory.current", "r", encoding="utf-8") as fp_cur:
+                        raw_cur = fp_cur.read().strip()
+                    if raw_cur.isdigit():
+                        cg_avail = max(0, cg_max - int(raw_cur))
+                        avail_b = cg_avail if avail_b is None else min(avail_b, cg_avail)
+        except OSError:
+            pass
+
+        return avail_b, total_b
+
+    return None, None
+
+
+def detect_parallel_worker_budget(
+    *,
+    max_workers_override: int | None = None,
+    affinity_cpus: int | None = None,
+    avail_memory_bytes: int | None = None,
+    total_memory_bytes: int | None = None,
+) -> ParallelWorkerBudget:
+    """Compute a bounded worker count from CPU affinity and available physical memory."""
+    if max_workers_override is not None:
+        if isinstance(max_workers_override, bool) or not isinstance(max_workers_override, int) or max_workers_override < 1:
+            raise ValueError(f"max_workers must be a positive integer, got {max_workers_override!r}")
+
+    det_logical, det_affinity = _detect_cpu_counts()
+    if affinity_cpus is not None:
+        if isinstance(affinity_cpus, bool) or not isinstance(affinity_cpus, int) or affinity_cpus < 1:
+            raise ValueError(f"affinity_cpus must be a positive integer, got {affinity_cpus!r}")
+        eff_affinity = affinity_cpus
+        eff_logical = max(det_logical, eff_affinity)
+    else:
+        eff_logical, eff_affinity = det_logical, det_affinity
+
+    if avail_memory_bytes is None and total_memory_bytes is None:
+        det_avail_mem, det_total_mem = _detect_memory_bytes()
+    else:
+        det_avail_mem, det_total_mem = avail_memory_bytes, total_memory_bytes
+
+    if eff_affinity <= 1:
+        cpu_cap = 1
+    elif eff_affinity <= 4:
+        cpu_cap = eff_affinity
+    else:
+        cpu_cap = min(PARALLEL_MAX_WORKERS_CAP, eff_affinity - 1)
+
+    mem_reason = "ram_ok"
+    if det_total_mem is not None and det_total_mem < PARALLEL_MIN_TOTAL_RAM_BYTES:
+        memory_cap = 1
+        mem_reason = "low_total_ram"
+    elif det_avail_mem is not None:
+        if det_avail_mem < PARALLEL_MAIN_RESERVE_BYTES + PARALLEL_PER_WORKER_BYTES:
+            memory_cap = 1
+            mem_reason = "low_avail_ram"
+        else:
+            memory_cap = max(
+                1,
+                min(
+                    PARALLEL_MAX_WORKERS_CAP,
+                    int((det_avail_mem - PARALLEL_MAIN_RESERVE_BYTES) // PARALLEL_PER_WORKER_BYTES),
+                ),
+            )
+    else:
+        memory_cap = min(4, PARALLEL_MAX_WORKERS_CAP)
+        mem_reason = "unknown_ram_conservative"
+
+    hw_cap = max(1, min(PARALLEL_MAX_WORKERS_CAP, cpu_cap, memory_cap))
+    if max_workers_override is not None:
+        chosen = max(1, min(max_workers_override, hw_cap))
+        reason = (
+            f"override({max_workers_override})"
+            if max_workers_override <= hw_cap
+            else f"override_capped({max_workers_override}->{chosen})"
+        )
+    else:
+        chosen = hw_cap
+        if chosen == 1 and eff_affinity <= 1:
+            reason = "single_cpu_affinity"
+        elif mem_reason != "ram_ok" and memory_cap <= cpu_cap:
+            reason = mem_reason
+        elif cpu_cap < memory_cap:
+            reason = f"cpu_bounded({eff_affinity}_cpus->{chosen})"
+        else:
+            reason = f"mem_or_cap_bounded({chosen})"
+
+    return ParallelWorkerBudget(
+        logical_cpus=eff_logical,
+        affinity_cpus=eff_affinity,
+        avail_memory_bytes=det_avail_mem,
+        total_memory_bytes=det_total_mem,
+        cpu_cap=cpu_cap,
+        memory_cap=memory_cap,
+        max_workers=chosen,
+        reason=reason,
+    )
+
+
+def _init_parallel_worker() -> None:
+    """Pin BLAS/OpenMP thread pools inside spawned workers to 1 thread to prevent oversubscription."""
+    for env_key in (
+        "OMP_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+    ):
+        os.environ[env_key] = "1"
+
+    search_roots: list[str] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if isinstance(meipass, str) and meipass:
+        search_roots.append(meipass)
+    np_file = getattr(np, "__file__", None)
+    if isinstance(np_file, str) and np_file:
+        search_roots.append(os.path.dirname(os.path.dirname(os.path.abspath(np_file))))
+
+    seen_dirs: set[str] = set()
+    for root_dir in search_roots:
+        for lib_dir_name in ("numpy.libs", ".libs"):
+            libs_dir = os.path.join(root_dir, lib_dir_name)
+            if libs_dir in seen_dirs or not os.path.isdir(libs_dir):
+                continue
+            seen_dirs.add(libs_dir)
+            for dll_path in _glob.glob(os.path.join(libs_dir, "*openblas*")):
+                try:
+                    dll = ctypes.CDLL(dll_path)
+                    for sym_name in ("scipy_openblas_set_num_threads64_", "openblas_set_num_threads"):
+                        fn = getattr(dll, sym_name, None)
+                        if fn is not None:
+                            fn.argtypes = [ctypes.c_int]
+                            fn.restype = None
+                            fn(1)
+                            break
+                except (OSError, AttributeError, TypeError, ValueError) as exc:
+                    warnings.warn(
+                        f"Optional OpenBLAS thread-cap symbol probe failed for {dll_path!r}: {exc}",
+                        RuntimeWarning,
+                        stacklevel=2,
+                    )
+
+
+def _stage1_parallel_chunk_worker(args: tuple[int, bytes, int, int, dict]):
+    """Run deterministic Stage 1 LPC + grouped Sign-LMS on one 256K-frame PCM chunk."""
+    chunk_idx, raw_pcm, sample_width, channels, cfg = args
+    samples_chunk = _pcm_chunk_to_int64(raw_pcm, sample_width, channels)
+    return chunk_idx, _process_streaming_chunk(samples_chunk, cfg, sample_width, lambda: None)
+
+
+def _stage2_pilot_shm_worker(args: tuple[int, str, int, str, np.ndarray, int, str, int, int]):
+    """Evaluate one Rice ``(part_size, kind)`` pilot candidate against shared ``zz_flat`` without copying."""
+    cand_idx, shm_name, n_zz, dtype_str, plens_psz, psz, kind, ecap, total_samples = args
+    shm_view = _mp_shm.SharedMemory(name=shm_name, create=False)
+    try:
+        zz_view = np.ndarray((n_zz,), dtype=np.dtype(dtype_str), buffer=shm_view.buf)
+        noop = lambda: None
+        all_k = _optimize_partition_k_vectorized(zz_view, plens_psz, psz, ecap, noop)
+        rem_bytes_exact = int(np.sum((plens_psz.astype(np.int64) * all_k.astype(np.int64) + 7) >> 3))
+        q_main, esc_raw = _extract_quotients_and_escapes(zz_view, plens_psz, all_k, psz, ecap)
+        q_packed, emode, lc = _pack_quotients_for_mode(q_main, kind)
+        k_raw = _encode_k_delta(all_k)
+
+        qp_sample = _pilot_sample_packed_by_samples(q_packed, kind, total_samples, 262144)
+        qp_comp = _lzma2_compress_bounded(qp_sample, 3, 64, 0, 262144, lc=lc)
+        est_qm = int(len(qp_comp) * (len(q_packed) / max(1, len(qp_sample))))
+
+        esc_sample = _pilot_sample_bytes(esc_raw, 32768)
+        esc_comp = _lzma2_compress_bounded(esc_sample, 3, 64, 0, 262144, lc=0) if esc_sample else b""
+        est_qe = int(len(esc_comp) * (len(esc_raw) / max(1, len(esc_sample)))) if esc_raw else 0
+
+        k_sample = _pilot_sample_bytes(k_raw, 32768)
+        k_comp = _lzma2_compress_bounded(k_sample, 3, 64, 0, 262144, lc=0) if k_sample else b""
+        est_k = int(len(k_comp) * (len(k_raw) / max(1, len(k_sample)))) if k_raw else 0
+
+        est_total = est_k + est_qm + est_qe + rem_bytes_exact
+        # Free large temporary quotient buffers inside worker before returning compact k arrays
+        del q_main, q_packed, esc_raw
+        return cand_idx, est_total, psz, kind, emode, lc, all_k, k_raw, rem_bytes_exact
+    finally:
+        shm_view.close()
+
+
+def _shutdown_process_pool(
+    pex: concurrent.futures.ProcessPoolExecutor | None,
+    *,
+    force_kill: bool,
+) -> None:
+    """Cleanly join or forcefully terminate & reap owned child worker processes."""
+    if pex is None:
+        return
+    if not force_kill:
+        pex.shutdown(wait=True, cancel_futures=False)
+        return
+    procs = list((getattr(pex, "_processes", None) or {}).values())
+    try:
+        pex.shutdown(wait=False, cancel_futures=True)
+    except Exception:
+        pass
+    for proc in procs:
+        if proc is not None and proc.is_alive():
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+    for proc in procs:
+        if proc is not None:
+            try:
+                proc.join(timeout=2.0)
+            except (OSError, ValueError):
+                pass
+
+
+def _await_futures_cancellable(
+    futures: list[concurrent.futures.Future],
+    check_cancel: Callable[[], None],
+    poll_interval: float = 0.04,
+) -> list:
+    """Wait on futures while polling ``check_cancel`` every ``poll_interval`` seconds."""
+    pending = set(futures)
+    while pending:
+        check_cancel()
+        done, pending = concurrent.futures.wait(
+            pending,
+            timeout=poll_interval,
+            return_when=concurrent.futures.FIRST_COMPLETED,
+        )
+        for fut in done:
+            # Propagate worker failures immediately without waiting for remaining futures
+            fut.result()
+    check_cancel()
+    return [fut.result() for fut in futures]
+
+
+def _stage2_entropy_and_headers_parallel(
+    zz_arr: np.ndarray,
+    per_ch_nrs: list[np.ndarray],
+    meta_raw: bytes,
+    warmup_raw: bytes,
+    warm_elem_bytes: int,
+    cfg: dict,
+    pex: concurrent.futures.ProcessPoolExecutor | None,
+    shm_name: str | None,
+    thread_workers: int,
+    core,
+    parent_cancel_flag,
+    check_cancel: Callable[[], None],
+    on_pilot_done: Callable[[], None] | None = None,
+):
+    """Run Stage 2 Rice pilot (shared-memory multi-process when ``pex`` is active) and
+    GIL-releasing LZMA2 stream compression across bounded threads with bit-exact ``low_end`` output.
+    """
+    preset = cfg["preset"]
+    nice_len = cfg["nice_len"]
+    depth = cfg["depth"]
+    max_dict = cfg["max_dict"]
+    dict_small = min(max_dict, 1024 * 1024)
+    cand_pszs = cfg.get("cand_part_sizes", (cfg["part_size"],))
+    total_samples = int(len(zz_arr))
+
+    plens_cache: dict[int, np.ndarray] = {
+        psz: _build_plens_for_part_size(per_ch_nrs, psz) for psz in cand_pszs
+    }
+
+    cand_specs = [
+        (idx, psz, kind, ecap)
+        for idx, (psz, (kind, ecap)) in enumerate(
+            (psz, ke) for psz in cand_pszs for ke in (("nibble", 15), ("crumb", 3))
+        )
+    ]
+
+    pilot_compact: list[tuple] = []
+    in_proc_q_cache: dict[tuple[int, str], tuple[bytes, bytes]] = {}
+
+    if pex is not None and shm_name is not None and total_samples > 0:
+        pilot_futs = [
+            pex.submit(
+                _stage2_pilot_shm_worker,
+                (
+                    cand_idx,
+                    shm_name,
+                    total_samples,
+                    zz_arr.dtype.str,
+                    plens_cache[psz],
+                    psz,
+                    kind,
+                    ecap,
+                    total_samples,
+                ),
+            )
+            for cand_idx, psz, kind, ecap in cand_specs
+        ]
+        pilot_compact = sorted(
+            _await_futures_cancellable(pilot_futs, check_cancel),
+            key=lambda item: item[0],
+        )
+    else:
+        for cand_idx, psz, kind, ecap in cand_specs:
+            check_cancel()
+            plens_psz = plens_cache[psz]
+            all_k = _optimize_partition_k_vectorized(zz_arr, plens_psz, psz, ecap, check_cancel)
+            rem_bytes_exact = int(np.sum((plens_psz.astype(np.int64) * all_k.astype(np.int64) + 7) >> 3))
+            q_main, esc_raw = _extract_quotients_and_escapes(zz_arr, plens_psz, all_k, psz, ecap)
+            q_packed, emode, lc = _pack_quotients_for_mode(q_main, kind)
+            k_raw = _encode_k_delta(all_k)
+
+            qp_sample = _pilot_sample_packed_by_samples(q_packed, kind, total_samples, 262144)
+            qp_comp = _lzma2_compress_bounded(qp_sample, 3, 64, 0, 262144, lc=lc)
+            est_qm = int(len(qp_comp) * (len(q_packed) / max(1, len(qp_sample))))
+
+            esc_sample = _pilot_sample_bytes(esc_raw, 32768)
+            esc_comp = _lzma2_compress_bounded(esc_sample, 3, 64, 0, 262144, lc=0) if esc_sample else b""
+            est_qe = int(len(esc_comp) * (len(esc_raw) / max(1, len(esc_sample)))) if esc_raw else 0
+
+            k_sample = _pilot_sample_bytes(k_raw, 32768)
+            k_comp = _lzma2_compress_bounded(k_sample, 3, 64, 0, 262144, lc=0) if k_sample else b""
+            est_k = int(len(k_comp) * (len(k_raw) / max(1, len(k_sample)))) if k_raw else 0
+
+            est_total = est_k + est_qm + est_qe + rem_bytes_exact
+            in_proc_q_cache[(psz, kind)] = (q_packed, esc_raw)
+            pilot_compact.append((cand_idx, est_total, psz, kind, emode, lc, all_k, k_raw, rem_bytes_exact))
+
+    if on_pilot_done is not None:
+        on_pilot_done()
+
+    # Byte-Planes pilot check (identical threshold to single-worker low_end)
+    max_z = int(np.max(zz_arr)) if zz_arr.size else 0
+    num_planes = max(1, (max_z.bit_length() + 7) // 8)
+    best_rice_est = min(c[1] for c in pilot_compact)
+    bp_est = 1 << 60
+    if zz_arr.size > 0 and (num_planes <= 2 or best_rice_est < len(zz_arr) // 2):
+        check_cancel()
+        bp_est_sum = 0
+        sample_zz = zz_arr[: min(len(zz_arr), 32768)]
+        scale_bp = len(zz_arr) / max(1, len(sample_zz))
+        for i in range(num_planes):
+            pb_s = ((sample_zz >> np.uint64(8 * i)) & np.uint64(0xFF)).astype(np.uint8).tobytes()
+            bp_est_sum += int(len(_lzma2_compress_bounded(pb_s, 2, 64, 0, 131072, lc=0)) * scale_bp) + 4
+        bp_est = bp_est_sum
+
+    pilot_nibble = sorted([c for c in pilot_compact if c[3] == "nibble"], key=lambda item: item[1])
+    pilot_crumb = sorted([c for c in pilot_compact if c[3] == "crumb"], key=lambda item: item[1])
+    finalists_compact = []
+    if pilot_nibble:
+        finalists_compact.append(pilot_nibble[0])
+    if pilot_crumb:
+        finalists_compact.append(pilot_crumb[0])
+    finalists_compact.sort(key=lambda item: item[1])
+
+    active_finalists = [finalists_compact[0]]
+    if len(finalists_compact) > 1 and finalists_compact[1][1] <= int(finalists_compact[0][1] * 1.015):
+        active_finalists.append(finalists_compact[1])
+
+    # Materialize q_packed & esc_raw ONLY for the 1 or 2 active finalists
+    finalist_payloads = []
+    for _, c_est, c_psz, c_kind, c_emode, c_lc, c_k, c_kr, c_rem_exact in active_finalists:
+        check_cancel()
+        cached_qe = in_proc_q_cache.pop((c_psz, c_kind), None)
+        if cached_qe is not None:
+            c_qp, c_esc = cached_qe
+        else:
+            ecap = 15 if c_kind == "nibble" else 3
+            q_main, c_esc = _extract_quotients_and_escapes(zz_arr, plens_cache[c_psz], c_k, c_psz, ecap)
+            c_qp, _, _ = _pack_quotients_for_mode(q_main, c_kind)
+            del q_main
+        finalist_payloads.append((c_est, c_psz, c_kind, c_emode, c_lc, c_k, c_qp, c_esc, c_kr, c_rem_exact))
+    in_proc_q_cache.clear()
+
+    abort_evt = threading.Event()
+    tls_obj = getattr(core, "_DECODE_TLS", None)
+
+    def _run_lzma_in_thread(
+        data: bytes,
+        lz_preset: int,
+        lz_nice: int,
+        lz_depth: int,
+        lz_dict: int,
+        lz_lc: int = 0,
+        lz_lp: int = 0,
+        lz_pb: int = 0,
+        lz_delta: int = 0,
+    ) -> bytes:
+        if tls_obj is not None and parent_cancel_flag is not None:
+            tls_obj.cancel_flag = parent_cancel_flag
+        try:
+            def _thr_cancel():
+                if abort_evt.is_set():
+                    raise _ParallelSiblingAborted()
+                check_cancel()
+
+            return _lzma2_compress_bounded(
+                data,
+                lz_preset,
+                lz_nice,
+                lz_depth,
+                lz_dict,
+                lc=lz_lc,
+                lp=lz_lp,
+                pb=lz_pb,
+                delta_dist=lz_delta,
+                check_cancel=_thr_cancel,
+            )
+        finally:
+            if tls_obj is not None and parent_cancel_flag is not None:
+                tls_obj.cancel_flag = None
+
+    if thread_workers <= 1:
+        meta_blob = _lzma2_compress_bounded(meta_raw, preset, nice_len, depth, dict_small, lc=0, check_cancel=check_cancel)
+        warm_plain = _lzma2_compress_bounded(warmup_raw, preset, nice_len, depth, dict_small, lc=0, check_cancel=check_cancel)
+        warm_delta = (
+            _lzma2_compress_bounded(
+                warmup_raw, preset, nice_len, depth, dict_small, lc=2, lp=0, pb=2, delta_dist=warm_elem_bytes, check_cancel=check_cancel
+            )
+            if len(warmup_raw) >= 64
+            else warm_plain
+        )
+        warmup_blob = warm_delta if len(warm_delta) < len(warm_plain) else warm_plain
+        comp_finalists = []
+        for _, c_psz, c_kind, c_emode, c_lc, c_k, c_qp, c_esc, c_kr, c_rem_exact in finalist_payloads:
+            kb = _lzma2_compress_bounded(c_kr, preset, nice_len, depth, dict_small, lc=0, check_cancel=check_cancel)
+            eb = _lzma2_compress_bounded(c_esc, preset, nice_len, depth, dict_small, lc=0, check_cancel=check_cancel)
+            qmb = _lzma2_compress_bounded(c_qp, preset, nice_len, depth, max_dict, lc=c_lc, check_cancel=check_cancel)
+            comp_finalists.append((len(kb) + len(eb) + len(qmb) + c_rem_exact, c_psz, c_kind, c_emode, c_k, kb, qmb, eb))
+    else:
+        tex = concurrent.futures.ThreadPoolExecutor(max_workers=thread_workers)
+        try:
+            fut_meta = tex.submit(_run_lzma_in_thread, meta_raw, preset, nice_len, depth, dict_small, 0)
+            fut_wplain = tex.submit(_run_lzma_in_thread, warmup_raw, preset, nice_len, depth, dict_small, 0)
+            fut_wdelta = (
+                tex.submit(_run_lzma_in_thread, warmup_raw, preset, nice_len, depth, dict_small, 2, 0, 2, warm_elem_bytes)
+                if len(warmup_raw) >= 64
+                else None
+            )
+            cand_futs = []
+            for _, c_psz, c_kind, c_emode, c_lc, c_k, c_qp, c_esc, c_kr, c_rem_exact in finalist_payloads:
+                fk = tex.submit(_run_lzma_in_thread, c_kr, preset, nice_len, depth, dict_small, 0)
+                fe = tex.submit(_run_lzma_in_thread, c_esc, preset, nice_len, depth, dict_small, 0)
+                fq = tex.submit(_run_lzma_in_thread, c_qp, preset, nice_len, depth, max_dict, c_lc)
+                cand_futs.append((c_psz, c_kind, c_emode, c_k, c_rem_exact, fk, fe, fq))
+
+            all_futs = [fut_meta, fut_wplain]
+            if fut_wdelta is not None:
+                all_futs.append(fut_wdelta)
+            for _, _, _, _, _, fk, fe, fq in cand_futs:
+                all_futs.extend((fk, fe, fq))
+
+            _await_futures_cancellable(all_futs, check_cancel)
+            meta_blob = fut_meta.result()
+            warm_plain = fut_wplain.result()
+            warm_delta = fut_wdelta.result() if fut_wdelta is not None else warm_plain
+            warmup_blob = warm_delta if len(warm_delta) < len(warm_plain) else warm_plain
+
+            comp_finalists = []
+            for c_psz, c_kind, c_emode, c_k, c_rem_exact, fk, fe, fq in cand_futs:
+                kb, eb, qmb = fk.result(), fe.result(), fq.result()
+                comp_finalists.append((len(kb) + len(eb) + len(qmb) + c_rem_exact, c_psz, c_kind, c_emode, c_k, kb, qmb, eb))
+        except BaseException:
+            abort_evt.set()
+            tex.shutdown(wait=True, cancel_futures=True)
+            raise
+        else:
+            tex.shutdown(wait=True)
+
+    del finalist_payloads
+    best_full = comp_finalists[0]
+    if len(comp_finalists) > 1 and comp_finalists[1][0] < best_full[0]:
+        best_full = comp_finalists[1]
+
+    _, win_psz, win_kind, win_emode, win_k, k_blob, q_main_blob, q_esc_blob = best_full
+    win_plens = plens_cache[win_psz]
+    rem_raw = _pack_remainders_vectorized(zz_arr, win_plens, win_k, win_psz, check_cancel)
+
+    rem_blob, rem_flag = rem_raw, 0
+    if cfg.get("test_rem_lzma") and len(rem_raw) > 4096:
+        rem_sample = _pilot_sample_bytes(rem_raw, 32768)
+        rem_pilot = _lzma2_compress_bounded(rem_sample, 2, 64, 0, 131072, lc=0)
+        if len(rem_pilot) < int(len(rem_sample) * 0.992):
+            cand_rem = _lzma2_compress_bounded(rem_raw, preset, nice_len, depth, max_dict, lc=0, check_cancel=check_cancel)
+            if len(cand_rem) < len(rem_raw):
+                rem_blob, rem_flag = cand_rem, 1
+
+    rice_total = len(k_blob) + len(q_main_blob) + len(q_esc_blob) + len(rem_blob)
+    winner_label = f"{win_kind.capitalize()}-Rice (psz={win_psz}, cal-k)"
+    race_summary = [(winner_label, rice_total)]
+
+    if bp_est < int(rice_total * 1.05) and zz_arr.size > 0:
+        check_cancel()
+        zz_u64 = zz_arr.astype(np.uint64, copy=False)
+        plane_raws = [
+            ((zz_u64 >> np.uint64(8 * i)) & np.uint64(0xFF)).astype(np.uint8).tobytes()
+            for i in range(num_planes)
+        ]
+        if thread_workers <= 1 or num_planes == 1:
+            plane_blobs = [
+                _lzma2_compress_bounded(p_bytes, preset, nice_len, depth, max_dict, lc=0, check_cancel=check_cancel)
+                for p_bytes in plane_raws
+            ]
+        else:
+            abort_bp = threading.Event()
+            tex_bp = concurrent.futures.ThreadPoolExecutor(max_workers=min(thread_workers, num_planes))
+            try:
+                def _run_bp(p_bytes: bytes) -> bytes:
+                    if tls_obj is not None and parent_cancel_flag is not None:
+                        tls_obj.cancel_flag = parent_cancel_flag
+                    try:
+                        def _bp_cancel():
+                            if abort_bp.is_set():
+                                raise _ParallelSiblingAborted()
+                            check_cancel()
+
+                        return _lzma2_compress_bounded(
+                            p_bytes, preset, nice_len, depth, max_dict, lc=0, check_cancel=_bp_cancel
+                        )
+                    finally:
+                        if tls_obj is not None and parent_cancel_flag is not None:
+                            tls_obj.cancel_flag = None
+
+                bp_futs = [tex_bp.submit(_run_bp, p_bytes) for p_bytes in plane_raws]
+                plane_blobs = _await_futures_cancellable(bp_futs, check_cancel)
+            except BaseException:
+                abort_bp.set()
+                tex_bp.shutdown(wait=True, cancel_futures=True)
+                raise
+            else:
+                tex_bp.shutdown(wait=True)
+
+        packed_bp = b"".join(struct.pack("<I", len(pb)) + pb for pb in plane_blobs)
+        bp_lbl = f"Byte-Planes ({num_planes}P)"
+        race_summary.append((bp_lbl, len(packed_bp)))
+        if len(packed_bp) < rice_total:
+            return (
+                meta_blob,
+                warmup_blob,
+                win_psz,
+                0,
+                num_planes,
+                bp_lbl,
+                b"",
+                packed_bp,
+                b"",
+                b"",
+                sorted(race_summary, key=lambda x: x[1]),
+            )
+
+    return (
+        meta_blob,
+        warmup_blob,
+        win_psz,
+        win_emode,
+        rem_flag,
+        winner_label,
+        k_blob,
+        q_main_blob,
+        q_esc_blob,
+        rem_blob,
+        sorted(race_summary, key=lambda x: x[1]),
+    )
+
+
+def encode_audio_to_7zlaf_v5_low_end_parallel(
+    core,
+    src_path: str,
+    out_path: str,
+    profile_name: str,
+    tags: dict | None = None,
+    art_bytes: bytes = b"",
+    progress_cb: Callable[[str], None] | None = None,
+    cancel_check: Callable[[], None] | None = None,
+    *,
+    max_workers: int | None = None,
+) -> dict:
+    """Encode ``src_path`` to a bit-exact ``.7ZLAF`` v5 file using CPU/RAM-bounded parallelism."""
+    t0 = time.perf_counter()
+    short_profile, cfg = resolve_low_end_profile(profile_name)
+    budget = detect_parallel_worker_budget(max_workers_override=max_workers)
+
+    tls_obj = getattr(core, "_DECODE_TLS", None)
+    parent_cancel_flag = getattr(tls_obj, "cancel_flag", None) if tls_obj is not None else None
+
+    def check_cancel():
+        if cancel_check is not None:
+            cancel_check()
+        if hasattr(core, "_check_decode_cancelled"):
+            core._check_decode_cancelled()
+
+    def report(msg: str):
+        check_cancel()
+        if progress_cb is not None:
+            progress_cb(msg)
+
+    out_dir = os.path.dirname(os.path.abspath(out_path))
+    os.makedirs(out_dir, exist_ok=True)
+    orig_size = os.path.getsize(src_path)
+
+    pcm_hasher = hashlib.sha256()
+    pcm_total_bytes = 0
+    num_frames = 0
+    channels = sample_width = sample_rate = 0
+
+    pex: concurrent.futures.ProcessPoolExecutor | None = None
+    shm_blk: _mp_shm.SharedMemory | None = None
+    saved_blas_env: dict[str, str | None] = {}
+    used_process_pool = False
+    effective_workers = 1
+
+    def _restore_spawn_blas_env() -> None:
+        if not saved_blas_env:
+            return
+        for env_key, prev_val in saved_blas_env.items():
+            if prev_val is None:
+                os.environ.pop(env_key, None)
+            else:
+                os.environ[env_key] = prev_val
+        saved_blas_env.clear()
+
+    try:
+        chunk_iter = iter(
+            _iter_source_audio_chunks(core, src_path, STREAM_FRAMES_PER_CHUNK, check_cancel, work_dir=out_dir)
+        )
+        first_item = next(chunk_iter, None)
+        if first_item is None:
+            raise ValueError("Source audio contains 0 frames.")
+
+        info0, samples0, raw0 = first_item
+        channels = int(info0["channels"])
+        sample_width = int(info0["sample_width"])
+        sample_rate = int(info0["sample_rate"])
+        est_total = int(info0.get("num_frames") or 0)
+        if samples0.shape[0] <= 0 or channels <= 0:
+            raise ValueError("Source audio contains 0 frames.")
+
+        pcm_hasher.update(raw0)
+        pcm_total_bytes += len(raw0)
+        num_frames += int(samples0.shape[0])
+
+        second_item = next(chunk_iter, None)
+        ordered_tuples: list[tuple] = []
+
+        if second_item is None or budget.max_workers <= 1:
+            # Single-chunk clip (<= 256K frames) or single-worker hardware budget:
+            # stay in-process for Stage 1 (zero mp.spawn overhead); use threads for Stage 2 LZMA2 when >1 CPU.
+            effective_workers = 1 if budget.max_workers <= 1 else min(budget.max_workers, 4)
+            w_lbl = "1 worker" if effective_workers == 1 else f"1 chunk + {effective_workers} LZMA threads"
+            report(f"Low-end v5 parallel ({short_profile}, {w_lbl}): streaming {os.path.basename(src_path)}...")
+            ordered_tuples.append(_process_streaming_chunk(samples0, cfg, sample_width, check_cancel))
+            del samples0, raw0
+
+            if second_item is not None:
+                chunk_idx = 1
+                cur_item = second_item
+                while cur_item is not None:
+                    c_info, c_samples, c_raw = cur_item
+                    pcm_hasher.update(c_raw)
+                    pcm_total_bytes += len(c_raw)
+                    num_frames += int(c_samples.shape[0])
+                    c_est = int(c_info.get("num_frames") or est_total or 0)
+                    if c_est > 0:
+                        pct = min(99, int(num_frames * 100 / c_est))
+                        report(f"Low-end v5 parallel Stage 1/3: LPC+LMS streaming ({pct}%, 1 worker)...")
+                    else:
+                        report(f"Low-end v5 parallel Stage 1/3: LPC+LMS chunk {chunk_idx + 1} (1 worker)...")
+                    ordered_tuples.append(_process_streaming_chunk(c_samples, cfg, sample_width, check_cancel))
+                    del c_samples, c_raw
+                    chunk_idx += 1
+                    cur_item = next(chunk_iter, None)
+        else:
+            # Multi-chunk track with >= 2 worker budget: launch bounded ProcessPoolExecutor
+            if _MODULE_DIR and _MODULE_DIR not in sys.path:
+                sys.path.insert(0, _MODULE_DIR)
+            if est_total > 0:
+                est_chunks = max(2, (est_total + STREAM_FRAMES_PER_CHUNK - 1) // STREAM_FRAMES_PER_CHUNK)
+                effective_workers = min(budget.max_workers, max(est_chunks, min(6, budget.max_workers)))
+            else:
+                effective_workers = budget.max_workers
+
+            report(
+                f"Low-end v5 parallel ({short_profile}, {effective_workers} workers): "
+                f"streaming {os.path.basename(src_path)}..."
+            )
+            for env_key in (
+                "OMP_NUM_THREADS",
+                "OPENBLAS_NUM_THREADS",
+                "MKL_NUM_THREADS",
+                "VECLIB_MAXIMUM_THREADS",
+                "NUMEXPR_NUM_THREADS",
+            ):
+                saved_blas_env[env_key] = os.environ.get(env_key)
+                os.environ[env_key] = "1"
+            ctx = mp.get_context("spawn")
+            pex = concurrent.futures.ProcessPoolExecutor(
+                max_workers=effective_workers,
+                mp_context=ctx,
+                initializer=_init_parallel_worker,
+            )
+            used_process_pool = True
+
+            # Drop parent int64 view of chunk 0 and chunk 1; pass compact raw PCM bytes to workers
+            del samples0
+            info1, samples1, raw1 = second_item
+            frames1 = int(samples1.shape[0])
+            del samples1
+            pcm_hasher.update(raw1)
+            pcm_total_bytes += len(raw1)
+            num_frames += frames1
+
+            inflight: dict[concurrent.futures.Future, int] = {}
+            completed_map: dict[int, tuple] = {}
+            max_inflight = effective_workers * 2
+
+            f0 = pex.submit(_stage1_parallel_chunk_worker, (0, raw0, sample_width, channels, cfg))
+            inflight[f0] = 0
+            del raw0
+            f1 = pex.submit(_stage1_parallel_chunk_worker, (1, raw1, sample_width, channels, cfg))
+            inflight[f1] = 1
+            del raw1
+            submitted_chunks = 2
+            done_chunks = 0
+            source_exhausted = False
+
+            while not source_exhausted or inflight:
+                check_cancel()
+                while not source_exhausted and len(inflight) < max_inflight:
+                    nxt = next(chunk_iter, None)
+                    if nxt is None:
+                        source_exhausted = True
+                        break
+                    c_info, c_samples, c_raw = nxt
+                    c_frames = int(c_samples.shape[0])
+                    del c_samples
+                    pcm_hasher.update(c_raw)
+                    pcm_total_bytes += len(c_raw)
+                    num_frames += c_frames
+                    est_total = int(c_info.get("num_frames") or est_total or 0)
+                    fut = pex.submit(
+                        _stage1_parallel_chunk_worker,
+                        (submitted_chunks, c_raw, sample_width, channels, cfg),
+                    )
+                    inflight[fut] = submitted_chunks
+                    del c_raw
+                    submitted_chunks += 1
+
+                if not inflight:
+                    break
+
+                done_set, _ = concurrent.futures.wait(
+                    inflight,
+                    timeout=0.04,
+                    return_when=concurrent.futures.FIRST_COMPLETED,
+                )
+                for fut in done_set:
+                    inflight.pop(fut, None)
+                    c_idx, c_tup = fut.result()
+                    completed_map[c_idx] = c_tup
+                    done_chunks += 1
+                    denom_chunks = (
+                        max(submitted_chunks, (est_total + STREAM_FRAMES_PER_CHUNK - 1) // STREAM_FRAMES_PER_CHUNK)
+                        if est_total > 0 and not source_exhausted
+                        else submitted_chunks
+                    )
+                    pct = min(99, int(done_chunks * 100 / max(1, denom_chunks)))
+                    report(
+                        f"Low-end v5 parallel Stage 1/3: LPC+LMS ({pct}%, {effective_workers} workers)..."
+                    )
+
+            ordered_tuples = [completed_map.pop(i) for i in range(submitted_chunks)]
+
+        if num_frames == 0 or channels <= 0:
+            raise ValueError("Source audio contains 0 frames.")
+
+        orig_hash = pcm_hasher.hexdigest()
+        pcm_size = pcm_total_bytes + 44
+
+        parts_blens, parts_smodes = [], []
+        parts_orders, parts_hc, parts_shifts, parts_lms = [], [], [], []
+        parts_sc, parts_cc, parts_warm = [], [], []
+        per_ch_zz_parts: list[list[np.ndarray]] = [[] for _ in range(channels)]
+        per_ch_nr_parts: list[list[np.ndarray]] = [[] for _ in range(channels)]
+
+        for tup in ordered_tuples:
+            if tup[0].size:
+                parts_blens.append(tup[0])
+                parts_smodes.append(tup[1])
+                parts_orders.append(tup[2])
+                parts_hc.append(tup[3])
+                parts_shifts.append(tup[4])
+                parts_lms.append(tup[5])
+            if tup[6].size:
+                parts_sc.append(tup[6])
+            if tup[7].size:
+                parts_cc.append(tup[7])
+            if tup[8].size:
+                parts_warm.append(tup[8])
+            for c in range(channels):
+                if tup[9][c].size:
+                    per_ch_zz_parts[c].append(tup[9][c])
+                if tup[10][c].size:
+                    per_ch_nr_parts[c].append(tup[10][c])
+        ordered_tuples.clear()
+
+        block_lens = np.concatenate(parts_blens)
+        stereo_modes = np.concatenate(parts_smodes)
+        all_orders = np.concatenate(parts_orders)
+        all_has_cross = np.concatenate(parts_hc)
+        all_shifts = np.concatenate(parts_shifts)
+        all_lms_modes = np.concatenate(parts_lms)
+        all_self_coeffs = np.concatenate(parts_sc) if parts_sc else np.empty(0, dtype="<i2")
+        all_cross_coeffs = np.concatenate(parts_cc) if parts_cc else np.empty(0, dtype="<i2")
+        all_warmups = np.concatenate(parts_warm) if parts_warm else np.empty(0, dtype=np.int64)
+        del parts_blens, parts_smodes, parts_orders, parts_hc, parts_shifts, parts_lms
+        del parts_sc, parts_cc, parts_warm
+
+        use_u64 = any(arr.dtype == np.uint64 for ch_list in per_ch_zz_parts for arr in ch_list)
+        target_zz_dtype = np.dtype(np.uint64 if use_u64 else np.uint32)
+        total_zz_len = sum(int(arr.size) for ch_list in per_ch_zz_parts for arr in ch_list)
+
+        if pex is not None and total_zz_len > 0:
+            # Write zz_flat directly into a single SharedMemory buffer (zero extra copies per worker!)
+            shm_blk = _mp_shm.SharedMemory(create=True, size=max(1, total_zz_len * target_zz_dtype.itemsize))
+            zz_arr = np.ndarray((total_zz_len,), dtype=target_zz_dtype, buffer=shm_blk.buf)
+            write_pos = 0
+            for c in range(channels):
+                for part_arr in per_ch_zz_parts[c]:
+                    plen = int(part_arr.size)
+                    if plen:
+                        zz_arr[write_pos : write_pos + plen] = part_arr
+                        write_pos += plen
+                per_ch_zz_parts[c].clear()
+            del per_ch_zz_parts
+            shm_name = shm_blk.name
+        else:
+            ch_zz_arrays = [
+                np.concatenate([a.astype(target_zz_dtype, copy=False) for a in per_ch_zz_parts[c]])
+                if per_ch_zz_parts[c]
+                else np.empty(0, dtype=target_zz_dtype)
+                for c in range(channels)
+            ]
+            zz_arr = np.concatenate(ch_zz_arrays) if ch_zz_arrays else np.empty(0, dtype=target_zz_dtype)
+            del ch_zz_arrays, per_ch_zz_parts
+            shm_name = None
+
+        per_ch_nrs = [
+            np.concatenate(per_ch_nr_parts[c]) if per_ch_nr_parts[c] else np.empty(0, dtype="<u2")
+            for c in range(channels)
+        ]
+        del per_ch_nr_parts
+
+        cb_flags = (
+            (all_shifts & 0x0F)
+            | ((all_has_cross & 0x01) << 4)
+            | ((all_lms_modes & 0x07) << 5)
+        ).astype(np.uint8)
+        meta_raw = (
+            block_lens.astype("<u2").tobytes()
+            + stereo_modes.astype(np.uint8).tobytes()
+            + all_orders.astype(np.uint8).tobytes()
+            + cb_flags.tobytes()
+            + all_self_coeffs.astype("<i2").tobytes()
+            + all_cross_coeffs.astype("<i2").tobytes()
+        )
+        warm_elem_bytes = 4 if sample_width <= 3 else 8
+        warmup_raw = all_warmups.astype("<i4" if sample_width <= 3 else "<i8").tobytes()
+
+        thread_workers = 1 if effective_workers <= 1 else min(effective_workers, 6)
+        report(
+            f"Low-end v5 parallel Stage 2/3: Bounded LZMA2 entropy coding "
+            f"(dict <= {cfg['max_dict'] // (1024 * 1024)} MiB, {effective_workers} workers)..."
+        )
+
+        def _release_process_pool_after_pilot():
+            nonlocal pex
+            if pex is not None:
+                _shutdown_process_pool(pex, force_kill=False)
+                pex = None
+            _restore_spawn_blas_env()
+
+        (
+            meta_blob,
+            warmup_blob,
+            chosen_part_size,
+            entropy_mode,
+            flags_byte,
+            winner_label,
+            k_blob,
+            q_main_blob,
+            q_esc_blob,
+            rem_blob,
+            race_raw,
+        ) = _stage2_entropy_and_headers_parallel(
+            zz_arr=zz_arr,
+            per_ch_nrs=per_ch_nrs,
+            meta_raw=meta_raw,
+            warmup_raw=warmup_raw,
+            warm_elem_bytes=warm_elem_bytes,
+            cfg=cfg,
+            pex=pex,
+            shm_name=shm_name,
+            thread_workers=thread_workers,
+            core=core,
+            parent_cancel_flag=parent_cancel_flag,
+            check_cancel=check_cancel,
+            on_pilot_done=_release_process_pool_after_pilot,
+        )
+
+        # Release zz_arr & shared memory segment BEFORE artwork & Stage 3 decode verification
+        del zz_arr
+        if shm_blk is not None:
+            try:
+                shm_blk.close()
+            finally:
+                try:
+                    shm_blk.unlink()
+                except FileNotFoundError:
+                    pass
+                shm_blk = None
+    except BaseException:
+        if pex is not None:
+            _shutdown_process_pool(pex, force_kill=True)
+            pex = None
+        _restore_spawn_blas_env()
+        if shm_blk is not None:
+            try:
+                shm_blk.close()
+            except OSError:
+                pass
+            try:
+                shm_blk.unlink()
+            except (FileNotFoundError, OSError):
+                pass
+            shm_blk = None
+        raise
+
+    clean_tags = {k: str(v).strip() for k, v in (tags or {}).items() if str(v).strip()}
+    if art_bytes:
+        report("Low-end v5 parallel Stage 2b/3: Lossless artwork packaging...")
+        stored_art, art_info = _compress_artwork_bounded(
+            core, art_bytes, cfg["art_max_dict"], check_cancel, warn_cb=report
+        )
+        clean_tags["art_mime"] = core.detect_image_mime(core.decompress_artwork(stored_art))
+        clean_tags["art_codec"] = art_info["codec"]
+        clean_tags["art_orig_bytes"] = str(art_info["orig_bytes"])
+    else:
+        stored_art = b""
+        art_info = {"codec": "", "orig_bytes": 0, "stored_bytes": 0, "savings_pct": 0.0}
+    tag_bytes = json.dumps(clean_tags, ensure_ascii=False).encode("utf-8") if clean_tags else b""
+
+    cross_rad_hdr = cfg["cross_radius"] if channels == 2 else 0
+    header = core.MAGIC_V5 + struct.pack(
+        core.HDR_V5_FMT,
+        channels,
+        sample_width,
+        sample_rate,
+        num_frames,
+        len(block_lens),
+        chosen_part_size,
+        entropy_mode,
+        cross_rad_hdr,
+        flags_byte,
+        0,
+        len(tag_bytes),
+        len(stored_art),
+    )
+
+    with open(out_path, "wb") as f:
+        f.write(header)
+        f.write(tag_bytes)
+        f.write(stored_art)
+        for blob in (meta_blob, k_blob, warmup_blob, q_main_blob, q_esc_blob, rem_blob):
+            f.write(struct.pack("<I", len(blob)))
+            f.write(blob)
+
+    report("Low-end v5 parallel Stage 3/3: Independent SHA-256 lossless verification...")
+    try:
+        lossless_ok = _verify_decoded_sha256(core, out_path, orig_hash, check_cancel)
+    except BaseException:
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+        raise
+    if not lossless_ok:
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+        raise RuntimeError(
+            "Lossless verification failed: SHA-256 verification failed (SHA-256 mismatch against source PCM)."
+        )
+
+    elapsed = time.perf_counter() - t0
+    new_size = os.path.getsize(out_path)
+    audio_only_size = new_size - len(tag_bytes) - len(stored_art)
+    savings_pcm = (1.0 - audio_only_size / pcm_size) * 100.0 if pcm_size else 0.0
+    fixed_ovh = core.HDR_V5_SIZE + 24 + len(meta_blob) + len(warmup_blob)
+    race_summary = [(lbl, sz + fixed_ovh) for lbl, sz in race_raw[:4]]
+    uniq_bl, cnt_bl = np.unique(block_lens, return_counts=True)
+
+    return {
+        "backend": ENCODER_BACKEND_LOW_END_PARALLEL,
+        "max_workers": budget.max_workers,
+        "effective_workers": effective_workers,
+        "used_process_pool": used_process_pool,
+        "worker_budget_reason": budget.reason,
+        "affinity_cpus": budget.affinity_cpus,
+        "logical_cpus": budget.logical_cpus,
+        "avail_memory_bytes": budget.avail_memory_bytes,
+        "max_dict": cfg["max_dict"],
+        "orig_size": orig_size,
+        "pcm_size": pcm_size,
+        "new_size": new_size,
+        "audio_only_size": audio_only_size,
+        "art_bytes_len": len(stored_art),
+        "art_orig_len": art_info["orig_bytes"],
+        "art_codec": art_info["codec"],
+        "art_savings_pct": art_info["savings_pct"],
+        "savings_pcm": savings_pcm,
+        "lossless_ok": lossless_ok,
+        "elapsed": elapsed,
+        "winner_label": winner_label,
+        "race_summary": race_summary,
+        "meta_bytes": len(meta_blob) + len(k_blob) + len(warmup_blob),
+        "avg_order": float(np.mean(all_orders)),
+        "cross_pct": float(np.mean(all_has_cross[1::2]) * 100.0) if channels == 2 else 0.0,
+        "lms_pct": float(np.mean(all_lms_modes > 0) * 100.0),
+        "casc_pct": float(np.mean(all_lms_modes >= 6) * 100.0),
+        "blk_summary": ", ".join(f"{b}x{c}" for b, c in zip(uniq_bl.tolist(), cnt_bl.tolist())),
+    }
+
+
+def encode_audio_to_7zlaf_v5_for_backend(
+    backend: str | None,
+    core,
+    src_path: str,
+    out_path: str,
+    profile_name: str,
+    tags: dict | None = None,
+    art_bytes: bytes = b"",
+    progress_cb: Callable[[str], None] | None = None,
+    cancel_check: Callable[[], None] | None = None,
+    *,
+    max_workers: int | None = None,
+) -> dict:
+    """Dispatch encoding explicitly to ``classic``, ``low_end``, or ``low_end_parallel`` without silent fallback."""
+    resolved = normalize_encoder_backend(backend)
+    if resolved == ENCODER_BACKEND_LOW_END:
+        return encode_audio_to_7zlaf_v5_low_end(
+            core,
+            src_path,
+            out_path,
+            profile_name,
+            tags=tags,
+            art_bytes=art_bytes,
+            progress_cb=progress_cb,
+            cancel_check=cancel_check,
+        )
+    if resolved == ENCODER_BACKEND_LOW_END_PARALLEL:
+        return encode_audio_to_7zlaf_v5_low_end_parallel(
+            core,
+            src_path,
+            out_path,
+            profile_name,
+            tags=tags,
+            art_bytes=art_bytes,
+            progress_cb=progress_cb,
+            cancel_check=cancel_check,
+            max_workers=max_workers,
+        )
+    if resolved == ENCODER_BACKEND_CLASSIC:
+        short_prof, _ = resolve_low_end_profile(profile_name)
+        classic_profiles = getattr(core, "PROFILES", None) or {}
+        resolved_classic_prof = profile_name
+        if profile_name not in classic_profiles:
+            for cand_name in classic_profiles:
+                if cand_name.lower().startswith(short_prof.lower()):
+                    resolved_classic_prof = cand_name
+                    break
+        return core.encode_audio_to_7zlaf_v5(
+            src_path,
+            out_path,
+            resolved_classic_prof,
+            tags=tags,
+            art_bytes=art_bytes,
+            progress_cb=progress_cb,
+        )
+    raise ValueError(f"Unsupported encoder backend: {resolved!r}")
+
+
+_FREEZE_SUPPORT_HANDLED = False
+_PYI_MP_HELPER_PREFIXES = (
+    "from multiprocessing.resource_tracker import main",
+    "from multiprocessing.forkserver import main",
+    "import sys; from multiprocessing.forkserver import main",
+)
+
+
+def is_multiprocessing_fork_child(argv: list[str] | None = None) -> bool:
+    """Return True when ``argv`` belongs to a spawned multiprocessing worker or tracker helper."""
+    args = sys.argv if argv is None else argv
+    if len(args) < 2:
+        return False
+    if mp.spawn.is_forking(args):
+        return True
+    try:
+        cmd_idx = args.index("-c")
+    except ValueError:
+        return False
+    if cmd_idx + 1 < len(args):
+        return str(args[cmd_idx + 1]).startswith(_PYI_MP_HELPER_PREFIXES)
+    return False
+
+
+def ensure_frozen_multiprocessing_support() -> bool:
+    """Idempotently divert frozen PyInstaller spawned workers/resource-trackers before GUI startup.
+
+    GUI entry scripts (such as ``qt_preview.py``) should still call ``multiprocessing.freeze_support()``
+    before top-level ``PySide6`` imports so spawned workers avoid loading Qt libraries; this hook also
+    safely diverts frozen callers that import ``low_end_encoder`` before reaching ``__main__`` without
+    re-entering inside ``spawn_main``.
+    """
+    global _FREEZE_SUPPORT_HANDLED
+    if _FREEZE_SUPPORT_HANDLED or not getattr(sys, "frozen", False):
+        return False
+    if getattr(mp.spawn, "_inheriting", False) or mp.current_process().name != "MainProcess":
+        _FREEZE_SUPPORT_HANDLED = True
+        return False
+    _FREEZE_SUPPORT_HANDLED = True
+    mp.freeze_support()
+    return True
+
+
+if getattr(sys, "frozen", False) and is_multiprocessing_fork_child():
+    ensure_frozen_multiprocessing_support()

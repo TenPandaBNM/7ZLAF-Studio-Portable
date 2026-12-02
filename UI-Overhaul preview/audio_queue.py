@@ -40,6 +40,10 @@ class CDTrackItem:
         return True
 
     @property
+    def identity(self) -> tuple:
+        return ("cd", str(self.device).strip().upper(), self.disc_signature, int(self.track_number))
+
+    @property
     def stem(self) -> str:
         return self.title or f"CD Track {self.track_number:02d}"
 
@@ -98,10 +102,10 @@ class AudioQueue:
             return f"{stripped[0].upper()}:"
         return text.upper() if os.name == "nt" else text
 
-    def add_cd_tracks(self, toc, tracks, metadata=None, artwork=b""):
+    def _build_cd_items(self, toc, tracks, metadata=None, artwork=b""):
         audio_tracks = [t for t in (tracks or []) if t.get("is_audio", True) and not t.get("is_data", False)]
         if not audio_tracks:
-            raise ValueError("Select at least one CD audio track.")
+            return []
         device = str(toc["device"])
         leadout_lba = int(toc["leadout_lba"])
         sig = (
@@ -120,7 +124,6 @@ class AudioQueue:
                 if isinstance(meta_item, dict) and meta_item.get("title"):
                     title_by_num[int(disc_track["track"])] = str(meta_item["title"])
         art_data = bytes(artwork) if isinstance(artwork, (bytes, bytearray)) else b""
-        added = 0
         created = []
         for track in audio_tracks:
             num = int(track["track"])
@@ -141,12 +144,75 @@ class AudioQueue:
                 year=year,
                 art_bytes=art_data,
             )
+            created.append(item)
+        return created
+
+    def add_cd_tracks(self, toc, tracks, metadata=None, artwork=b""):
+        created = self._build_cd_items(toc, tracks, metadata=metadata, artwork=artwork)
+        if not created:
+            raise ValueError("Select at least one CD audio track.")
+        has_meta_update = bool(metadata) or bool(artwork)
+        index_by_identity = {_identity(existing): idx for idx, existing in enumerate(self._paths)}
+        added = 0
+        resolved = []
+        for item in created:
             identity = _identity(item)
             if identity not in self._identities:
                 self._paths.append(item)
                 self._identities.add(identity)
+                index_by_identity[identity] = len(self._paths) - 1
                 added += 1
-            created.append(item)
+                resolved.append(item)
+            elif has_meta_update and identity in index_by_identity:
+                idx = index_by_identity[identity]
+                self._paths[idx] = item
+                resolved.append(item)
+            else:
+                idx = index_by_identity.get(identity)
+                resolved.append(self._paths[idx] if idx is not None else item)
+        return added, resolved
+
+    def sync_cd_disc_tracks(self, toc, tracks=None, metadata=None, artwork=b""):
+        """Insert or update CDTrackItems for toc['device'] in-place while preserving all user file queue items."""
+        device = str(toc["device"])
+        norm_dev = self._norm_cd_device(device)
+        source_tracks = toc.get("tracks", []) if tracks is None else tracks
+        created = self._build_cd_items(toc, source_tracks, metadata=metadata, artwork=artwork)
+        if not created:
+            self.remove_cd_tracks(device)
+            return 0, []
+
+        prior_identities = {
+            _identity(existing)
+            for existing in self._paths
+            if getattr(existing, "is_cd_track", False) and self._norm_cd_device(existing.device) == norm_dev
+        }
+        first_dev_idx = next(
+            (
+                idx
+                for idx, existing in enumerate(self._paths)
+                if getattr(existing, "is_cd_track", False) and self._norm_cd_device(existing.device) == norm_dev
+            ),
+            None,
+        )
+        without_dev = [
+            existing
+            for existing in self._paths
+            if not (getattr(existing, "is_cd_track", False) and self._norm_cd_device(existing.device) == norm_dev)
+        ]
+        if first_dev_idx is None:
+            new_paths = without_dev + created
+        else:
+            insert_at = sum(
+                1
+                for existing in self._paths[:first_dev_idx]
+                if not (getattr(existing, "is_cd_track", False) and self._norm_cd_device(existing.device) == norm_dev)
+            )
+            new_paths = without_dev[:insert_at] + created + without_dev[insert_at:]
+
+        self._paths = new_paths
+        self._identities = {_identity(entry) for entry in self._paths}
+        added = sum(1 for item in created if _identity(item) not in prior_identities)
         return added, created
 
     def has_cd_tracks(self, device=None) -> bool:

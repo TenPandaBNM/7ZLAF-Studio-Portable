@@ -715,8 +715,16 @@ class MediaUITests(unittest.TestCase):
                 self.app.processEvents()
             self.assertFalse(self.window.media.jobs)
 
+        from low_end_encoder import DEFAULT_ENCODER_BACKEND
+
         wait_python_jobs()
         combo = self.window.encoder_backend_combo
+        self.assertEqual(combo.currentData(), DEFAULT_ENCODER_BACKEND)
+        self.assertIn("parallel low-end v5 encoder", self.window.single_conversion.notice.text())
+        self.assertIn("parallel low-end v5 encoder", self.window.batch_conversion.notice.text())
+
+        # Explicit classic remains selectable and updates notices
+        combo.setCurrentIndex(combo.findData("classic"))
         self.assertEqual(combo.currentData(), "classic")
         self.assertIn("classic v5 encoder", self.window.single_conversion.notice.text())
         self.assertIn("classic v5 encoder", self.window.batch_conversion.notice.text())
@@ -779,6 +787,50 @@ class MediaUITests(unittest.TestCase):
         self.assertEqual(self.errors, [])
         self.assertEqual(self.window.media.path, out_a)
         self.window.media.stop()
+
+    def test_conversion_pages_lookup_album_metadata_and_cover_before_encoding(self):
+        import io
+        import PIL.Image
+        from media_services import Cancellation, lookup_conversion_metadata
+        image = PIL.Image.new("RGB", (8, 8), "blue")
+        stream = io.BytesIO()
+        image.save(stream, format="PNG")
+        artwork = stream.getvalue()
+        tags = {"title": "First", "artist": "Artist", "album": "Album", "year": "2026"}
+        hits = [{**tags, "art_urls": ["https://example.com/cover.png"]}]
+        with patch.object(self.core, "extract_any_metadata_and_art", return_value=({"title": "First", "artist": "Artist"}, b"", None)), \
+             patch.object(self.core, "search_itunes_online", return_value=hits) as search, \
+             patch.object(self.core, "fetch_first_available_art", return_value=artwork):
+            self.assertEqual(lookup_conversion_metadata(self.track, False, {}, True, Cancellation(), lambda _: None), (tags, artwork))
+            self.assertEqual(lookup_conversion_metadata(self.root, True, {}, True, Cancellation(), lambda _: None), (tags, artwork))
+            self.assertEqual(search.call_count, 2)
+        for batch, page in ((False, self.window.single_conversion), (True, self.window.batch_conversion)):
+            with self.subTest(batch=batch):
+                page.source.setText(str(self.root if batch else self.track))
+                with patch("media_pages.lookup_conversion_metadata", return_value=(tags, artwork)) as lookup:
+                    page.lookup.click()
+                    self.wait_jobs()
+                    lookup.assert_called_once()
+                self.assertEqual(page.album_entry.text(), "Album")
+                self.assertEqual(page.year_entry.text(), "2026")
+                self.assertEqual(page.lookup_artwork, artwork)
+                self.assertFalse(page.art_preview.pixmap().isNull())
+                if batch:
+                    self.assertTrue(page.override_tags.isChecked())
+                page.output.setText(str(self.root / ("Output" if batch else "Output.7ZLAF")))
+                service = "media_pages.convert_folder" if batch else "media_pages.convert_track"
+                result = ("done", []) if batch else "done"
+                with patch(service, return_value=result) as convert:
+                    page.convert()
+                    self.wait_jobs()
+                    self.assertEqual(convert.call_args.kwargs["artwork_bytes"], artwork)
+                    if batch:
+                        self.assertEqual(convert.call_args.kwargs["tags"]["album"], "Album")
+                    else:
+                        self.assertEqual(convert.call_args.args[5]["album"], "Album")
+                page.source.setText("changed")
+                self.assertIsNone(page.lookup_artwork)
+        self.assertEqual(self.errors, [])
 
 
 if __name__ == "__main__":

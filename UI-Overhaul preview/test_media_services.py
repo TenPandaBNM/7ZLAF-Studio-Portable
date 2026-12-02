@@ -272,11 +272,26 @@ class ServiceTests(unittest.TestCase):
 
     def test_failed_verification_never_publishes_output(self):
         output = self.root / "bad.7ZLAF"
-        with patch.object(self.core, "encode_audio_to_7zlaf_v5", return_value={"lossless_ok": False}):
+        with patch("media_services.encode_audio_to_7zlaf_v5_low_end", return_value={"lossless_ok": False}):
             with self.assertRaisesRegex(RuntimeError, "verification failed"):
                 convert_track(self.source, output, "Fast", self.cancel, lambda message: None)
         self.assertIsNone(self.core._DECODE_TLS.cancel_flag)
         self.assertFalse(output.exists())
+        self.assertFalse(any(self.root.glob(".7zlaf-*")))
+
+        classic_bad = self.root / "bad_classic.7ZLAF"
+        with patch.object(self.core, "encode_audio_to_7zlaf_v5", return_value={"lossless_ok": False}):
+            with self.assertRaisesRegex(RuntimeError, "verification failed"):
+                convert_track(
+                    self.source,
+                    classic_bad,
+                    "Fast",
+                    self.cancel,
+                    lambda message: None,
+                    encoder_backend="classic",
+                )
+        self.assertIsNone(self.core._DECODE_TLS.cancel_flag)
+        self.assertFalse(classic_bad.exists())
         self.assertFalse(any(self.root.glob(".7zlaf-*")))
 
     def test_batch_online_lookup_matches_tags_and_embeds_art_without_changing_pcm(self):
@@ -1155,6 +1170,10 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(edited_pcm, expected_pcm24)
 
     def test_encoder_backend_default_classic_validation_and_cancellation(self):
+        from low_end_encoder import DEFAULT_ENCODER_BACKEND
+
+        self.assertEqual(DEFAULT_ENCODER_BACKEND, "low_end_parallel")
+
         # 1) Invalid backend fails explicitly with no silent fallback
         bad_out = self.root / "bad.7ZLAF"
         with self.assertRaisesRegex(ValueError, "Unknown encoder backend"):
@@ -1165,15 +1184,24 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unknown encoder backend"):
             convert_folder(self.root, batch_out, "Fast", False, self.cancel, lambda _: None, encoder_backend="turbo_gpu")
 
-        # 2) Default backend remains classic (does not invoke low_end encoder unless opted in)
-        classic_out = self.root / "default_classic.7ZLAF"
-        with patch("media_services.encode_audio_to_7zlaf_v5_low_end", side_effect=AssertionError("must not call low_end by default")), \
+        # 2) Default backend is low_end_parallel (does not invoke classic encoder unless explicitly selected)
+        default_out = self.root / "default_parallel.7ZLAF"
+        default_msgs = []
+        with patch.object(self.core, "encode_audio_to_7zlaf_v5", side_effect=AssertionError("must not call classic by default")):
+            convert_track(self.source, default_out, "Fast", self.cancel, default_msgs.append)
+        self.assertTrue(any("Low-end v5 parallel" in m for m in default_msgs), default_msgs[:4])
+        _, dec_default_pcm = self.core.decode_7zlaf(str(default_out))
+        self.assertEqual(dec_default_pcm, self.pcm)
+
+        # 3) Explicit classic backend remains preserved and does not invoke low_end family
+        classic_out = self.root / "explicit_classic.7ZLAF"
+        with patch("media_services.encode_audio_to_7zlaf_v5_low_end", side_effect=AssertionError("must not call low_end when classic selected")), \
              patch.object(self.core.os, "cpu_count", return_value=2):
-            convert_track(self.source, classic_out, "Fast", self.cancel, lambda _: None)
+            convert_track(self.source, classic_out, "Fast", self.cancel, lambda _: None, encoder_backend="classic")
         _, dec_pcm = self.core.decode_7zlaf(str(classic_out))
         self.assertEqual(dec_pcm, self.pcm)
 
-        # 3) Cooperative cancellation in low_end leaves zero partial files or staging directories
+        # 4) Cooperative cancellation in low_end leaves zero partial files or staging directories
         cancel_tok = Cancellation()
         cancel_out = self.root / "cancelled_low_end.7ZLAF"
 
@@ -1636,8 +1664,8 @@ class DirectCdAndStreamEngineTests(unittest.TestCase):
 
         src = DirectCdPcmSource("E:", 150, 150, reader=failing_reader)
         try:
-            src.start()
             with self.assertRaisesRegex(RuntimeError, "Medium error|stopped"):
+                src.start()
                 src.read_window(110 * 588, 588, loop_track=False)
         finally:
             src.close()

@@ -1092,13 +1092,29 @@ class PreviewTests(unittest.TestCase):
 
     def test_encoder_backend_setting_persists_warns_on_invalid_and_resets(self):
         from PySide6.QtWidgets import QComboBox
+        from low_end_encoder import DEFAULT_ENCODER_BACKEND
 
+        self.assertEqual(DEFAULT_ENCODER_BACKEND, "low_end_parallel")
         combo = self.window.settings_dialog.findChild(QComboBox, "encoderBackend")
         note = self.window.settings_dialog.findChild(QLabel, "encoderBackendNote")
         self.assertIsNotNone(combo)
         self.assertIsNotNone(note)
-        self.assertEqual(combo.currentData(), "classic")
-        self.assertIn("multi-process", note.text())
+        self.assertEqual(combo.currentData(), DEFAULT_ENCODER_BACKEND)
+        self.assertIn("CPU/RAM-aware parallel", note.text())
+        self.assertIn("parallel low-end v5 encoder", self.window.single_conversion.notice.text())
+
+        # Existing saved classic setting must be preserved across upgrades/restarts
+        saved_classic_ini = os.path.join(self.directory.name, "saved_classic.ini")
+        saved_classic_settings = QSettings(saved_classic_ini, QSettings.Format.IniFormat)
+        saved_classic_settings.setValue("conversion/encoder_backend", "classic")
+        saved_classic_settings.sync()
+        preserved_classic = PreviewWindow(QSettings(saved_classic_ini, QSettings.Format.IniFormat))
+        self.addCleanup(preserved_classic.close)
+        self.assertEqual(preserved_classic.encoder_backend_combo.currentData(), "classic")
+        classic_note = preserved_classic.settings_dialog.findChild(QLabel, "encoderBackendNote")
+        self.assertNotIn("default", classic_note.text().lower())
+        self.assertIn("multi-process", classic_note.text())
+        self.assertIn("classic v5 encoder", preserved_classic.single_conversion.notice.text())
 
         # Select opt-in low_end backend and verify QSettings persistence across restart
         combo.setCurrentIndex(combo.findData("low_end"))
@@ -1112,21 +1128,21 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(restored.encoder_backend_combo.currentData(), "low_end")
         self.assertIn("opt-in low-end v5 encoder", restored.single_conversion.notice.text())
 
-        # Reset all settings restores classic default
+        # Reset all settings restores DEFAULT_ENCODER_BACKEND (low_end_parallel)
         with patch.object(self.window, "show_message", return_value=QMessageBox.StandardButton.Yes):
             self.window.reset_all_settings()
-        self.assertEqual(self.window.encoder_backend_combo.currentData(), "classic")
-        self.assertEqual(self.settings.value("conversion/encoder_backend"), "classic")
-        self.assertIn("classic v5 encoder", self.window.single_conversion.notice.text())
+        self.assertEqual(self.window.encoder_backend_combo.currentData(), DEFAULT_ENCODER_BACKEND)
+        self.assertEqual(self.settings.value("conversion/encoder_backend"), DEFAULT_ENCODER_BACKEND)
+        self.assertIn("parallel low-end v5 encoder", self.window.single_conversion.notice.text())
 
-        # Unrecognized persisted value surfaces explicit warning and defaults safely to classic
+        # Unrecognized persisted value surfaces explicit warning and defaults safely to DEFAULT_ENCODER_BACKEND
         corrupt_ini = os.path.join(self.directory.name, "corrupt_encoder.ini")
         corrupt_settings = QSettings(corrupt_ini, QSettings.Format.IniFormat)
         corrupt_settings.setValue("conversion/encoder_backend", "nonexistent_v99")
         corrupt_settings.sync()
         warned = PreviewWindow(QSettings(corrupt_ini, QSettings.Format.IniFormat))
         self.addCleanup(warned.close)
-        self.assertEqual(warned.encoder_backend_combo.currentData(), "classic")
+        self.assertEqual(warned.encoder_backend_combo.currentData(), DEFAULT_ENCODER_BACKEND)
         self.assertIn("Unrecognized saved encoder backend", warned.settings_status.text())
 
 

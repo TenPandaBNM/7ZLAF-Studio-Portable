@@ -168,7 +168,7 @@ class MediaController(QObject):
         kind = "is_wasapi" if is_windows else "is_alsa_hw"
         backend = "WASAPI" if is_windows else "ALSA"
         devices = classic_core().list_audio_output_devices()
-        matches = [item for item in devices if item.get("index") is not None
+        matches = [item for item in devices if (item.get("index") is not None or item.get("direct_alsa"))
                    and output_device_key(item) == self.output_hw_id
                    and (not self.exclusive or item.get(kind))]
         if len(matches) != 1:

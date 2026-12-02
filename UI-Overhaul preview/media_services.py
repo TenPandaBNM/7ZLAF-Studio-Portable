@@ -36,7 +36,7 @@ _core_lock = threading.Lock()
 
 
 def output_device_key(device):
-    if device.get("index") is None:
+    if device.get("index") is None and not device.get("direct_alsa"):
         return ""
     return device.get("hw_id") or "shared:" + json.dumps([device.get("hostapi", ""), device["label"]], ensure_ascii=True)
 
@@ -185,14 +185,82 @@ def _lookup_missing_metadata(core, source, metadata, artwork, embed_art, cancell
     return metadata, artwork
 
 
-def convert_track(source, destination, profile, cancellation, progress, tags=None, embed_art=True, online_missing=False, encoder_backend=DEFAULT_ENCODER_BACKEND):
+import inspect
+
+CD_RIP_FORMAT_WAV = "wav"
+CD_RIP_FORMAT_7ZLAF = "7zlaf"
+DEFAULT_CD_RIP_FORMAT = CD_RIP_FORMAT_WAV
+CD_RIP_FORMATS = (CD_RIP_FORMAT_WAV, CD_RIP_FORMAT_7ZLAF)
+
+CD_READ_MODE_SECURE = "secure"
+CD_READ_MODE_FAST = "fast"
+DEFAULT_CD_READ_MODE = CD_READ_MODE_SECURE
+CD_READ_MODES = (CD_READ_MODE_SECURE, CD_READ_MODE_FAST)
+
+
+def normalize_cd_rip_format(output_format: str | None) -> str:
+    """Validate a CD rip output format identifier ('wav' or '7zlaf') without silent fallback."""
+    if output_format is None:
+        return DEFAULT_CD_RIP_FORMAT
+    key = str(output_format).strip().lstrip(".").lower()
+    if key not in CD_RIP_FORMATS:
+        raise ValueError(f"Unknown CD rip output format: {output_format!r} (expected 'wav' or '7zlaf')")
+    return key
+
+
+def normalize_cd_read_mode(read_mode: str | None) -> str:
+    """Validate a CD read mode identifier ('secure' or 'fast') without silent fallback."""
+    if read_mode is None:
+        return DEFAULT_CD_READ_MODE
+    key = str(read_mode).strip().lower()
+    if not key or key == CD_READ_MODE_SECURE or key.startswith("secure"):
+        return CD_READ_MODE_SECURE
+    if key in (CD_READ_MODE_FAST, "burst") or key.startswith(("fast", "burst")):
+        return CD_READ_MODE_FAST
+    raise ValueError(f"Unknown CD read mode: {read_mode!r} (expected 'secure' or 'fast')")
+
+
+def cd_rip_output_filename(track_number: int, output_format: str | None = DEFAULT_CD_RIP_FORMAT) -> str:
+    fmt = normalize_cd_rip_format(output_format)
+    ext = ".7ZLAF" if fmt == CD_RIP_FORMAT_7ZLAF else ".wav"
+    return f"Track {int(track_number):02d}{ext}"
+
+
+def _validate_cd_artwork_bytes(artwork: bytes) -> str:
+    with PIL.Image.open(io.BytesIO(artwork)) as image:
+        mime = PIL.Image.MIME.get(image.format)
+        image.verify()
+    if not mime:
+        raise ValueError("The CD artwork image format is not supported.")
+    return mime
+
+
+def _resolve_v5_profile(core, profile: str) -> tuple[str, str]:
+    text = str(profile or "").strip()
+    if text in core.PROFILES:
+        short = text.split(" v5 ", 1)[0] if " v5 " in text else text
+        return text, short
+    matches = [name for name in core.PROFILES if name.startswith(text + " v5 ")]
+    if len(matches) != 1:
+        raise ValueError(f"Unknown compression profile: {profile}")
+    return matches[0], text
+
+
+def convert_track(
+    source,
+    destination,
+    profile,
+    cancellation,
+    progress,
+    tags=None,
+    embed_art=True,
+    online_missing=False,
+    encoder_backend=DEFAULT_ENCODER_BACKEND,
+    artwork_bytes=None,
+):
     backend = normalize_encoder_backend(encoder_backend)
     core = classic_core()
-    if profile not in core.PROFILES:
-        matches = [name for name in core.PROFILES if name.startswith(profile + " v5 ")]
-        if len(matches) != 1:
-            raise ValueError(f"Unknown compression profile: {profile}")
-        profile = matches[0]
+    profile, _profile_short = _resolve_v5_profile(core, profile)
     source, destination = Path(source).resolve(), Path(destination).absolute()
     if source == destination.resolve():
         raise ValueError("The output must not replace the source audio file.")
@@ -204,7 +272,13 @@ def convert_track(source, destination, profile, cancellation, progress, tags=Non
     core._DECODE_TLS.cancel_flag = cancellation.flag
     try:
         metadata, artwork, _ = core.extract_any_metadata_and_art(str(source))
-        metadata.update({key: value for key, value in (tags or {}).items() if value.strip()})
+        metadata.update({key: value for key, value in (tags or {}).items() if str(value).strip()})
+        if artwork_bytes is not None:
+            if artwork_bytes:
+                _validate_cd_artwork_bytes(artwork_bytes)
+                artwork = bytes(artwork_bytes)
+            else:
+                artwork = b""
         if not embed_art:
             artwork = b""
         if online_missing:
@@ -217,16 +291,21 @@ def convert_track(source, destination, profile, cancellation, progress, tags=Non
                 cancellation.check()
                 progress(str(message))
 
-            if backend == ENCODER_BACKEND_LOW_END:
+            if backend != ENCODER_BACKEND_CLASSIC:
+                low_end_kwargs = {
+                    "tags": metadata,
+                    "art_bytes": artwork,
+                    "progress_cb": report,
+                    "cancel_check": cancellation.check,
+                }
+                if "backend" in inspect.signature(encode_audio_to_7zlaf_v5_low_end).parameters:
+                    low_end_kwargs["backend"] = backend
                 result = encode_audio_to_7zlaf_v5_low_end(
                     core,
                     str(source),
                     str(output),
                     profile,
-                    tags=metadata,
-                    art_bytes=artwork,
-                    progress_cb=report,
-                    cancel_check=cancellation.check,
+                    **low_end_kwargs,
                 )
             else:
                 result = core.encode_audio_to_7zlaf_v5(str(source), str(output), profile,
@@ -240,7 +319,29 @@ def convert_track(source, destination, profile, cancellation, progress, tags=Non
         core._DECODE_TLS.cancel_flag = None
 
 
-def convert_folder(source, destination, profile, recursive, cancellation, progress, embed_art=True, tags=None, return_outputs=False, online_missing=False, encoder_backend=DEFAULT_ENCODER_BACKEND):
+def lookup_conversion_metadata(source, batch, tags, embed_art, cancellation, progress):
+    core = classic_core()
+    source = Path(source).resolve()
+    if batch:
+        if not source.is_dir():
+            raise NotADirectoryError(f"Source folder not found: {source}")
+        files = sorted(path for path in source.iterdir() if path.is_file() and not path.is_symlink()
+                       and path.suffix.lower() in AUDIO_EXTENSIONS)
+        if not files:
+            raise ValueError("Select an album folder containing tagged audio files for lookup.")
+        source = files[0]
+    elif not source.is_file():
+        raise FileNotFoundError(f"Source audio file not found: {source}")
+    cancellation.check()
+    metadata, artwork, _ = core.extract_any_metadata_and_art(str(source))
+    metadata.update({key: value for key, value in tags.items() if str(value).strip()})
+    metadata, artwork = _lookup_missing_metadata(core, source, metadata, artwork if embed_art else b"",
+                                                 embed_art, cancellation, progress)
+    cancellation.check()
+    return metadata, artwork if embed_art else b""
+
+
+def convert_folder(source, destination, profile, recursive, cancellation, progress, embed_art=True, tags=None, return_outputs=False, online_missing=False, encoder_backend=DEFAULT_ENCODER_BACKEND, artwork_bytes=None):
     backend = normalize_encoder_backend(encoder_backend)
     source, destination = Path(source).resolve(), Path(destination).resolve()
     if not source.is_dir():
@@ -264,7 +365,8 @@ def convert_folder(source, destination, profile, recursive, cancellation, progre
             progress(f"Skipping existing output: {output}")
             continue
         progress(f"File {index}/{len(files)}: {path.name}")
-        completed.append(convert_track(path, output, profile, cancellation, progress, tags=tags, embed_art=embed_art, online_missing=online_missing, encoder_backend=backend))
+        options = {"artwork_bytes": artwork_bytes} if artwork_bytes is not None else {}
+        completed.append(convert_track(path, output, profile, cancellation, progress, tags=tags, embed_art=embed_art, online_missing=online_missing, encoder_backend=backend, **options))
     summary = f"Converted {len(completed)} files; skipped {skipped} existing outputs."
     return (summary, completed) if return_outputs else summary
 
@@ -487,6 +589,347 @@ def _embed_wav_artwork(path, artwork, cancellation):
         raise RuntimeError("WAV artwork cannot be read by the player; output was not published.")
 
 
+def _c2_action_hint(detail: str) -> str:
+    low = str(detail or "").lower()
+    if "sense=3/11" in low or "sense 3/11" in low or "uncorrectable" in low:
+        return (
+            "Drive reported an uncorrectable sector read error (SCSI sense 3/11) or an incompatible raw C2 READ CD "
+            "transfer; no silent fallback or error concealment was used. Clean/inspect the disc, or disable "
+            "'C2 pointers' in Settings > CD ripper if this drive or USB bridge rejects C2 reads."
+        )
+    if "winerror 5" in low or "access is denied" in low or "permission" in low:
+        return (
+            "Raw SCSI pass-through requires device access permission; no silent fallback was used. "
+            "Check optical drive permissions or disable 'C2 pointers' in Settings > CD ripper."
+        )
+    if any(
+        token in low
+        for token in (
+            "sense=5/",
+            "sense 5/",
+            "illegal",
+            "invalid",
+            "rejected",
+            "not advertised",
+            "returned short",
+            "not supported",
+            "unsupported",
+            "ioctl",
+            "sptd",
+        )
+    ):
+        return (
+            "This optical drive or USB-SATA/USB-ATAPI bridge is incompatible with raw READ CD C2 error-pointer "
+            "transfers; no silent fallback was used. Disable 'C2 pointers' in Settings > CD ripper to rip with "
+            "standard secure verification."
+        )
+    return (
+        "No silent fallback or error concealment was used; disable 'C2 pointers' in Settings > CD ripper if your "
+        "drive or USB bridge does not support C2 error pointers."
+    )
+
+
+def _format_c2_unavailable_error(prefix: str, detail: str | None) -> str:
+    raw = str(detail or "drive rejected the probe").strip().rstrip(".") or "drive rejected the probe"
+    return f"{prefix}: {raw}. {_c2_action_hint(raw)}"
+
+
+def search_online_metadata(
+    query: str,
+    *,
+    mode: str = "single",
+    provider: str = "itunes",
+    toc: dict | None = None,
+    cancellation: Cancellation | None = None,
+    progress=None,
+) -> list[dict]:
+    """Search online metadata providers without uploading audio or silently applying a match."""
+    cancel = cancellation if cancellation is not None else Cancellation()
+    cancel.check()
+    core = classic_core()
+    mode_key = str(mode or "single").strip().lower()
+    if mode_key not in ("single", "track", "batch", "album", "cd"):
+        raise ValueError(f"Unsupported manual search mode: {mode!r}")
+    provider_key = str(provider or ("cd_all" if mode_key == "cd" else "itunes")).strip().lower()
+    provider_key = {"all": "cd_all", "cd_sources": "cd_toc"}.get(provider_key, provider_key)
+    if provider_key not in ("itunes", "musicbrainz", "cd_toc", "cd_all"):
+        raise ValueError(f"Unsupported metadata search provider: {provider!r}")
+    text_query = str(query or "").strip()
+    if provider_key != "cd_toc" and not text_query:
+        raise ValueError("Enter an artist, title, or album search query first.")
+    if provider_key == "cd_toc" and (not isinstance(toc, dict) or not toc.get("tracks")):
+        raise ValueError("Scan an audio CD before searching CD TOC providers.")
+
+    raw_items: list[dict] = []
+    entity = "album" if mode_key in ("batch", "album", "cd") else "song"
+    import http.client
+    import xml.etree.ElementTree as ET
+
+    expected_provider_errors = (
+        OSError,
+        RuntimeError,
+        ValueError,
+        KeyError,
+        ET.ParseError,
+        http.client.HTTPException,
+    )
+    provider_failures: list[tuple[str, Exception]] = []
+
+    def _record_provider_failure(label: str, exc: Exception) -> None:
+        if isinstance(exc, OperationCancelled):
+            raise exc
+        cancel.check()
+        provider_failures.append((label, exc))
+        if progress is not None:
+            progress(f"Warning: {label} lookup failed: {exc}")
+
+    if provider_key in ("cd_toc", "cd_all") and isinstance(toc, dict) and toc.get("tracks"):
+        tracks = list(toc.get("tracks") or [])
+        leadout_lba = int(toc.get("leadout_lba") or 0)
+        ctdb_toc = str(toc.get("ctdb_toc") or "").strip() or ":".join(
+            str(max(0, x)) for x in ([int(tr.get("start_lba", 0)) for tr in tracks] + [leadout_lba])
+        )
+        lba_info = (leadout_lba + 150, [int(tr.get("start_lba", 0)) + 150 for tr in tracks])
+        cd_calls = []
+        mb_fn = getattr(core, "_musicbrainz_cd_lookup_direct", None)
+        if callable(mb_fn):
+            cd_calls.append(("MusicBrainz DiscID", lambda: mb_fn(tracks, leadout_lba)))
+        ctdb_fn = getattr(core, "_ctdb_cd_metadata_lookup", None) or getattr(core, "_ctdb_xml_metadata_fallback", None)
+        if callable(ctdb_fn) and ctdb_toc:
+            cd_calls.append(("CUETools DB", lambda: ctdb_fn(ctdb_toc)))
+        gnudb_fn = getattr(core, "_gnudb_cd_lookup", None) or getattr(core, "_gnudb_cddb_metadata_fallback", None)
+        if callable(gnudb_fn):
+            cd_calls.append(("GnuDB", lambda: gnudb_fn(lba_info)))
+        found_cd = False
+        for label, fn in cd_calls:
+            cancel.check()
+            if progress is not None:
+                progress(f"Searching {label} for CD TOC...")
+            try:
+                res = fn()
+                if isinstance(res, dict) and (
+                    res.get("album") or res.get("artist") or any(isinstance(t, dict) and t.get("title") for t in (res.get("tracks") or []))
+                ):
+                    item = dict(res)
+                    item.setdefault("source", label)
+                    raw_items.append(item)
+                    found_cd = True
+            except OperationCancelled:
+                raise
+            except expected_provider_errors as exc:
+                _record_provider_failure(label, exc)
+        if not found_cd and not provider_failures:
+            full_fn = getattr(core, "fetch_cd_metadata_and_art_full", None)
+            if callable(full_fn):
+                cancel.check()
+                try:
+                    res = full_fn(tracks, leadout_lba)
+                    if isinstance(res, dict):
+                        raw_items.append(dict(res))
+                except OperationCancelled:
+                    raise
+                except expected_provider_errors as exc:
+                    _record_provider_failure("CD metadata fallback", exc)
+
+    if provider_key in ("itunes", "cd_all") and text_query:
+        cancel.check()
+        if progress is not None:
+            progress(f"Searching iTunes ({entity}) for '{text_query}'...")
+        if provider_key == "cd_all":
+            try:
+                hits = core.search_itunes_online(text_query, limit=12, entity=entity)
+                cancel.check()
+                for hit in hits or []:
+                    if isinstance(hit, dict):
+                        raw_items.append(dict(hit))
+            except OperationCancelled:
+                raise
+            except expected_provider_errors as exc:
+                _record_provider_failure("iTunes", exc)
+        else:
+            hits = core.search_itunes_online(text_query, limit=12, entity=entity)
+            cancel.check()
+            for hit in hits or []:
+                if isinstance(hit, dict):
+                    raw_items.append(dict(hit))
+
+    if provider_key == "musicbrainz" and text_query:
+        cancel.check()
+        if progress is not None:
+            progress(f"Searching MusicBrainz for '{text_query}'...")
+        hits = core.search_musicbrainz_online(text_query, limit=10)
+        cancel.check()
+        for hit in hits or []:
+            if isinstance(hit, dict):
+                raw_items.append(dict(hit))
+
+    if provider_key in ("cd_toc", "cd_all") and not raw_items and provider_failures:
+        details = "; ".join(f"{lbl}: {err}" for lbl, err in provider_failures)
+        raise RuntimeError(f"CD metadata search failed ({details})") from provider_failures[0][1]
+    if raw_items and provider_failures and progress is not None:
+        details = "; ".join(f"{lbl}: {err}" for lbl, err in provider_failures)
+        progress(f"Warning: partial online metadata provider failure ({details})")
+
+    normalized_results: list[dict] = []
+    seen = set()
+    for item in raw_items:
+        source_name = str(item.get("source") or "Online").strip()
+        artist = str(item.get("artist") or "").strip()
+        album = str(item.get("album") or "").strip()
+        title = str(item.get("title") or "").strip()
+        if mode_key in ("batch", "album", "cd") and not album and title:
+            album = title
+        year = str(item.get("year") or "").strip()
+        art_urls = [str(u).strip() for u in (item.get("art_urls") or []) if str(u).strip()]
+        art_bytes = item.get("art_bytes") or b""
+        if not isinstance(art_bytes, (bytes, bytearray)):
+            art_bytes = b""
+        tracks_out = []
+        for tr in (item.get("tracks") or []):
+            if isinstance(tr, dict):
+                tracks_out.append({"title": str(tr.get("title") or "").strip(), "artist": str(tr.get("artist") or artist).strip()})
+        if not any((artist, album, title, tracks_out)):
+            continue
+        dedup_key = (
+            source_name.casefold(),
+            artist.casefold(),
+            title.casefold() if mode_key in ("single", "track") else "",
+            album.casefold(),
+            year,
+            tuple(t["title"].casefold() for t in tracks_out),
+        )
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        normalized_results.append({
+            "source": source_name,
+            "title": title,
+            "artist": artist,
+            "album": album,
+            "year": year,
+            "art_urls": art_urls,
+            "art_bytes": bytes(art_bytes),
+            "tracks": tracks_out,
+        })
+    cancel.check()
+    return normalized_results
+
+
+def fetch_manual_result_artwork(
+    candidate: dict,
+    cancellation: Cancellation | None = None,
+    progress=None,
+) -> bytes:
+    """Download (or validate preloaded) cover artwork for an explicitly selected search result."""
+    cancel = cancellation if cancellation is not None else Cancellation()
+    cancel.check()
+    if not isinstance(candidate, dict):
+        raise ValueError("Select a search result first.")
+    preloaded = candidate.get("art_bytes") or b""
+    if preloaded:
+        if not isinstance(preloaded, (bytes, bytearray)):
+            raise RuntimeError("Downloaded cover artwork is invalid or unsupported.")
+        try:
+            _validate_cd_artwork_bytes(bytes(preloaded))
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("Downloaded cover artwork is invalid or unsupported.") from exc
+        return bytes(preloaded)
+    art_urls = [str(u).strip() for u in (candidate.get("art_urls") or []) if str(u).strip()]
+    if not art_urls:
+        return b""
+    if progress is not None:
+        progress("Downloading and verifying selected cover artwork...")
+    blob = classic_core().fetch_first_available_art(art_urls)
+    cancel.check()
+    if not blob:
+        return b""
+    try:
+        _validate_cd_artwork_bytes(bytes(blob))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("Downloaded cover artwork is invalid or unsupported.") from exc
+    return bytes(blob)
+
+
+def _cd_track_tags(toc, track, selected_tracks, metadata) -> dict[str, str]:
+    number = int(track["track"])
+    disc_tracks = toc.get("tracks") or []
+    total_tracks = len(disc_tracks)
+    fallback_title = str(track.get("title") or "").strip() or f"Track {number:02d}"
+    tags = {
+        "title": fallback_title,
+        "tracknumber": f"{number:02d}/{total_tracks:02d}" if total_tracks > 0 else f"{number:02d}",
+    }
+    if not isinstance(metadata, dict) or not metadata:
+        return tags
+    meta_tracks = metadata.get("tracks") if isinstance(metadata.get("tracks"), list) else []
+    title_by_num = {}
+    if meta_tracks:
+        ref_tracks = disc_tracks if total_tracks > 0 else list(selected_tracks or [])
+        if len(meta_tracks) == len(ref_tracks):
+            for ref_track, meta_item in zip(ref_tracks, meta_tracks):
+                if isinstance(meta_item, dict):
+                    cand = str(meta_item.get("title") or "").strip()
+                    if cand:
+                        title_by_num[int(ref_track["track"])] = cand
+        elif not metadata.get("manual_override"):
+            return tags
+    if number in title_by_num:
+        tags["title"] = title_by_num[number]
+    for key in ("artist", "album", "year"):
+        val = str(metadata.get(key) or "").strip()
+        if val:
+            tags[key] = val
+    return tags
+
+
+def _verify_staged_7zlaf_matches_wav(
+    core,
+    wav_path: Path,
+    z7_path: Path,
+    expected_sectors: int,
+    expected_tags: dict[str, str],
+    expected_artwork: bytes,
+    cancellation: Cancellation,
+) -> None:
+    cancellation.check()
+    wav_params, wav_sha256 = _wav_audio_identity(wav_path, cancellation)
+    if wav_params.nframes != int(expected_sectors) * 588:
+        raise RuntimeError(f"{z7_path.name}: staged WAV frame count changed before verification; output was not published.")
+    _fields, header_tags, header_art, _payload = _v5_parts(z7_path.read_bytes())
+    cancellation.check()
+    core._DECODE_TLS.cancel_flag = cancellation.flag
+    try:
+        dec_meta, dec_pcm = core.decode_7zlaf(str(z7_path))
+    finally:
+        core._DECODE_TLS.cancel_flag = None
+    cancellation.check()
+    expected_pcm_bytes = wav_params.nframes * wav_params.nchannels * wav_params.sampwidth
+    if (
+        int(dec_meta.get("channels") or 0) != wav_params.nchannels
+        or int(dec_meta.get("sample_width") or 0) != wav_params.sampwidth
+        or int(dec_meta.get("sample_rate") or 0) != wav_params.framerate
+        or len(dec_pcm) != expected_pcm_bytes
+    ):
+        raise RuntimeError(f"{z7_path.name}: decoded .7ZLAF PCM format/length mismatch; output was not published.")
+    if hashlib.sha256(dec_pcm).digest() != wav_sha256:
+        raise RuntimeError(f"{z7_path.name}: decoded .7ZLAF PCM SHA-256 mismatch against staged WAV; output was not published.")
+    decoded_tags = dec_meta.get("tags") or {}
+    for key, val in (expected_tags or {}).items():
+        if str(header_tags.get(key) or "") != str(val) or str(decoded_tags.get(key) or "") != str(val):
+            raise RuntimeError(f"{z7_path.name}: .7ZLAF metadata verification failed for {key!r}; output was not published.")
+    decoded_art = dec_meta.get("art_bytes") or b""
+    if expected_artwork:
+        if not header_art or not decoded_art:
+            raise RuntimeError(f"{z7_path.name}: .7ZLAF artwork missing after encode; output was not published.")
+        with PIL.Image.open(io.BytesIO(expected_artwork)) as src_img, PIL.Image.open(io.BytesIO(decoded_art)) as dec_img:
+            before_rgba = src_img.convert("RGBA")
+            after_rgba = dec_img.convert("RGBA")
+            if before_rgba.size != after_rgba.size or before_rgba.tobytes() != after_rgba.tobytes():
+                raise RuntimeError(f"{z7_path.name}: .7ZLAF artwork pixels changed during encode; output was not published.")
+    elif header_art or decoded_art:
+        raise RuntimeError(f"{z7_path.name}: unexpected artwork present in .7ZLAF output; output was not published.")
+
+
 def rip_tracks(
     toc,
     tracks,
@@ -498,6 +941,11 @@ def rip_tracks(
     artwork=None,
     use_ctdb=False,
     read_offset=0,
+    output_format=DEFAULT_CD_RIP_FORMAT,
+    profile="Fast",
+    encoder_backend=DEFAULT_ENCODER_BACKEND,
+    metadata=None,
+    read_mode=DEFAULT_CD_READ_MODE,
 ):
     claim = claim_optical_drive(toc["device"], "CD rip")
     try:
@@ -505,6 +953,9 @@ def rip_tracks(
             toc, tracks, destination, cancellation, progress,
             save_log=save_log, use_c2=use_c2, artwork=artwork,
             use_ctdb=use_ctdb, read_offset=read_offset,
+            output_format=output_format, profile=profile,
+            encoder_backend=encoder_backend, metadata=metadata,
+            read_mode=read_mode,
         )
     finally:
         release_optical_drive(claim)
@@ -521,14 +972,37 @@ def _rip_tracks_claimed(
     artwork=None,
     use_ctdb=False,
     read_offset=0,
+    output_format=DEFAULT_CD_RIP_FORMAT,
+    profile="Fast",
+    encoder_backend=DEFAULT_ENCODER_BACKEND,
+    metadata=None,
+    read_mode=DEFAULT_CD_READ_MODE,
 ):
     core = classic_core()
     if not tracks:
         raise ValueError("Select at least one audio track.")
+    fmt = normalize_cd_rip_format(output_format)
+    norm_read_mode = normalize_cd_read_mode(read_mode)
+    is_fast_read = norm_read_mode == CD_READ_MODE_FAST
+    ec_mode = "Burst" if is_fast_read else "Secure"
+    is_7zlaf = fmt == CD_RIP_FORMAT_7ZLAF
+    if is_7zlaf:
+        backend = normalize_encoder_backend(encoder_backend)
+        resolved_profile, profile_short = _resolve_v5_profile(core, profile)
+        try:
+            backend_label = get_encoder_backend_spec(backend).short_label
+        except (KeyError, ValueError):
+            backend_label = backend
+    else:
+        backend = DEFAULT_ENCODER_BACKEND
+        resolved_profile, profile_short = "", ""
+        backend_label = ""
     read_offset = int(read_offset)
     if read_offset < -4096 or read_offset > 4096:
         raise ValueError("Drive read offset must be between -4096 and +4096 samples.")
     cancellation.check()
+    if is_fast_read:
+        progress("Fast/burst 1-pass CD read mode active: CD read is not verified by multi-pass re-reading.")
     if use_ctdb:
         all_disc_tracks = toc.get("tracks") or []
         selected_numbers = [int(t["track"]) for t in tracks]
@@ -552,7 +1026,9 @@ def _rip_tracks_claimed(
         c2_cfg = core.probe_drive_c2_support(toc["device"], test_lba=int(tracks[0]["start_lba"]))
         cancellation.check()
         if not c2_cfg.get("supported"):
-            raise RuntimeError(f"C2 pointer reads unavailable: {c2_cfg.get('detail', 'drive rejected the probe')}")
+            raise RuntimeError(
+                _format_c2_unavailable_error("C2 pointer reads unavailable", c2_cfg.get("detail", "drive rejected the probe"))
+            )
         progress(f"C2 pointer reads enabled: {c2_cfg['detail']}")
     destination = Path(destination).absolute()
     destination.mkdir(parents=True, exist_ok=True)
@@ -560,9 +1036,10 @@ def _rip_tracks_claimed(
     if save_log and log_path.exists():
         raise FileExistsError(f"Rip log already exists: {log_path}. Choose another output folder.")
     completed = []
+    has_live_metadata = bool(is_7zlaf and isinstance(metadata, dict) and metadata and toc.get("tracks"))
 
     def check_artwork_disc():
-        if artwork and (
+        if (artwork or has_live_metadata) and (
             disc_presence(toc["device"]) != "ready"
             or disc_signature(core.read_cd_toc(toc["device"])) != disc_signature(toc)
         ):
@@ -570,11 +1047,52 @@ def _rip_tracks_claimed(
                 "The disc changed since artwork lookup; the current track was not published. Scan and look it up again."
             )
 
+    def rip_single_track_wav(track_info, wav_dest: Path):
+        try:
+            return core.rip_cd_track_to_wav(
+                toc["device"],
+                track_info,
+                str(wav_dest),
+                "Auto",
+                ec_mode,
+                cancellation.event,
+                leadout_lba=toc["leadout_lba"],
+                c2_cfg=c2_cfg,
+                read_offset=read_offset,
+                progress_cb=lambda *messages: progress(" ".join(map(str, messages))),
+            )
+        except (OSError, RuntimeError) as exc:
+            cancellation.check()
+            if c2_cfg and "Settings > CD ripper" not in str(exc):
+                raise type(exc)(f"{exc}. {_c2_action_hint(str(exc))}") from exc
+            raise
+
+    def stats_have_read_errors(stats: dict) -> bool:
+        return bool(
+            stats.get("concealed_sectors", 0)
+            or stats.get("c2_unresolved", 0)
+            or stats.get("bad_lbas")
+            or (is_fast_read and (stats.get("read_errs", 0) or stats.get("c2_flagged", 0)))
+        )
+
     if not use_ctdb:
+        if is_fast_read:
+            mode_desc = (
+                f"Fast/burst 1-pass .7ZLAF v5 rip ({profile_short}, {backend_label}); "
+                "CD read not verified (.7ZLAF PCM verified against staged rip); CTDB verification not performed."
+                if is_7zlaf
+                else "Fast/burst 1-pass WAV rip; CD read not verified; CTDB verification not performed."
+            )
+        else:
+            mode_desc = (
+                f"Secure .7ZLAF v5 rip ({profile_short}, {backend_label}); CTDB verification not performed."
+                if is_7zlaf
+                else "Secure WAV rip; CTDB verification not performed."
+            )
         log_lines = [
             "7ZLAF Studio CD rip log",
             f"Device: {toc['device']}",
-            "Mode: Secure WAV rip; CTDB verification not performed.",
+            f"Mode: {mode_desc}",
             f"Read offset: {read_offset:+d} samples",
             f"C2: {c2_cfg['detail'] if c2_cfg else 'disabled'}",
         ]
@@ -582,35 +1100,62 @@ def _rip_tracks_claimed(
             cancellation.check()
             check_artwork_disc()
             number = int(track["track"])
-            output = destination / f"Track {number:02d}.wav"
+            output = destination / cd_rip_output_filename(number, fmt)
             if output.exists():
                 raise FileExistsError(f"Output already exists: {output}. Completed tracks are retained.")
             with tempfile.TemporaryDirectory(prefix=".7zlaf-rip-", dir=destination) as stage:
                 temporary = Path(stage) / "track.wav"
-                stats = core.rip_cd_track_to_wav(
-                    toc["device"],
-                    track,
-                    str(temporary),
-                    "Auto",
-                    "Secure",
-                    cancellation.event,
-                    leadout_lba=toc["leadout_lba"],
-                    c2_cfg=c2_cfg,
-                    read_offset=read_offset,
-                    progress_cb=lambda *messages: progress(" ".join(map(str, messages))),
-                )
+                stats = rip_single_track_wav(track, temporary)
                 cancellation.check()
                 with wave.open(str(temporary), "rb") as audio:
                     if audio.getnframes() != int(track["sectors"]) * 588:
                         raise RuntimeError(f"Track {number}: incomplete CD audio; output was not published.")
-                if stats.get("concealed_sectors", 0) or stats.get("c2_unresolved", 0) or stats.get("bad_lbas"):
-                    raise RuntimeError(f"Track {number}: unresolved read errors; output was not published.")
+                if stats_have_read_errors(stats):
+                    c2_note = (
+                        f" {_c2_action_hint('c2_unresolved')}"
+                        if c2_cfg and (stats.get("c2_unresolved", 0) or stats.get("c2_flagged", 0))
+                        else ""
+                    )
+                    raise RuntimeError(f"Track {number}: unresolved read errors; output was not published.{c2_note}")
                 check_artwork_disc()
-                if artwork:
-                    progress(f"Embedding and verifying artwork for track {number}...")
-                    _embed_wav_artwork(temporary, artwork, cancellation)
-                cancellation.check()
-                _publish(temporary, output)
+                if is_7zlaf:
+                    art_bytes = bytes(artwork) if artwork else b""
+                    if art_bytes:
+                        _validate_cd_artwork_bytes(art_bytes)
+                    track_tags = _cd_track_tags(toc, track, tracks, metadata)
+                    staged_7zlaf = Path(stage) / output.name
+                    progress(f"Encoding track {number:02d} to .7ZLAF ({profile_short}, {backend_label})...")
+                    convert_track(
+                        temporary,
+                        staged_7zlaf,
+                        resolved_profile,
+                        cancellation,
+                        progress,
+                        tags=track_tags,
+                        embed_art=bool(art_bytes),
+                        online_missing=False,
+                        encoder_backend=backend,
+                        artwork_bytes=art_bytes,
+                    )
+                    progress(f"Verifying exact PCM and metadata for {output.name}...")
+                    _verify_staged_7zlaf_matches_wav(
+                        core,
+                        temporary,
+                        staged_7zlaf,
+                        int(track["sectors"]),
+                        track_tags,
+                        art_bytes,
+                        cancellation,
+                    )
+                    check_artwork_disc()
+                    cancellation.check()
+                    _publish(staged_7zlaf, output)
+                else:
+                    if artwork:
+                        progress(f"Embedding and verifying artwork for track {number}...")
+                        _embed_wav_artwork(temporary, artwork, cancellation)
+                    cancellation.check()
+                    _publish(temporary, output)
             completed.append(str(output))
             crc = stats.get("crc32", "not supplied")
             log_lines.append(
@@ -625,13 +1170,22 @@ def _rip_tracks_claimed(
                 temporary.write_text("\n".join(log_lines) + "\n", encoding="utf-8")
                 _publish(temporary, log_path)
             progress(f"Saved rip log: {log_path}")
+        if is_fast_read:
+            if is_7zlaf:
+                return (
+                    f"Ripped {len(completed)} tracks to .7ZLAF ({profile_short}, {backend_label}; "
+                    "Fast/burst 1-pass — CD read not verified). CTDB verification was not performed."
+                )
+            return f"Ripped {len(completed)} tracks to WAV (Fast/burst 1-pass — CD read not verified). CTDB verification was not performed."
+        if is_7zlaf:
+            return f"Ripped {len(completed)} tracks to .7ZLAF ({profile_short}, {backend_label}). CTDB verification was not performed."
         return f"Ripped {len(completed)} tracks to WAV. CTDB verification was not performed."
 
     # Whole-disc CTDB staging, verification, and optional GF(2^16) RS repair
     planned_outputs = []
     for track in tracks:
         number = int(track["track"])
-        output = destination / f"Track {number:02d}.wav"
+        output = destination / cd_rip_output_filename(number, fmt)
         if output.exists():
             raise FileExistsError(f"Output already exists: {output}. Choose another output folder.")
         planned_outputs.append((track, number, output))
@@ -653,25 +1207,14 @@ def _rip_tracks_claimed(
             check_artwork_disc()
             raw_wav = raw_dir / f"Track {number:02d}.wav"
             rep_wav = repaired_dir / f"Track {number:02d}.wav"
-            stats = core.rip_cd_track_to_wav(
-                toc["device"],
-                track,
-                str(raw_wav),
-                "Auto",
-                "Secure",
-                cancellation.event,
-                leadout_lba=toc["leadout_lba"],
-                c2_cfg=c2_cfg,
-                read_offset=read_offset,
-                progress_cb=lambda *messages: progress(" ".join(map(str, messages))),
-            )
+            stats = rip_single_track_wav(track, raw_wav)
             cancellation.check()
             with wave.open(str(raw_wav), "rb") as audio:
                 if audio.getnframes() != int(track["sectors"]) * 588:
                     raise RuntimeError(f"Track {number}: incomplete CD audio; staged disc was not published.")
             bad_lbas = [int(x) for x in (stats.get("bad_lbas") or [])]
             all_bad_lbas.extend(bad_lbas)
-            if stats.get("concealed_sectors", 0) or stats.get("c2_unresolved", 0) or bad_lbas:
+            if stats_have_read_errors(stats):
                 has_read_errors = True
             staged_wavs.append(raw_wav)
             repaired_wavs.append(rep_wav)
@@ -756,17 +1299,60 @@ def _rip_tracks_claimed(
             )
 
         check_artwork_disc()
-        if artwork:
-            for (_track, number, _output), wav_src in zip(planned_outputs, publish_sources):
+        if is_7zlaf:
+            art_bytes = bytes(artwork) if artwork else b""
+            if art_bytes:
+                _validate_cd_artwork_bytes(art_bytes)
+            encoded_dir = Path(stage_root) / "encoded"
+            encoded_dir.mkdir(parents=True, exist_ok=True)
+            final_sources = []
+            for (track, number, output), wav_src in zip(planned_outputs, publish_sources):
                 cancellation.check()
-                progress(f"Embedding and verifying artwork for track {number}...")
-                _embed_wav_artwork(wav_src, artwork, cancellation)
+                track_tags = _cd_track_tags(toc, track, tracks, metadata)
+                staged_7zlaf = encoded_dir / output.name
+                progress(f"Encoding verified track {number:02d} to .7ZLAF ({profile_short}, {backend_label})...")
+                convert_track(
+                    wav_src,
+                    staged_7zlaf,
+                    resolved_profile,
+                    cancellation,
+                    progress,
+                    tags=track_tags,
+                    embed_art=bool(art_bytes),
+                    online_missing=False,
+                    encoder_backend=backend,
+                    artwork_bytes=art_bytes,
+                )
+                progress(f"Verifying exact PCM and metadata for {output.name}...")
+                _verify_staged_7zlaf_matches_wav(
+                    core,
+                    wav_src,
+                    staged_7zlaf,
+                    int(track["sectors"]),
+                    track_tags,
+                    art_bytes,
+                    cancellation,
+                )
+                final_sources.append(staged_7zlaf)
             check_artwork_disc()
+            publish_files = final_sources
+            read_prefix = "Fast/burst 1-pass" if is_fast_read else "Secure"
+            mode_line = f"Mode: {read_prefix} whole-disc .7ZLAF v5 rip ({profile_short}, {backend_label}); {ctdb_summary}"
+        else:
+            if artwork:
+                for (_track, number, _output), wav_src in zip(planned_outputs, publish_sources):
+                    cancellation.check()
+                    progress(f"Embedding and verifying artwork for track {number}...")
+                    _embed_wav_artwork(wav_src, artwork, cancellation)
+                check_artwork_disc()
+            publish_files = publish_sources
+            read_prefix = "Fast/burst 1-pass" if is_fast_read else "Secure"
+            mode_line = f"Mode: {read_prefix} whole-disc WAV rip; {ctdb_summary}"
 
         log_lines = [
             "7ZLAF Studio CD rip log",
             f"Device: {toc['device']}",
-            f"Mode: Secure whole-disc WAV rip; {ctdb_summary}",
+            mode_line,
             f"Configured read offset: {read_offset:+d} samples",
             f"Detected CTDB offset relative to rip: {detected_offset:+d} samples",
             f"C2: {c2_cfg['detail'] if c2_cfg else 'disabled'}",
@@ -776,9 +1362,9 @@ def _rip_tracks_claimed(
 
         published_paths = []
         try:
-            for (track, number, output), wav_src, stats in zip(planned_outputs, publish_sources, track_stats):
+            for (track, number, output), stage_src, stats in zip(planned_outputs, publish_files, track_stats):
                 cancellation.check()
-                _publish(wav_src, output)
+                _publish(stage_src, output)
                 published_paths.append(output)
                 completed.append(str(output))
                 crc = stats.get("crc32", "not supplied")
@@ -798,7 +1384,13 @@ def _rip_tracks_claimed(
             raise
 
     offset_note = f" (detected drive offset {detected_offset:+d} samples)" if detected_offset != 0 and read_offset == 0 else ""
-    return f"Ripped {len(completed)} tracks to WAV ? {ctdb_summary}{offset_note}."
+    if is_fast_read:
+        if is_7zlaf:
+            return f"Ripped {len(completed)} tracks to .7ZLAF ({profile_short}, {backend_label}; Fast/burst 1-pass) — {ctdb_summary}{offset_note}."
+        return f"Ripped {len(completed)} tracks to WAV (Fast/burst 1-pass) — {ctdb_summary}{offset_note}."
+    if is_7zlaf:
+        return f"Ripped {len(completed)} tracks to .7ZLAF ({profile_short}, {backend_label}) — {ctdb_summary}{offset_note}."
+    return f"Ripped {len(completed)} tracks to WAV — {ctdb_summary}{offset_note}."
 
 
 
@@ -887,6 +1479,30 @@ class DirectCdPcmSource:
         for sec in stale:
             self._sector_pcm.pop(sec, None)
 
+    @staticmethod
+    def _parse_c2_read_result(result, count: int) -> tuple[bool, bytes, list[int]]:
+        if (
+            isinstance(result, tuple)
+            and len(result) == 3
+            and isinstance(result[0], bool)
+        ):
+            return bool(result[0]), bytes(result[1] or b""), list(result[2] or ())
+        if isinstance(result, list) and len(result) == count:
+            chunks = []
+            bad_offsets = []
+            for idx, pair in enumerate(result):
+                if not isinstance(pair, tuple) or len(pair) != 2:
+                    return False, b"", [idx]
+                audio_sec, c2_sec = pair
+                if len(audio_sec) != 2352:
+                    return False, b"", [idx]
+                if len(c2_sec) != 294 or any(c2_sec):
+                    bad_offsets.append(idx)
+                chunks.append(bytes(audio_sec))
+            raw = b"".join(chunks)
+            return len(raw) == count * 2352, raw, bad_offsets
+        return False, b"", list(range(count))
+
     def _read_raw_sectors_strict(self, abs_lba: int, count: int) -> bytes:
         if self._custom_reader is not None:
             raw = self._custom_reader(abs_lba, count)
@@ -897,24 +1513,36 @@ class DirectCdPcmSource:
         core = classic_core()
         expected_bytes = count * self.BYTES_PER_SECTOR
         if self.use_c2:
-            ok, raw, bad_offsets = core._read_sectors_sgio_c2(self._handle, abs_lba, count, self._c2_cfg)
-            if ok and len(raw) == expected_bytes and not bad_offsets:
-                return bytes(raw)
+            try:
+                res = core._read_sectors_sgio_c2(self._handle, abs_lba, count, self._c2_cfg)
+                ok, raw, bad_offsets = self._parse_c2_read_result(res, count)
+                if ok and len(raw) == expected_bytes and not bad_offsets:
+                    return bytes(raw)
+            except OSError:
+                pass
             out = bytearray()
             for off in range(count):
                 sec_lba = abs_lba + off
                 sec_ok = False
+                last_err = ""
                 for _attempt in range(2):
                     if self._closed:
                         return b""
-                    ok1, raw1, bad1 = core._read_sectors_sgio_c2(self._handle, sec_lba, 1, self._c2_cfg)
-                    if ok1 and len(raw1) == self.BYTES_PER_SECTOR and not bad1:
-                        out.extend(raw1)
-                        sec_ok = True
-                        break
+                    try:
+                        res1 = core._read_sectors_sgio_c2(self._handle, sec_lba, 1, self._c2_cfg)
+                        ok1, raw1, bad1 = self._parse_c2_read_result(res1, 1)
+                        if ok1 and len(raw1) == self.BYTES_PER_SECTOR and not bad1:
+                            out.extend(raw1)
+                            sec_ok = True
+                            break
+                        last_err = "C2 error pointer flagged" if bad1 else f"short transfer ({len(raw1)} bytes)"
+                    except OSError as exc:
+                        last_err = str(exc)
                 if not sec_ok:
+                    detail = f" ({last_err})" if last_err else ""
                     raise RuntimeError(
-                        f"Unrecoverable CD C2/read error at LBA {sec_lba}; direct CD playback stopped without error concealment."
+                        f"Unrecoverable CD C2/read error at LBA {sec_lba}{detail}; direct CD playback stopped without error concealment. "
+                        f"{_c2_action_hint(last_err)}"
                     )
             return bytes(out)
 
@@ -1120,7 +1748,9 @@ def open_direct_cd_track(item, cancellation, progress, use_c2: bool = False, rea
             c2_cfg = core.probe_drive_c2_support(item.device, test_lba=int(item.start_lba))
             cancellation.check()
             if not c2_cfg.get("supported"):
-                raise RuntimeError(f"Direct CD C2 reads unavailable: {c2_cfg.get('detail', 'drive rejected the probe')}")
+                raise RuntimeError(
+                    _format_c2_unavailable_error("Direct CD C2 reads unavailable", c2_cfg.get("detail", "drive rejected the probe"))
+                )
         progress(f"Buffering CD track {item.track_number:02d} from {item.device}...")
         source = DirectCdPcmSource(
             item.device,
