@@ -48,6 +48,8 @@ libpulse0 (PulseAudio client library), and X11/OpenGL development headers for th
 bundled classic player installed. Both frozen bundles must include the compiled
 libs/_7zlaf_fast.so decoder; AppImage/Flatpak packaging rejects a missing library.
 The script installs the pinned Python dependencies into an isolated build venv.
+Flatpak packaging disables binary stripping and debug-symbol extraction to preserve
+the already frozen, validated application payloads.
 Both platform builders compile a pinned MIT-licensed lfreist/hwinfo helper and
 bundle its executable and MIT/PCI ID BSD notices with the Qt preview. End users
 need no separate HWiNFO application, licence or package installation. Hardware

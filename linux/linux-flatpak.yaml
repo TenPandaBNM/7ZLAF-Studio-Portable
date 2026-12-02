@@ -3,6 +3,9 @@ runtime: org.freedesktop.Platform
 runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 command: zlaf-studio
+build-options:
+  strip: false
+  no-debuginfo: true
 finish-args:
   - --share=ipc
   - --share=network
