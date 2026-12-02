@@ -10,6 +10,17 @@ import subprocess
 ROOT = Path(__file__).resolve().parent.parent
 
 PREVIEW_HISTORY = (
+    ("0.0.6.0 beta 4", (
+        "Selected shared endpoints are retained on both systems; WASAPI shared output permits Windows mixer format conversion without switching devices.",
+        "Exclusive modes require the explicit native hardware backend; stream routing and sample-rate mismatches fail instead of being called bit-perfect.",
+        "The standalone tester uses Qt on native Wayland, representative middle-track encoder excerpts and actionable native inventory helper errors.",
+        "An opt-in single-worker v5 encoder in Conversion settings preserves legacy decoder compatibility and uses less CPU work and memory. Six full-track tests were 0.62% smaller but slower in wall time than multi-core Fast on the test desktop; results are content-dependent.",
+        "MSI ProductVersion advances to 0.6.4; physical DAC, optical-drive and installer-lifecycle checks remain separate acceptance tests.",
+    )),
+    ("0.0.6.0 beta 3 (3924233)", (
+        "Added Windows native decoding and strict WASAPI exclusive playback, whole-disc CTDB verification/repair and native C2 pointer probing.",
+        "Connected direct CD playback, loop/shuffle, metadata and diagnostics settings, and honest rate-limited MusicBrainz requests.",
+    )),
     ("0.0.6.0 beta 2 media hotfix 1 (0077a76)", (
         "Restored the bundled Linux native v5 decoder and repaired preview conversion dependencies and FLAC decoding.",
         "Added desktop PulseAudio and PipeWire shared playback, explicit direct ALSA output, and native gamescope launch checks.",

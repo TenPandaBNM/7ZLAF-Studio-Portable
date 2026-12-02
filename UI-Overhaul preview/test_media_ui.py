@@ -24,6 +24,7 @@ class SilentOutput:
 
     def __init__(self, **options):
         self.samplerate = options["samplerate"]
+        self.device = options.get("device")
 
     def start(self):
         pass
@@ -106,6 +107,47 @@ class MediaUITests(unittest.TestCase):
         self.assertTrue(self.window.single_conversion.start.isEnabled())
         self.assertTrue(self.window.batch_conversion.start.isEnabled())
         self.assertTrue(all(button.isEnabled() for button in self.window.disc_page.buttons))
+
+    def test_shared_selection_is_enabled_persisted_and_used_by_playback(self):
+        from media_services import output_device_key
+        device = {"index": 7, "hw_id": "", "hostapi": "Test API", "is_wasapi": False,
+                  "is_alsa_hw": False, "label": "[Test API] Shared DAC"}
+        panel = self.window.linux_output
+        self.assertFalse(self.window.media.exclusive)
+        self.assertTrue(panel.devices.isEnabled())
+        with patch.object(self.core, "list_audio_output_devices", return_value=[device]), \
+             patch.object(self.core.sd, "OutputStream", side_effect=SilentOutput) as output:
+            panel.refresh_devices()
+            self.wait_jobs()
+            panel.devices.setCurrentIndex(1)
+            key = output_device_key(device)
+            self.assertEqual(self.window.media.output_hw_id, key)
+            self.assertEqual(panel.settings.value(panel.device_key), key)
+            self.assertEqual(self.window.media.resolve_output(), device)
+            self.window.media.play_index(0)
+            self.wait_jobs()
+            deadline = time.monotonic() + 3
+            while not output.called and time.monotonic() < deadline:
+                QTest.qWait(20)
+            self.assertEqual(self.errors, [])
+            self.assertEqual(output.call_args.kwargs["device"], 7)
+            self.assertFalse(self.window.media.engine.get_output_status()[1])
+            self.window.media.stop()
+
+    def test_saved_shared_endpoint_resolves_new_index_not_default_or_ambiguous(self):
+        from media_services import output_device_key
+        device = {"index": 7, "hw_id": "", "hostapi": "Test API", "label": "Shared DAC"}
+        self.window.media.configure_output(False, output_device_key(device))
+        moved = dict(device, index=12)
+        with patch.object(self.core, "list_audio_output_devices", return_value=[moved]):
+            self.assertEqual(self.window.media.resolve_output()["index"], 12)
+        for available in ([], [device, moved]):
+            with self.subTest(devices=available), \
+                 patch.object(self.core, "list_audio_output_devices", return_value=available):
+                with self.assertRaisesRegex(RuntimeError, "unavailable or ambiguous"):
+                    self.window.media.resolve_output()
+        self.window.media.configure_output(False, "")
+        self.assertIsNone(self.window.media.resolve_output()["index"])
 
     @unittest.skipUnless(sys.platform == "win32", "Windows WASAPI settings")
     def test_wasapi_selection_opens_exclusive_and_disables_volume(self):
@@ -662,6 +704,81 @@ class MediaUITests(unittest.TestCase):
         self.assertTrue(rip_mock.call_args.kwargs["use_ctdb"])
         self.assertTrue(rip_mock.call_args.kwargs["use_c2"])
         self.assertEqual(rip_mock.call_args.kwargs["read_offset"], 48)
+
+    def test_encoder_backend_selector_switches_single_and_batch_conversion_end_to_end(self):
+        import concurrent.futures
+
+        def wait_python_jobs():
+            deadline = time.monotonic() + 15
+            while self.window.media.jobs and time.monotonic() < deadline:
+                time.sleep(0.01)
+                self.app.processEvents()
+            self.assertFalse(self.window.media.jobs)
+
+        wait_python_jobs()
+        combo = self.window.encoder_backend_combo
+        self.assertEqual(combo.currentData(), "classic")
+        self.assertIn("classic v5 encoder", self.window.single_conversion.notice.text())
+        self.assertIn("classic v5 encoder", self.window.batch_conversion.notice.text())
+
+        # Switch Settings > Conversion selector to low_end
+        combo.setCurrentIndex(combo.findData("low_end"))
+        self.assertEqual(combo.currentData(), "low_end")
+        self.assertIn("opt-in low-end v5 encoder", self.window.single_conversion.notice.text())
+        self.assertIn("opt-in low-end v5 encoder", self.window.batch_conversion.notice.text())
+
+        single_src = self.root / "SingleIn.wav"
+        orig_track_pcm = write_wav(single_src, 8192)
+        single_out = self.root / "SingleLowEnd.7ZLAF"
+        self.window.single_conversion.source.setText(str(single_src))
+        self.window.single_conversion.output.setText(str(single_out))
+        self.window.single_conversion.title_entry.setText("LowEnd Single")
+        self.window.single_conversion.artist_entry.setText("Tester")
+
+        batch_src = self.root / "album_in"
+        batch_src.mkdir()
+        t1_pcm = write_wav(batch_src / "01 A.wav", 4096)
+        t2_pcm = write_wav(batch_src / "02 B.wav", 4096)
+        batch_dst = self.root / "album_out"
+
+        with patch.object(
+            concurrent.futures,
+            "ProcessPoolExecutor",
+            side_effect=AssertionError("low_end UI conversion must not spawn ProcessPoolExecutor"),
+        ), patch.object(
+            self.core,
+            "encode_audio_to_7zlaf_v5",
+            side_effect=AssertionError("classic encoder must not run when low_end is selected"),
+        ):
+            self.window.single_conversion.convert()
+            wait_python_jobs()
+            self.assertEqual(self.errors, [])
+            self.assertTrue(single_out.exists())
+            meta_s, pcm_s = self.core.decode_7zlaf(str(single_out))
+            self.assertEqual(pcm_s, orig_track_pcm)
+            self.assertEqual(meta_s["tags"]["title"], "LowEnd Single")
+            self.assertEqual(meta_s["tags"]["artist"], "Tester")
+
+            self.window.clear_queue()
+            self.window.batch_conversion.source.setText(str(batch_src))
+            self.window.batch_conversion.output.setText(str(batch_dst))
+            self.window.batch_conversion.convert()
+            wait_python_jobs()
+            self.assertEqual(self.errors, [])
+
+        out_a = batch_dst / "01 A.7ZLAF"
+        out_b = batch_dst / "02 B.7ZLAF"
+        self.assertTrue(out_a.exists() and out_b.exists())
+        self.assertEqual(self.core.decode_7zlaf(str(out_a))[1], t1_pcm)
+        self.assertEqual(self.core.decode_7zlaf(str(out_b))[1], t2_pcm)
+        self.assertEqual(self.window.audio_queue.paths, (out_a, out_b))
+
+        # Verify queued low_end output plays cleanly through the classic playback engine
+        self.window.media.play_index(0)
+        wait_python_jobs()
+        self.assertEqual(self.errors, [])
+        self.assertEqual(self.window.media.path, out_a)
+        self.window.media.stop()
 
 
 if __name__ == "__main__":

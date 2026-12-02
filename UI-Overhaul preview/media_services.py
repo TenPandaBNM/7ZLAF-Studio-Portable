@@ -19,10 +19,26 @@ import PIL.Image
 from PySide6.QtCore import QThread, Signal
 
 from audio_queue import AUDIO_EXTENSIONS
+from low_end_encoder import (
+    DEFAULT_ENCODER_BACKEND,
+    ENCODER_BACKEND_CLASSIC,
+    ENCODER_BACKEND_LOW_END,
+    ENCODER_BACKEND_SPECS,
+    ENCODER_BACKENDS_BY_ID,
+    encode_audio_to_7zlaf_v5_low_end,
+    get_encoder_backend_spec,
+    normalize_encoder_backend,
+)
 
 
 _core = None
 _core_lock = threading.Lock()
+
+
+def output_device_key(device):
+    if device.get("index") is None:
+        return ""
+    return device.get("hw_id") or "shared:" + json.dumps([device.get("hostapi", ""), device["label"]], ensure_ascii=True)
 
 
 def classic_core():
@@ -169,7 +185,8 @@ def _lookup_missing_metadata(core, source, metadata, artwork, embed_art, cancell
     return metadata, artwork
 
 
-def convert_track(source, destination, profile, cancellation, progress, tags=None, embed_art=True, online_missing=False):
+def convert_track(source, destination, profile, cancellation, progress, tags=None, embed_art=True, online_missing=False, encoder_backend=DEFAULT_ENCODER_BACKEND):
+    backend = normalize_encoder_backend(encoder_backend)
     core = classic_core()
     if profile not in core.PROFILES:
         matches = [name for name in core.PROFILES if name.startswith(profile + " v5 ")]
@@ -200,8 +217,20 @@ def convert_track(source, destination, profile, cancellation, progress, tags=Non
                 cancellation.check()
                 progress(str(message))
 
-            result = core.encode_audio_to_7zlaf_v5(str(source), str(output), profile,
-                                                 tags=metadata, art_bytes=artwork, progress_cb=report)
+            if backend == ENCODER_BACKEND_LOW_END:
+                result = encode_audio_to_7zlaf_v5_low_end(
+                    core,
+                    str(source),
+                    str(output),
+                    profile,
+                    tags=metadata,
+                    art_bytes=artwork,
+                    progress_cb=report,
+                    cancel_check=cancellation.check,
+                )
+            else:
+                result = core.encode_audio_to_7zlaf_v5(str(source), str(output), profile,
+                                                     tags=metadata, art_bytes=artwork, progress_cb=report)
             cancellation.check()
             if not result.get("lossless_ok"):
                 raise RuntimeError("Lossless verification failed; output was not published.")
@@ -211,7 +240,8 @@ def convert_track(source, destination, profile, cancellation, progress, tags=Non
         core._DECODE_TLS.cancel_flag = None
 
 
-def convert_folder(source, destination, profile, recursive, cancellation, progress, embed_art=True, tags=None, return_outputs=False, online_missing=False):
+def convert_folder(source, destination, profile, recursive, cancellation, progress, embed_art=True, tags=None, return_outputs=False, online_missing=False, encoder_backend=DEFAULT_ENCODER_BACKEND):
+    backend = normalize_encoder_backend(encoder_backend)
     source, destination = Path(source).resolve(), Path(destination).resolve()
     if not source.is_dir():
         raise NotADirectoryError(f"Source folder not found: {source}")
@@ -234,7 +264,7 @@ def convert_folder(source, destination, profile, recursive, cancellation, progre
             progress(f"Skipping existing output: {output}")
             continue
         progress(f"File {index}/{len(files)}: {path.name}")
-        completed.append(convert_track(path, output, profile, cancellation, progress, tags=tags, embed_art=embed_art, online_missing=online_missing))
+        completed.append(convert_track(path, output, profile, cancellation, progress, tags=tags, embed_art=embed_art, online_missing=online_missing, encoder_backend=backend))
     summary = f"Converted {len(completed)} files; skipped {skipped} existing outputs."
     return (summary, completed) if return_outputs else summary
 

@@ -56,6 +56,9 @@ def run_command(args, diagnostics, cancelled, timeout=20):
             if stderr.strip():
                 diagnostics.append(f"Provider warning: {stderr.decode('utf-8', errors='replace').strip()[:500]}")
             return stdout.decode("utf-8-sig")
+    except PermissionError as error:
+        diagnostics.append(f"Provider execution denied: {error}. Check the helper's executable permissions, the filesystem noexec mount option, and SELinux/AppArmor policy. Extract on an executable filesystem or reinstall the official package; no permissions or security policy were changed.")
+        return None
     except (OSError, UnicodeError) as error:
         diagnostics.append(f"Provider failed: {error}")
         return None

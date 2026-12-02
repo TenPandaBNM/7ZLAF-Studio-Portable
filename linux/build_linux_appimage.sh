@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INPUT="${ZLAF_APPIMAGE_INPUT:-$ROOT/build/linux-flatpak-input}"
-OUTPUT="${ZLAF_APPIMAGE_OUTPUT:-$ROOT/dist/7ZLAF-Studio-UI-Preview-x86_64.AppImage}"
+OUTPUT="${ZLAF_APPIMAGE_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.6.0beta4-x86_64.AppImage}"
 APPIMAGETOOL="${APPIMAGETOOL:-appimagetool}"
 
 if [[ "$(uname -m)" != x86_64 ]]; then

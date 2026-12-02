@@ -14,6 +14,17 @@ from system_info import (
 
 
 class SystemInfoTests(unittest.TestCase):
+    def test_helper_execution_denied_is_actionable_without_changing_permissions(self):
+        diagnostics = []
+        with patch("system_info.subprocess.Popen", side_effect=PermissionError("permission denied")), \
+             patch("system_info.os.chmod") as chmod:
+            self.assertIsNone(run_command(["bundled-helper"], diagnostics, lambda: False))
+        report = " ".join(diagnostics)
+        self.assertIn("noexec", report)
+        self.assertIn("SELinux/AppArmor", report)
+        self.assertIn("no permissions", report)
+        chmod.assert_not_called()
+
     def test_cpu_capabilities_report_baseline_and_no_inferred_zero_copy(self):
         from numpy._core import _multiarray_umath
         features = {"SSE2": True, "AVX": False, "AVX2": False, "AVX512F": False}

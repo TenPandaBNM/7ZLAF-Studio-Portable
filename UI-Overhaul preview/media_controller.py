@@ -12,6 +12,7 @@ from media_services import (
     normalize_optical_device,
     open_direct_cd_track,
     optical_drive_owner,
+    output_device_key,
 )
 
 
@@ -161,15 +162,18 @@ class MediaController(QObject):
                     self.changed.emit()
 
     def resolve_output(self):
-        if not self.exclusive:
+        if not self.exclusive and not self.output_hw_id:
             return {"index": None, "hw_id": "", "is_alsa_hw": False, "is_wasapi": False}
         is_windows = sys.platform == "win32"
         kind = "is_wasapi" if is_windows else "is_alsa_hw"
         backend = "WASAPI" if is_windows else "ALSA"
         devices = classic_core().list_audio_output_devices()
-        matches = [item for item in devices if item.get(kind) and item.get("hw_id") == self.output_hw_id]
+        matches = [item for item in devices if item.get("index") is not None
+                   and output_device_key(item) == self.output_hw_id
+                   and (not self.exclusive or item.get(kind))]
         if len(matches) != 1:
-            raise RuntimeError(f"Bit-perfect {backend} device '{self.output_hw_id}' is unavailable or ambiguous. Refresh Settings > Playback and select a unique DAC; no shared fallback is used.")
+            mode = f"Bit-perfect {backend}" if self.exclusive else "Shared output"
+            raise RuntimeError(f"{mode} device '{self.output_hw_id}' is unavailable or ambiguous. Refresh Settings > Playback and select a unique output; no default/shared fallback is used.")
         return matches[0]
 
     def configure_output(self, exclusive, hw_id=""):
@@ -181,7 +185,8 @@ class MediaController(QObject):
         self.playback_state = "stopped"
         self.path, self.meta = None, {}
         backend = "WASAPI" if sys.platform == "win32" else "ALSA"
-        self.last_output_status = f"Bit-perfect requested; select/play a track to open the {backend} DAC" if self.exclusive else "Shared desktop output; not bit-perfect"
+        shared_route = "selected endpoint" if self.output_hw_id else "desktop default"
+        self.last_output_status = f"Bit-perfect requested; select/play a track to open the {backend} DAC" if self.exclusive else f"Shared {shared_route}; not bit-perfect (OS mixer may resample)"
         self.output_changed.emit(self.last_output_status)
         self.changed.emit()
 

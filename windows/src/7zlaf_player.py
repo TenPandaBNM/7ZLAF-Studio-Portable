@@ -33,7 +33,7 @@ import email.utils as _email_utils
 #   anonymous/default-library bucket (per-User-Agent caps are aggregate across callers).
 # - Neither User-Agent identification nor OAuth2 user login increases the ~1 req/sec/IP rate limit
 #   or guarantees zero HTTP 503 responses under server load; retain client pacing + Retry-After backoff.
-MUSICBRAINZ_USER_AGENT = "7ZLAF-Studio/0.0.6.0beta3 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
+MUSICBRAINZ_USER_AGENT = "7ZLAF-Studio/0.0.6.0beta4 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
 _Z7_USER_AGENT = MUSICBRAINZ_USER_AGENT
 _MB_RATE_LOCK = threading.Lock()
 _MB_NEXT_ALLOWED_T = 0.0
@@ -6844,7 +6844,7 @@ PWMETA_BIN = shutil.which("pw-metadata")
 def list_audio_output_devices() -> list[dict]:
     """Enumerate output devices, prioritizing direct ALSA hardware (hw:X,Y) & WASAPI endpoints."""
     devices = [{
-        "label": "System Default (PipeWire / Shared)",
+        "label": "System Default (Shared)",
         "index": None,
         "hw_id": "",
         "card_idx": None,
@@ -6868,7 +6868,7 @@ def list_audio_output_devices() -> list[dict]:
         ha_name = str(hostapis[ha_idx].get("name", "")) if 0 <= ha_idx < len(hostapis) else ""
         is_wasapi = "WASAPI" in ha_name.upper()
         m_hw = re.search(r"\(hw:(\d+),(\d+)\)", name)
-        if m_hw:
+        if m_hw and "ALSA" in ha_name.upper():
             card_num = int(m_hw.group(1))
             hw_id = f"hw:{m_hw.group(1)},{m_hw.group(2)}"
             alsa_hw_items.append({
@@ -6891,19 +6891,41 @@ def list_audio_output_devices() -> list[dict]:
                 "hostapi": ha_name,
             })
         else:
-            # Keep useful system endpoints like pipewire / pulse / jack / CoreAudio
-            if name.lower() in ("default", "sysdefault", "pipewire", "pulse") or os.name != "posix":
-                other_items.append({
-                    "label": f"[{ha_name or 'Out'}] {name}",
-                    "index": idx,
-                    "hw_id": "",
-                    "card_idx": None,
-                    "is_alsa_hw": False,
-                    "is_wasapi": False,
-                    "hostapi": ha_name,
-                })
+            other_items.append({
+                "label": f"[{ha_name or 'Out'}] {name}",
+                "index": idx,
+                "hw_id": "",
+                "card_idx": None,
+                "is_alsa_hw": False,
+                "is_wasapi": False,
+                "hostapi": ha_name,
+            })
 
     return devices + alsa_hw_items + other_items
+
+
+def _output_device_info(sd_mod, selection):
+    """Resolve the requested output once, including the actual PortAudio default."""
+    info = dict(selection) if isinstance(selection, dict) else {"index": selection}
+    index = info.get("index")
+    if index is None:
+        index = sd_mod.default.device[1]
+        if index is None or index < 0:
+            raise RuntimeError("No default audio output device is available.")
+    if not info.get("hw_id") or "is_wasapi" not in info or info.get("index") is None:
+        device = sd_mod.query_devices(index)
+        hostapi = sd_mod.query_hostapis(device["hostapi"])
+        info["hw_id"] = device["name"]
+        info["is_wasapi"] = "WASAPI" in hostapi["name"].upper()
+    info["index"] = index
+    return info
+
+
+def _stream_output_index(stream, requested_index):
+    index = stream.device
+    if isinstance(index, (tuple, list)):
+        index = index[1]
+    return index if isinstance(index, int) else requested_index
 
 
 class _PipeWireExclusiveGuard:
@@ -7068,13 +7090,14 @@ class AudioEngine:
         self.stream_sw = 0
         self.stream_exclusive = False
         self.stream_dev_idx = None
+        self.stream_device_name = ""
 
         self.target_sr = 0
         self.target_ch = 0
         self.target_sw = 2
         self.exclusive_mode = False
         self.selected_device: dict = {
-            "label": "System Default (PipeWire / Shared)",
+            "label": "System Default (Shared)",
             "index": None,
             "hw_id": "",
             "card_idx": None,
@@ -7174,11 +7197,10 @@ class AudioEngine:
     def set_dsp_bypass(self, bypass: bool):
         with self.lock:
             self.dsp_bypass = bool(bypass)
-            if not self.exclusive_mode:
-                hw_id = (self.selected_device or {}).get("hw_id") or "System Default"
-                sr = self.stream_sr or self.target_sr or 44100
-                dsp_note = "DSP bypassed; OS mixer active, not bit-perfect" if self.dsp_bypass else "EQ Active"
-                self.output_status_text = f"Shared: {sr} Hz -> {hw_id} ({dsp_note})"
+            if not self.exclusive_mode and self.stream is not None:
+                hw_id = self.stream_device_name
+                dsp_note = "DSP bypassed" if self.dsp_bypass else "EQ Active"
+                self.output_status_text = f"Shared: {self.stream_sr} Hz -> {hw_id} [device {self.stream_dev_idx}] ({dsp_note}; OS mixer active, not bit-perfect)"
                 self.output_is_bitperfect = False
 
     def _rebuild_eq_locked(self):
@@ -7277,10 +7299,15 @@ class AudioEngine:
             try:
                 stream = sd.RawOutputStream(samplerate=sr, channels=ch, dtype=dtype, blocksize=blocksize,
                                             device=dev_idx, extra_settings=extra, clip_off=True, dither_off=True)
+                if int(stream.samplerate) != sr or _stream_output_index(stream, dev_idx) != dev_idx:
+                    raise RuntimeError("The opened stream does not match the requested rate and device")
                 stream.start()
             except Exception as error:
                 if stream is not None:
-                    stream.close()
+                    try:
+                        stream.close()
+                    except Exception as close_error:
+                        _v_log("player", "WARN", f"Exclusive output cleanup failed: {close_error}")
                 raise RuntimeError(f"WASAPI exclusive output failed for {hw_id} ({sr} Hz, {ch} ch, {dtype}): {error}. No shared fallback was opened.") from error
             self.stream = stream
             self.stream_is_raw = True
@@ -7288,48 +7315,60 @@ class AudioEngine:
             self.stream_sr, self.stream_ch, self.stream_sw = sr, ch, sw
             self.stream_exclusive = True
             self.stream_dev_idx = dev_idx
+            self.stream_device_name = hw_id
             with self.lock:
                 self.output_is_bitperfect = True
                 self.output_status_text = f"BIT-PERFECT: {sr} Hz / {sw * 8}-bit | WASAPI exclusive {hw_id}; volume/EQ bypassed"
                 _v_log("player", "AUDIO", f"Opened {self.output_status_text}")
             return
         self._pw_guard.release_all()
-        fallback_reason = ""
 
-        # --- Standard Shared Float32 Path (with 10-Band EQ & Software Volume) ---
-        for kw in (
-            {"samplerate": sr, "channels": ch, "dtype": "float32", "blocksize": blocksize, "latency": 0.25, "device": dev_idx},
-            {"samplerate": sr, "channels": ch, "dtype": "float32", "blocksize": blocksize, "latency": "high", "device": dev_idx},
-            {"samplerate": sr, "channels": ch, "dtype": "float32", "device": dev_idx},
-            {"samplerate": sr, "channels": ch, "dtype": "float32"},
-        ):
-            if kw.get("device") is None:
-                kw.pop("device", None)
+        # The endpoint stays fixed across retries; WASAPI performs shared-mode conversion.
+        info = _output_device_info(sd, dev_info)
+        dev_idx, hw_id = info["index"], info["hw_id"]
+        extra = None
+        if info.get("is_wasapi"):
+            if not hasattr(sd, "WasapiSettings"):
+                raise RuntimeError("This PortAudio build does not provide WASAPI shared-mode conversion.")
+            extra = sd.WasapiSettings(exclusive=False, auto_convert=True)
+        last_error = None
+        for latency in (0.25, "high", None):
+            kw = {"samplerate": sr, "channels": ch, "dtype": "float32", "blocksize": blocksize, "device": dev_idx}
+            if latency is not None:
+                kw["latency"] = latency
+            if extra is not None:
+                kw["extra_settings"] = extra
+            st = None
             try:
                 st = sd.OutputStream(**kw)
+                actual_sr = int(st.samplerate)
+                actual_idx = _stream_output_index(st, dev_idx)
+                if actual_idx != dev_idx or actual_sr != sr:
+                    raise RuntimeError(f"Opened device {actual_idx} at {actual_sr} Hz instead of requested device {dev_idx} at {sr} Hz")
                 st.start()
                 self.stream = st
                 self.stream_is_raw = False
                 self.stream_dtype = "float32"
-                self.stream_sr = sr
+                self.stream_sr = actual_sr
                 self.stream_ch = ch
                 self.stream_sw = sw
                 self.stream_exclusive = False
-                self.stream_dev_idx = dev_idx
+                self.stream_dev_idx = actual_idx
+                self.stream_device_name = hw_id
                 with self.lock:
                     self.output_is_bitperfect = False
-                    if fallback_reason:
-                        self.output_status_text = f"Exclusive fallback ({fallback_reason}) -> Shared"
-                        _v_log("player", "WARN", self.output_status_text)
-                    else:
-                        d_lbl = hw_id or "System Default"
-                        dsp_note = "DSP bypassed; OS mixer active, not bit-perfect" if self.dsp_bypass else "EQ Active"
-                        self.output_status_text = f"Shared: {sr} Hz -> {d_lbl} ({dsp_note})"
-                        _v_log("player", "AUDIO", f"Opened {self.output_status_text}")
+                    dsp_note = "DSP bypassed" if self.dsp_bypass else "EQ Active"
+                    self.output_status_text = f"Shared: {self.stream_sr} Hz -> {hw_id} [device {self.stream_dev_idx}] ({dsp_note}; OS mixer active, not bit-perfect)"
+                    _v_log("player", "AUDIO", f"Opened {self.output_status_text}")
                 return
-            except Exception:
-                continue
-        raise RuntimeError(f"Could not open audio output stream ({sr} Hz, {ch} ch).")
+            except Exception as error:
+                last_error = error
+                if st is not None:
+                    try:
+                        st.close()
+                    except Exception as close_error:
+                        _v_log("player", "WARN", f"Shared output cleanup failed: {close_error}")
+        raise RuntimeError(f"Shared output failed for {hw_id} [device {dev_idx}] ({sr} Hz, {ch} ch): {last_error}. No other device was opened.") from last_error
 
     def _close_stream_internal(self, release_hw: bool = False):
         if self.stream is not None:
@@ -7346,6 +7385,8 @@ class AudioEngine:
             self.stream_ch = 0
             self.stream_sw = 0
             self.stream_exclusive = False
+            self.stream_dev_idx = None
+            self.stream_device_name = ""
             with self.lock:
                 self.output_is_bitperfect = False
                 self.output_status_text = "Audio output closed"
@@ -7533,9 +7574,12 @@ class AudioEngine:
                             self.stream.write(silent)
                     last_active = time.perf_counter()
                 except Exception as error:
+                    self._close_stream_internal(release_hw=True)
                     with self.lock:
                         self.playing = False
                         self._last_error = str(error) or type(error).__name__
+                        self.output_is_bitperfect = False
+                        self.output_status_text = f"Output error: {self._last_error}"
                     self._wake_event.wait(0.05)
                     continue
 
@@ -10130,8 +10174,9 @@ class DirectCDStreamEngine:
         self.paused = False
         self.active = False
         self.backend_name = ""
-        self.output_mode_desc = "S16_LE 44.1kHz Bit-Perfect"
+        self.output_mode_desc = "Audio output closed"
         self._stream_dtype = "int16"
+        self._stream_device = None
 
         self._queue: _z7_col.deque = _z7_col.deque()
         self._queued_frames = 0
@@ -10180,54 +10225,44 @@ class DirectCDStreamEngine:
         self.bit_perfect = bool(enabled)
 
     def _open_output_stream(self, sd_mod, output_device):
-        """Open native int16 S16_LE 44.1kHz stream with dither_off/clip_off for bit-perfect output."""
-        attempts = []
+        """Open only the requested endpoint, with strict exclusive or shared conversion."""
+        self.output_mode_desc = "Opening CD output..."
+        if self.bit_perfect and (output_device is None or isinstance(output_device, dict) and output_device.get("index") is None):
+            raise RuntimeError("Bit-perfect CD output requires an explicitly selected WASAPI device; no shared fallback was opened.")
+        info = _output_device_info(sd_mod, output_device)
+        index, name = info["index"], info["hw_id"]
+        if self.bit_perfect and not info.get("is_wasapi"):
+            raise RuntimeError("Bit-perfect CD output requires an explicitly selected WASAPI device; no shared fallback was opened.")
+        kwargs = {"samplerate": _CD_SR, "channels": 2, "dtype": "int16" if self.bit_perfect else "float32",
+                  "blocksize": 2048, "device": index, "callback": self._audio_callback}
+        if info.get("is_wasapi"):
+            if not hasattr(sd_mod, "WasapiSettings"):
+                raise RuntimeError("This PortAudio build does not provide WASAPI output settings.")
+            kwargs["extra_settings"] = (sd_mod.WasapiSettings(exclusive=True, auto_convert=False, explicit_sample_format=True)
+                                        if self.bit_perfect else sd_mod.WasapiSettings(exclusive=False, auto_convert=True))
         if self.bit_perfect:
-            attempts.extend([
-                (output_device, "int16", True, "Bit-Perfect S16_LE 44.1kHz (Dither/DSP Bypass)"),
-                (None, "int16", True, "Bit-Perfect S16_LE 44.1kHz Default (Dither/DSP Bypass)"),
-                (output_device, "float32", True, "Bit-Exact 16->32f Unity 44.1kHz (Dither Off)"),
-                (None, "float32", True, "Bit-Exact 16->32f Unity 44.1kHz Default"),
-            ])
-        else:
-            attempts.extend([
-                (output_device, "float32", False, "Software Volume Float32 44.1kHz"),
-                (None, "float32", False, "Software Volume Float32 44.1kHz Default"),
-            ])
-
-        last_exc = None
-        for dev_arg, dtype_arg, no_dither, desc in attempts:
-            self._stream_dtype = dtype_arg
-            kwargs = {
-                "samplerate": _CD_SR,
-                "channels": 2,
-                "dtype": dtype_arg,
-                "blocksize": 2048,
-                "device": dev_arg,
-                "callback": self._audio_callback,
-            }
-            if no_dither:
-                kwargs["dither_off"] = True
-                kwargs["clip_off"] = True
-            try:
-                st = sd_mod.OutputStream(**kwargs)
-                st.start()
-                self.output_mode_desc = desc
-                return st
-            except TypeError:
-                kwargs.pop("dither_off", None)
-                kwargs.pop("clip_off", None)
+            kwargs.update(dither_off=True, clip_off=True)
+        st = None
+        try:
+            st = sd_mod.OutputStream(**kwargs)
+            actual_idx = _stream_output_index(st, index)
+            rate = int(st.samplerate)
+            if actual_idx != index or rate != _CD_SR:
+                raise RuntimeError("The opened stream does not match the requested rate and device")
+            st.start()
+            self._stream_dtype = kwargs["dtype"]
+            self._stream_device = actual_idx
+            mode = "WASAPI exclusive bit-perfect" if self.bit_perfect else "Shared, OS mixer active, not bit-perfect"
+            self.output_mode_desc = f"{mode}: {rate} Hz -> {name} [device {self._stream_device}]"
+            return st
+        except Exception as error:
+            if st is not None:
                 try:
-                    st = sd_mod.OutputStream(**kwargs)
-                    st.start()
-                    self.output_mode_desc = desc
-                    return st
-                except Exception as exc:
-                    last_exc = exc
-            except Exception as exc:
-                last_exc = exc
-
-        raise RuntimeError(f"Could not open 44.1 kHz audio output stream: {last_exc}")
+                    st.close()
+                except Exception as close_error:
+                    _v_log("player", "WARN", f"CD output cleanup failed: {close_error}")
+            self.output_mode_desc = f"Output error: {error}"
+            raise RuntimeError(f"CD output failed for {name} [device {index}] ({_CD_SR} Hz): {error}. No other device was opened.") from error
 
     def start_track(self, track_idx: int = 0, offset_sec: float = 0.0, output_device=None):
         if not self.tracks:
@@ -10238,7 +10273,8 @@ class DirectCDStreamEngine:
         target_lba = max(tr["start_lba"], min(target_lba, tr["end_lba"] - 1))
 
         want_dtype = "int16" if self.bit_perfect else "float32"
-        if self.active and self._stream is not None and (self._stream_dtype == want_dtype or not self.bit_perfect):
+        requested_index = output_device.get("index") if isinstance(output_device, dict) else output_device
+        if self.active and self._stream is not None and self._stream_dtype == want_dtype and requested_index == self._stream_device:
             self.seek_lba(target_lba)
             self.paused = False
             return
@@ -10272,7 +10308,11 @@ class DirectCDStreamEngine:
         if sd_mod is None:
             import sounddevice as sd_mod
 
-        self._stream = self._open_output_stream(sd_mod, output_device)
+        try:
+            self._stream = self._open_output_stream(sd_mod, output_device)
+        except Exception:
+            self.stop()
+            raise
 
     def seek_lba(self, target_lba: int):
         if not self.tracks:
@@ -10325,6 +10365,8 @@ class DirectCDStreamEngine:
         st = self._stream
         self._stream = None
         if st is not None:
+            self._stream_device = None
+            self.output_mode_desc = "Audio output closed"
             try:
                 st.stop()
             except Exception:
@@ -15323,7 +15365,7 @@ class SevenZLAFStudioApp:
             if eng.active:
                 idx, pos_s, _d = eng.get_position()
                 if idx >= 0:
-                    out_dev = getattr(self, "selected_output_device", None)
+                    out_dev = dict(self.engine.selected_device)
                     eng.stop()
                     eng.start_track(idx, offset_sec=pos_s, output_device=out_dev)
                     self._update_main_player_ui_for_cd(idx, pos_s, eng.tracks[idx]["duration"])
@@ -15962,7 +16004,7 @@ class SevenZLAFStudioApp:
                 except Exception:
                     pass
 
-        out_dev = getattr(self, "selected_output_device", None)
+        out_dev = dict(self.engine.selected_device)
         eng.start_track(track_idx, offset_sec=0.0, output_device=out_dev)
         self._set_main_play_btn_text(False)
 

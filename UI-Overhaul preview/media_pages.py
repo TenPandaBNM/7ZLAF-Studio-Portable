@@ -9,7 +9,22 @@ from PySide6.QtWidgets import (
     QLineEdit, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from media_services import classic_core, convert_folder, convert_track, disc_presence, disc_signature, eject_disc, optical_drive_owner, read_v5_metadata, rip_tracks, save_v5_metadata_copy
+from media_services import (
+    DEFAULT_ENCODER_BACKEND,
+    ENCODER_BACKEND_LOW_END,
+    classic_core,
+    convert_folder,
+    convert_track,
+    disc_presence,
+    disc_signature,
+    eject_disc,
+    normalize_encoder_backend,
+    optical_drive_owner,
+    output_device_key,
+    read_v5_metadata,
+    rip_tracks,
+    save_v5_metadata_copy,
+)
 
 
 def music_folder():
@@ -27,11 +42,11 @@ class LinuxPlaybackSettings(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.devices = QComboBox()
-        self.devices.setAccessibleName(f"Bit-perfect {self.backend} device")
-        self.devices.addItem(f"Select a {self.backend} output device...", "")
+        self.devices.setAccessibleName("Audio output device")
+        self.devices.addItem("System Default (Shared)", "")
         saved = settings.value(self.device_key, "", type=str)
         if saved:
-            self.devices.addItem(f"Saved {self.backend} {saved} (refresh to confirm)", saved)
+            self.devices.addItem(f"Saved output {saved} (refresh to confirm)", saved)
             self.devices.setCurrentIndex(1)
         layout.addWidget(self.devices)
         self.refresh = QPushButton("Refresh audio devices")
@@ -42,7 +57,7 @@ class LinuxPlaybackSettings(QWidget):
         self.output.setTextFormat(Qt.TextFormat.PlainText)
         self.output.setWordWrap(True)
         layout.addWidget(self.output)
-        notice_text = ("Shared output uses the Windows audio mixer. Bit-perfect requires an exclusive WASAPI endpoint at the source format; volume, EQ and fades are bypassed. The device may be unavailable to other applications. If unavailable, playback fails rather than falling back to shared output." if self.windows else "Shared output uses the desktop PipeWire/PulseAudio route. Bit-perfect requires direct ALSA hw access at the source rate; volume, EQ, fades and resampling are bypassed. It can take the selected DAC away from desktop audio. If unavailable, playback fails rather than falling back to shared output.")
+        notice_text = ("Shared output honors the selected endpoint and allows Windows mixer conversion to the endpoint's format. It is not bit-perfect. Bit-perfect requires an explicit exclusive WASAPI endpoint at the source format; volume, EQ and fades are bypassed. No fallback to a different device is used." if self.windows else "System Default (Shared) uses desktop PipeWire/PulseAudio; other selections use the named PortAudio endpoint. Shared output is not bit-perfect. Bit-perfect requires explicit direct ALSA hw access at the source rate; volume, EQ, fades and resampling are bypassed. No shared or different-device fallback is used.")
         notice = QLabel(notice_text)
         notice.setWordWrap(True)
         layout.addWidget(notice)
@@ -55,7 +70,7 @@ class LinuxPlaybackSettings(QWidget):
     def update_controls(self):
         busy = "Decode" in self.media.jobs or "OutputDevices" in self.media.jobs or self.media.closing
         self.exclusive.setEnabled(not busy)
-        self.devices.setEnabled(self.exclusive.isChecked() and not busy)
+        self.devices.setEnabled(not busy)
         self.refresh.setEnabled(not busy)
 
     def refresh_devices(self):
@@ -63,18 +78,18 @@ class LinuxPlaybackSettings(QWidget):
             previous = self.devices.currentData()
             self.devices.blockSignals(True)
             self.devices.clear()
-            self.devices.addItem(f"Select a {self.backend} output device...", "")
+            self.devices.addItem("System Default (Shared)", "")
             for device in devices:
-                if device.get(self.device_flag):
-                    self.devices.addItem(device["label"], device["hw_id"])
+                if device.get("index") is not None:
+                    self.devices.addItem(device["label"], output_device_key(device))
             index = self.devices.findData(previous)
             if index < 0 and previous:
                 self.devices.addItem(f"Unavailable: {previous}", previous)
                 index = self.devices.count() - 1
             self.devices.setCurrentIndex(max(0, index))
             self.devices.blockSignals(False)
-            count = sum(bool(device.get(self.device_flag)) for device in devices)
-            self.media.status.emit(f"Found {count} {self.backend} output devices. Shared output does not require selecting one.")
+            count = sum(device.get("index") is not None for device in devices)
+            self.media.status.emit(f"Found {count} output devices. Shared playback honors the selection; bit-perfect requires a unique {self.backend} hardware endpoint.")
         self.media.run_job("OutputDevices", lambda cancel, progress: classic_core().list_audio_output_devices(), complete)
 
     def apply(self):
@@ -105,18 +120,22 @@ def path_field(layout, label, callback):
 
 
 class ConversionPage(QWidget):
-    def __init__(self, media, batch=False, embed_art=None, override_tags=None, autoload=None, add_to_queue=None, online_missing=None):
+    def __init__(self, media, batch=False, embed_art=None, override_tags=None, autoload=None, add_to_queue=None, online_missing=None, encoder_backend=None):
         super().__init__()
         self.media, self.batch, self.embed_art, self.override_tags = media, batch, embed_art, override_tags
         self.autoload, self.add_to_queue, self.online_missing = autoload, add_to_queue, online_missing
+        self.encoder_backend = encoder_backend
         layout = QVBoxLayout(self)
         title = QLabel("Batch album conversion" if batch else "Single-track conversion")
         title.setObjectName("title")
         layout.addWidget(title)
-        notice = QLabel("Uses the classic v5 encoder with SHA-256 lossless verification. Existing files are never overwritten.\n"
-                        "Cancellation takes effect at codec stage boundaries; completed files are retained.")
-        notice.setWordWrap(True)
-        layout.addWidget(notice)
+        self.notice = QLabel()
+        self.notice.setObjectName("conversionBackendNotice")
+        self.notice.setWordWrap(True)
+        layout.addWidget(self.notice)
+        if hasattr(encoder_backend, "currentIndexChanged"):
+            encoder_backend.currentIndexChanged.connect(self.refresh_encoder_notice)
+        self.refresh_encoder_notice()
         form = QFormLayout()
         layout.addLayout(form)
         self.source = path_field(form, "Source folder" if batch else "Audio file", self.browse_source)
@@ -174,10 +193,42 @@ class ConversionPage(QWidget):
         if value:
             self.output.setText(value)
 
+    def selected_encoder_backend(self):
+        if self.encoder_backend is None:
+            return DEFAULT_ENCODER_BACKEND
+        if hasattr(self.encoder_backend, "currentData"):
+            return normalize_encoder_backend(self.encoder_backend.currentData())
+        if callable(self.encoder_backend):
+            return normalize_encoder_backend(self.encoder_backend())
+        return normalize_encoder_backend(self.encoder_backend)
+
+    def refresh_encoder_notice(self):
+        try:
+            backend = self.selected_encoder_backend()
+        except ValueError:
+            backend = DEFAULT_ENCODER_BACKEND
+        if backend == ENCODER_BACKEND_LOW_END:
+            self.notice.setText(
+                "Uses the opt-in low-end v5 encoder (1 worker, zero worker subprocesses, 256K-frame decode chunks, "
+                "bounded 4-8 MiB LZMA2 dictionary, lower memory; whole-track residuals and SHA-256 verification scale with duration). "
+                "Existing files are never overwritten.\n"
+                "Cancellation takes effect at streaming block/chunk boundaries; completed files are retained."
+            )
+        else:
+            self.notice.setText(
+                "Uses the classic v5 encoder with SHA-256 lossless verification. Existing files are never overwritten.\n"
+                "Cancellation takes effect at codec stage boundaries; completed files are retained."
+            )
+
     def convert(self):
         source, output, profile = self.source.text(), self.output.text(), self.profile.currentText()
         if not source or not output:
             self.media.job_failed("Select a source and output location first.")
+            return
+        try:
+            encoder_backend = self.selected_encoder_backend()
+        except ValueError as error:
+            self.media.job_failed(str(error))
             return
         embed_art = self.embed_art.isChecked() if self.embed_art is not None else True
         if self.batch:
@@ -190,7 +241,7 @@ class ConversionPage(QWidget):
                     return
             autoload = self.autoload is not None and self.autoload.isChecked()
             online_missing = self.online_missing is not None and self.online_missing.isChecked()
-            operation = lambda cancel, progress: convert_folder(source, output, profile, recursive, cancel, progress, embed_art=embed_art, tags=tags, return_outputs=True, online_missing=online_missing)
+            operation = lambda cancel, progress: convert_folder(source, output, profile, recursive, cancel, progress, embed_art=embed_art, tags=tags, return_outputs=True, online_missing=online_missing, encoder_backend=encoder_backend)
             def completed(result):
                 summary, outputs = result
                 if autoload and outputs and self.add_to_queue is not None:
@@ -198,7 +249,7 @@ class ConversionPage(QWidget):
                 self.media.status.emit(f"Conversion complete: {summary}")
         else:
             tags = {"title": self.title_entry.text(), "artist": self.artist_entry.text()}
-            operation = lambda cancel, progress: convert_track(source, output, profile, cancel, progress, tags, embed_art=embed_art)
+            operation = lambda cancel, progress: convert_track(source, output, profile, cancel, progress, tags, embed_art=embed_art, encoder_backend=encoder_backend)
             completed = lambda result: self.media.status.emit(f"Conversion complete: {result}")
         self.media.run_job("Task", operation, completed)
 

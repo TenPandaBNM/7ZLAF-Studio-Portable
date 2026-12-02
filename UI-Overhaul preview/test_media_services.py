@@ -580,7 +580,7 @@ class ServiceTests(unittest.TestCase):
         import threading
         import urllib.error
 
-        expected_ua = "7ZLAF-Studio/0.0.6.0beta3 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
+        expected_ua = "7ZLAF-Studio/0.0.6.0beta4 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
         self.assertEqual(self.core.MUSICBRAINZ_USER_AGENT, expected_ua)
         self.assertEqual(self.core.USER_AGENT, expected_ua)
         self.assertEqual(self.core._Z7_USER_AGENT, expected_ua)
@@ -1054,6 +1054,466 @@ class ServiceTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "Win32 SPTD READ CD C2 failed"):
                 self.core._read_sectors_sgio_c2(99, 150, 1, c2_cfg)
 
+    def test_low_end_encoder_lossless_8_16_24_32bit_tags_art_and_legacy_decoders(self):
+        import concurrent.futures
+        import io
+        import numpy as np
+        import low_end_encoder as lee
+
+        self.assertEqual(lee.MAX_WORKERS, 1)
+        self.assertFalse(lee.USES_MULTIPROCESSING)
+        for prof_name, cfg in lee.LOW_END_PROFILES.items():
+            self.assertLessEqual(cfg["max_dict"], 8 * 1024 * 1024, prof_name)
+
+        # 1) 8-bit unsigned mono WAV
+        wav8 = self.root / "mono8.wav"
+        pcm8 = bytes(((i * 37 + (i // 64) * 13) & 0xFF) for i in range(5000))
+        with wave.open(str(wav8), "wb") as wf:
+            wf.setparams((1, 1, 22050, len(pcm8), "NONE", "not compressed"))
+            wf.writeframes(pcm8)
+
+        # 2) 16-bit stereo WAV spanning stationary + transient blocks (>16384 frames)
+        wav16 = self.root / "stereo16.wav"
+        t = np.arange(18500, dtype=np.float64)
+        l16 = np.clip(np.rint(12000 * np.sin(2 * np.pi * 440 * t / 44100) + 3500 * np.cos(2 * np.pi * 1320 * t / 44100)), -32768, 32767).astype("<i2")
+        r16 = np.clip(np.rint(11000 * np.sin(2 * np.pi * 440 * (t - 2) / 44100) + ((t.astype(np.int64) * 97) % 511 - 255)), -32768, 32767).astype("<i2")
+        r16[8192:10240] = np.clip((r16[8192:10240].astype(np.int32) * 2) ^ 0x1357, -32768, 32767).astype("<i2")
+        pcm16 = np.column_stack([l16, r16]).astype("<i2").tobytes()
+        write_stereo_wav_bytes(wav16, pcm16)
+
+        # 3) 24-bit stereo FLAC with embedded metadata + PNG artwork
+        flac24 = self.root / "hi24.flac"
+        s24 = np.empty((4600, 2), dtype=np.int32)
+        idx24 = np.arange(4600, dtype=np.int64)
+        s24[:, 0] = (((idx24 * 65537 + 1234567) % 16777216) - 8388608).astype(np.int32)
+        s24[0, 0], s24[1, 0] = -8388608, 8388607
+        s24[:, 1] = np.clip(s24[:, 0] // 2 + (((idx24 * 7919) % 4096) - 2048), -8388608, 8388607).astype(np.int32)
+        self.core.sf.write(str(flac24), s24 << 8, 48000, subtype="PCM_24")
+        art_buf = io.BytesIO()
+        self.core.Image.new("RGB", (12, 12), "navy").save(art_buf, format="PNG")
+        art_png = art_buf.getvalue()
+        self.core.write_tags_art_to_file(str(flac24), {"title": "24-Bit Suite", "artist": "LowEnd", "album": "Compat"}, art_png)
+        _, expected_pcm24 = self.core.decode_any_audio(str(flac24))
+
+        # 4) 32-bit signed stereo WAV including extreme 32-bit range
+        wav32 = self.root / "stereo32.wav"
+        idx32 = np.arange(4200, dtype=np.int64)
+        l32 = np.clip((idx32 * 1048573 - (1 << 30)), -(1 << 31), (1 << 31) - 1).astype("<i4")
+        l32[0], l32[1] = -(1 << 31), (1 << 31) - 1
+        r32 = ((l32.astype(np.int64) >> 1) + ((idx32 * 8191) % 65536 - 32768)).astype("<i4")
+        pcm32 = np.column_stack([l32, r32]).astype("<i4").tobytes()
+        with wave.open(str(wav32), "wb") as wf:
+            wf.setparams((2, 4, 96000, 4200, "NONE", "not compressed"))
+            wf.writeframes(pcm32)
+
+        cases = [
+            ("mono8", wav8, pcm8, "Fast", 1, 1, 22050),
+            ("stereo16_fast", wav16, pcm16, "Fast", 2, 2, 44100),
+            ("stereo16_agg", wav16, pcm16, "Aggressive", 2, 2, 44100),
+            ("hi24_insane", flac24, expected_pcm24, "Insane", 2, 3, 48000),
+            ("stereo32", wav32, pcm32, "Fast", 2, 4, 96000),
+        ]
+
+        with patch.object(
+            concurrent.futures,
+            "ProcessPoolExecutor",
+            side_effect=AssertionError("low_end backend must not spawn ProcessPoolExecutor"),
+        ):
+            for label, src, expected_pcm, prof, exp_ch, exp_sw, exp_sr in cases:
+                with self.subTest(case=label):
+                    out = self.root / f"{label}.7ZLAF"
+                    progress_msgs = []
+                    convert_track(
+                        src,
+                        out,
+                        prof,
+                        self.cancel,
+                        progress_msgs.append,
+                        encoder_backend="low_end",
+                    )
+                    raw_header = out.read_bytes()[:6]
+                    self.assertEqual(raw_header, self.core.MAGIC_V5)
+                    self.assertTrue(any("1 worker" in m for m in progress_msgs))
+                    meta_c, pcm_c = self.core.decode_7zlaf(str(out))
+                    self.assertEqual(pcm_c, expected_pcm)
+                    self.assertEqual((meta_c["channels"], meta_c["sample_width"], meta_c["sample_rate"]), (exp_ch, exp_sw, exp_sr))
+                    with patch.object(self.core, "_FAST_LIB", None):
+                        meta_py, pcm_py = self.core.decode_7zlaf(str(out))
+                    self.assertEqual(pcm_py, expected_pcm)
+                    self.assertEqual(meta_py["num_frames"], meta_c["num_frames"])
+
+        # Verify MetadataPage helpers read & rewrite v5 tags/artwork cleanly on low_end output
+        hi_out = self.root / "hi24_insane.7ZLAF"
+        tags_read, art_read = read_v5_metadata(hi_out, self.cancel, lambda _: None)
+        self.assertEqual(tags_read["title"], "24-Bit Suite")
+        self.assertEqual(tags_read["artist"], "LowEnd")
+        self.assertEqual(art_read, art_png)
+        edited = self.root / "hi24_edited.7ZLAF"
+        save_v5_metadata_copy(hi_out, edited, {"title": "Retagged"}, True, "", False, False, self.cancel, lambda _: None)
+        meta_ed, edited_pcm = self.core.decode_7zlaf(str(edited))
+        self.assertEqual(meta_ed["tags"]["title"], "Retagged")
+        self.assertEqual(edited_pcm, expected_pcm24)
+
+    def test_encoder_backend_default_classic_validation_and_cancellation(self):
+        # 1) Invalid backend fails explicitly with no silent fallback
+        bad_out = self.root / "bad.7ZLAF"
+        with self.assertRaisesRegex(ValueError, "Unknown encoder backend"):
+            convert_track(self.source, bad_out, "Fast", self.cancel, lambda _: None, encoder_backend="turbo_gpu")
+        self.assertFalse(bad_out.exists())
+
+        batch_out = self.root / "batch_bad"
+        with self.assertRaisesRegex(ValueError, "Unknown encoder backend"):
+            convert_folder(self.root, batch_out, "Fast", False, self.cancel, lambda _: None, encoder_backend="turbo_gpu")
+
+        # 2) Default backend remains classic (does not invoke low_end encoder unless opted in)
+        classic_out = self.root / "default_classic.7ZLAF"
+        with patch("media_services.encode_audio_to_7zlaf_v5_low_end", side_effect=AssertionError("must not call low_end by default")), \
+             patch.object(self.core.os, "cpu_count", return_value=2):
+            convert_track(self.source, classic_out, "Fast", self.cancel, lambda _: None)
+        _, dec_pcm = self.core.decode_7zlaf(str(classic_out))
+        self.assertEqual(dec_pcm, self.pcm)
+
+        # 3) Cooperative cancellation in low_end leaves zero partial files or staging directories
+        cancel_tok = Cancellation()
+        cancel_out = self.root / "cancelled_low_end.7ZLAF"
+
+        def cancel_on_stage2(msg):
+            if "Stage 2/3" in msg:
+                cancel_tok.cancel()
+
+        with self.assertRaises(OperationCancelled):
+            convert_track(self.source, cancel_out, "Fast", cancel_tok, cancel_on_stage2, encoder_backend="low_end")
+        self.assertFalse(cancel_out.exists())
+        self.assertFalse(any(self.root.glob(".7zlaf-*")))
+
+    def test_low_end_encoder_wav_truncation_and_partial_frame_guards(self):
+        import low_end_encoder as lee
+
+        # 1) WAV data chunk declares 4000 bytes, file truncated mid-stream at 1200 bytes
+        trunc_wav = self.root / "truncated_header.wav"
+        valid_bytes = self.source.read_bytes()
+        trunc_wav.write_bytes(valid_bytes[:-800])
+        out1 = self.root / "trunc1.7ZLAF"
+        with self.assertRaisesRegex(ValueError, "Truncated WAV"):
+            convert_track(trunc_wav, out1, "Fast", self.cancel, lambda _: None, encoder_backend="low_end")
+        self.assertFalse(out1.exists())
+
+        # 2) WAV data chunk size is not a multiple of frame size (partial frame in header)
+        partial_hdr_wav = self.root / "partial_frame_hdr.wav"
+        riff_body = bytearray(valid_bytes[:-1])
+        # Patch RIFF size and data chunk size to match the odd-byte file size so only frame alignment fails
+        data_idx = riff_body.find(b"data")
+        self.assertGreater(data_idx, 0)
+        odd_data_len = len(riff_body) - (data_idx + 8)
+        struct.pack_into("<I", riff_body, 4, len(riff_body) - 8)
+        struct.pack_into("<I", riff_body, data_idx + 4, odd_data_len)
+        partial_hdr_wav.write_bytes(bytes(riff_body))
+        out2 = self.root / "trunc2.7ZLAF"
+        with self.assertRaisesRegex(ValueError, "multiple of .*frame size"):
+            convert_track(partial_hdr_wav, out2, "Fast", self.cancel, lambda _: None, encoder_backend="low_end")
+        self.assertFalse(out2.exists())
+
+        # 3) Mid-stream truncation AFTER yielding the first chunk (verifies yielded-prefix hash cannot pass)
+        big_wav = self.root / "multi_chunk.wav"
+        write_stereo_wav_bytes(big_wav, self.pcm * 10)  # 2,500 frames > 1,024-frame chunk
+        real_wave_open = wave.open
+
+        class _TruncatingWaveReader:
+            def __init__(self, inner):
+                self._inner = inner
+                self._calls = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self._inner.close()
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+            def readframes(self, n):
+                self._calls += 1
+                if self._calls == 1:
+                    return self._inner.readframes(n)
+                return b""
+
+        def _open_truncating_on_target(path, mode="rb"):
+            wf = real_wave_open(path, mode)
+            if str(path) == str(big_wav) and "r" in mode:
+                return _TruncatingWaveReader(wf)
+            return wf
+
+        out3 = self.root / "trunc_after_yield.7ZLAF"
+        with patch.object(lee, "STREAM_FRAMES_PER_CHUNK", 1024), \
+             patch.object(lee.wave, "open", side_effect=_open_truncating_on_target):
+            with self.assertRaisesRegex(ValueError, "Truncated WAV audio"):
+                convert_track(big_wav, out3, "Fast", self.cancel, lambda _: None, encoder_backend="low_end")
+        self.assertFalse(out3.exists())
+
+        # 3b) Mid-stream partial-byte PCM frame on second chunk must also raise ValueError and publish nothing
+        class _PartialFrameWaveReader(_TruncatingWaveReader):
+            def readframes(self, n):
+                self._calls += 1
+                if self._calls == 1:
+                    return self._inner.readframes(n)
+                return b"\x01\x02\x03"
+
+        out3b = self.root / "partial_after_yield.7ZLAF"
+        with patch.object(lee, "STREAM_FRAMES_PER_CHUNK", 1024), \
+             patch.object(
+                 lee.wave,
+                 "open",
+                 side_effect=lambda p, m="rb": _PartialFrameWaveReader(real_wave_open(p, m))
+                 if (str(p) == str(big_wav) and "r" in m)
+                 else real_wave_open(p, m),
+             ):
+            with self.assertRaisesRegex(ValueError, "Truncated WAV PCM frame"):
+                convert_track(big_wav, out3b, "Fast", self.cancel, lambda _: None, encoder_backend="low_end")
+        self.assertFalse(out3b.exists())
+
+        # 4) Corrupt non-RIFF .wav must raise explicitly without falling back to FFmpeg/decode_any_audio
+        bogus_wav = self.root / "not_a_riff.wav"
+        bogus_wav.write_bytes(b"NOT_RIFF_DATA_0123456789ABCDEF")
+        out4 = self.root / "bogus.7ZLAF"
+        with patch.object(self.core, "decode_any_audio", side_effect=AssertionError("must not fallback")):
+            with self.assertRaisesRegex(ValueError, "Invalid WAV header"):
+                convert_track(bogus_wav, out4, "Fast", self.cancel, lambda _: None, encoder_backend="low_end")
+        self.assertFalse(out4.exists())
+
+    def test_low_end_encoder_ffmpeg_post_yield_error_partial_frame_and_format_guards(self):
+        import io
+        import low_end_encoder as lee
+
+        fake_mp3 = self.root / "stream_input.mp3"
+        fake_mp3.write_bytes(b"ID3-fake-compressed-stream")
+
+        valid_probe = {
+            "streams": [
+                {
+                    "codec_type": "audio",
+                    "codec_name": "mp3",
+                    "sample_rate": "44100",
+                    "channels": 2,
+                    "sample_fmt": "fltp",
+                    "duration": "2.0",
+                }
+            ],
+            "format": {"duration": "2.0"},
+        }
+
+        class _FakePopen:
+            def __init__(self, stdout_bytes: bytes, stderr_bytes: bytes, returncode: int, stderr_fp):
+                self.stdout = io.BytesIO(stdout_bytes)
+                self.returncode = returncode
+                if stderr_fp is not None and stderr_bytes:
+                    stderr_fp.write(stderr_bytes)
+                    stderr_fp.flush()
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def poll(self):
+                return self.returncode
+
+            def kill(self):
+                pass
+
+        # 1) FFmpeg yields >1 full chunk, then exits non-zero with stderr -> must raise bounded stderr, NO fallback, NO output
+        chunk_bytes = 1024 * 4  # 1024 stereo 16-bit frames
+        prefix_plus_tail = (self.pcm * 4)[: chunk_bytes + 512]
+        out_fail = self.root / "ffmpeg_fail.7ZLAF"
+        with patch.object(lee, "STREAM_FRAMES_PER_CHUNK", 1024), \
+             patch.object(self.core, "HAS_SOUNDFILE", False), \
+             patch.object(self.core, "FFMPEG_BIN", "ffmpeg-mock"), \
+             patch.object(self.core, "_ffprobe_info", return_value=valid_probe), \
+             patch.object(self.core, "decode_any_audio", side_effect=AssertionError("must not fallback to decode_any_audio")), \
+             patch.object(
+                 lee.subprocess,
+                 "Popen",
+                 side_effect=lambda cmd, stdout=None, stderr=None, creationflags=0: _FakePopen(
+                     prefix_plus_tail,
+                     b"Error while decoding stream #0:0: Invalid data found when processing input\n",
+                     1,
+                     stderr,
+                 ),
+             ):
+            with self.assertRaisesRegex(RuntimeError, r"exit code 1.*Invalid data found"):
+                convert_track(fake_mp3, out_fail, "Fast", self.cancel, lambda _: None, encoder_backend="low_end")
+        self.assertFalse(out_fail.exists())
+        self.assertFalse(any(self.root.glob(".7zlaf-*")))
+
+        # 2) FFmpeg exits 0 but emits a trailing partial PCM frame -> must raise ValueError, NO output
+        out_partial = self.root / "ffmpeg_partial.7ZLAF"
+        with patch.object(lee, "STREAM_FRAMES_PER_CHUNK", 1024), \
+             patch.object(self.core, "HAS_SOUNDFILE", False), \
+             patch.object(self.core, "FFMPEG_BIN", "ffmpeg-mock"), \
+             patch.object(self.core, "_ffprobe_info", return_value=valid_probe), \
+             patch.object(self.core, "decode_any_audio", side_effect=AssertionError("must not fallback")), \
+             patch.object(
+                 lee.subprocess,
+                 "Popen",
+                 side_effect=lambda cmd, stdout=None, stderr=None, creationflags=0: _FakePopen(
+                     self.pcm[:4096] + b"\x01\x02\x03",
+                     b"",
+                     0,
+                     stderr,
+                 ),
+             ):
+            with self.assertRaisesRegex(ValueError, "partial PCM frame"):
+                convert_track(fake_mp3, out_partial, "Fast", self.cancel, lambda _: None, encoder_backend="low_end")
+        self.assertFalse(out_partial.exists())
+
+        # 3) Missing sample_rate / channels in ffprobe must fail explicitly rather than defaulting to 44100/2
+        bad_probe = {"streams": [{"codec_type": "audio", "codec_name": "mp3", "sample_rate": "N/A", "channels": 0}]}
+        out_missing_fmt = self.root / "ffmpeg_missing_fmt.7ZLAF"
+        with patch.object(self.core, "HAS_SOUNDFILE", False), \
+             patch.object(self.core, "FFMPEG_BIN", "ffmpeg-mock"), \
+             patch.object(self.core, "_ffprobe_info", return_value=bad_probe), \
+             patch.object(self.core, "decode_any_audio", side_effect=AssertionError("must not fallback")):
+            with self.assertRaisesRegex(ValueError, "refusing to assume default 44100 Hz / 2ch"):
+                convert_track(fake_mp3, out_missing_fmt, "Fast", self.cancel, lambda _: None, encoder_backend="low_end")
+        self.assertFalse(out_missing_fmt.exists())
+
+    def test_low_end_encoder_preserves_classic_widths_for_float_wav_extensible24_and_aiff32(self):
+        import numpy as np
+
+        t = np.arange(3200, dtype=np.float64)
+        # 1) 32-bit IEEE float WAV & AIFF-C: Python 3.13+ wave.open returns raw float32 bytes if unchecked,
+        # and libsndfile int16 reads truncate [-1, 1] floats to 0 unless scaled; verify low_end produces
+        # full-scale 16-bit integer PCM (sample_width == 2) matching FFmpeg pcm_s16le.
+        flt_wav = self.root / "ieee_float32.wav"
+        flt_aiff = self.root / "ieee_float32.aiff"
+        flt_sig = np.column_stack([
+            0.65 * np.sin(2 * np.pi * 440.0 * t / 48000.0),
+            0.55 * np.cos(2 * np.pi * 660.0 * t / 48000.0),
+        ]).astype(np.float32)
+        self.core.sf.write(str(flt_wav), flt_sig, 48000, format="WAV", subtype="FLOAT")
+        self.core.sf.write(str(flt_aiff), flt_sig, 48000, format="AIFF", subtype="FLOAT")
+        expected_flt_i16 = np.clip(np.rint(flt_sig.astype(np.float64) * 32768.0), -32768.0, 32767.0).astype("<i2").tobytes()
+        classic_flt_aiff_meta, classic_flt_aiff_pcm = self.core.decode_any_audio(str(flt_aiff))
+        self.assertEqual(classic_flt_aiff_meta["sample_width"], 2)
+        if "FFmpeg" in classic_flt_aiff_meta.get("mode_label", ""):
+            self.assertEqual(classic_flt_aiff_pcm, expected_flt_i16)
+
+        for label, src_flt in (("wav_flt", flt_wav), ("aiff_flt", flt_aiff)):
+            flt_out = self.root / f"{label}.7ZLAF"
+            convert_track(src_flt, flt_out, "Fast", self.cancel, lambda _: None, encoder_backend="low_end")
+            dec_flt_meta, dec_flt_pcm = self.core.decode_7zlaf(str(flt_out))
+            self.assertEqual(dec_flt_meta["sample_width"], 2, label)
+            self.assertEqual(dec_flt_meta["sample_rate"], 48000, label)
+            self.assertEqual(dec_flt_pcm, expected_flt_i16, label)
+
+        # 2) WAVE_FORMAT_EXTENSIBLE (0xFFFE) 24-bit integer WAV: verify sample_width == 3 & exact 24-bit PCM
+        ext24_wav = self.root / "extensible24.wav"
+        s24_vals = np.column_stack([
+            (((t.astype(np.int64) * 32771) % 16777216) - 8388608).astype(np.int32),
+            (((t.astype(np.int64) * 19937) % 16777216) - 8388608).astype(np.int32),
+        ])
+        raw24 = (s24_vals.astype("<i4").view(np.uint8).reshape(-1, 4)[:, :3]).tobytes()
+        subfmt_pcm = b"\x01\x00\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71"
+        fmt_ext = struct.pack("<HHIIHHHHI16s", 0xFFFE, 2, 48000, 48000 * 6, 6, 24, 22, 24, 0x3, subfmt_pcm)
+        riff_payload = b"WAVE" + b"fmt " + struct.pack("<I", len(fmt_ext)) + fmt_ext + b"data" + struct.pack("<I", len(raw24)) + raw24
+        ext24_wav.write_bytes(b"RIFF" + struct.pack("<I", len(riff_payload)) + riff_payload)
+
+        ext24_out = self.root / "extensible24.7ZLAF"
+        convert_track(ext24_wav, ext24_out, "Fast", self.cancel, lambda _: None, encoder_backend="low_end")
+        dec24_meta, dec24_pcm = self.core.decode_7zlaf(str(ext24_out))
+        self.assertEqual((dec24_meta["channels"], dec24_meta["sample_width"], dec24_meta["sample_rate"]), (2, 3, 48000))
+        self.assertEqual(dec24_pcm, raw24)
+
+        # 3) 32-bit integer AIFF via libsndfile streaming: verify sample_width == 4 & exact 32-bit PCM
+        aiff32 = self.root / "pcm32.aiff"
+        s32_vals = np.column_stack([
+            ((t.astype(np.int64) * 1048583) - (1 << 29)).astype(np.int32),
+            ((t.astype(np.int64) * -524287) + (1 << 28)).astype(np.int32),
+        ])
+        self.core.sf.write(str(aiff32), s32_vals, 96000, format="AIFF", subtype="PCM_32")
+        classic_aiff_meta, classic_aiff_pcm = self.core.decode_any_audio(str(aiff32))
+        self.assertEqual(classic_aiff_meta["sample_width"], 4)
+
+        aiff32_out = self.root / "pcm32_aiff.7ZLAF"
+        convert_track(aiff32, aiff32_out, "Fast", self.cancel, lambda _: None, encoder_backend="low_end")
+        dec32_meta, dec32_pcm = self.core.decode_7zlaf(str(aiff32_out))
+        self.assertEqual((dec32_meta["channels"], dec32_meta["sample_width"], dec32_meta["sample_rate"]), (2, 4, 96000))
+        self.assertEqual(dec32_pcm, classic_aiff_pcm)
+
+    def test_low_end_encoder_artwork_cancellation_and_optional_warning(self):
+        import low_end_encoder as lee
+
+        self.assertTrue(hasattr(lee, "_verify_decoded_sha256"))
+        self.assertFalse(hasattr(lee, "_verify_decoded_sha256_bounded"))
+
+        # 1) Cancellation inside _compress_artwork_bounded must propagate (never swallowed by broad except)
+        calls = 0
+
+        def cancel_inside_lzma():
+            nonlocal calls
+            calls += 1
+            if calls >= 2:
+                raise OperationCancelled("Job cancelled during artwork LZMA2")
+
+        with self.assertRaises(OperationCancelled):
+            lee._compress_artwork_bounded(self.core, b"\x89PNG\r\n\x1a\n" + b"A" * 4096, 4 * 1024 * 1024, cancel_inside_lzma)
+
+        # 2) Corrupt image bytes emit an explicit warning when optional PNG optimization fails, while keeping raw bytes lossless
+        warnings = []
+        corrupt_art = b"NOT_AN_IMAGE_PAYLOAD_1234567890"
+        stored, info = lee._compress_artwork_bounded(
+            self.core,
+            corrupt_art,
+            4 * 1024 * 1024,
+            lambda: None,
+            warn_cb=warnings.append,
+        )
+        self.assertEqual(self.core.decompress_artwork(stored), corrupt_art)
+        if lee._PIL_Image is not None:
+            self.assertTrue(any("Optional PNG artwork re-optimization skipped" in w for w in warnings))
+        self.assertEqual(info["orig_bytes"], len(corrupt_art))
+
+    def test_low_end_encoder_covariance_recurrences_match_naive_2d_matrices(self):
+        import numpy as np
+        import low_end_encoder as lee
+
+        rng = np.random.default_rng(7042026)
+        n = 513
+        t = np.arange(n, dtype=np.float64)
+        xf = np.rint(
+            18000.0 * np.sin(2 * np.pi * 7.3 * t / n)
+            + 6500.0 * np.cos(2 * np.pi * 31.0 * t / n)
+            + rng.integers(-1500, 1501, size=n)
+        ).astype(np.float64)
+        # Include sharp boundary values so head/tail recurrence corrections are exercised heavily
+        xf[0], xf[1], xf[-2], xf[-1] = -32768.0, 31999.0, 29500.0, -31000.0
+
+        for p in (1, 4, 8, 12, 24):
+            Xs = np.column_stack([xf[p - 1 - j : n - 1 - j] for j in range(p)])
+            y_target = xf[p:n]
+            naive_G = Xs.T @ Xs
+            naive_rhs = Xs.T @ y_target
+            naive_energy = float(y_target @ y_target)
+
+            G, rhs, y_energy = lee._exact_cov_1d(xf, p)
+            self.assertTrue(np.allclose(G, naive_G, rtol=1e-12, atol=1e-6), f"G mismatch at p={p}")
+            self.assertTrue(np.allclose(rhs, naive_rhs, rtol=1e-12, atol=1e-6), f"rhs mismatch at p={p}")
+            self.assertAlmostEqual(y_energy, naive_energy, delta=max(1.0, abs(naive_energy) * 1e-12))
+
+            for rad in (0, 1, 2):
+                c_taps = 2 * rad + 1
+                yf = np.rint(0.75 * xf + rng.integers(-4000, 4001, size=n)).astype(np.float64)
+                yf[0], yf[-1] = 32767.0, -32760.0
+                yf_pad = np.pad(yf, (rad, rad), mode="constant")
+                Ys = np.column_stack([yf_pad[p + j : n + j] for j in range(c_taps)])
+
+                naive_G_xy = Xs.T @ Ys
+                naive_G_yy = Ys.T @ Ys
+                naive_rhs_y = Ys.T @ y_target
+
+                G_xy, G_yy, rhs_y = lee._exact_cross_cov(xf, yf_pad, p, c_taps, G, rhs)
+                self.assertTrue(np.allclose(G_xy, naive_G_xy, rtol=1e-12, atol=1e-6), f"G_xy mismatch p={p}, rad={rad}")
+                self.assertTrue(np.allclose(G_yy, naive_G_yy, rtol=1e-12, atol=1e-6), f"G_yy mismatch p={p}, rad={rad}")
+                self.assertTrue(np.allclose(rhs_y, naive_rhs_y, rtol=1e-12, atol=1e-6), f"rhs_y mismatch p={p}, rad={rad}")
+
 
 class ControllerTests(unittest.TestCase):
     @classmethod
@@ -1226,6 +1686,7 @@ class DirectCdAndStreamEngineTests(unittest.TestCase):
             self.assertIn("DSP bypassed", status)
         finally:
             engine.close_stream()
+
 
 if __name__ == "__main__":
     unittest.main()

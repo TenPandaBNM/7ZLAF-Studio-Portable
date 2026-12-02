@@ -17,13 +17,24 @@ from PySide6.QtWidgets import (
 
 from audio_queue import AUDIO_EXTENSIONS, AudioQueue
 from audio_spectrum import spectrum_levels
+from low_end_encoder import (
+    DEFAULT_ENCODER_BACKEND,
+    ENCODER_BACKEND_SPECS,
+    ENCODER_BACKENDS_BY_ID,
+    get_encoder_backend_spec,
+    normalize_encoder_backend,
+)
 from media_controller import MediaController
 from media_pages import ConversionPage, DiscPage, LinuxPlaybackSettings, MetadataPage, music_folder
 from system_info import SystemInfoWorker
 
 
-PREVIEW_VERSION = "0.0.6.0beta 3 (Wayland alpha)"
+PREVIEW_VERSION = "0.0.6.0beta 4 (Wayland alpha)"
 PREVIEW_CHANGES = (
+    "Beta 4: same-endpoint Windows shared playback with WASAPI conversion; no silent output-device fallback.\n"
+    "Strict exclusive output checks and honest shared output status on Windows and Linux.\n"
+    "Opt-in low-end single-worker .7ZLAF v5 encoder backend in Settings > Conversion with lower memory, 4-8 MiB LZMA2 dictionaries and zero worker subprocesses.\n"
+    "Native-Wayland Qt playback harness, representative encoder benchmarks and actionable hardware-helper diagnostics.\n"
     "Experimental Qt interface with player, queue, CD ripper and conversion previews.\n"
     "Mini player and full-screen example views.\n"
     "Aero-inspired artwork, light shafts, blur and adjustable transparency.\n"
@@ -1292,6 +1303,26 @@ class PreviewWindow(QMainWindow):
             category_layouts["Playback"].addWidget(self.linux_output)
             self.placeholder_toggles["exclusive_var"].toggled.connect(self.sync_settings)
         self.placeholder_toggles["eq_on_var"].toggled.connect(self.apply_equalizer)
+        conv_layout = category_layouts["Conversion"]
+        enc_label = QLabel("Encoder backend (applies to single-track and batch conversion):")
+        enc_label.setWordWrap(True)
+        conv_layout.addWidget(enc_label)
+        self.encoder_backend_combo = QComboBox()
+        self.encoder_backend_combo.setObjectName("encoderBackend")
+        self.encoder_backend_combo.setAccessibleName("Encoder backend")
+        for spec in ENCODER_BACKEND_SPECS:
+            self.encoder_backend_combo.addItem(spec.label, spec.id)
+        saved_backend = str(self.settings.value("conversion/encoder_backend", DEFAULT_ENCODER_BACKEND, type=str) or DEFAULT_ENCODER_BACKEND).strip()
+        invalid_saved_backend = saved_backend not in ENCODER_BACKENDS_BY_ID
+        initial_backend = DEFAULT_ENCODER_BACKEND if invalid_saved_backend else saved_backend
+        self.encoder_backend_combo.setCurrentIndex(self.encoder_backend_combo.findData(initial_backend))
+        conv_layout.addWidget(self.encoder_backend_combo)
+        self.encoder_backend_note = QLabel()
+        self.encoder_backend_note.setObjectName("encoderBackendNote")
+        self.encoder_backend_note.setWordWrap(True)
+        conv_layout.addWidget(self.encoder_backend_note)
+        self.update_encoder_backend_note()
+        self.encoder_backend_combo.currentIndexChanged.connect(self.save_encoder_backend_setting)
         diag_layout = category_layouts["Diagnostics"]
         diag_note = QLabel("Live session diagnostics log. Enable any category above to pin its latest event across all tabs.")
         diag_note.setWordWrap(True)
@@ -1313,6 +1344,13 @@ class PreviewWindow(QMainWindow):
         self.settings_status = QLabel(self.settings_dialog)
         self.settings_status.setObjectName("settingsStatus")
         self.settings_status.setWordWrap(True)
+        self._startup_settings_warning = (
+            f"Unrecognized saved encoder backend '{saved_backend}' was ignored; using {get_encoder_backend_spec(DEFAULT_ENCODER_BACKEND).label}."
+            if invalid_saved_backend
+            else ""
+        )
+        if self._startup_settings_warning:
+            self.settings_status.setText(self._startup_settings_warning)
         dialog_layout.addWidget(self.settings_status)
         footer = QHBoxLayout()
         about = QPushButton("About 7ZLAF Studio", self.settings_dialog)
@@ -1407,6 +1445,22 @@ class PreviewWindow(QMainWindow):
         self.system_info_worker = None
         worker.deleteLater()
 
+    def update_encoder_backend_note(self):
+        spec = get_encoder_backend_spec(self.encoder_backend_combo.currentData())
+        self.encoder_backend_combo.setToolTip(spec.description)
+        self.encoder_backend_note.setText(spec.description)
+
+    def save_encoder_backend_setting(self):
+        self._startup_settings_warning = ""
+        backend = normalize_encoder_backend(self.encoder_backend_combo.currentData())
+        self.settings.setValue("conversion/encoder_backend", backend)
+        self.update_encoder_backend_note()
+        if hasattr(self, "single_conversion"):
+            self.single_conversion.refresh_encoder_notice()
+        if hasattr(self, "batch_conversion"):
+            self.batch_conversion.refresh_encoder_notice()
+        self.sync_settings()
+
     def save_cd_c2_setting(self):
         checked = self.placeholder_toggles["cd_use_c2_var"].isChecked()
         self.settings.setValue("cd/use_c2", checked)
@@ -1424,6 +1478,8 @@ class PreviewWindow(QMainWindow):
         self.settings.sync()
         if self.settings.status() != QSettings.Status.NoError:
             self.settings_status.setText("Settings could not be saved. Check your settings storage permissions.")
+        elif getattr(self, "_startup_settings_warning", ""):
+            self.settings_status.setText(self._startup_settings_warning)
         else:
             self.settings_status.clear()
 
@@ -1439,7 +1495,7 @@ class PreviewWindow(QMainWindow):
             return
         controls = [self.theme_combo, self.mica_checkbox, self.glass_checkbox, self.opacity_slider,
                     self.shaft_checkbox, self.shaft_slider, self.blur_slider, self.edge_slider,
-                    *self.placeholder_toggles.values()]
+                    self.encoder_backend_combo, *self.placeholder_toggles.values()]
         blockers = [QSignalBlocker(control) for control in controls]
         self.theme_combo.setCurrentIndex(self.theme_combo.findData("system"))
         self.mica_checkbox.setChecked(True)
@@ -1449,6 +1505,7 @@ class PreviewWindow(QMainWindow):
         self.shaft_slider.setValue(55)
         self.blur_slider.setValue(8)
         self.edge_slider.setValue(60)
+        self.encoder_backend_combo.setCurrentIndex(self.encoder_backend_combo.findData(DEFAULT_ENCODER_BACKEND))
         for category, key, label, default in LEGACY_TOGGLES:
             self.placeholder_toggles[key].setChecked(default)
         del blockers
@@ -1461,6 +1518,7 @@ class PreviewWindow(QMainWindow):
             self.save_cd_c2_setting()
         self.media.set_cd_playback_options(dsp_bypass=self.placeholder_toggles["cd_bitperfect_var"].isChecked())
         self.refresh_diagnostics_views()
+        self.save_encoder_backend_setting()
         self.save_glass_settings()
         self.save_placeholder_settings()
 
@@ -1484,7 +1542,7 @@ class PreviewWindow(QMainWindow):
         details.setWordWrap(True)
         heading.addWidget(details, 1)
         layout.addLayout(heading)
-        notice = QLabel("Beta 3 migration: playback, direct CD, CTDB verify/repair, C2 pointers, conversion, metadata copy and diagnostics are connected.", dialog)
+        notice = QLabel("Beta 4: shared endpoint selection and strict exclusive playback; direct CD, CTDB verify/repair, C2 pointers, conversion, metadata and diagnostics remain connected.", dialog)
         notice.setObjectName("aboutNotice")
         notice.setWordWrap(True)
         layout.addWidget(notice)
@@ -1981,7 +2039,11 @@ class PreviewWindow(QMainWindow):
         return self.service_page(self.disc_page)
 
     def single_page(self):
-        self.single_conversion = ConversionPage(self.media, embed_art=self.placeholder_toggles["embed_art_var"])
+        self.single_conversion = ConversionPage(
+            self.media,
+            embed_art=self.placeholder_toggles["embed_art_var"],
+            encoder_backend=self.encoder_backend_combo,
+        )
         return self.service_page(self.single_conversion)
 
     def batch_page(self):
@@ -1989,7 +2051,8 @@ class PreviewWindow(QMainWindow):
                                                override_tags=self.placeholder_toggles["batch_override_tags_var"],
                                                autoload=self.placeholder_toggles["batch_autoload_var"],
                                                add_to_queue=lambda paths: self.add_to_queue(lambda: self.audio_queue.add_files(paths)),
-                                               online_missing=self.placeholder_toggles["batch_online_missing_var"])
+                                               online_missing=self.placeholder_toggles["batch_online_missing_var"],
+                                               encoder_backend=self.encoder_backend_combo)
         return self.service_page(self.batch_conversion)
 
     def metadata_page(self):

@@ -581,9 +581,9 @@ class PreviewTests(unittest.TestCase):
         dialog = self.window.settings_dialog.findChild(QDialog, "aboutDialog")
         self.assertIsNotNone(dialog)
         self.assertTrue(dialog.isVisible())
-        self.assertIn("0.0.6.0beta 3", dialog.findChild(QLabel, "aboutVersion").text())
+        self.assertIn("0.0.6.0beta 4", dialog.findChild(QLabel, "aboutVersion").text())
         self.assertIn("Wayland", dialog.findChild(QLabel, "aboutChanges").text())
-        self.assertIn("Beta 3 migration", dialog.findChild(QLabel, "aboutNotice").text())
+        self.assertIn("Beta 4", dialog.findChild(QLabel, "aboutNotice").text())
         self.assertEqual(dialog.findChild(QLabel, "aboutRuntime").text(), self.window.runtime_info.text())
         for theme in ("light", "dark"):
             self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData(theme))
@@ -1089,6 +1089,45 @@ class PreviewTests(unittest.TestCase):
         self.assertIn("Player diagnostic check", self.window.shared_diagnostics_bar.text())
         self.window.settings_dialog.findChild(QPushButton, "clearDiagnosticsLog").click()
         self.assertTrue(self.window.shared_diagnostics_bar.isHidden())
+
+    def test_encoder_backend_setting_persists_warns_on_invalid_and_resets(self):
+        from PySide6.QtWidgets import QComboBox
+
+        combo = self.window.settings_dialog.findChild(QComboBox, "encoderBackend")
+        note = self.window.settings_dialog.findChild(QLabel, "encoderBackendNote")
+        self.assertIsNotNone(combo)
+        self.assertIsNotNone(note)
+        self.assertEqual(combo.currentData(), "classic")
+        self.assertIn("multi-process", note.text())
+
+        # Select opt-in low_end backend and verify QSettings persistence across restart
+        combo.setCurrentIndex(combo.findData("low_end"))
+        self.assertEqual(self.settings.value("conversion/encoder_backend"), "low_end")
+        self.assertIn("single-worker", note.text())
+        self.assertIn("opt-in low-end v5 encoder", self.window.single_conversion.notice.text())
+        self.assertIn("opt-in low-end v5 encoder", self.window.batch_conversion.notice.text())
+
+        restored = PreviewWindow(QSettings(self.settings.fileName(), QSettings.Format.IniFormat))
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.encoder_backend_combo.currentData(), "low_end")
+        self.assertIn("opt-in low-end v5 encoder", restored.single_conversion.notice.text())
+
+        # Reset all settings restores classic default
+        with patch.object(self.window, "show_message", return_value=QMessageBox.StandardButton.Yes):
+            self.window.reset_all_settings()
+        self.assertEqual(self.window.encoder_backend_combo.currentData(), "classic")
+        self.assertEqual(self.settings.value("conversion/encoder_backend"), "classic")
+        self.assertIn("classic v5 encoder", self.window.single_conversion.notice.text())
+
+        # Unrecognized persisted value surfaces explicit warning and defaults safely to classic
+        corrupt_ini = os.path.join(self.directory.name, "corrupt_encoder.ini")
+        corrupt_settings = QSettings(corrupt_ini, QSettings.Format.IniFormat)
+        corrupt_settings.setValue("conversion/encoder_backend", "nonexistent_v99")
+        corrupt_settings.sync()
+        warned = PreviewWindow(QSettings(corrupt_ini, QSettings.Format.IniFormat))
+        self.addCleanup(warned.close)
+        self.assertEqual(warned.encoder_backend_combo.currentData(), "classic")
+        self.assertIn("Unrecognized saved encoder backend", warned.settings_status.text())
 
 
 if __name__ == "__main__":

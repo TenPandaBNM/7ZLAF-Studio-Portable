@@ -33,7 +33,7 @@ import email.utils as _email_utils
 #   anonymous/default-library bucket (per-User-Agent caps are aggregate across callers).
 # - Neither User-Agent identification nor OAuth2 user login increases the ~1 req/sec/IP rate limit
 #   or guarantees zero HTTP 503 responses under server load; retain client pacing + Retry-After backoff.
-MUSICBRAINZ_USER_AGENT = "7ZLAF-Studio/0.0.6.0beta3 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
+MUSICBRAINZ_USER_AGENT = "7ZLAF-Studio/0.0.6.0beta4 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
 _Z7_USER_AGENT = MUSICBRAINZ_USER_AGENT
 _MB_RATE_LOCK = threading.Lock()
 _MB_NEXT_ALLOWED_T = 0.0
@@ -6652,7 +6652,7 @@ PWMETA_BIN = shutil.which("pw-metadata")
 def list_audio_output_devices() -> list[dict]:
     """Enumerate output devices, prioritizing direct ALSA hardware (hw:X,Y) & WASAPI endpoints."""
     devices = [{
-        "label": "System Default (PipeWire / Shared)",
+        "label": "System Default (Shared)",
         "index": None,
         "hw_id": "",
         "card_idx": None,
@@ -6676,7 +6676,7 @@ def list_audio_output_devices() -> list[dict]:
         ha_name = str(hostapis[ha_idx].get("name", "")) if 0 <= ha_idx < len(hostapis) else ""
         is_wasapi = "WASAPI" in ha_name.upper()
         m_hw = re.search(r"\(hw:(\d+),(\d+)\)", name)
-        if m_hw:
+        if m_hw and "ALSA" in ha_name.upper():
             card_num = int(m_hw.group(1))
             hw_id = f"hw:{m_hw.group(1)},{m_hw.group(2)}"
             alsa_hw_items.append({
@@ -6699,17 +6699,15 @@ def list_audio_output_devices() -> list[dict]:
                 "hostapi": ha_name,
             })
         else:
-            # Keep useful system endpoints like pipewire / pulse / jack / CoreAudio
-            if name.lower() in ("default", "sysdefault", "pipewire", "pulse") or os.name != "posix":
-                other_items.append({
-                    "label": f"[{ha_name or 'Out'}] {name}",
-                    "index": idx,
-                    "hw_id": "",
-                    "card_idx": None,
-                    "is_alsa_hw": False,
-                    "is_wasapi": False,
-                    "hostapi": ha_name,
-                })
+            other_items.append({
+                "label": f"[{ha_name or 'Out'}] {name}",
+                "index": idx,
+                "hw_id": "",
+                "card_idx": None,
+                "is_alsa_hw": False,
+                "is_wasapi": False,
+                "hostapi": ha_name,
+            })
 
     return devices + alsa_hw_items + other_items
 
@@ -6882,7 +6880,7 @@ class AudioEngine:
         self.target_sw = 2
         self.exclusive_mode = False
         self.selected_device: dict = {
-            "label": "System Default (PipeWire / Shared)",
+            "label": "System Default (Shared)",
             "index": None,
             "hw_id": "",
             "card_idx": None,
@@ -7084,33 +7082,44 @@ class AudioEngine:
             candidates = [(PulseOutputStream, {"dtype": "float32"}, "PipeWire/PulseAudio desktop"),
                           (sd.OutputStream, {"dtype": "float32", "latency": 0.05}, "PortAudio default")]
         else:
-            candidates = [(sd.OutputStream, {"dtype": "float32", "device": dev_idx, "latency": 0.05}, hw_id or str(dev_idx))]
+            candidates = [(sd.OutputStream, {"dtype": "float32", "device": dev_idx, "latency": 0.05},
+                           dev_info.get("label") or hw_id or str(dev_idx))]
         for factory, options, backend in candidates:
             st = None
             try:
                 if exclusive:
                     options.update(clip_off=True, dither_off=True)
                 st = factory(samplerate=sr, channels=ch, blocksize=blocksize, **options)
+                actual_device = getattr(st, "device", dev_idx)
+                actual_rate = getattr(st, "samplerate", sr)
+                if isinstance(actual_device, int) and dev_idx is not None and actual_device != dev_idx:
+                    raise RuntimeError(f"Selected device {dev_idx}, but opened device {actual_device}")
+                if isinstance(actual_rate, (int, float)) and actual_rate != sr:
+                    raise RuntimeError(f"Requested {sr} Hz, but stream opened at {actual_rate} Hz")
                 st.start()
             except Exception as error:
                 errors.append(f"{backend}: {error}")
                 if st is not None:
-                    st.close()
+                    try:
+                        st.close()
+                    except Exception as close_error:
+                        errors.append(f"{backend} cleanup: {close_error}")
                 continue
             self.stream = st
             self.stream_is_raw = exclusive
             self.stream_dtype = options["dtype"]
             self.stream_sr, self.stream_ch, self.stream_sw = sr, ch, sw
             self.stream_exclusive = exclusive
-            self.stream_dev_idx = dev_idx
+            self.stream_dev_idx = actual_device if isinstance(actual_device, int) else dev_idx
+            route = f"{backend} (PortAudio device {self.stream_dev_idx})" if self.stream_dev_idx is not None else backend
             with self.lock:
                 self.output_is_bitperfect = exclusive
                 if exclusive:
-                    self.output_status_text = f"BIT-PERFECT: {sr} Hz / {sw * 8}-bit -> {options['dtype']} | {backend}; volume/EQ bypassed"
+                    self.output_status_text = f"BIT-PERFECT: {sr} Hz / {sw * 8}-bit -> {options['dtype']} | {route}; volume/EQ bypassed"
                 else:
                     fallback = f" (fallback after {'; '.join(errors)})" if errors else ""
-                    dsp_note = " (DSP bypassed; OS mixer active, not bit-perfect)" if self.dsp_bypass else ""
-                    self.output_status_text = f"Shared: {sr} Hz / {ch} ch | {backend}{fallback}{dsp_note}"
+                    dsp_note = " (DSP bypassed; OS mixer active, not bit-perfect)" if self.dsp_bypass else " (OS mixer may resample; not bit-perfect)"
+                    self.output_status_text = f"Shared: {sr} Hz / {ch} ch | {route}{fallback}{dsp_note}"
                 _v_log("player", "AUDIO", self.output_status_text)
             return
         self._pw_guard.release_all()
@@ -9903,8 +9912,9 @@ class DirectCDStreamEngine:
         self.paused = False
         self.active = False
         self.backend_name = ""
-        self.output_mode_desc = "S16_LE 44.1kHz Bit-Perfect"
+        self.output_mode_desc = "Audio output closed"
         self._stream_dtype = "int16"
+        self._output_device = None
 
         self._queue: _z7_col.deque = _z7_col.deque()
         self._queued_frames = 0
@@ -9953,54 +9963,47 @@ class DirectCDStreamEngine:
         self.bit_perfect = bool(enabled)
 
     def _open_output_stream(self, sd_mod, output_device):
-        """Open native int16 S16_LE 44.1kHz stream with dither_off/clip_off for bit-perfect output."""
-        attempts = []
+        """Keep direct CD playback on the requested route, with no silent downgrade."""
+        self.output_mode_desc = "Opening CD audio output..."
         if self.bit_perfect:
-            attempts.extend([
-                (output_device, "int16", True, "Bit-Perfect S16_LE 44.1kHz (Dither/DSP Bypass)"),
-                (None, "int16", True, "Bit-Perfect S16_LE 44.1kHz Default (Dither/DSP Bypass)"),
-                (output_device, "float32", True, "Bit-Exact 16->32f Unity 44.1kHz (Dither Off)"),
-                (None, "float32", True, "Bit-Exact 16->32f Unity 44.1kHz Default"),
-            ])
-        else:
-            attempts.extend([
-                (output_device, "float32", False, "Software Volume Float32 44.1kHz"),
-                (None, "float32", False, "Software Volume Float32 44.1kHz Default"),
-            ])
-
-        last_exc = None
-        for dev_arg, dtype_arg, no_dither, desc in attempts:
-            self._stream_dtype = dtype_arg
-            kwargs = {
-                "samplerate": _CD_SR,
-                "channels": 2,
-                "dtype": dtype_arg,
-                "blocksize": 2048,
-                "device": dev_arg,
-                "callback": self._audio_callback,
-            }
-            if no_dither:
-                kwargs["dither_off"] = True
-                kwargs["clip_off"] = True
-            try:
-                st = sd_mod.OutputStream(**kwargs)
-                st.start()
-                self.output_mode_desc = desc
-                return st
-            except TypeError:
-                kwargs.pop("dither_off", None)
-                kwargs.pop("clip_off", None)
+            if output_device is None:
+                raise RuntimeError("Bit-perfect CD output requires an explicit ALSA hw device; the desktop default is shared.")
+            info = sd_mod.query_devices(output_device)
+            host = sd_mod.query_hostapis(info["hostapi"])
+            if "ALSA" not in host["name"].upper() or not re.search(r"\(hw:\d+,\d+\)", info["name"]):
+                raise RuntimeError("Bit-perfect CD output requires an explicit ALSA hw device; no shared fallback is used.")
+        self._stream_dtype = "int16" if self.bit_perfect else "float32"
+        kwargs = {
+            "samplerate": _CD_SR,
+            "channels": 2,
+            "dtype": self._stream_dtype,
+            "blocksize": 2048,
+            "device": output_device,
+            "callback": self._audio_callback,
+        }
+        if self.bit_perfect:
+            kwargs.update(dither_off=True, clip_off=True)
+        stream = None
+        try:
+            stream = sd_mod.OutputStream(**kwargs)
+            actual_device = getattr(stream, "device", output_device)
+            actual_rate = getattr(stream, "samplerate", _CD_SR)
+            if isinstance(actual_device, int) and output_device is not None and actual_device != output_device:
+                raise RuntimeError(f"Selected device {output_device}, but opened device {actual_device}")
+            if isinstance(actual_rate, (int, float)) and actual_rate != _CD_SR:
+                raise RuntimeError(f"Requested {_CD_SR} Hz, but stream opened at {actual_rate} Hz")
+            stream.start()
+        except Exception as error:
+            if stream is not None:
                 try:
-                    st = sd_mod.OutputStream(**kwargs)
-                    st.start()
-                    self.output_mode_desc = desc
-                    return st
-                except Exception as exc:
-                    last_exc = exc
-            except Exception as exc:
-                last_exc = exc
-
-        raise RuntimeError(f"Could not open 44.1 kHz audio output stream: {last_exc}")
+                    stream.close()
+                except Exception as close_error:
+                    _v_log("player", "WARN", f"CD output cleanup failed: {close_error}")
+            raise RuntimeError(f"Could not open 44.1 kHz CD output on selected device {output_device}: {error}. No fallback was used.") from error
+        mode = "Bit-perfect ALSA hw S16_LE" if self.bit_perfect else "Shared float32 (not bit-perfect; OS mixer may resample)"
+        self.output_mode_desc = f"{mode} 44.1 kHz | device {actual_device}"
+        self._output_device = output_device
+        return stream
 
     def start_track(self, track_idx: int = 0, offset_sec: float = 0.0, output_device=None):
         if not self.tracks:
@@ -10011,7 +10014,7 @@ class DirectCDStreamEngine:
         target_lba = max(tr["start_lba"], min(target_lba, tr["end_lba"] - 1))
 
         want_dtype = "int16" if self.bit_perfect else "float32"
-        if self.active and self._stream is not None and (self._stream_dtype == want_dtype or not self.bit_perfect):
+        if self.active and self._stream is not None and self._stream_dtype == want_dtype and self._output_device == output_device:
             self.seek_lba(target_lba)
             self.paused = False
             return
@@ -10045,7 +10048,11 @@ class DirectCDStreamEngine:
         if sd_mod is None:
             import sounddevice as sd_mod
 
-        self._stream = self._open_output_stream(sd_mod, output_device)
+        try:
+            self._stream = self._open_output_stream(sd_mod, output_device)
+        except Exception:
+            self.stop()
+            raise
 
     def seek_lba(self, target_lba: int):
         if not self.tracks:

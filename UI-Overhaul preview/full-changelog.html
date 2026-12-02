@@ -2,6 +2,17 @@
 <h1>7ZLAF Studio - Full change log</h1>
 <h2>Experimental Qt preview test builds</h2>
 <p>These historical notes describe each preview at that stage, not the current feature status or a stable release.</p>
+<h3>0.0.6.0 beta 4</h3><ul>
+<li>Selected shared endpoints are retained on both systems; WASAPI shared output permits Windows mixer format conversion without switching devices.</li>
+<li>Exclusive modes require the explicit native hardware backend; stream routing and sample-rate mismatches fail instead of being called bit-perfect.</li>
+<li>The standalone tester uses Qt on native Wayland, representative middle-track encoder excerpts and actionable native inventory helper errors.</li>
+<li>An opt-in single-worker v5 encoder in Conversion settings preserves legacy decoder compatibility and uses less CPU work and memory. Six full-track tests were 0.62% smaller but slower in wall time than multi-core Fast on the test desktop; results are content-dependent.</li>
+<li>MSI ProductVersion advances to 0.6.4; physical DAC, optical-drive and installer-lifecycle checks remain separate acceptance tests.</li>
+</ul>
+<h3>0.0.6.0 beta 3 (3924233)</h3><ul>
+<li>Added Windows native decoding and strict WASAPI exclusive playback, whole-disc CTDB verification/repair and native C2 pointer probing.</li>
+<li>Connected direct CD playback, loop/shuffle, metadata and diagnostics settings, and honest rate-limited MusicBrainz requests.</li>
+</ul>
 <h3>0.0.6.0 beta 2 media hotfix 1 (0077a76)</h3><ul>
 <li>Restored the bundled Linux native v5 decoder and repaired preview conversion dependencies and FLAC decoding.</li>
 <li>Added desktop PulseAudio and PipeWire shared playback, explicit direct ALSA output, and native gamescope launch checks.</li>

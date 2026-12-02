@@ -7,7 +7,7 @@ trap 'rm -rf -- "$STAGE"' EXIT
 mkdir -p "$STAGE/usr/lib/zlaf-qt-preview"
 cp "$ROOT/appimage/AppRun" "$STAGE/AppRun"
 chmod +x "$STAGE/AppRun"
-printf '%s\n' '#!/bin/sh' 'set -eu' 'test "${QT_QPA_PLATFORM:-}" = wayland' 'test -n "${WAYLAND_DISPLAY:-}${WAYLAND_SOCKET:-}"' 'test -z "${DISPLAY:-}"' 'test "$#" -eq 0' > "$STAGE/usr/lib/zlaf-qt-preview/7ZLAF Qt Preview"
+printf '%s\n' '#!/bin/sh' 'set -eu' 'test "${QT_QPA_PLATFORM:-}" = wayland' 'if [ -z "${WAYLAND_DISPLAY:-}${WAYLAND_SOCKET:-}" ]; then test -S "${XDG_RUNTIME_DIR:-/nonexistent}/wayland-0"; fi' 'test -z "${DISPLAY:-}"' 'test "$#" -eq 0' > "$STAGE/usr/lib/zlaf-qt-preview/7ZLAF Qt Preview"
 chmod +x "$STAGE/usr/lib/zlaf-qt-preview/7ZLAF Qt Preview"
 
 for option in '' --qt-preview; do

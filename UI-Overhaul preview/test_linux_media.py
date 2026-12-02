@@ -95,6 +95,54 @@ class LinuxAudioTests(unittest.TestCase):
             pulse.assert_not_called()
         self.assertFalse(engine.get_output_status()[1])
 
+    def test_selected_shared_endpoint_never_falls_back_to_default(self):
+        engine = self.engine()
+        with patch.object(self.core.sd, "OutputStream", side_effect=RuntimeError("unsupported rate")) as output, \
+             patch.object(self.core, "PulseOutputStream") as pulse:
+            with self.assertRaisesRegex(RuntimeError, "unsupported rate"):
+                engine._open_stream_internal(44100, 2, 2, 1024, False, {"index": 4, "label": "DAC"})
+            self.assertEqual(output.call_count, 1)
+            self.assertEqual(output.call_args.kwargs["device"], 4)
+            pulse.assert_not_called()
+
+    def test_actual_device_and_rate_mismatch_are_rejected_before_start(self):
+        for actual_device, actual_rate in ((8, 44100), (4, 48000)):
+            with self.subTest(device=actual_device, rate=actual_rate):
+                engine = self.engine()
+                stream = Mock(device=actual_device, samplerate=actual_rate)
+                with patch.object(self.core.sd, "OutputStream", return_value=stream):
+                    with self.assertRaisesRegex(RuntimeError, "but.*opened"):
+                        engine._open_stream_internal(44100, 2, 2, 1024, False, {"index": 4})
+                stream.start.assert_not_called()
+                stream.close.assert_called_once()
+                self.assertFalse(engine.get_output_status()[1])
+
+    def test_default_reports_actual_portaudio_device_without_bitperfect_claim(self):
+        engine = self.engine()
+        stream = Mock(device=6, samplerate=44100)
+        with patch.object(self.core, "PulseOutputStream", side_effect=RuntimeError("no server")), \
+             patch.object(self.core.sd, "OutputStream", return_value=stream):
+            engine._open_stream_internal(44100, 2, 2, 1024, False, {})
+        self.assertEqual(engine.stream_dev_idx, 6)
+        self.assertIn("PortAudio device 6", engine.get_output_status()[0])
+        self.assertFalse(engine.get_output_status()[1])
+
+    def test_legacy_cd_requires_hardware_and_never_uses_default_fallback(self):
+        from unittest.mock import Mock
+        engine = self.core.DirectCDStreamEngine()
+        backend = Mock()
+        with self.assertRaisesRegex(RuntimeError, "explicit ALSA hw"):
+            engine._open_output_stream(backend, None)
+        backend.OutputStream.assert_not_called()
+        backend.query_devices.return_value = {"hostapi": 0, "name": "DAC (hw:1,0)"}
+        backend.query_hostapis.return_value = {"name": "ALSA"}
+        backend.OutputStream.side_effect = RuntimeError("device busy")
+        with self.assertRaisesRegex(RuntimeError, "No fallback"):
+            engine._open_output_stream(backend, 4)
+        self.assertEqual(backend.OutputStream.call_count, 1)
+        self.assertEqual(backend.OutputStream.call_args.kwargs["device"], 4)
+        self.assertTrue(backend.OutputStream.call_args.kwargs["dither_off"])
+
     def test_exact_integer_output_bypasses_volume_eq_and_fades(self):
         import numpy as np
         device = {"index": 3, "is_alsa_hw": True, "hw_id": "hw:1,0", "card_idx": 1}

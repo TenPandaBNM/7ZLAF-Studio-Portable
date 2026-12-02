@@ -21,9 +21,9 @@ Windows MSI (run from the windows\ folder)
    then run `wix extension add WixToolset.UI.wixext/5.0.2` in the windows directory.
 4. Run `build_msi.ps1`.
 
-The beta 3 MSI defaults to `windows\dist\7ZLAF-Studio-0.0.6.0beta3-preview-x64.msi`,
-with display name `0.0.6.0beta 3 Preview` and numeric MSI ProductVersion `0.6.3`.
-The beta 2 media hotfix used `0.6.2`, original beta 2 used `0.6.1`, and beta 1 used `0.6.0`. Windows Installer cannot encode the beta suffix in
+The beta 4 MSI defaults to `windows\dist\7ZLAF-Studio-0.0.6.0beta4-preview-x64.msi`,
+with display name `0.0.6.0beta 4 Preview` and numeric MSI ProductVersion `0.6.4`.
+Beta 3 used `0.6.3`, the beta 2 media hotfix used `0.6.2`, original beta 2 used `0.6.1`, and beta 1 used `0.6.0`. Windows Installer cannot encode the beta suffix in
 ProductVersion; future upgrade planning must account for its numeric ordering.
 It includes the complete production application and a separate
 Qt UI preview with its own Start menu shortcut. Beta 3 connects shared and exclusive
@@ -71,7 +71,7 @@ Install Python 3.15.2, for example with uv:
   ~/.local/bin/uv python install 3.15.2
 
 Then run `bash build_linux_flatpak.sh` from the `linux` folder. The bundle defaults to
-`linux/dist/7ZLAF-Studio-v0.0.5.37-x86_64.flatpak`; set `ZLAF_FLATPAK_OUTPUT` to choose
+`linux/dist/7ZLAF-Studio-0.0.6.0beta4-x86_64.flatpak`; set `ZLAF_FLATPAK_OUTPUT` to choose
 another output path. The review bundle opens the experimental Qt preview on Wayland;
 playback (including Loop/Shuffle, Clear Queue, and direct CD playback), verified v5
 conversion, Metadata editing, SG_IO C2 probing, and opt-in CTDB v3 WAV verification/repair
@@ -89,7 +89,7 @@ Qt PyInstaller bundles, then install the official x86_64 appimagetool and run:
 
   APPIMAGETOOL=/path/to/appimagetool bash build_linux_appimage.sh
 
-The output defaults to `linux/dist/7ZLAF-Studio-UI-Preview-x86_64.AppImage`. Set
+The output defaults to `linux/dist/7ZLAF-Studio-0.0.6.0beta4-x86_64.AppImage`. Set
 `ZLAF_APPIMAGE_OUTPUT` to change it, or `ZLAF_APPIMAGE_INPUT` to use a different
 freshly built Flatpak input directory. The AppImage opens the Qt preview on Wayland;
 the bundled classic application is not launched. Make the downloaded file executable
