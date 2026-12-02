@@ -26,27 +26,91 @@ import urllib.request
 import wave
 import xml.etree.ElementTree as ET
 
-# MusicBrainz API requires a contact URL/email in User-Agent and <= 1 req/sec
-_Z7_USER_AGENT = "7ZLAF-Studio/5.31 ( https://github.com/7zlaf-project/7zlaf-studio )"
+import email.utils as _email_utils
+
+# Official MusicBrainz API rate-limiting policy:
+# - Send an honest app-specific User-Agent with version + project/contact URL to avoid the shared
+#   anonymous/default-library bucket (per-User-Agent caps are aggregate across callers).
+# - Neither User-Agent identification nor OAuth2 user login increases the ~1 req/sec/IP rate limit
+#   or guarantees zero HTTP 503 responses under server load; retain client pacing + Retry-After backoff.
+MUSICBRAINZ_USER_AGENT = "7ZLAF-Studio/0.0.6.0beta3 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
+_Z7_USER_AGENT = MUSICBRAINZ_USER_AGENT
 _MB_RATE_LOCK = threading.Lock()
+_MB_NEXT_ALLOWED_T = 0.0
 _MB_LAST_REQ_T = 0.0
+
+
+class MusicBrainzRateLimitError(RuntimeError):
+    """Raised when MusicBrainz throttles requests with HTTP 429/503."""
+
 
 try:
     _z7_opener = urllib.request.build_opener()
-    _z7_opener.addheaders = [("User-Agent", _Z7_USER_AGENT)]
+    _z7_opener.addheaders = [("User-Agent", MUSICBRAINZ_USER_AGENT)]
     urllib.request.install_opener(_z7_opener)
 except Exception:
     pass
 
 
-def _mb_rate_limit(min_interval: float = 1.15):
-    global _MB_LAST_REQ_T
+def _parse_retry_after_seconds(headers, max_wait: float = 300.0) -> float | None:
+    """Parse RFC 9110 Retry-After header (delay-seconds or HTTP-date)."""
+    if not headers:
+        return None
+    raw = None
+    try:
+        raw = headers.get("Retry-After")
+    except Exception:
+        raw = None
+    if not raw and isinstance(headers, dict):
+        for k, v in headers.items():
+            if str(k).lower() == "retry-after":
+                raw = v
+                break
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        val = float(text)
+        if val >= 0.0:
+            return min(max_wait, val)
+    except ValueError:
+        pass
+    try:
+        dt = _email_utils.parsedate_to_datetime(text)
+        if dt is not None:
+            if dt.tzinfo is None:
+                import datetime as _dt
+                dt = dt.replace(tzinfo=_dt.timezone.utc)
+            delta = dt.timestamp() - time.time()
+            return min(max_wait, max(0.0, delta))
+    except Exception:
+        pass
+    return None
+
+
+def _mb_note_retry_after(delay_s: float):
+    global _MB_NEXT_ALLOWED_T
+    if delay_s <= 0:
+        return
     with _MB_RATE_LOCK:
         now = time.monotonic()
-        wait = (_MB_LAST_REQ_T + min_interval) - now
-        if wait > 0:
-            time.sleep(wait)
-        _MB_LAST_REQ_T = time.monotonic()
+        if now + delay_s > _MB_NEXT_ALLOWED_T:
+            _MB_NEXT_ALLOWED_T = now + delay_s
+
+
+def _mb_rate_limit(min_interval: float = 1.1):
+    global _MB_NEXT_ALLOWED_T, _MB_LAST_REQ_T
+    wait = 0.0
+    with _MB_RATE_LOCK:
+        now = time.monotonic()
+        slot = max(now, _MB_NEXT_ALLOWED_T)
+        _MB_NEXT_ALLOWED_T = slot + max(0.0, float(min_interval))
+        wait = slot - now
+        _MB_LAST_REQ_T = slot
+    if wait > 0:
+        time.sleep(wait)
 
 import zlib
 import tkinter as tk
@@ -165,7 +229,7 @@ except ImportError:
 
 FFMPEG_BIN = _find_bundled_bin("ffmpeg")
 FFPROBE_BIN = _find_bundled_bin("ffprobe")
-USER_AGENT = "7ZLAFStudio/5.2 (https://github.com/7zlaf-studio)"
+USER_AGENT = MUSICBRAINZ_USER_AGENT
 
 # Container headers (v1..v5)
 MAGIC_V1 = b"7ZLAF\x01"
@@ -527,10 +591,98 @@ def choose_directory_native(title: str, initialdir: str | None = None, parent=No
 # Online Album Art & Metadata Lookup (iTunes Search + MusicBrainz/CAA)
 # ---------------------------------------------------------------------------
 
-def http_get_bytes(url: str, timeout: float = 10.0, accept: str = "*/*") -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept})
+def _validate_http_url(
+    url: str,
+    allowed_hosts: tuple[str, ...] | None = None,
+    require_https: bool = False,
+) -> urllib.parse.ParseResult:
+    parsed = urllib.parse.urlparse(str(url or "").strip())
+    scheme = (parsed.scheme or "").lower()
+    if require_https and scheme != "https":
+        raise ValueError(f"Unsupported URL scheme '{scheme or 'none'}' (HTTPS required).")
+    if scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported URL scheme '{scheme or 'none'}' (only HTTP/HTTPS allowed).")
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise ValueError("Invalid URL: missing hostname.")
+    if allowed_hosts is not None:
+        norm_hosts = tuple(h.lower().lstrip(".") for h in allowed_hosts if h)
+        if not any(host == h or host.endswith("." + h) for h in norm_hosts):
+            raise ValueError(f"Blocked unexpected host '{host}'.")
+    return parsed
+
+
+class _RestrictedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, allowed_hosts: tuple[str, ...] | None = None, require_https: bool = False):
+        super().__init__()
+        self.allowed_hosts = allowed_hosts
+        self.require_https = require_https
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_http_url(resolved, allowed_hosts=self.allowed_hosts, require_https=self.require_https)
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if new_req is not None:
+            for d in (new_req.headers, new_req.unredirected_hdrs):
+                for k in [k for k in d.keys() if k.lower() == "user-agent"]:
+                    del d[k]
+            new_req.add_header("User-Agent", MUSICBRAINZ_USER_AGENT)
+        return new_req
+
+
+def http_get_bytes(
+    url: str,
+    timeout: float = 10.0,
+    accept: str = "*/*",
+    max_bytes: int = 32 * 1024 * 1024,
+    allowed_hosts: tuple[str, ...] | None = None,
+    require_https: bool = False,
+) -> bytes:
+    parsed = _validate_http_url(url, allowed_hosts=allowed_hosts, require_https=require_https)
+    host = (parsed.hostname or "").lower()
+    is_mb_or_caa = (
+        host == "musicbrainz.org"
+        or host.endswith(".musicbrainz.org")
+        or host == "coverartarchive.org"
+        or host.endswith(".coverartarchive.org")
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": MUSICBRAINZ_USER_AGENT, "Accept": accept})
+    max_b = max(1, int(max_bytes))
+
+    def _read_bounded(resp) -> bytes:
+        final_u = getattr(resp, "geturl", lambda: url)()
+        if final_u:
+            _validate_http_url(final_u, allowed_hosts=allowed_hosts, require_https=require_https)
+        cl = None
+        try:
+            cl = resp.headers.get("Content-Length") if getattr(resp, "headers", None) else None
+        except Exception:
+            cl = None
+        if cl and str(cl).strip().isdigit() and int(str(cl).strip()) > max_b:
+            raise ValueError(f"HTTP response Content-Length ({cl}) exceeded maximum ({max_b} bytes).")
+        chunks = []
+        total = 0
+        while True:
+            piece = resp.read(min(65536, max_b - total + 1))
+            if not piece:
+                break
+            total += len(piece)
+            if total > max_b:
+                raise ValueError(f"HTTP response body exceeded maximum ({max_b} bytes).")
+            chunks.append(piece)
+        return b"".join(chunks)
+
+    # Always route MusicBrainz / Cover Art Archive through urllib.request.urlopen (_z7_urlopen)
+    # so cross-thread rate limiting, Retry-After backoff, and User-Agent enforcement apply uniformly.
+    if (allowed_hosts is not None or require_https) and not is_mb_or_caa:
+        opener = urllib.request.build_opener(
+            _RestrictedRedirectHandler(allowed_hosts=allowed_hosts, require_https=require_https)
+        )
+        opener.addheaders = [("User-Agent", MUSICBRAINZ_USER_AGENT)]
+        with opener.open(req, timeout=timeout) as resp:
+            return _read_bounded(resp)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+        return _read_bounded(resp)
 
 
 def http_get_json(url: str, timeout: float = 10.0) -> dict:
@@ -670,15 +822,108 @@ def _win_kernel32():
     return _win_k32
 
 
-def _win_cd_open(device: str):
+_WIN_IOCTL_SCSI_PASS_THROUGH_DIRECT = 0x0004D014
+_WIN_SCSI_IOCTL_DATA_IN = 1
+
+
+class _WinScsiPassThroughDirect(ctypes.Structure):
+    _fields_ = [
+        ("Length", ctypes.c_ushort),
+        ("ScsiStatus", ctypes.c_ubyte),
+        ("PathId", ctypes.c_ubyte),
+        ("TargetId", ctypes.c_ubyte),
+        ("Lun", ctypes.c_ubyte),
+        ("CdbLength", ctypes.c_ubyte),
+        ("SenseInfoLength", ctypes.c_ubyte),
+        ("DataIn", ctypes.c_ubyte),
+        ("DataTransferLength", ctypes.c_ulong),
+        ("TimeOutValue", ctypes.c_ulong),
+        ("DataBuffer", ctypes.c_void_p),
+        ("SenseInfoOffset", ctypes.c_ulong),
+        ("Cdb", ctypes.c_ubyte * 16),
+    ]
+
+
+class _WinScsiPassThroughDirectWithSense(ctypes.Structure):
+    _fields_ = [
+        ("sptd", _WinScsiPassThroughDirect),
+        ("filler", ctypes.c_ulong),
+        ("sense", ctypes.c_ubyte * 32),
+    ]
+
+
+def _win_cd_open(device: str, write_access: bool = False):
     letter = (device or "").strip().rstrip("\\/:")[:1].upper()
     if not letter.isalpha():
         raise OSError(f"Invalid optical drive '{device}'")
     k = _win_kernel32()
-    h = k.CreateFileW(f"\\\\.\\{letter}:", 0x80000000, 3, None, 3, 0, None)
+    desired_access = (0x80000000 | 0x40000000) if write_access else 0x80000000
+    h = k.CreateFileW(f"\\\\.\\{letter}:", desired_access, 3, None, 3, 0, None)
     if h is None or h == ctypes.c_void_p(-1).value:
-        raise OSError(f"Cannot open drive {letter}: (error {ctypes.get_last_error()})")
+        err = ctypes.get_last_error()
+        if write_access and err == 5:
+            raise PermissionError(
+                f"Access denied opening drive {letter}: for Win32 SCSI pass-through (WinError 5). "
+                "Administrator rights or device policy access may be required for C2 pointer reads."
+            )
+        raise OSError(f"Cannot open drive {letter}: (error {err})")
     return h
+
+
+def _win_sptd_exec(handle, cdb: bytes, rx_len: int, timeout_ms: int = 15000) -> tuple[bool, bytes, bytes]:
+    """Execute a SCSI MMC command on Windows via IOCTL_SCSI_PASS_THROUGH_DIRECT with aligned buffer."""
+    import ctypes.wintypes as _wt
+
+    if not cdb or len(cdb) > 16:
+        raise ValueError(f"Invalid SCSI CDB length: {len(cdb)}")
+    rx_len = max(0, int(rx_len))
+    raw_alloc = ctypes.create_string_buffer(max(16, rx_len) + 32)
+    aligned_addr = (ctypes.addressof(raw_alloc) + 15) & ~15
+
+    req = _WinScsiPassThroughDirectWithSense()
+    req.sptd.Length = ctypes.sizeof(_WinScsiPassThroughDirect)
+    req.sptd.PathId = 0
+    req.sptd.TargetId = 0
+    req.sptd.Lun = 0
+    req.sptd.CdbLength = len(cdb)
+    req.sptd.SenseInfoLength = 32
+    req.sptd.DataIn = _WIN_SCSI_IOCTL_DATA_IN
+    req.sptd.DataTransferLength = rx_len
+    req.sptd.TimeOutValue = max(1, (int(timeout_ms) + 999) // 1000)
+    req.sptd.DataBuffer = aligned_addr
+    req.sptd.SenseInfoOffset = _WinScsiPassThroughDirectWithSense.sense.offset
+    for idx, b_val in enumerate(cdb):
+        req.sptd.Cdb[idx] = b_val
+
+    br = _wt.DWORD(0)
+    ok_ioctl = _win_kernel32().DeviceIoControl(
+        handle,
+        _WIN_IOCTL_SCSI_PASS_THROUGH_DIRECT,
+        ctypes.byref(req),
+        ctypes.sizeof(req),
+        ctypes.byref(req),
+        ctypes.sizeof(req),
+        ctypes.byref(br),
+        None,
+    )
+    if not ok_ioctl:
+        err = ctypes.get_last_error()
+        if err == 5:
+            raise PermissionError("Win32 SCSI pass-through denied (WinError 5)")
+        if err in (1, 50):
+            raise OSError(f"Driver/bridge does not support IOCTL_SCSI_PASS_THROUGH_DIRECT (WinError {err})")
+        if err == 121:
+            raise TimeoutError("Win32 SCSI pass-through timed out (WinError 121)")
+        raise OSError(f"IOCTL_SCSI_PASS_THROUGH_DIRECT failed (WinError {err})")
+
+    sense_len = min(32, int(req.sptd.SenseInfoLength))
+    sense = bytes(req.sense[:sense_len])
+    sense_key = (sense[2] & 0x0F) if len(sense) >= 3 else 0
+    scsi_status = int(req.sptd.ScsiStatus)
+    ok_status = (scsi_status == 0x00) or (scsi_status == 0x02 and sense_key in (0x00, 0x01))
+    actual_len = max(0, min(rx_len, int(req.sptd.DataTransferLength)))
+    data = ctypes.string_at(aligned_addr, actual_len) if actual_len > 0 else b""
+    return ok_status, data, sense
 
 
 def _win_cd_close(handle):
@@ -1019,56 +1264,21 @@ def _gnudb_cddb_metadata_fallback(lba_info: tuple[int, list[int]] | None) -> dic
     return None
 
 
-def compute_musicbrainz_discid(*args, **kwargs):
-    """Rate-limited MusicBrainz DiscID lookup with CTDB (&metadata=extensive) & GnuDB fallbacks."""
-    last_exc = None
-    fn_log = globals().get("_v_log")
-
-    for attempt in range(3):
-        try:
-            _mb_rate_limit(1.15)
-            res = _orig_compute_musicbrainz_discid(*args, **kwargs)
-            if res:
-                if isinstance(res, dict) and not res.get('art_bytes'):
-                    _img, _src = _fetch_online_cover_resilient(str(res.get('artist') or ''), str(res.get('album') or ''))
-                    if _img:
-                        res['art_bytes'] = _img
-                return res
-            break
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                break
-            last_exc = exc
-            retry_after = 0.0
-            try:
-                ra = exc.headers.get("Retry-After") if exc.headers else None
-                if ra and ra.strip().isdigit():
-                    retry_after = min(4.0, float(ra.strip()))
-            except Exception:
-                pass
-        except (TimeoutError, socket.timeout, ConnectionResetError, urllib.error.URLError, OSError) as exc:
-            last_exc = exc
-            retry_after = 0.0
-
-        if attempt < 2:
-            delay = max(retry_after, 1.25 * (attempt + 1))
-            if callable(fn_log):
-                fn_log("cd", "INFO", f"MusicBrainz busy ({last_exc}); retrying in {delay:.1f}s...")
-            time.sleep(delay)
-
-    ctdb_toc, lba_info = _extract_toc_variants(args, kwargs)
-    for fb_fn in (lambda: _ctdb_xml_metadata_fallback(ctdb_toc), lambda: _gnudb_cddb_metadata_fallback(lba_info)):
-        fb = fb_fn()
-        if fb is not None:
-            if callable(fn_log):
-                fn_log("cd", "INFO", f"MusicBrainz unavailable; loaded album metadata from {fb['source']}.")
-            return fb
-
-    if last_exc is not None:
-        if isinstance(last_exc, urllib.error.HTTPError) and last_exc.code == 503:
-            raise RuntimeError("MusicBrainz server is temporarily overloaded (HTTP 503) and no CTDB/GnuDB entry matched — use 'Lookup Online' to search by title.")
-        raise last_exc
-    return {}
+def compute_musicbrainz_discid(*args, **kwargs) -> str:
+    """Pure local SHA-1 MusicBrainz DiscID computation (never sleeps or touches network)."""
+    if len(args) == 2 and isinstance(args[0], (list, tuple)):
+        tracks_list = list(args[0])
+        leadout_lba = int(args[1])
+        if not tracks_list:
+            return ""
+        offsets_map = {
+            int(t["number"] if "number" in t else t["track"]): int(t["start_lba"])
+            for t in tracks_list
+        }
+        first_t = min(offsets_map)
+        last_t = max(offsets_map)
+        return _orig_compute_musicbrainz_discid(first_t, last_t, leadout_lba, offsets_map)
+    return _orig_compute_musicbrainz_discid(*args, **kwargs)
 
 
 
@@ -1086,10 +1296,12 @@ def read_cd_toc(device: str) -> dict:
             if is_data:
                 ctdb_parts.append(f"-{start_lba}")
                 continue
-            end_lba = win_entries[i + 1][1] if i + 1 < len(win_entries) else win_leadout
-            if i + 1 < len(win_entries) and win_entries[i + 1][2]:
-                end_lba -= 11400
-            sectors = max(0, end_lba - start_lba)
+            if i + 1 < len(win_entries):
+                next_lba, next_is_data = win_entries[i + 1][1], win_entries[i + 1][2]
+                end_lba = max(start_lba + 1, next_lba - 11400) if next_is_data else max(start_lba + 1, next_lba)
+            else:
+                end_lba = max(start_lba + 1, win_leadout)
+            sectors = max(1, end_lba - start_lba)
             offsets_map[t] = start_lba
             ctdb_parts.append(str(start_lba))
             tracks.append({
@@ -1154,11 +1366,11 @@ def read_cd_toc(device: str) -> dict:
 
                 if i + 1 < len(raw_entries):
                     next_lba, next_is_data = raw_entries[i + 1][1], raw_entries[i + 1][2]
-                    end_lba = (next_lba - 11400) if next_is_data else next_lba
+                    end_lba = max(start_lba + 1, next_lba - 11400) if next_is_data else max(start_lba + 1, next_lba)
                 else:
-                    end_lba = leadout_lba
+                    end_lba = max(start_lba + 1, leadout_lba)
 
-                sectors = max(0, end_lba - start_lba)
+                sectors = max(1, end_lba - start_lba)
                 offsets_map[t] = start_lba
                 ctdb_parts.append(str(start_lba))
                 audio_tracks.append({
@@ -1377,11 +1589,21 @@ def _sgio_exec(fd: int, cdb: bytes, rx_len: int, timeout_ms: int = 15000) -> tup
     return ok, rx_buf.raw[:actual_len], sense
 
 
-def _probe_mode_sense_c2(fd: int) -> tuple[bool | None, str]:
+def _scsi_exec(fd_or_handle, cdb: bytes, rx_len: int, timeout_ms: int = 15000) -> tuple[bool, bytes, bytes]:
+    """Execute a raw SCSI MMC command via Win32 IOCTL_SCSI_PASS_THROUGH_DIRECT or Linux SG_IO."""
+    if os.name == "nt":
+        fn = globals().get("_win_sptd_exec")
+        if not callable(fn):
+            raise OSError("Win32 SCSI pass-through is unavailable in this build.")
+        return fn(fd_or_handle, cdb, rx_len, timeout_ms=timeout_ms)
+    return _sgio_exec(fd_or_handle, cdb, rx_len, timeout_ms=timeout_ms)
+
+
+def _probe_mode_sense_c2(fd) -> tuple[bool | None, str]:
     """Read SCSI MODE SENSE (10) Page 0x2A (CD Capabilities) for hardware C2 pointer advertisement."""
     try:
         cdb = struct.pack(">BBH3xHB", 0x5A, 0x00, 0x2A00, 64, 0)
-        ok, data, _ = _sgio_exec(fd, cdb, 64, timeout_ms=5000)
+        ok, data, _ = _scsi_exec(fd, cdb, 64, timeout_ms=5000)
         if not ok or len(data) < 16:
             return None, "Mode Sense 2A unavailable"
         bd_len = struct.unpack(">H", data[6:8])[0]
@@ -1391,15 +1613,15 @@ def _probe_mode_sense_c2(fd: int) -> tuple[bool | None, str]:
             c2_adv = bool(cap_byte5 & 0x10)
             cdda_acc = bool(cap_byte5 & 0x02)
             return c2_adv, f"Page 2A: C2={'Yes' if c2_adv else 'No'}, AccurateStream={'Yes' if cdda_acc else 'No'}"
-    except OSError:
-        pass
+    except OSError as exc:
+        return None, f"Mode Sense 2A failed ({exc})"
     return None, "Mode Sense 2A failed"
 
 
 def _read_sectors_sgio_c2(
-    fd: int, lba: int, n_sectors: int, c2_cfg: dict
+    fd, lba: int, n_sectors: int, c2_cfg: dict
 ) -> list[tuple[bytes, bytes]]:
-    """Read n_sectors via SCSI READ CD (0xBE) with hardware C2 error pointers."""
+    """Read n_sectors via SCSI READ CD (0xBE) with hardware C2 error pointers (Linux SG_IO or Win32 SPTD)."""
     b1 = c2_cfg["byte1"]
     b9 = c2_cfg["byte9"]
     sec_stride = c2_cfg["sector_stride"]
@@ -1418,9 +1640,15 @@ def _read_sectors_sgio_c2(
         0x00,
     )
     rx_len = n_sectors * sec_stride
-    ok, raw, _ = _sgio_exec(fd, cdb, rx_len, timeout_ms=15000)
+    ok, raw, sense = _scsi_exec(fd, cdb, rx_len, timeout_ms=15000)
     if not ok or len(raw) < rx_len:
-        raise OSError(f"SG_IO READ CD C2 failed at LBA {lba}")
+        sk = (sense[2] & 0x0F) if len(sense) >= 3 else -1
+        asc = sense[12] if len(sense) >= 13 else 0
+        ascq = sense[13] if len(sense) >= 14 else 0
+        transport = "Win32 SPTD" if os.name == "nt" else "SG_IO"
+        raise OSError(
+            f"{transport} READ CD C2 failed at LBA {lba} (len={len(raw)}/{rx_len}, sense={sk:X}/{asc:02X}/{ascq:02X})"
+        )
 
     out: list[tuple[bytes, bytes]] = []
     for j in range(n_sectors):
@@ -1442,19 +1670,33 @@ def probe_drive_c2_support(device: str, test_lba: int = 0) -> dict:
         "mode_label": "Unsupported",
         "detail": "",
     }
-    if not HAS_FCNTL or not os.path.exists(device):
-        result["detail"] = "Linux SG_IO unavailable"
-        return result
-
-    try:
-        fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
-    except OSError as exc:
-        result["detail"] = f"Open failed: {exc.strerror or exc}"
-        return result
+    is_win = os.name == "nt"
+    if is_win:
+        win_open = globals().get("_win_cd_open")
+        win_close = globals().get("_win_cd_close")
+        if not callable(win_open) or not callable(win_close):
+            result["detail"] = "Win32 SCSI pass-through unavailable"
+            return result
+        try:
+            fd = win_open(device, write_access=True)
+        except OSError as exc:
+            result["detail"] = str(exc)
+            return result
+    else:
+        if not HAS_FCNTL or not os.path.exists(device):
+            result["detail"] = "Linux SG_IO unavailable"
+            return result
+        try:
+            fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError as exc:
+            result["detail"] = f"Open failed: {exc.strerror or exc}"
+            return result
 
     try:
         ms_c2, ms_note = _probe_mode_sense_c2(fd)
-        # Test MMC READ CD byte-9 flag variants (294B C2 bits, then 296B BlockErr+Pad+C2)
+        if ms_c2 is False:
+            result["detail"] = f"Drive Mode Sense 0x2A reports C2 pointers unsupported ({ms_note})"
+            return result
         variants = (
             (0x04, 0x12, 2646, 2352, "0x12 (294B C2)"),
             (0x04, 0xFA, 2646, 2352, "0xFA (294B C2)"),
@@ -1462,6 +1704,7 @@ def probe_drive_c2_support(device: str, test_lba: int = 0) -> dict:
             (0x04, 0x14, 2648, 2354, "0x14 (296B Blk+C2)"),
             (0x04, 0xFC, 2648, 2354, "0xFC (296B Blk+C2)"),
         )
+        last_err = ""
         for b1, b9, stride, c2_off, label in variants:
             cfg = {"byte1": b1, "byte9": b9, "sector_stride": stride, "c2_offset": c2_off}
             try:
@@ -1470,13 +1713,22 @@ def probe_drive_c2_support(device: str, test_lba: int = 0) -> dict:
                     result.update(cfg)
                     result["supported"] = True
                     result["mode_label"] = label
-                    result["detail"] = f"Active {label} ({ms_note})"
+                    transport = "Win32 SPTD" if is_win else "SG_IO"
+                    result["detail"] = f"Active {transport} {label} ({ms_note})"
                     return result
-            except OSError:
+            except OSError as exc:
+                last_err = str(exc)
+                if isinstance(exc, (PermissionError, TimeoutError)):
+                    result["detail"] = last_err
+                    return result
                 continue
-        result["detail"] = f"Drive/bridge rejected READ CD C2 ({ms_note})"
+        suffix = f"; last error: {last_err}" if last_err else ""
+        result["detail"] = f"Drive/bridge rejected READ CD C2 ({ms_note}{suffix})"
     finally:
-        os.close(fd)
+        if is_win:
+            win_close(fd)
+        else:
+            os.close(fd)
     return result
 
 
@@ -1720,17 +1972,58 @@ class Galois16:
         return hits.tolist()
 
 
+def _init_ctdb_gf16():
+    gf = Galois16.get()
+    return gf.exp, gf.log
+
+
+def _norm_crc_hex(val) -> str:
+    if isinstance(val, int):
+        return f"{val & 0xFFFFFFFF:08X}"
+    s = str(val or "").strip().upper()
+    if s.startswith("0X"):
+        s = s[2:]
+    if not s or not re.fullmatch(r"[0-9A-F]{1,8}", s):
+        return ""
+    return s.zfill(8)
+
+
+def _validate_ctdb_parity_url(raw_url: str) -> str:
+    s = str(raw_url or "").strip()
+    if not s or s in ("0", "1", "true", "True", "false", "False"):
+        return ""
+    resolved = urllib.parse.urljoin("https://db.cuetools.net/", s)
+    try:
+        _validate_http_url(resolved, allowed_hosts=("db.cuetools.net",), require_https=True)
+    except ValueError:
+        return ""
+    return resolved
+
+
 def query_ctdb(ctdb_toc: str, fuzzy: bool = True) -> dict:
-    """Query CUETools Database (db.cuetools.net) for CRC32 verification, parity URLs, and metadata."""
+    """Query CUETools Database (https://db.cuetools.net) with TOC/XML/URL validation."""
+    toc_clean = str(ctdb_toc or "").strip()
+    if not re.fullmatch(r"-?\d+(?::-?\d+)+", toc_clean) or len(toc_clean) > 2048:
+        raise ValueError(f"Invalid CTDB TOC string: '{toc_clean[:64]}'")
     params = {
         "version": "3",
         "ctdb": "1",
         "metadata": "extensive",
         "fuzzy": "1" if fuzzy else "0",
-        "toc": ctdb_toc,
+        "toc": toc_clean,
     }
-    url = "http://db.cuetools.net/lookup2.php?" + urllib.parse.urlencode(params)
-    raw = http_get_bytes(url, timeout=12.0, accept="application/xml, text/xml, */*")
+    url = "https://db.cuetools.net/lookup2.php?" + urllib.parse.urlencode(params)
+    raw = http_get_bytes(
+        url,
+        timeout=12.0,
+        accept="application/xml, text/xml, */*",
+        max_bytes=4 * 1024 * 1024,
+        allowed_hosts=("db.cuetools.net",),
+        require_https=True,
+    )
+    upper_head = raw[:8192].upper()
+    if b"<!DOCTYPE" in upper_head or b"<!ENTITY" in upper_head:
+        raise ValueError("Rejected CTDB XML response containing DTD/entity declarations.")
     root = ET.fromstring(raw)
 
     def _tag(el) -> str:
@@ -1743,10 +2036,15 @@ def query_ctdb(ctdb_toc: str, fuzzy: bool = True) -> dict:
     for el in root.iter():
         t = _tag(el)
         if t == "entry":
-            conf = int(el.attrib.get("confidence") or 0)
+            crc_hex = _norm_crc_hex(el.attrib.get("crc32"))
+            if not crc_hex:
+                continue
+            conf = max(0, int(el.attrib.get("confidence") or 0))
             total_conf += conf
             tcrcs_raw = (el.attrib.get("trackcrcs") or "").strip()
-            track_crcs = [c.upper().zfill(8) for c in tcrcs_raw.split()] if tcrcs_raw else []
+            track_crcs = [_norm_crc_hex(c) for c in tcrcs_raw.split()] if tcrcs_raw else []
+            if any(not c for c in track_crcs):
+                continue
             syn_b64 = (el.attrib.get("syndrome") or "").strip()
             syn_words = []
             if syn_b64:
@@ -1756,18 +2054,25 @@ def query_ctdb(ctdb_toc: str, fuzzy: bool = True) -> dict:
                         syn_words = list(struct.unpack(f"<{len(sb) // 2}H", sb))
                 except Exception:
                     pass
-            parity_raw = (el.attrib.get("parity") or "").strip()
-            parity_url = urllib.parse.urljoin("http://db.cuetools.net/", parity_raw) if parity_raw else ""
+            parity_attr = (el.attrib.get("parity") or "").strip()
+            hasparity_attr = (el.attrib.get("hasparity") or "").strip()
+            parity_url = _validate_ctdb_parity_url(parity_attr)
+            if not parity_url and hasparity_attr.startswith(("http://", "https://", "/")):
+                parity_url = _validate_ctdb_parity_url(hasparity_attr)
+            npar = int(el.attrib.get("npar") or len(syn_words) or 8)
+            stride = int(el.attrib.get("stride") or 5880)
+            if npar < 1 or npar > 64 or stride < 64 or stride > 65536:
+                continue
             entries.append({
                 "id": el.attrib.get("id", ""),
                 "confidence": conf,
-                "crc32": (el.attrib.get("crc32") or "").upper().zfill(8),
+                "crc32": crc_hex,
                 "track_crcs": track_crcs,
-                "stride": int(el.attrib.get("stride") or 5880),
-                "npar": int(el.attrib.get("npar") or len(syn_words) or 8),
+                "stride": stride,
+                "npar": npar,
                 "syndrome": syn_words,
                 "parity_url": parity_url,
-                "has_parity": bool(parity_url) or (el.attrib.get("hasparity") in ("1", "true", "True")),
+                "has_parity": parity_url if parity_url else "",
                 "toc": el.attrib.get("toc", ""),
             })
         elif t == "metadata":
@@ -1786,58 +2091,234 @@ def query_ctdb(ctdb_toc: str, fuzzy: bool = True) -> dict:
                 elif ct == "coverart":
                     uri = (child.attrib.get("uri") or "").strip()
                     if uri:
-                        md["art_urls"].append(uri)
+                        try:
+                            _validate_http_url(uri)
+                            md["art_urls"].append(uri)
+                        except ValueError:
+                            pass
             if md["artist"] or md["album"] or md["tracks"]:
                 metadata_list.append(md)
 
     entries.sort(key=lambda e: e["confidence"], reverse=True)
     return {
-        "toc": ctdb_toc,
+        "toc": toc_clean,
         "entries": entries,
         "total_confidence": total_conf,
         "metadata": metadata_list,
     }
 
 
-def _read_wav_pcm_bytes(wav_path: str) -> bytes:
-    with wave.open(wav_path, "rb") as wf:
-        return wf.readframes(wf.getnframes())
+def _load_disc_pcm_bytearray(
+    track_wav_paths: list[str], cancel_event: threading.Event | None = None
+) -> tuple[bytearray, list[tuple[int, int]]]:
+    """Stream all track WAVs into a single pre-sized bytearray without duplicate track buffers."""
+    spans: list[tuple[int, int]] = []
+    total_bytes = 0
+    frame_counts: list[int] = []
+    for p in track_wav_paths:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("CTDB operation cancelled.")
+        with wave.open(p, "rb") as wf:
+            if wf.getnchannels() != 2 or wf.getsampwidth() != 2 or wf.getframerate() != 44100:
+                raise ValueError(f"CTDB requires 44.1 kHz 16-bit stereo PCM WAV: {p}")
+            nf = wf.getnframes()
+            nb = nf * 4
+            spans.append((total_bytes, total_bytes + nb))
+            frame_counts.append(nf)
+            total_bytes += nb
+
+    disc_buf = bytearray(total_bytes)
+    mv = memoryview(disc_buf)
+    for p, (s_b, _e_b), nf in zip(track_wav_paths, spans, frame_counts):
+        pos = s_b
+        rem = nf
+        with wave.open(p, "rb") as wf:
+            while rem > 0:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeError("CTDB operation cancelled.")
+                step = min(65536, rem)
+                chunk = wf.readframes(step)
+                if not chunk:
+                    break
+                mv[pos : pos + len(chunk)] = chunk
+                pos += len(chunk)
+                rem -= len(chunk) // 4
+    return disc_buf, spans
+
+
+def _crc32_shifted_window(mv: memoryview, total_bytes: int, start_b: int, end_b: int) -> str:
+    length = end_b - start_b
+    if length <= 0:
+        return f"{zlib.crc32(b'') & 0xFFFFFFFF:08X}"
+    crc = 0
+    pad_l = max(0, min(length, -start_b))
+    if pad_l > 0:
+        z = b"\x00" * min(65536, pad_l)
+        rem = pad_l
+        while rem > 0:
+            step = min(len(z), rem)
+            crc = zlib.crc32(z[:step], crc)
+            rem -= step
+    mid_s = max(0, start_b)
+    mid_e = min(total_bytes, end_b)
+    if mid_e > mid_s:
+        crc = zlib.crc32(mv[mid_s:mid_e], crc)
+    pad_r = max(0, length - pad_l - max(0, mid_e - mid_s))
+    if pad_r > 0:
+        z = b"\x00" * min(65536, pad_r)
+        rem = pad_r
+        while rem > 0:
+            step = min(len(z), rem)
+            crc = zlib.crc32(z[:step], crc)
+            rem -= step
+    return f"{crc & 0xFFFFFFFF:08X}"
+
+
+def _ctdb_trim_bounds(total_samples: int, stride_samples: int = 2940) -> tuple[int, int]:
+    """Return canonical CUETools (prefix_samples, suffix_samples) for a disc and stride."""
+    s = max(1, int(stride_samples or 2940))
+    return s, s + (max(0, int(total_samples)) % s)
 
 
 def _compute_shifted_disc_crcs(
-    disc_pcm: bytes, track_byte_spans: list[tuple[int, int]], offset_samples: int, trim_samples: int = 2940
+    disc_pcm: bytes | bytearray | memoryview,
+    track_byte_spans: list[tuple[int, int]],
+    offset_samples: int,
+    trim_samples: int = 2940,
+    suffix_samples: int | None = None,
 ) -> tuple[str, list[str]]:
-    """Compute CTDB whole-disc CRC32 and per-track CRC32s for a candidate sample offset."""
-    total_bytes = len(disc_pcm)
-    trim_b = trim_samples * 4
-    off_b = offset_samples * 4
+    """Compute CTDB whole-disc CRC32 and per-track CRC32s zero-copy over memoryview."""
+    mv = disc_pcm if isinstance(disc_pcm, memoryview) else memoryview(disc_pcm)
+    total_bytes = len(mv)
+    total_samples = total_bytes // 4
+    pre_s, default_suf_s = _ctdb_trim_bounds(total_samples, trim_samples)
+    suf_s = default_suf_s if suffix_samples is None else max(1, int(suffix_samples))
+    lead_b = pre_s * 4
+    tail_b = suf_s * 4
+    off_b = int(offset_samples) * 4
 
-    def _slice_padded(start_b: int, end_b: int) -> bytes:
-        length = end_b - start_b
-        if length <= 0:
-            return b""
-        if start_b >= 0 and end_b <= total_bytes:
-            return disc_pcm[start_b:end_b]
-        pad_l = max(0, -start_b)
-        pad_r = max(0, end_b - total_bytes)
-        mid = disc_pcm[max(0, start_b) : min(total_bytes, end_b)]
-        return (b"\x00" * pad_l) + mid + (b"\x00" * pad_r)
-
-    disc_slice = _slice_padded(trim_b + off_b, total_bytes - trim_b + off_b)
-    disc_crc = f"{zlib.crc32(disc_slice) & 0xFFFFFFFF:08X}"
-
+    disc_crc = _crc32_shifted_window(mv, total_bytes, lead_b + off_b, total_bytes - tail_b + off_b)
     trk_crcs = []
     n_t = len(track_byte_spans)
     for idx, (s_b, e_b) in enumerate(track_byte_spans):
-        t_start = (s_b + trim_b) if idx == 0 else s_b
-        t_end = (e_b - trim_b) if idx == n_t - 1 else e_b
-        trk_crcs.append(f"{zlib.crc32(_slice_padded(t_start + off_b, t_end + off_b)) & 0xFFFFFFFF:08X}")
+        t_start = (s_b + lead_b) if idx == 0 else s_b
+        t_end = (e_b - tail_b) if idx == n_t - 1 else e_b
+        trk_crcs.append(_crc32_shifted_window(mv, total_bytes, t_start + off_b, t_end + off_b))
     return disc_crc, trk_crcs
 
 
-def ctdb_verify_disc(track_wav_paths: list[str], ctdb_data: dict, max_scan_offset: int = 1200) -> dict:
-    """Verify a ripped Audio CD against CUETools Database entries with fast GF(2) offset detection."""
-    entries = ctdb_data.get("entries") or []
+def _normalize_ctdb_entry(raw_ent: dict) -> dict | None:
+    dcrc = _norm_crc_hex(raw_ent.get("crc32"))
+    if not dcrc:
+        return None
+    tcrcs = [_norm_crc_hex(c) for c in (raw_ent.get("track_crcs") or [])]
+    if any(not c for c in tcrcs):
+        return None
+    out = dict(raw_ent)
+    out["crc32"] = dcrc
+    out["track_crcs"] = tcrcs
+    out["stride"] = int(raw_ent.get("stride") or 5880)
+    out["npar"] = int(raw_ent.get("npar") or 8)
+    p_url = str(raw_ent.get("parity_url") or raw_ent.get("has_parity") or "").strip()
+    valid_p = _validate_ctdb_parity_url(p_url)
+    out["parity_url"] = valid_p
+    out["has_parity"] = valid_p if valid_p else bool(raw_ent.get("parity_bytes_inline"))
+    return out
+
+
+def _ctdb_find_offset_via_syndrome(
+    mv: memoryview,
+    ent: dict,
+    max_scan_offset: int,
+    cancel_event: threading.Event | None = None,
+) -> tuple[int, int] | None:
+    """CUETools CDRepairEncode.FindOffset: locate drive offset from XML lane-0 syndrome when all tracks have errors."""
+    syn_b64 = str(ent.get("syndrome_b64") or "").strip()
+    if not syn_b64:
+        return None
+    try:
+        syn_raw = base64.b64decode(syn_b64)
+    except Exception:
+        return None
+    npar = int(ent.get("npar") or 8)
+    if len(syn_raw) < npar * 2 or npar < 2:
+        return None
+    syn2 = np.frombuffer(syn_raw[: npar * 2], dtype="<u2")
+    total_bytes = len(mv)
+    total_samples = total_bytes // 4
+    stride_s = int(ent.get("stride") or 5880)
+    pre_s, suf_s = _ctdb_trim_bounds(total_samples, stride_s)
+    n_strides = (total_samples - pre_s - suf_s) // stride_s
+    if n_strides < 1 or n_strides >= 65535:
+        return None
+    stride_b = stride_s * 4
+    body_b = n_strides * stride_b
+    gf = Galois16.get()
+    exp_tbl, log_tbl = gf.exp, gf.log
+    idx_arr = np.arange(n_strides, dtype=np.int32)
+    exps = n_strides - 1 - idx_arr
+    inv_exps = (65535 - (exps % 65535)) % 65535
+
+    best_off = None
+    best_errs = (npar // 2) + 1
+    scan_lim = min(int(max_scan_offset), stride_s - 1)
+    disc_u8 = np.frombuffer(mv, dtype=np.uint8)
+
+    for off in range(-scan_lim, scan_lim + 1):
+        if (off & 63) == 0 and cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("CTDB verification cancelled.")
+        start_b = (pre_s + off) * 4
+        end_b = start_b + body_b
+        if start_b >= 0 and end_b <= total_bytes:
+            lane0 = np.ndarray((n_strides,), dtype="<u2", buffer=mv, offset=start_b, strides=(stride_b,))
+        else:
+            lane0 = np.zeros(n_strides, dtype=np.uint16)
+            v0 = max(0, (-start_b + stride_b - 1) // stride_b)
+            v1 = min(n_strides, (total_bytes - 2 - start_b) // stride_b + 1)
+            if v1 > v0:
+                lane0[v0:v1] = np.ndarray((v1 - v0,), dtype="<u2", buffer=disc_u8, offset=start_b + v0 * stride_b, strides=(stride_b,))
+        s_vec = []
+        any_err = False
+        for k in range(npar):
+            if k == 0:
+                acc = int(np.bitwise_xor.reduce(lane0))
+            else:
+                acc = 0
+                for val in lane0.tolist():
+                    if acc:
+                        acc = int(exp_tbl[int(log_tbl[acc]) + k])
+                    acc ^= int(val)
+            d_k = acc ^ int(syn2[k])
+            if d_k:
+                any_err = True
+            s_vec.append(d_k)
+        if not any_err:
+            return off, 0
+        loc = gf.berlekamp_massey(s_vec)
+        err_cnt = len(loc) - 1
+        if 1 <= err_cnt < best_errs:
+            acc_arr = np.full(n_strides, loc[0], dtype=np.uint16)
+            for deg in range(1, len(loc)):
+                c_val = loc[deg]
+                if c_val:
+                    acc_arr ^= exp_tbl[int(log_tbl[c_val]) + ((inv_exps * deg) % 65535)]
+            if int(np.count_nonzero(acc_arr == 0)) == err_cnt:
+                best_off = off
+                best_errs = err_cnt
+                if err_cnt == 1:
+                    break
+    return (best_off, best_errs) if best_off is not None else None
+
+
+def ctdb_verify_disc(
+    track_wav_paths: list[str],
+    ctdb_data: dict,
+    max_scan_offset: int = 1200,
+    cancel_event: threading.Event | None = None,
+) -> dict:
+    """Verify a ripped Audio CD against CTDB entries requiring BOTH disc and per-track CRC32 match."""
+    raw_entries = ctdb_data.get("entries") or []
+    entries = [ne for e in raw_entries if (ne := _normalize_ctdb_entry(e)) is not None]
     total_conf = int(ctdb_data.get("total_confidence") or 0)
     if not entries:
         return {
@@ -1851,147 +2332,187 @@ def ctdb_verify_disc(track_wav_paths: list[str], ctdb_data: dict, max_scan_offse
             "mismatched_tracks": [],
         }
 
-    track_pcms = [_read_wav_pcm_bytes(p) for p in track_wav_paths]
-    track_spans = []
-    pos = 0
-    for pcm in track_pcms:
-        track_spans.append((pos, pos + len(pcm)))
-        pos += len(pcm)
-    disc_pcm = b"".join(track_pcms)
-    total_bytes = len(disc_pcm)
+    disc_buf, track_spans = _load_disc_pcm_bytearray(track_wav_paths, cancel_event=cancel_event)
+    mv = memoryview(disc_buf)
+    total_bytes = len(disc_buf)
+    total_samples = total_bytes // 4
+    n_t = len(track_spans)
 
-    # Target CRC maps across all returned CTDB entries
-    disc_crc_to_entry = {}
+    strides_to_check: list[int] = []
     for ent in entries:
-        disc_crc_to_entry.setdefault(ent["crc32"], ent)
+        st_s = int(ent.get("stride") or 5880)
+        if st_s > 0 and st_s not in strides_to_check:
+            strides_to_check.append(st_s)
+    for fallback_s in (2940, 5880):
+        if fallback_s not in strides_to_check:
+            strides_to_check.append(fallback_s)
 
-    # 1. Instant exact check at offset 0 and common optical drive read offsets (both 5-sector and 10-sector trim)
+    disc_crc_to_entries: dict[str, list[dict]] = {}
+    for ent in entries:
+        disc_crc_to_entries.setdefault(ent["crc32"], []).append(ent)
+
+    def _strict_match(dcrc: str, tcrcs: list[str], off: int, stride_s: int) -> dict | None:
+        for ent in disc_crc_to_entries.get(dcrc, ()):
+            if len(ent["track_crcs"]) != n_t:
+                continue
+            if int(ent.get("stride") or stride_s) != stride_s:
+                continue
+            t_ok = [a == b for a, b in zip(tcrcs, ent["track_crcs"])]
+            if all(t_ok):
+                return {
+                    "status": f"CTDB Verified ({ent['confidence']}/{total_conf}, offset {off:+d})",
+                    "verified": True,
+                    "entry": ent,
+                    "offset": off,
+                    "trim_samples": stride_s,
+                    "confidence": ent["confidence"],
+                    "total_confidence": total_conf,
+                    "track_matches": t_ok,
+                    "mismatched_tracks": [],
+                    "disc_crc": dcrc,
+                }
+        return None
+
     common_offsets = (
         0, 6, 48, 102, 667, 12, 30, 98, 116, 120, 618, 690, 704, 738, 668, 676,
         -12, -24, -472, 4, 24, 96, 103, 594, 664, 685, 733, 1268,
     )
-    for trim_s in (2940, 5880):
+    for stride_s in strides_to_check:
         for off in common_offsets:
-            dcrc, tcrcs = _compute_shifted_disc_crcs(disc_pcm, track_spans, off, trim_samples=trim_s)
-            if dcrc in disc_crc_to_entry:
-                ent = disc_crc_to_entry[dcrc]
-                t_ok = [True] * len(track_wav_paths)
-                if len(ent["track_crcs"]) == len(tcrcs):
-                    t_ok = [a == b for a, b in zip(tcrcs, ent["track_crcs"])]
-                return {
-                    "status": f"CTDB Verified ({ent['confidence']}/{total_conf}, offset {off:+d})",
-                    "verified": True,
-                    "entry": ent,
-                    "offset": off,
-                    "trim_samples": trim_s,
-                    "confidence": ent["confidence"],
-                    "total_confidence": total_conf,
-                    "track_matches": t_ok,
-                    "mismatched_tracks": [i + 1 for i, ok in enumerate(t_ok) if not ok],
-                    "disc_crc": dcrc,
-                }
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("CTDB verification cancelled.")
+            dcrc, tcrcs = _compute_shifted_disc_crcs(mv, track_spans, off, trim_samples=stride_s)
+            hit = _strict_match(dcrc, tcrcs, off, stride_s)
+            if hit is not None:
+                return hit
 
-    # 2. Fast GF(2) crc32_combine scan across all offsets [-max_scan_offset .. +max_scan_offset]
-    #    Check both whole-disc CRC and shortest middle track CRC (so damaged discs still detect exact drive offset!)
-    best_partial = None
-    max_b = max_scan_offset * 4
-
-    # Whole-disc fast scan (5-sector trim = 2940 samples)
-    trim_b = 2940 * 4
-    core_start = trim_b + max_b
-    core_end = total_bytes - trim_b - max_b
-    if core_end > core_start:
-        core_crc = zlib.crc32(disc_pcm[core_start:core_end]) & 0xFFFFFFFF
-        core_mat = _crc32_zero_matrix(core_end - core_start)
-        for off in range(-max_scan_offset, max_scan_offset + 1):
-            ob = off * 4
-            p_start = trim_b + ob
-            pre_bytes = (b"\x00" * max(0, -p_start)) + disc_pcm[max(0, p_start) : core_start]
-            suf_end = total_bytes - trim_b + ob
-            suf_bytes = disc_pcm[core_end : min(total_bytes, suf_end)] + (b"\x00" * max(0, suf_end - total_bytes))
-            c1 = crc32_combine(zlib.crc32(pre_bytes), core_crc, core_end - core_start, pre_mat=core_mat)
-            dcrc = f"{zlib.crc32(suf_bytes, c1) & 0xFFFFFFFF:08X}"
-            if dcrc in disc_crc_to_entry:
-                ent = disc_crc_to_entry[dcrc]
-                _, tcrcs = _compute_shifted_disc_crcs(disc_pcm, track_spans, off, trim_samples=2940)
-                t_ok = [a == b for a, b in zip(tcrcs, ent["track_crcs"])] if len(ent["track_crcs"]) == len(tcrcs) else [True] * len(tcrcs)
-                return {
-                    "status": f"CTDB Verified ({ent['confidence']}/{total_conf}, offset {off:+d})",
-                    "verified": True,
-                    "entry": ent,
-                    "offset": off,
-                    "trim_samples": 2940,
-                    "confidence": ent["confidence"],
-                    "total_confidence": total_conf,
-                    "track_matches": t_ok,
-                    "mismatched_tracks": [i + 1 for i, ok in enumerate(t_ok) if not ok],
-                    "disc_crc": dcrc,
-                }
-
-    # 3. Partial track-by-track offset scan (finds exact drive offset even when 1+ tracks have scratches!)
-    n_t = len(track_spans)
-    candidate_offsets = set(common_offsets)
-    if n_t >= 3:
-        # Pick up to 2 shortest interior tracks to quickly locate drive offset via crc32_combine
-        interiors = sorted(range(1, n_t - 1), key=lambda i: track_spans[i][1] - track_spans[i][0])[:2]
-        for ti in interiors:
-            target_set = {ent["track_crcs"][ti] for ent in entries if len(ent["track_crcs"]) == n_t}
-            if not target_set:
-                continue
-            s_b, e_b = track_spans[ti]
-            c_s, c_e = s_b + max_b, e_b - max_b
-            if c_e <= c_s:
-                continue
-            c_crc = zlib.crc32(disc_pcm[c_s:c_e]) & 0xFFFFFFFF
-            c_mat = _crc32_zero_matrix(c_e - c_s)
+    max_b = max(0, int(max_scan_offset)) * 4
+    for stride_s in strides_to_check:
+        pre_s, suf_s = _ctdb_trim_bounds(total_samples, stride_s)
+        lead_b, tail_b = pre_s * 4, suf_s * 4
+        core_start, core_end = lead_b + max_b, total_bytes - tail_b - max_b
+        if core_end > core_start:
+            core_crc = zlib.crc32(mv[core_start:core_end]) & 0xFFFFFFFF
+            core_mat = _crc32_zero_matrix(core_end - core_start)
             for off in range(-max_scan_offset, max_scan_offset + 1):
+                if (off & 63) == 0 and cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeError("CTDB verification cancelled.")
                 ob = off * 4
-                pre = disc_pcm[s_b + ob : c_s]
-                suf = disc_pcm[c_e : e_b + ob]
-                comb = crc32_combine(zlib.crc32(pre), c_crc, c_e - c_s, pre_mat=c_mat)
-                tc = f"{zlib.crc32(suf, comb) & 0xFFFFFFFF:08X}"
-                if tc in target_set:
-                    candidate_offsets.add(off)
+                pre_crc = int(_crc32_shifted_window(mv, total_bytes, lead_b + ob, core_start), 16)
+                suf_end = total_bytes - tail_b + ob
+                c1 = crc32_combine(pre_crc, core_crc, core_end - core_start, pre_mat=core_mat)
+                if suf_end <= total_bytes and core_end >= 0:
+                    dcrc_int = zlib.crc32(mv[core_end:suf_end], c1) & 0xFFFFFFFF
+                else:
+                    suf_bytes = bytes(mv[core_end : min(total_bytes, suf_end)]) + (b"\x00" * max(0, suf_end - total_bytes))
+                    dcrc_int = zlib.crc32(suf_bytes, c1) & 0xFFFFFFFF
+                dcrc = f"{dcrc_int:08X}"
+                if dcrc in disc_crc_to_entries:
+                    _, tcrcs = _compute_shifted_disc_crcs(mv, track_spans, off, trim_samples=stride_s)
+                    hit = _strict_match(dcrc, tcrcs, off, stride_s)
+                    if hit is not None:
+                        return hit
 
-    for off in sorted(candidate_offsets):
-        dcrc, tcrcs = _compute_shifted_disc_crcs(disc_pcm, track_spans, off, trim_samples=2940)
-        for ent in entries:
-            if len(ent["track_crcs"]) != n_t:
-                continue
+    candidate_offsets = set(common_offsets)
+    if n_t >= 2:
+        scan_tracks = sorted(range(1, n_t - 1), key=lambda i: track_spans[i][1] - track_spans[i][0])[:2] if n_t >= 3 else [0, 1]
+        for stride_s in strides_to_check:
+            pre_s, suf_s = _ctdb_trim_bounds(total_samples, stride_s)
+            lead_b, tail_b = pre_s * 4, suf_s * 4
+            for ti in scan_tracks:
+                target_set = {
+                    ent["track_crcs"][ti]
+                    for ent in entries
+                    if len(ent["track_crcs"]) == n_t and int(ent.get("stride") or stride_s) == stride_s
+                }
+                if not target_set:
+                    continue
+                s_b, e_b = track_spans[ti]
+                win_s = (s_b + lead_b) if ti == 0 else s_b
+                win_e = (e_b - tail_b) if ti == n_t - 1 else e_b
+                c_s, c_e = win_s + max_b, win_e - max_b
+                if c_e > c_s and win_s - max_b >= 0 and win_e + max_b <= total_bytes:
+                    c_crc = zlib.crc32(mv[c_s:c_e]) & 0xFFFFFFFF
+                    c_mat = _crc32_zero_matrix(c_e - c_s)
+                    for off in range(-max_scan_offset, max_scan_offset + 1):
+                        if (off & 63) == 0 and cancel_event is not None and cancel_event.is_set():
+                            raise RuntimeError("CTDB verification cancelled.")
+                        ob = off * 4
+                        comb = crc32_combine(zlib.crc32(mv[win_s + ob : c_s]), c_crc, c_e - c_s, pre_mat=c_mat)
+                        tc = f"{zlib.crc32(mv[c_e : win_e + ob], comb) & 0xFFFFFFFF:08X}"
+                        if tc in target_set:
+                            candidate_offsets.add(off)
+                else:
+                    for off in range(-max_scan_offset, max_scan_offset + 1):
+                        if (off & 63) == 0 and cancel_event is not None and cancel_event.is_set():
+                            raise RuntimeError("CTDB verification cancelled.")
+                        tc = _crc32_shifted_window(mv, total_bytes, win_s + off * 4, win_e + off * 4)
+                        if tc in target_set:
+                            candidate_offsets.add(off)
+
+    best_partial = None
+    for ent in entries:
+        if len(ent["track_crcs"]) != n_t:
+            continue
+        ent_stride = int(ent.get("stride") or 5880)
+        for off in sorted(candidate_offsets):
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("CTDB verification cancelled.")
+            dcrc, tcrcs = _compute_shifted_disc_crcs(mv, track_spans, off, trim_samples=ent_stride)
+            if dcrc == ent["crc32"] and tcrcs == ent["track_crcs"]:
+                return {
+                    "status": f"CTDB Verified ({ent['confidence']}/{total_conf}, offset {off:+d})",
+                    "verified": True,
+                    "entry": ent,
+                    "offset": off,
+                    "trim_samples": ent_stride,
+                    "confidence": ent["confidence"],
+                    "total_confidence": total_conf,
+                    "track_matches": [True] * n_t,
+                    "mismatched_tracks": [],
+                    "disc_crc": dcrc,
+                }
             t_ok = [a == b for a, b in zip(tcrcs, ent["track_crcs"])]
-            matched_cnt = sum(t_ok)
-            score = (matched_cnt, ent["confidence"], -abs(off))
+            score = (sum(t_ok), int(dcrc == ent["crc32"]), ent["confidence"], -abs(off))
             if best_partial is None or score > best_partial[0]:
                 best_partial = (score, ent, off, t_ok, dcrc)
 
-    if best_partial is not None and best_partial[0][0] > 0:
+    if best_partial is not None and (best_partial[0][0] > 0 or best_partial[0][1] > 0):
         _, ent, off, t_ok, dcrc = best_partial
-        bad = [i + 1 for i, ok in enumerate(t_ok) if not ok]
-        if not bad:
-            return {
-                "status": f"CTDB Verified ({ent['confidence']}/{total_conf}, offset {off:+d})",
-                "verified": True,
-                "entry": ent,
-                "offset": off,
-                "trim_samples": 2940,
-                "confidence": ent["confidence"],
-                "total_confidence": total_conf,
-                "track_matches": t_ok,
-                "mismatched_tracks": [],
-                "disc_crc": dcrc,
-            }
+        bad = [i + 1 for i, ok in enumerate(t_ok) if not ok] or list(range(1, n_t + 1))
         return {
             "status": f"CTDB Mismatch on track(s) {','.join(map(str, bad))} (offset {off:+d}, conf {ent['confidence']}/{total_conf})",
             "verified": False,
             "entry": ent,
             "offset": off,
-            "trim_samples": 2940,
+            "trim_samples": int(ent.get("stride") or 5880),
             "confidence": ent["confidence"],
             "total_confidence": total_conf,
-            "track_matches": t_ok,
+            "track_matches": [i + 1 not in bad for i in range(n_t)],
             "mismatched_tracks": bad,
             "disc_crc": dcrc,
         }
+
+    for ent in entries:
+        syn_hit = _ctdb_find_offset_via_syndrome(mv, ent, max_scan_offset, cancel_event=cancel_event)
+        if syn_hit is not None:
+            syn_off, _ = syn_hit
+            ent_stride = int(ent.get("stride") or 5880)
+            dcrc, tcrcs = _compute_shifted_disc_crcs(mv, track_spans, syn_off, trim_samples=ent_stride)
+            t_ok = [a == b for a, b in zip(tcrcs, ent["track_crcs"])] if len(ent["track_crcs"]) == n_t else [False] * n_t
+            bad = [i + 1 for i, ok in enumerate(t_ok) if not ok] or list(range(1, n_t + 1))
+            return {
+                "status": f"CTDB Mismatch on track(s) {','.join(map(str, bad))} (offset {syn_off:+d}, conf {ent['confidence']}/{total_conf})",
+                "verified": False,
+                "entry": ent,
+                "offset": syn_off,
+                "trim_samples": ent_stride,
+                "confidence": ent["confidence"],
+                "total_confidence": total_conf,
+                "track_matches": t_ok,
+                "mismatched_tracks": bad,
+                "disc_crc": dcrc,
+            }
 
     top_ent = entries[0]
     return {
@@ -1999,7 +2520,7 @@ def ctdb_verify_disc(track_wav_paths: list[str], ctdb_data: dict, max_scan_offse
         "verified": False,
         "entry": top_ent,
         "offset": 0,
-        "trim_samples": 2940,
+        "trim_samples": int(top_ent.get("stride") or 5880),
         "confidence": top_ent["confidence"],
         "total_confidence": total_conf,
         "track_matches": [False] * n_t,
@@ -2008,24 +2529,27 @@ def ctdb_verify_disc(track_wav_paths: list[str], ctdb_data: dict, max_scan_offse
     }
 
 
-def _ctdb_compute_lane_syndromes(data_2d: np.ndarray, npar: int, gf: Galois16, reverse_exp: bool = True) -> np.ndarray:
-    """Compute npar GF(2^16) syndromes for every lane of shape (n_strides, n_lanes)."""
+def _ctdb_compute_lane_syndromes(
+    data_2d: np.ndarray,
+    npar: int,
+    gf: Galois16,
+    cancel_event: threading.Event | None = None,
+) -> np.ndarray:
+    """Compute canonical CUETools GF(2^16) syndromes (shape (npar, n_lanes)) with descending root powers."""
     n_strides, n_lanes = data_2d.shape
     syn = np.zeros((npar, n_lanes), dtype=np.uint16)
     exp_tbl, log_tbl = gf.exp, gf.log
-
-    # Stream Horner's rule across strides for each syndrome k = 0..npar-1
-    row_order = range(n_strides) if reverse_exp else range(n_strides - 1, -1, -1)
     for k in range(npar):
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("CTDB repair cancelled.")
         if k == 0:
-            # alpha^0 = 1 -> simple XOR parity across all strides
             acc = np.zeros(n_lanes, dtype=np.uint16)
-            for s in row_order:
+            for s in range(n_strides):
                 acc ^= data_2d[s]
             syn[0] = acc
         else:
             acc = np.zeros(n_lanes, dtype=np.uint16)
-            for s in row_order:
+            for s in range(n_strides):
                 nz = acc != 0
                 if np.any(nz):
                     acc[nz] = exp_tbl[log_tbl[acc[nz]] + k]
@@ -2034,208 +2558,258 @@ def _ctdb_compute_lane_syndromes(data_2d: np.ndarray, npar: int, gf: Galois16, r
     return syn
 
 
+def _map_bad_lbas_to_aligned_intervals(
+    bad_lbas_disc: list[int],
+    base_lba: int,
+    read_offset_samples: int,
+    ctdb_offset_samples: int,
+) -> list[tuple[int, int]]:
+    """Map physical CD bad LBAs to [start_byte, end_byte) in CTDB-aligned disc coordinates."""
+    read_off_b = int(read_offset_samples) * 4
+    ctdb_off_b = int(ctdb_offset_samples) * 4
+    intervals = []
+    for raw_lba in sorted({int(x) for x in (bad_lbas_disc or [])}):
+        rel_sec = raw_lba - int(base_lba)
+        disc_s = rel_sec * CD_FRAMESIZE_RAW - read_off_b
+        aligned_s = disc_s - ctdb_off_b
+        intervals.append((aligned_s, aligned_s + CD_FRAMESIZE_RAW))
+    return intervals
+
+
 def ctdb_repair_disc(
     track_wav_paths: list[str],
     ctdb_result: dict,
     bad_lbas_disc: list[int],
     progress_cb=None,
+    track_start_lbas: list[int] | None = None,
+    read_offset: int = 0,
+    output_wav_paths: list[str] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     """
-    Download CTDB Reed-Solomon parity and attempt C2-erasure + Berlekamp-Massey GF(2^16) repair.
-    Enforces a strict CRC32 Proof Gate: files are ONLY updated if post-repair CRC matches CTDB exactly.
+    Download CTDB v3 Reed-Solomon syndromes (Bytes2Syndrome) and perform canonical CUETools
+    GF(2^16) C2-erasure + Berlekamp-Massey repair with strict whole-disc AND per-track CRC32 proof gate.
     """
-    ent = ctdb_result.get("entry")
-    if not ent or not ent.get("parity_url"):
+    raw_ent = ctdb_result.get("entry")
+    ent = _normalize_ctdb_entry(raw_ent) if isinstance(raw_ent, dict) else None
+    if not ent or (not ent.get("parity_url") and not ent.get("parity_bytes_inline")):
         return {"repaired": False, "fixed_samples": 0, "message": "No downloadable CTDB parity for this pressing."}
 
-    if progress_cb:
-        progress_cb(f"Downloading CTDB Reed-Solomon parity ({ent['npar']}x{ent['stride']})...")
-    try:
-        parity_raw = http_get_bytes(ent["parity_url"], timeout=15.0)
-    except Exception as exc:
-        return {"repaired": False, "fixed_samples": 0, "message": f"Parity download failed: {exc}"}
+    if output_wav_paths is not None and len(output_wav_paths) != len(track_wav_paths):
+        raise ValueError("output_wav_paths length must match track_wav_paths.")
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("CTDB repair cancelled.")
+
+    if ent.get("parity_bytes_inline"):
+        parity_raw = bytes(ent["parity_bytes_inline"])
+    else:
+        if progress_cb:
+            progress_cb(f"Downloading CTDB Reed-Solomon parity ({ent['npar']}x{ent['stride']})...")
+        try:
+            parity_raw = http_get_bytes(
+                ent["parity_url"],
+                timeout=15.0,
+                max_bytes=32 * 1024 * 1024,
+                allowed_hosts=("db.cuetools.net",),
+                require_https=True,
+            )
+        except Exception as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("CTDB repair cancelled.") from exc
+            return {"repaired": False, "fixed_samples": 0, "message": f"Parity download failed: {exc}"}
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("CTDB repair cancelled.")
 
     npar = int(ent["npar"] or 8)
     stride_stereo = int(ent["stride"] or 5880)
-    lanes_per_stride = stride_stereo * 2  # uint16 words per stride (11760 for stride=5880)
-
-    # Validate parity payload dimensions
+    lanes_per_stride = stride_stereo * 2
     expected_bytes = npar * lanes_per_stride * 2
     if len(parity_raw) != expected_bytes:
-        # Check if parity uses half-width lanes (stride uint16s instead of stride stereo samples)
-        if len(parity_raw) == npar * stride_stereo * 2:
-            lanes_per_stride = stride_stereo
-            expected_bytes = len(parity_raw)
-        else:
+        return {
+            "repaired": False,
+            "fixed_samples": 0,
+            "message": f"Unexpected CTDB parity size ({len(parity_raw)} bytes vs expected {expected_bytes}).",
+        }
+
+    ref_par = np.frombuffer(parity_raw, dtype="<u2").reshape(npar, lanes_per_stride)
+    syn_b64 = str(ent.get("syndrome_b64") or "").strip()
+    if syn_b64:
+        try:
+            syn0 = np.frombuffer(base64.b64decode(syn_b64)[: npar * 2], dtype="<u2")
+        except Exception:
+            syn0 = np.empty(0, dtype="<u2")
+        if syn0.size == npar and not np.array_equal(ref_par[:, 0], syn0):
             return {
                 "repaired": False,
                 "fixed_samples": 0,
-                "message": f"Unexpected CTDB parity size ({len(parity_raw)} bytes vs expected {expected_bytes}).",
+                "message": "Downloaded CTDB parity conflicts with XML entry lane-0 syndrome.",
             }
 
-    track_pcms = [_read_wav_pcm_bytes(p) for p in track_wav_paths]
-    track_spans = []
-    pos = 0
-    for pcm in track_pcms:
-        track_spans.append((pos, pos + len(pcm)))
-        pos += len(pcm)
-    disc_pcm = b"".join(track_pcms)
-    total_bytes = len(disc_pcm)
+    disc_buf, track_spans = _load_disc_pcm_bytearray(track_wav_paths, cancel_event=cancel_event)
+    total_bytes = len(disc_buf)
+    total_samples = total_bytes // 4
     offset_s = int(ctdb_result.get("offset") or 0)
-
-    # Align disc PCM by detected drive offset
     off_b = offset_s * 4
-    if off_b == 0:
-        aligned_pcm = disc_pcm
-    elif off_b > 0:
-        aligned_pcm = disc_pcm[off_b:] + (b"\x00" * min(off_b, total_bytes))
-    else:
-        aligned_pcm = (b"\x00" * min(-off_b, total_bytes)) + disc_pcm[: total_bytes + off_b]
+    base_lba = int(track_start_lbas[0]) if track_start_lbas else 0
 
-    gf = Galois16.get()
+    pre_s, suf_s = _ctdb_trim_bounds(total_samples, stride_stereo)
+    lead_b, tail_b = pre_s * 4, suf_s * 4
     stride_bytes = lanes_per_stride * 2
-    par_u16 = np.frombuffer(parity_raw, dtype="<u2")
+    avail = total_bytes - lead_b - tail_b
+    if avail < stride_bytes or (avail % stride_bytes) != 0:
+        return {"repaired": False, "fixed_samples": 0, "message": "Disc audio length is shorter than two CTDB strides."}
+    n_strides = avail // stride_bytes
+    if n_strides < 1 or n_strides >= 65535:
+        return {"repaired": False, "fixed_samples": 0, "message": f"Unsupported CTDB stride count ({n_strides})."}
+    body_end = lead_b + n_strides * stride_bytes
 
-    # Map C2-flagged erroneous sector LBAs into candidate erasure stride indices
-    bad_lba_set = sorted(set(bad_lbas_disc))
+    aligned_bad_intervals = _map_bad_lbas_to_aligned_intervals(bad_lbas_disc, base_lba, read_offset, offset_s)
+    if any(iv_s < lead_b or iv_e > body_end for iv_s, iv_e in aligned_bad_intervals):
+        return {
+            "repaired": False,
+            "fixed_samples": 0,
+            "message": "Read errors occurred in outer lead-in/lead-out outside CTDB parity coverage.",
+        }
 
-    # Try standard CTDB parity layouts (row-major vs column-major, lead-in stride skip, Horner direction)
-    trim_candidates = (stride_bytes, stride_bytes // 2, 0)
-    layouts = (
-        ("npar_x_lanes", par_u16.reshape(npar, lanes_per_stride)),
-        ("lanes_x_npar", par_u16.reshape(lanes_per_stride, npar).T),
-    )
+    aligned_buf = bytearray(total_bytes)
+    if off_b == 0:
+        aligned_buf[:] = disc_buf
+    elif off_b > 0 and off_b < total_bytes:
+        aligned_buf[: total_bytes - off_b] = memoryview(disc_buf)[off_b:]
+    elif off_b < 0 and (-off_b) < total_bytes:
+        aligned_buf[-off_b :] = memoryview(disc_buf)[: total_bytes + off_b]
+
+    erasure_stride_set = set()
+    for iv_s, iv_e in aligned_bad_intervals:
+        first_st = (iv_s - lead_b) // stride_bytes
+        last_st = (iv_e - 1 - lead_b) // stride_bytes
+        for st in range(max(0, first_st), min(n_strides - 1, last_st) + 1):
+            erasure_stride_set.add(st)
+    erasure_strides = sorted(erasure_stride_set)
 
     if progress_cb:
         progress_cb("Solving GF(2^16) Reed-Solomon syndromes (C2-erasure + Berlekamp-Massey)...")
 
-    for lead_b in trim_candidates:
-        avail = total_bytes - 2 * lead_b
-        if avail <= stride_bytes:
-            continue
-        n_strides = avail // stride_bytes
-        if n_strides < 2 or n_strides >= 65535:
-            continue
+    gf = Galois16.get()
+    work_orig = np.frombuffer(memoryview(aligned_buf)[lead_b:body_end], dtype="<u2").reshape(n_strides, lanes_per_stride)
+    local_syn = _ctdb_compute_lane_syndromes(work_orig, npar, gf, cancel_event=cancel_event)
+    delta_syn = local_syn ^ ref_par
+    bad_lanes = np.flatnonzero(np.any(delta_syn != 0, axis=0))
+    if bad_lanes.size == 0:
+        return {"repaired": False, "fixed_samples": 0, "message": "CTDB parity matched interior lanes, but outer audio mismatched."}
 
-        body_bytes = n_strides * stride_bytes
-        # Map C2 bad LBAs into stride indices within [lead_b, lead_b + body_bytes)
-        erasure_strides = sorted(
-            {
-                ((lba * CD_FRAMESIZE_RAW - off_b) - lead_b) // stride_bytes
-                for lba in bad_lba_set
-                if 0 <= ((lba * CD_FRAMESIZE_RAW - off_b) - lead_b) < body_bytes
+    idx_arr = np.arange(n_strides, dtype=np.int32)
+    exps = n_strides - 1 - idx_arr
+    inv_exps = (65535 - (exps % 65535)) % 65535
+    erasure_roots = [gf.pow(2, n_strides - 1 - p) for p in erasure_strides] if 0 < len(erasure_strides) <= npar else None
+
+    applied_patches: list[tuple[int, int]] = []
+    fixed_words = 0
+
+    for lane_i, lane in enumerate(bad_lanes.tolist()):
+        if (lane_i & 255) == 0 and cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("CTDB repair cancelled.")
+        s_vec = delta_syn[:, lane].tolist()
+        pos_list = None
+        err_vals = None
+
+        if erasure_roots is not None:
+            vals = gf.solve_vandermonde(erasure_roots, s_vec)
+            if vals is not None:
+                pos_list, err_vals = erasure_strides, vals
+
+        if err_vals is None:
+            loc = gf.berlekamp_massey(s_vec)
+            if 1 <= len(loc) - 1 <= npar // 2:
+                acc = np.full(n_strides, loc[0], dtype=np.uint16)
+                for deg in range(1, len(loc)):
+                    c_val = loc[deg]
+                    if c_val:
+                        acc ^= gf.exp[int(gf.log[c_val]) + ((inv_exps * deg) % 65535)]
+                pos_hits = np.flatnonzero(acc == 0).tolist()
+                if len(pos_hits) == len(loc) - 1:
+                    roots = [gf.pow(2, int(exps[p])) for p in pos_hits]
+                    vals = gf.solve_vandermonde(roots, s_vec)
+                    if vals is not None:
+                        pos_list, err_vals = pos_hits, vals
+
+        if pos_list is None or err_vals is None:
+            return {
+                "repaired": False,
+                "fixed_samples": 0,
+                "message": f"Damage exceeds CTDB Reed-Solomon recovery capacity ({npar} parity symbols).",
             }
-        )
 
-        work_orig = np.frombuffer(aligned_pcm[lead_b : lead_b + body_bytes], dtype="<u2").reshape(n_strides, lanes_per_stride)
-
-        for reverse_exp in (True, False):
-            local_syn = _ctdb_compute_lane_syndromes(work_orig, npar, gf, reverse_exp=reverse_exp)
-
-            for _lay_name, ref_par in layouts:
-                delta_syn = local_syn ^ ref_par
-                bad_lanes = np.flatnonzero(np.any(delta_syn != 0, axis=0))
-
-                # If almost all lanes disagree, this isn't the matching layout — skip quickly
-                if bad_lanes.size == 0:
-                    continue
-                if bad_lanes.size > lanes_per_stride * 0.90 and not erasure_strides:
-                    continue
-
-                repaired_2d = work_orig.copy()
-                fixed_words = 0
-                failed_lanes = 0
-
-                # Test up to 16 sample lanes first as a fast layout probe
-                probe_lanes = bad_lanes[:16]
-                probe_ok = 0
-                for lane in probe_lanes.tolist():
-                    s_vec = delta_syn[:, lane].tolist()
-                    solved = False
-                    if 0 < len(erasure_strides) <= npar:
-                        roots = [gf.pow(2, (n_strides - 1 - p) if reverse_exp else p) for p in erasure_strides]
-                        vals = gf.solve_vandermonde(roots, s_vec)
-                        if vals is not None:
-                            solved = True
-                    if not solved:
-                        loc = gf.berlekamp_massey(s_vec)
-                        if 1 <= len(loc) - 1 <= npar // 2:
-                            pos_hits = gf.chien_search(loc, n_strides, reverse_exp=reverse_exp)
-                            if len(pos_hits) == len(loc) - 1:
-                                roots = [gf.pow(2, (n_strides - 1 - p) if reverse_exp else p) for p in pos_hits]
-                                if gf.solve_vandermonde(roots, s_vec) is not None:
-                                    solved = True
-                    if solved:
-                        probe_ok += 1
-
-                if probe_ok == 0:
-                    continue
-
-                # Full solve across all affected lanes
-                for lane in bad_lanes.tolist():
-                    s_vec = delta_syn[:, lane].tolist()
-                    pos_list = None
-                    err_vals = None
-
-                    if 0 < len(erasure_strides) <= npar:
-                        roots = [gf.pow(2, (n_strides - 1 - p) if reverse_exp else p) for p in erasure_strides]
-                        vals = gf.solve_vandermonde(roots, s_vec)
-                        if vals is not None:
-                            pos_list, err_vals = erasure_strides, vals
-
-                    if err_vals is None:
-                        loc = gf.berlekamp_massey(s_vec)
-                        if 1 <= len(loc) - 1 <= npar // 2:
-                            pos_hits = gf.chien_search(loc, n_strides, reverse_exp=reverse_exp)
-                            if len(pos_hits) == len(loc) - 1:
-                                roots = [gf.pow(2, (n_strides - 1 - p) if reverse_exp else p) for p in pos_hits]
-                                vals = gf.solve_vandermonde(roots, s_vec)
-                                if vals is not None:
-                                    pos_list, err_vals = pos_hits, vals
-
-                    if pos_list is not None and err_vals is not None:
-                        for p_idx, e_val in zip(pos_list, err_vals):
-                            if e_val:
-                                repaired_2d[p_idx, lane] ^= np.uint16(e_val)
-                                fixed_words += 1
-                    else:
-                        failed_lanes += 1
-
-                if fixed_words == 0 or failed_lanes > 0:
-                    continue
-
-                # Reassemble full disc PCM and enforce STRICT CTDB CRC32 Proof Gate
-                cand_disc = (
-                    aligned_pcm[:lead_b]
-                    + repaired_2d.tobytes()
-                    + aligned_pcm[lead_b + body_bytes :]
-                )
-                dcrc, tcrcs = _compute_shifted_disc_crcs(
-                    cand_disc, track_spans, 0, trim_samples=int(ctdb_result.get("trim_samples") or 2940)
-                )
-                disc_ok = (dcrc == ent["crc32"])
-                tracks_ok = (len(ent["track_crcs"]) == len(tcrcs)) and (tcrcs == ent["track_crcs"])
-                if disc_ok or tracks_ok:
-                    # CRC-PROVEN BIT-EXACT REPAIR: write repaired WAVs back to temp track files
-                    for wav_p, (s_b, e_b) in zip(track_wav_paths, track_spans):
-                        with wave.open(wav_p, "wb") as wf:
-                            wf.setnchannels(2)
-                            wf.setsampwidth(2)
-                            wf.setframerate(44100)
-                            wf.writeframes(cand_disc[s_b:e_b])
+        for p_idx, e_val in zip(pos_list, err_vals):
+            if e_val:
+                aligned_byte_pos = lead_b + (p_idx * lanes_per_stride + lane) * 2
+                orig_byte_pos = aligned_byte_pos + off_b
+                if orig_byte_pos < 0 or orig_byte_pos + 2 > total_bytes:
                     return {
-                        "repaired": True,
-                        "fixed_samples": fixed_words,
-                        "message": f"CTDB RS Repaired {fixed_words} corrupted 16-bit samples (CRC32 verified: {dcrc})!",
+                        "repaired": False,
+                        "fixed_samples": 0,
+                        "message": "CTDB repair target sample lies outside ripped disc boundaries.",
                     }
+                applied_patches.append((orig_byte_pos, int(e_val) & 0xFFFF))
+                fixed_words += 1
+
+    if fixed_words == 0:
+        return {"repaired": False, "fixed_samples": 0, "message": "No correctable interior sample differences found."}
+
+    for b_pos, word_xor in applied_patches:
+        disc_buf[b_pos] ^= word_xor & 0xFF
+        disc_buf[b_pos + 1] ^= (word_xor >> 8) & 0xFF
+
+    dcrc, tcrcs = _compute_shifted_disc_crcs(
+        memoryview(disc_buf), track_spans, offset_s, trim_samples=pre_s, suffix_samples=suf_s
+    )
+    disc_ok = (dcrc == ent["crc32"])
+    tracks_ok = (len(ent["track_crcs"]) == len(tcrcs)) and (tcrcs == ent["track_crcs"])
+    if not (disc_ok and tracks_ok):
+        for b_pos, word_xor in reversed(applied_patches):
+            disc_buf[b_pos] ^= word_xor & 0xFF
+            disc_buf[b_pos + 1] ^= (word_xor >> 8) & 0xFF
+        return {
+            "repaired": False,
+            "fixed_samples": 0,
+            "message": "Post-repair whole-disc/per-track CRC32 proof gate did not match; changes rolled back.",
+        }
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("CTDB repair cancelled.")
+
+    dest_paths = output_wav_paths if output_wav_paths is not None else track_wav_paths
+    mv_final = memoryview(disc_buf)
+    written_tmp: list[tuple[str, str]] = []
+    try:
+        for dst_p, (s_b, e_b) in zip(dest_paths, track_spans):
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("CTDB repair cancelled.")
+            os.makedirs(os.path.dirname(os.path.abspath(dst_p)), exist_ok=True)
+            tmp_p = f"{dst_p}.ctdb-tmp-{os.getpid()}"
+            written_tmp.append((tmp_p, dst_p))
+            with wave.open(tmp_p, "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(2)
+                wf.setframerate(44100)
+                wf.writeframes(mv_final[s_b:e_b])
+        for tmp_p, dst_p in written_tmp:
+            os.replace(tmp_p, dst_p)
+    except BaseException:
+        for tmp_p, _dst_p in written_tmp:
+            try:
+                if os.path.exists(tmp_p):
+                    os.remove(tmp_p)
+            except OSError:
+                pass
+        raise
 
     return {
-        "repaired": False,
-        "fixed_samples": 0,
-        "message": (
-            f"CTDB parity downloaded ({len(parity_raw)//1024} KB), but errors exceeded RS capacity "
-            "or pressing offset did not satisfy the CRC32 proof gate (original rip kept untouched)."
-        ),
+        "repaired": True,
+        "fixed_samples": fixed_words,
+        "message": f"CTDB RS Repaired {fixed_words} corrupted 16-bit samples (disc & per-track CRC32 verified: {dcrc})!",
     }
 
 
@@ -2460,7 +3034,7 @@ def _rip_track_native_secure(
     bad_lbas: list[int] = []
     crc = 0
 
-    fd = _win_cd_open(device) if os.name == "nt" else os.open(device, os.O_RDONLY | os.O_NONBLOCK)
+    fd = _win_cd_open(device, write_access=use_c2) if os.name == "nt" else os.open(device, os.O_RDONLY | os.O_NONBLOCK)
     try:
         # Handle optional drive read offset (in stereo samples) by expanding read range and slicing cleanly
         off_bytes = int(read_offset) * 4
@@ -2656,7 +3230,8 @@ def _rip_track_native_secure(
             os.close(fd)
 
     quality_pct = max(0.0, (1.0 - (concealed_sectors + 0.5 * c2_unresolved_sectors) / total) * 100.0)
-    eng_lbl = f"SG_IO C2 ({c2_cfg['mode_label']})" if use_c2 else f"Native Kernel CDDA ({ec_mode.split(' ')[0]})"
+    c2_prefix = "Win32 SPTD C2" if os.name == "nt" else "SG_IO C2"
+    eng_lbl = f"{c2_prefix} ({c2_cfg['mode_label']})" if use_c2 else f"Native Kernel CDDA ({ec_mode.split(' ')[0]})"
     return {
         "engine": eng_lbl,
         "sectors": total,
@@ -6510,8 +7085,10 @@ class AudioEngine:
         self.output_status_text = "Shared Output (EQ Active)"
         self.output_is_bitperfect = False
 
-        # Zero-copy raw PCM view
+        # Zero-copy raw PCM view or pull-based optical PCM stream
         self.pcm_view = None
+        self.pcm_source = None
+        self.dsp_bypass = False
         self.sample_width = 2
         self.channels = 2
         self.num_frames = 0
@@ -6577,6 +7154,32 @@ class AudioEngine:
         )
         vals = np.where(vals >= 0x800000, vals - 0x1000000, vals)
         return vals.astype(np.float32) * np.float32(1.0 / 8388608.0)
+
+    def _raw_to_float32_locked(self, raw_seg: np.ndarray) -> np.ndarray:
+        sw = self.sample_width
+        if sw == 2:
+            return raw_seg.astype(np.float32) * np.float32(1.0 / 32768.0)
+        if sw == 1:
+            return (raw_seg.astype(np.float32) - np.float32(128.0)) * np.float32(1.0 / 128.0)
+        if sw == 4:
+            return raw_seg.astype(np.float32) * np.float32(1.0 / 2147483648.0)
+        vals = (
+            raw_seg[:, :, 0].astype(np.int32)
+            | (raw_seg[:, :, 1].astype(np.int32) << 8)
+            | (raw_seg[:, :, 2].astype(np.int32) << 16)
+        )
+        vals = np.where(vals >= 0x800000, vals - 0x1000000, vals)
+        return vals.astype(np.float32) * np.float32(1.0 / 8388608.0)
+
+    def set_dsp_bypass(self, bypass: bool):
+        with self.lock:
+            self.dsp_bypass = bool(bypass)
+            if not self.exclusive_mode:
+                hw_id = (self.selected_device or {}).get("hw_id") or "System Default"
+                sr = self.stream_sr or self.target_sr or 44100
+                dsp_note = "DSP bypassed; OS mixer active, not bit-perfect" if self.dsp_bypass else "EQ Active"
+                self.output_status_text = f"Shared: {sr} Hz -> {hw_id} ({dsp_note})"
+                self.output_is_bitperfect = False
 
     def _rebuild_eq_locked(self):
         if (not self.eq_enabled) or (abs(self.eq_preamp) < 0.05 and all(abs(g) < 0.05 for g in self.eq_gains)):
@@ -6720,7 +7323,8 @@ class AudioEngine:
                         _v_log("player", "WARN", self.output_status_text)
                     else:
                         d_lbl = hw_id or "System Default"
-                        self.output_status_text = f"Shared: {sr} Hz -> {d_lbl} (EQ Active)"
+                        dsp_note = "DSP bypassed; OS mixer active, not bit-perfect" if self.dsp_bypass else "EQ Active"
+                        self.output_status_text = f"Shared: {sr} Hz -> {d_lbl} ({dsp_note})"
                         _v_log("player", "AUDIO", f"Opened {self.output_status_text}")
                 return
             except Exception:
@@ -6759,7 +7363,7 @@ class AudioEngine:
             self.vis_ring[:-n] = self.vis_ring[n:].copy()
             self.vis_ring[-n:] = samples
 
-    def _render_raw_bitperfect_block(self, frames: int) -> bytes:
+    def _render_raw_bitperfect_block(self, frames: int, prefetched=None) -> bytes:
         """Emit untouched integer PCM bytes for Exclusive Mode (no EQ, no volume scaling, no fade)."""
         with self.lock:
             ch = max(1, self.stream_ch or 2)
@@ -6767,7 +7371,24 @@ class AudioEngine:
             frame_bytes = ch * out_bps
             out_buf = bytearray(frames * frame_bytes)
 
-            if not self.playing or self.pcm_view is None or self.num_frames == 0:
+            if not self.playing or (self.pcm_view is None and self.pcm_source is None) or self.num_frames == 0:
+                return bytes(out_buf)
+
+            if self.pcm_source is not None:
+                if prefetched is None or prefetched[0] != self.position:
+                    return bytes(out_buf)
+                _, seg_raw, next_pos, ended = prefetched
+                filled = len(seg_raw)
+                vis_samples = np.zeros((frames, ch), dtype=np.float32)
+                if filled > 0 and not self.muted:
+                    packed = _pack_pcm_bitperfect(seg_raw, self.sample_width, self.stream_dtype)
+                    out_buf[:len(packed)] = packed
+                    vis_samples[:filled] = self._raw_to_float32_locked(seg_raw)
+                self.position = next_pos
+                if ended:
+                    self.playing = False
+                    self.track_ended = True
+                self._update_vis_ring_locked(vis_samples)
                 return bytes(out_buf)
 
             vis_samples = np.zeros((frames, ch), dtype=np.float32)
@@ -6788,7 +7409,6 @@ class AudioEngine:
                     packed = _pack_pcm_bitperfect(seg_raw, self.sample_width, self.stream_dtype)
                     b0 = filled * frame_bytes
                     out_buf[b0 : b0 + len(packed)] = packed
-                    # Read-only float32 copy strictly for live spectrum visualizer
                     vf = self._slice_float32_locked(self.position, self.position + chunk)
                     vis_samples[filled : filled + chunk] = vf
                 self.position += chunk
@@ -6797,47 +7417,74 @@ class AudioEngine:
             self._update_vis_ring_locked(vis_samples)
             return bytes(out_buf)
 
-    def _render_block(self, frames: int) -> np.ndarray:
+    def _render_block(self, frames: int, prefetched=None) -> np.ndarray:
         with self.lock:
-            if not self.playing or self.pcm_view is None or self.num_frames == 0:
+            if not self.playing or (self.pcm_view is None and self.pcm_source is None) or self.num_frames == 0:
                 return np.zeros((frames, max(1, self.stream_ch or 2)), dtype=np.float32)
 
             ch = self.channels
             raw = np.zeros((frames, ch), dtype=np.float32)
             filled = 0
 
-            if self.preroll_left > 0:
+            if self.preroll_left > 0 and not self.dsp_bypass:
                 skip = min(frames, self.preroll_left)
                 self.preroll_left -= skip
                 filled = skip
 
-            while filled < frames:
-                remaining = self.num_frames - self.position
-                if remaining <= 0:
-                    if self.loop_track:
-                        self.position = 0
-                        remaining = self.num_frames
+            if self.pcm_source is not None:
+                if prefetched is None or prefetched[0] != self.position:
+                    return raw
+                _, seg_raw, next_pos, ended = prefetched
+                take = min(frames - filled, len(seg_raw))
+                if take > 0:
+                    seg = self._raw_to_float32_locked(seg_raw[:take])
+                    if not self.dsp_bypass and self.fade_pos < self.fade_len:
+                        f_n = min(take, self.fade_len - self.fade_pos)
+                        ramp = (np.arange(self.fade_pos, self.fade_pos + f_n, dtype=np.float32) / float(self.fade_len))[:, None]
+                        raw[filled : filled + f_n] = seg[:f_n] * ramp
+                        if f_n < take:
+                            raw[filled + f_n : filled + take] = seg[f_n:]
+                        self.fade_pos += f_n
                     else:
-                        self.playing = False
-                        self.track_ended = True
-                        break
-                chunk = min(frames - filled, remaining)
-                seg = self._slice_float32_locked(self.position, self.position + chunk)
-                if self.fade_pos < self.fade_len:
-                    f_n = min(chunk, self.fade_len - self.fade_pos)
-                    ramp = (np.arange(self.fade_pos, self.fade_pos + f_n, dtype=np.float32) / float(self.fade_len))[:, None]
-                    raw[filled : filled + f_n] = seg[:f_n] * ramp
-                    if f_n < chunk:
-                        raw[filled + f_n : filled + chunk] = seg[f_n:]
-                    self.fade_pos += f_n
-                else:
-                    raw[filled : filled + chunk] = seg
-                self.position += chunk
-                filled += chunk
+                        raw[filled : filled + take] = seg
+                    if take < len(seg_raw):
+                        next_pos = (self.position + take) % self.num_frames if (self.loop_track and self.num_frames > 0) else (self.position + take)
+                        ended = (not self.loop_track) and (next_pos >= self.num_frames)
+                self.position = next_pos
+                if ended:
+                    self.playing = False
+                    self.track_ended = True
+            else:
+                while filled < frames:
+                    remaining = self.num_frames - self.position
+                    if remaining <= 0:
+                        if self.loop_track:
+                            self.position = 0
+                            remaining = self.num_frames
+                        else:
+                            self.playing = False
+                            self.track_ended = True
+                            break
+                    chunk = min(frames - filled, remaining)
+                    seg = self._slice_float32_locked(self.position, self.position + chunk)
+                    if not self.dsp_bypass and self.fade_pos < self.fade_len:
+                        f_n = min(chunk, self.fade_len - self.fade_pos)
+                        ramp = (np.arange(self.fade_pos, self.fade_pos + f_n, dtype=np.float32) / float(self.fade_len))[:, None]
+                        raw[filled : filled + f_n] = seg[:f_n] * ramp
+                        if f_n < chunk:
+                            raw[filled + f_n : filled + chunk] = seg[f_n:]
+                        self.fade_pos += f_n
+                    else:
+                        raw[filled : filled + chunk] = seg
+                    self.position += chunk
+                    filled += chunk
 
-            processed = self._apply_eq_locked(raw)
-            gain = 0.0 if self.muted else self.volume
-            out = np.clip(processed * gain, -1.0, 1.0)
+            if self.dsp_bypass:
+                out = np.zeros_like(raw) if self.muted else np.clip(raw, -1.0, 1.0)
+            else:
+                processed = self._apply_eq_locked(raw)
+                gain = 0.0 if self.muted else self.volume
+                out = np.clip(processed * gain, -1.0, 1.0)
             self._update_vis_ring_locked(out)
             return out
 
@@ -6851,7 +7498,8 @@ class AudioEngine:
                 dev_want = dict(self.selected_device)
                 reopen_flag = self._reopen_requested
                 self._reopen_requested = False
-                is_playing = self.playing and (self.pcm_view is not None) and (self.num_frames > 0)
+                has_audio = (self.pcm_view is not None or self.pcm_source is not None) and (self.num_frames > 0)
+                is_playing = self.playing and has_audio
 
                 need_reopen = is_playing and sr_want > 0 and ch_want > 0 and (
                     reopen_flag
@@ -6892,17 +7540,31 @@ class AudioEngine:
                     continue
 
             if is_playing and self.stream is not None:
+                bad_src = None
                 try:
+                    prefetched = None
+                    with self.lock:
+                        cur_src = self.pcm_source
+                        cur_pos = self.position
+                        cur_loop = self.loop_track
+                    if cur_src is not None:
+                        prefetched = cur_src.read_window(cur_pos, block, loop_track=cur_loop)
                     if self.stream_is_raw:
-                        underflowed = self.stream.write(self._render_raw_bitperfect_block(block))
+                        underflowed = self.stream.write(self._render_raw_bitperfect_block(block, prefetched=prefetched))
                     else:
-                        underflowed = self.stream.write(self._render_block(block))
+                        underflowed = self.stream.write(self._render_block(block, prefetched=prefetched))
                     if underflowed:
                         self.xruns += 1
                 except Exception as error:
                     with self.lock:
                         self.playing = False
                         self._last_error = str(error) or type(error).__name__
+                        bad_src, self.pcm_source = self.pcm_source, None
+                    if bad_src is not None:
+                        try:
+                            bad_src.close()
+                        except Exception:
+                            pass
                     self._close_stream_internal(release_hw=True)
                     self._wake_event.wait(0.05)
                     continue
@@ -6943,6 +7605,8 @@ class AudioEngine:
             raise ValueError(f"Unsupported sample width: {sw * 8}-bit")
 
         with self.lock:
+            old_source, self.pcm_source = self.pcm_source, None
+            self.dsp_bypass = False
             self.meta = meta
             self.pcm_bytes = pcm_bytes
             self.pcm_view = view
@@ -6963,6 +7627,52 @@ class AudioEngine:
             self.fade_pos = 0
             self.fade_len = 0 if self.exclusive_mode else int(sr * 0.010)
             self.playing = autoplay
+            if self.stream is not None and not self.exclusive_mode:
+                self._reopen_requested = True
+        if old_source is not None:
+            old_source.close()
+        self._wake_event.set()
+
+    def load_stream(self, meta: dict, pcm_source, autoplay: bool = False, dsp_bypass: bool = False):
+        sr = int(meta["sample_rate"])
+        ch = int(meta["channels"])
+        sw = int(meta["sample_width"])
+        total_frames = int(pcm_source.total_frames)
+        if sr <= 0 or ch <= 0 or sw not in (1, 2, 3, 4) or total_frames <= 0:
+            raise ValueError("Invalid PCM stream parameters.")
+        with self.lock:
+            old_source, self.pcm_source = self.pcm_source, pcm_source
+            self.dsp_bypass = bool(dsp_bypass)
+            if not self.exclusive_mode:
+                hw_id = (self.selected_device or {}).get("hw_id") or "System Default"
+                dsp_note = "DSP bypassed; OS mixer active, not bit-perfect" if self.dsp_bypass else "EQ Active"
+                self.output_status_text = f"Shared: {sr} Hz -> {hw_id} ({dsp_note})"
+                self.output_is_bitperfect = False
+            self.meta = meta
+            self.pcm_bytes = None
+            self.pcm_view = None
+            self.sample_width = sw
+            self.channels = ch
+            self.num_frames = total_frames
+            self.target_sr, self.target_ch, self.target_sw = sr, ch, sw
+            self.position = 0
+            self.track_ended = False
+            self.xruns = 0
+            self.eq_sr = sr
+            self.eq_hist = np.zeros((2047, ch), dtype=np.float32)
+            self._eq_buf = np.zeros((4096, ch), dtype=np.float32)
+            self.eq_H_prev = None
+            self.vis_ring = np.zeros((4096, ch), dtype=np.float32)
+            self._rebuild_eq_locked()
+            bypass_dsp = self.exclusive_mode or self.dsp_bypass
+            self.preroll_left = int(sr * 0.020) if (autoplay and not bypass_dsp) else 0
+            self.fade_pos = 0
+            self.fade_len = 0 if bypass_dsp else int(sr * 0.010)
+            self.playing = autoplay
+            if self.stream is not None and not self.exclusive_mode:
+                self._reopen_requested = True
+        if old_source is not None and old_source is not pcm_source:
+            old_source.close()
         self._wake_event.set()
 
     def get_vis_window(self, n_fft: int = 4096) -> tuple[np.ndarray | None, int]:
@@ -6971,29 +7681,35 @@ class AudioEngine:
 
     def get_spectrum_window(self) -> tuple[np.ndarray | None, int]:
         with self.lock:
-            if not self.playing or self.pcm_view is None or self.meta is None or self.num_frames == 0:
+            if not self.playing or (self.pcm_view is None and self.pcm_source is None) or self.meta is None or self.num_frames == 0:
                 return None, 44100
             return self.vis_ring.copy(), int(self.meta["sample_rate"])
 
     def play_pause(self) -> bool:
         with self.lock:
-            if self.pcm_view is None or self.num_frames == 0:
+            if (self.pcm_view is None and self.pcm_source is None) or self.num_frames == 0:
                 return False
             if self.position >= self.num_frames:
                 self.position = 0
+                cur_src = self.pcm_source
+            else:
+                cur_src = None
             self.track_ended = False
             self.playing = not self.playing
-            if self.playing and not self.exclusive_mode:
+            if self.playing and not self.exclusive_mode and not self.dsp_bypass:
                 sr = int((self.meta or {}).get("sample_rate", 44100))
                 self.preroll_left = int(sr * 0.02)
                 self.fade_pos = 0
                 self.fade_len = int(sr * 0.008)
             res = self.playing
+        if cur_src is not None:
+            cur_src.notify_seek(0)
         self._wake_event.set()
         return res
 
     def stop(self):
         with self.lock:
+            old_source, self.pcm_source = self.pcm_source, None
             self.playing = self.track_ended = False
             self.position = 0
             self.preroll_left = 0
@@ -7002,6 +7718,8 @@ class AudioEngine:
             self.vis_ring.fill(0)
             if self.stream_exclusive:
                 self._reopen_requested = True
+        if old_source is not None:
+            old_source.close()
         self._wake_event.set()
 
     def silence_for_skip(self):
@@ -7011,16 +7729,20 @@ class AudioEngine:
 
     def seek(self, seconds: float):
         with self.lock:
-            if self.pcm_view is None or self.meta is None:
+            if (self.pcm_view is None and self.pcm_source is None) or self.meta is None:
                 return
             sr = int(self.meta["sample_rate"])
             self.position = max(0, min(int(seconds * sr), self.num_frames))
+            new_pos = self.position
+            cur_src = self.pcm_source
             self.track_ended = False
             self.fade_pos = 0
-            self.fade_len = 0 if self.exclusive_mode else int(sr * 0.008)
+            self.fade_len = 0 if (self.exclusive_mode or self.dsp_bypass) else int(sr * 0.008)
             if self.eq_hist is not None:
                 self.eq_hist.fill(0)
             self.vis_ring.fill(0)
+        if cur_src is not None:
+            cur_src.notify_seek(new_pos)
         self._wake_event.set()
 
     def seek_relative(self, delta_sec: float):
@@ -7057,7 +7779,10 @@ class AudioEngine:
     def close_stream(self):
         self._closed = True
         with self.lock:
+            old_source, self.pcm_source = self.pcm_source, None
             self.playing = False
+        if old_source is not None:
+            old_source.close()
         self._wake_event.set()
         if self._writer_thread.is_alive():
             self._writer_thread.join(timeout=2.0)
@@ -8796,19 +9521,13 @@ def _make_track_executor(pool_cls, *args, **kwargs):
     return pool_cls(*args, **kwargs)
 
 
-_Z7_CLEAN_UA = "7ZLAF-Studio/5.32 ( https://github.com/7zlaf-project/7zlaf-studio )"
-_Z7_MB_LOCK = _z7_threading.Lock()
+_Z7_CLEAN_UA = MUSICBRAINZ_USER_AGENT
+_Z7_MB_LOCK = _MB_RATE_LOCK
 _Z7_MB_LAST_T = 0.0
 
 
-def _z7_mb_pace(min_interval: float = 1.15):
-    global _Z7_MB_LAST_T
-    with _Z7_MB_LOCK:
-        now = _z7_time.monotonic()
-        wait = (_Z7_MB_LAST_T + min_interval) - now
-        if wait > 0:
-            _z7_time.sleep(wait)
-        _Z7_MB_LAST_T = _z7_time.monotonic()
+def _z7_mb_pace(min_interval: float = 1.1):
+    _mb_rate_limit(min_interval)
 
 
 def _z7_force_ua(req, ua: str):
@@ -8837,26 +9556,27 @@ if not getattr(_z7_ureq, "_z7_clean_transport_patched", False):
         else:
             req = _z7_ureq.Request(full_url, data=data)
 
-        _z7_force_ua(req, _Z7_CLEAN_UA)
-        max_attempts = 3 if req.data is None else 1
+        _z7_force_ua(req, MUSICBRAINZ_USER_AGENT)
+        max_attempts = 2 if req.data is None else 1
         last_exc = None
+        last_retry_after: float | None = None
 
         for attempt in range(max_attempts):
             if is_mb:
-                _z7_mb_pace(1.15)
+                _mb_rate_limit(1.1)
             try:
                 return _Z7_ORIG_URLOPEN(req, timeout=timeout, **kwargs)
             except _z7_uerr.HTTPError as exc:
                 if exc.code not in (429, 500, 502, 503, 504):
                     raise
                 last_exc = exc
-                retry_after = 0.0
-                try:
-                    ra = exc.headers.get("Retry-After") if exc.headers else None
-                    if ra and ra.strip().isdigit():
-                        retry_after = min(4.0, float(ra.strip()))
-                except Exception:
-                    pass
+                parsed_ra = _parse_retry_after_seconds(getattr(exc, "headers", None))
+                last_retry_after = parsed_ra
+                if is_mb and parsed_ra is not None and parsed_ra > 0:
+                    _mb_note_retry_after(parsed_ra)
+                if parsed_ra is not None and parsed_ra > 15.0:
+                    break
+                retry_after = parsed_ra or 0.0
             except (TimeoutError, _z7_socket.timeout, ConnectionResetError, _z7_uerr.URLError, OSError) as exc:
                 last_exc = exc
                 retry_after = 0.0
@@ -8868,6 +9588,13 @@ if not getattr(_z7_ureq, "_z7_clean_transport_patched", False):
                     fn_log("all", "INFO", f"{host} busy ({last_exc}); retrying in {delay:.1f}s...")
                 _z7_time.sleep(delay)
 
+        if is_mb and isinstance(last_exc, _z7_uerr.HTTPError) and last_exc.code in (429, 503):
+            wait_hint = f"{last_retry_after:.0f}s" if last_retry_after else "a few seconds"
+            raise MusicBrainzRateLimitError(
+                f"MusicBrainz rate limit or server overload (HTTP {last_exc.code}; retry after {wait_hint}). "
+                "Proper User-Agent identification avoids the shared anonymous bucket, while MusicBrainz still "
+                "enforces ~1 req/s/IP (which login does not raise); wait briefly and retry."
+            ) from last_exc
         raise last_exc
 
     _z7_ureq.urlopen = _z7_urlopen
@@ -9968,10 +10695,11 @@ def _z7_v536_compute_mb_discid(tracks: list[dict], leadout_lba: int) -> tuple[st
     """Compute exact (discid, toc_query) per MusicBrainz libdiscid spec (+150 pregap offset)."""
     if not tracks:
         return "", ""
-    first_t = int(tracks[0]["number"])
-    last_t = int(tracks[-1]["number"])
+    t_nums = [int(t["number"] if "number" in t else t["track"]) for t in tracks]
+    first_t = min(t_nums)
+    last_t = max(t_nums)
     leadout_sec = int(leadout_lba) + 150
-    by_num = {int(t["number"]): int(t["start_lba"]) + 150 for t in tracks}
+    by_num = {int(t["number"] if "number" in t else t["track"]): int(t["start_lba"]) + 150 for t in tracks}
 
     sha = _z7_hashlib.sha1()
     sha.update(f"{first_t:02X}".encode("ascii"))
@@ -9984,7 +10712,7 @@ def _z7_v536_compute_mb_discid(tracks: list[dict], leadout_lba: int) -> tuple[st
     discid = b64.replace("+", ".").replace("/", "_").replace("=", "-")
     toc_str = "+".join(
         [str(first_t), str(last_t), str(leadout_sec)]
-        + [str(by_num[int(t["number"])]) for t in tracks]
+        + [str(by_num[n]) for n in sorted(by_num)]
     )
     return discid, toc_str
 
@@ -10010,7 +10738,7 @@ def _fetch_caa_cover_bytes(release_id: str = "", release_group_id: str = "") -> 
     if release_group_id:
         urls.append(f"https://coverartarchive.org/release-group/{release_group_id}/front-500")
 
-    ua = globals().get("_Z7_CLEAN_UA") or globals().get("_Z7_USER_AGENT") or "7ZLAF-Studio/5.36"
+    ua = MUSICBRAINZ_USER_AGENT
     for u in urls:
         try:
             req = _z7_cd_ureq.Request(u, headers={"User-Agent": ua})
@@ -10023,20 +10751,26 @@ def _fetch_caa_cover_bytes(release_id: str = "", release_group_id: str = "") -> 
     return b""
 
 
-def _musicbrainz_cd_lookup_direct(tracks: list[dict], leadout_lba: int) -> dict | None:
-    """Query MusicBrainz WS/2 DiscID + fuzzy TOC lookup and pull CAA cover art."""
-    discid, toc_str = _z7_v536_compute_mb_discid(tracks, leadout_lba)
+def _musicbrainz_cd_lookup_direct(tracks_or_discid, leadout_lba: int = 0) -> dict | None:
+    """Query MusicBrainz WS/2 DiscID (+ optional TOC) with canonical User-Agent and rate-limit error propagation."""
+    if isinstance(tracks_or_discid, str):
+        discid = tracks_or_discid.strip()
+        toc_str = ""
+        tracks: list[dict] = []
+    else:
+        tracks = list(tracks_or_discid or [])
+        discid, toc_str = _z7_v536_compute_mb_discid(tracks, leadout_lba)
     if not discid:
         return None
-    ua = globals().get("_Z7_CLEAN_UA") or globals().get("_Z7_USER_AGENT") or "7ZLAF-Studio/5.36"
-    url = (
-        f"https://musicbrainz.org/ws/2/discid/{_z7_cd_uparse.quote(discid)}"
-        f"?toc={toc_str}&inc=recordings+artist-credits+release-groups&fmt=json"
-    )
+    ua = MUSICBRAINZ_USER_AGENT
+    query_tail = f"?toc={toc_str}&inc=recordings+artist-credits+release-groups&fmt=json" if toc_str else "?inc=recordings+artist-credits+release-groups&fmt=json"
+    url = f"https://musicbrainz.org/ws/2/discid/{_z7_cd_uparse.quote(discid)}{query_tail}"
     try:
         req = _z7_cd_ureq.Request(url, headers={"User-Agent": ua, "Accept": "application/json"})
         with _z7_cd_ureq.urlopen(req, timeout=10.0) as resp:
             data = _z7_cd_json.loads(resp.read().decode("utf-8", errors="ignore"))
+    except MusicBrainzRateLimitError:
+        raise
     except Exception:
         return None
 
@@ -10139,11 +10873,14 @@ def fetch_cd_metadata_and_art_full(
         ctdb_fn = globals().get("_ctdb_xml_metadata_fallback")
         gnudb_fn = globals().get("_gnudb_cddb_metadata_fallback")
 
+        ctdb_alt_fn = globals().get("_ctdb_cd_metadata_lookup")
+        gnudb_alt_fn = globals().get("_gnudb_cd_lookup")
         lookups = [
             lambda: _musicbrainz_cd_lookup_direct(tracks, leadout_lba),
-            (lambda: ctdb_fn(ctdb_toc)) if callable(ctdb_fn) else None,
-            (lambda: gnudb_fn(lba_info)) if callable(gnudb_fn) else None,
+            (lambda: ctdb_alt_fn(ctdb_toc)) if callable(ctdb_alt_fn) else ((lambda: ctdb_fn(ctdb_toc)) if callable(ctdb_fn) else None),
+            (lambda: gnudb_alt_fn(lba_info)) if callable(gnudb_alt_fn) else ((lambda: gnudb_fn(lba_info)) if callable(gnudb_fn) else None),
         ]
+        mb_rate_err: MusicBrainzRateLimitError | None = None
         for fn in lookups:
             if fn is None:
                 continue
@@ -10152,10 +10889,15 @@ def fetch_cd_metadata_and_art_full(
                 if isinstance(res, dict) and (res.get("album") or res.get("artist") or any(t.get("title") for t in (res.get("tracks") or []))):
                     meta = res
                     break
+            except MusicBrainzRateLimitError as rate_exc:
+                mb_rate_err = rate_exc
+                continue
             except Exception:
                 continue
 
     if meta is None:
+        if mb_rate_err is not None:
+            raise mb_rate_err
         return None
 
     # 3. Guarantee cover art via iTunes / Deezer if still missing
@@ -12667,7 +13409,7 @@ class SevenZLAFStudioApp:
                     try:
                         ctdb_data = query_ctdb(ctdb_toc, fuzzy=True)
                         wav_list = [it[1] for it in ripped_items]
-                        ver = ctdb_verify_disc(wav_list, ctdb_data)
+                        ver = ctdb_verify_disc(wav_list, ctdb_data, cancel_event=self.cd_cancel_event)
                         ctdb_summary = ver["status"]
                         log_lines.append(f"CTDB Lookup: {len(ctdb_data['entries'])} entries (total confidence {ctdb_data['total_confidence']})")
                         log_lines.append(f"CTDB Result: {ver['status']}")
@@ -12686,6 +13428,9 @@ class SevenZLAFStudioApp:
                                 ver,
                                 all_bad_lbas,
                                 progress_cb=lambda m: self.root.after(0, lambda msg=m: self.cd_status_lbl.config(text=msg)),
+                                track_start_lbas=[int(it[0]["start_lba"]) for it in ripped_items],
+                                read_offset=read_offset,
+                                cancel_event=self.cd_cancel_event,
                             )
                             log_lines.append(f"CTDB Repair: {rep['message']}")
                             _v_log("cd", "CTDB", rep["message"])

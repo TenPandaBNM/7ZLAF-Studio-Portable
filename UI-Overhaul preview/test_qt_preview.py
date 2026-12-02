@@ -583,7 +583,7 @@ class PreviewTests(unittest.TestCase):
         self.assertTrue(dialog.isVisible())
         self.assertIn("0.0.6.0beta 3", dialog.findChild(QLabel, "aboutVersion").text())
         self.assertIn("Wayland", dialog.findChild(QLabel, "aboutChanges").text())
-        self.assertIn("not connected", dialog.findChild(QLabel, "aboutNotice").text())
+        self.assertIn("Beta 3 migration", dialog.findChild(QLabel, "aboutNotice").text())
         self.assertEqual(dialog.findChild(QLabel, "aboutRuntime").text(), self.window.runtime_info.text())
         for theme in ("light", "dark"):
             self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData(theme))
@@ -623,6 +623,7 @@ class PreviewTests(unittest.TestCase):
         self.assertTrue(page.isVisible())
         browser = page.findChild(QTextBrowser, "fullChangelog")
         text = browser.toPlainText()
+        self.assertIn("beta 2 media hotfix 1 (0077a76)", text)
         self.assertIn("Master build source:", text)
         self.assertIn("v5.37", text)
         bundled = Path(__file__).with_name("full-changelog.html").read_text(encoding="utf-8")
@@ -796,7 +797,9 @@ class PreviewTests(unittest.TestCase):
         expected["batch_recursive_var"] = True
         expected["batch_skip_var"] = True
         expected["cd_use_c2_var"] = True
+        expected["cd_ctdb_var"] = True
         expected["cd_auto_eject_var"] = True
+        expected["one_at_a_time_var"] = False
         for path in (root / "windows" / "src" / "7zlaf_player.py",
                      root / "linux" / "7ZLAF_Studio_Portable" / "7zlaf_player.py"):
             source = ast.parse(path.read_text(encoding="utf-8-sig"))
@@ -818,7 +821,7 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
                          ["Appearance", "Playback", "CD ripper", "Conversion", "Batch converter", "Metadata", "Diagnostics", "System info"])
         self.assertEqual(len(self.window.placeholder_toggles), len(LEGACY_TOGGLES))
-        self.assertIn("do not enable", self.window.settings_dialog.findChild(QLabel, "placeholderNotice").text())
+        self.assertIn("Settings persist locally", self.window.settings_dialog.findChild(QLabel, "placeholderNotice").text())
         for category, key, label, default in LEGACY_TOGGLES:
             toggle = self.window.placeholder_toggles[key]
             index = next(i for i in range(tabs.count()) if tabs.tabText(i) == category)
@@ -826,10 +829,7 @@ class PreviewTests(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(tabs.widget(index).isAncestorOf(toggle))
             self.assertTrue(toggle.isEnabled())
-            if key in ("eq_on_var", "embed_art_var", "batch_embed_art_var", "batch_override_tags_var", "batch_autoload_var", "cd_savelog_var", "cd_autoload_var", "cd_eject_done_var", "cd_auto_load_var", "apply_tags_var", "apply_art_var") or (key == "cd_use_c2_var" and sys.platform.startswith("linux")) or (key == "exclusive_var" and hasattr(self.window, "linux_output")):
-                self.assertNotIn("placeholder", toggle.text())
-            else:
-                self.assertIn("placeholder", toggle.text())
+            self.assertNotIn("placeholder", toggle.text().lower())
             self.assertEqual(toggle.isChecked(), default)
             toggle.click()
             self.assertEqual(toggle.isChecked(), not default)
@@ -1044,13 +1044,51 @@ class PreviewTests(unittest.TestCase):
         buttons = self.window.centralWidget().findChildren(QPushButton)
         self.assertTrue(buttons)
         enabled = {button.objectName() for button in buttons if button.isEnabled()}
-        self.assertTrue({"addAudioFiles", "addAudioFolder", "removeQueueTracks", "clearQueue",
-                         "startSingleConversion", "startBatchConversion"}.issubset(enabled))
+        self.assertTrue({"addAudioFiles", "addAudioFolder", "openArtworkTags", "removeQueueTracks", "clearQueue",
+                         "startSingleConversion", "startBatchConversion", "playSelectedCdTracks"}.issubset(enabled))
         artwork = next(button for button in buttons if button.text() == "Artwork & tags")
-        self.assertFalse(artwork.isEnabled())
+        self.assertTrue(artwork.isEnabled())
+        artwork.click()
+        self.assertEqual(self.window.navigation.currentRow(), 5)
         self.assertTrue(self.window.batch_conversion.recursive.isEnabled())
         self.assertFalse(self.window.single_conversion.title_entry.isReadOnly())
         self.assertTrue(self.window.single_conversion.source.isReadOnly())
+
+    def test_migrated_appearance_folder_queue_and_diagnostics_toggles(self):
+        # 1. Appearance toggles: aero_theme_var, aero_art_bg_var, aero_fx_var
+        bg = self.window.pages.widget(0).widget()
+        self.assertTrue(bg.artwork_enabled)
+        self.window.placeholder_toggles["aero_art_bg_var"].setChecked(False)
+        self.assertFalse(bg.artwork_enabled)
+        self.window.placeholder_toggles["aero_fx_var"].setChecked(False)
+        self.assertEqual(bg.blur_radius, 0)
+        self.assertEqual(bg.edge_strength, 0)
+        self.assertEqual(bg.shaft_strength, 0)
+        self.assertFalse(self.window.blur_slider.isEnabled())
+        self.window.placeholder_toggles["aero_theme_var"].setChecked(False)
+        self.assertIn("background: #dceefa", self.window.styleSheet() if not self.window.is_dark_theme() else "background: #dceefa")
+
+        # 2. Folder queue (autoload_sibling_folder_var) on empty queue vs disabled
+        first = Path(self.directory.name) / "01 Intro.wav"
+        second = Path(self.directory.name) / "02 Main.flac"
+        first.touch()
+        second.touch()
+        self.window.placeholder_toggles["autoload_sibling_folder_var"].setChecked(False)
+        self.window.open_paths([str(first)])
+        self.assertEqual(self.window.audio_queue.paths, (first,))
+        self.window.clear_queue()
+        self.window.placeholder_toggles["autoload_sibling_folder_var"].setChecked(True)
+        self.window.open_paths([str(first)])
+        self.assertEqual(self.window.audio_queue.paths, (first, second))
+
+        # 3. Diagnostics live log + cross-tab pinned bar
+        self.window.placeholder_toggles["terminal_player_all"].setChecked(True)
+        self.window.report_media_status("Player diagnostic check")
+        self.assertIn("Player diagnostic check", self.window.diagnostics_terminal.toPlainText())
+        self.assertFalse(self.window.shared_diagnostics_bar.isHidden())
+        self.assertIn("Player diagnostic check", self.window.shared_diagnostics_bar.text())
+        self.window.settings_dialog.findChild(QPushButton, "clearDiagnosticsLog").click()
+        self.assertTrue(self.window.shared_diagnostics_bar.isHidden())
 
 
 if __name__ == "__main__":

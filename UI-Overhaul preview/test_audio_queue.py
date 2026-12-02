@@ -51,5 +51,26 @@ class AudioQueueTests(unittest.TestCase):
         self.assertEqual(self.queue.add_files([second]), 1)
 
 
+    def test_cd_track_items_mix_with_files_prevent_duplicates_and_remove_by_device(self):
+        first = self.file("local.wav")
+        self.queue.add_files([first])
+        toc = {"device": "E:", "leadout_lba": 1000, "tracks": []}
+        tracks = [
+            {"track": 1, "start_lba": 0, "sectors": 150, "duration": 2.0, "is_audio": True, "title": "CD One"},
+            {"track": 2, "start_lba": 150, "sectors": 150, "duration": 2.0, "is_audio": False, "title": "Data Track"},
+        ]
+        added, items = self.queue.add_cd_tracks(toc, tracks, metadata={"artist": "Artist", "album": "Album"}, artwork=b"art")
+        self.assertEqual(added, 1)
+        self.assertEqual(len(items), 1)
+        self.assertTrue(self.queue.has_cd_tracks())
+        self.assertEqual(items[0].artist, "Artist")
+        added_dup, items_dup = self.queue.add_cd_tracks(toc, tracks)
+        self.assertEqual(added_dup, 0)
+        self.assertEqual(len(items_dup), 1)
+        self.assertEqual(len(self.queue.paths), 2)
+        self.assertEqual(self.queue.remove_cd_tracks("e:\\"), 1)
+        self.assertFalse(self.queue.has_cd_tracks())
+        self.assertEqual(self.queue.paths, (first,))
+
 if __name__ == "__main__":
     unittest.main()

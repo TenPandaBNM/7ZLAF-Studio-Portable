@@ -1,5 +1,6 @@
 """In-memory audio queue for the experimental Qt interface."""
 
+from dataclasses import dataclass
 import os
 import re
 from pathlib import Path
@@ -17,8 +18,51 @@ def _natural_key(name):
             for part in re.split(r"(\d+)", name)]
 
 
-def _identity(path):
-    return os.path.normcase(os.path.realpath(path))
+@dataclass(frozen=True)
+class CDTrackItem:
+    """Queue entry representing a live Red Book audio CD track without pre-ripping."""
+
+    device: str
+    track_number: int
+    start_lba: int
+    sectors: int
+    duration: float
+    leadout_lba: int
+    disc_signature: tuple
+    title: str = ""
+    artist: str = ""
+    album: str = ""
+    year: str = ""
+    art_bytes: bytes = b""
+
+    @property
+    def is_cd_track(self) -> bool:
+        return True
+
+    @property
+    def stem(self) -> str:
+        return self.title or f"CD Track {self.track_number:02d}"
+
+    @property
+    def name(self) -> str:
+        label = self.title or f"Track {self.track_number:02d}"
+        return f"CD {self.track_number:02d}: {label} ({self.device})"
+
+    @property
+    def suffix(self) -> str:
+        return ".cdda"
+
+    def __fspath__(self) -> str:
+        return f"Track {self.track_number:02d}.cdda"
+
+    def __str__(self) -> str:
+        return f"cd://{self.device}/track-{self.track_number:02d}"
+
+
+def _identity(item):
+    if getattr(item, "is_cd_track", False):
+        return ("cd", str(item.device).strip().upper(), item.disc_signature, int(item.track_number))
+    return os.path.normcase(os.path.realpath(item))
 
 
 class AudioQueue:
@@ -45,6 +89,87 @@ class AudioQueue:
                 self._identities.add(identity)
                 added += 1
         return added
+
+    @staticmethod
+    def _norm_cd_device(device) -> str:
+        text = str(device or "").strip()
+        stripped = text.rstrip("\\/")
+        if len(stripped) == 2 and stripped[0].isalpha() and stripped[1] == ":":
+            return f"{stripped[0].upper()}:"
+        return text.upper() if os.name == "nt" else text
+
+    def add_cd_tracks(self, toc, tracks, metadata=None, artwork=b""):
+        audio_tracks = [t for t in (tracks or []) if t.get("is_audio", True) and not t.get("is_data", False)]
+        if not audio_tracks:
+            raise ValueError("Select at least one CD audio track.")
+        device = str(toc["device"])
+        leadout_lba = int(toc["leadout_lba"])
+        sig = (
+            device,
+            leadout_lba,
+            tuple((int(t["track"]), int(t["start_lba"]), int(t["sectors"])) for t in toc["tracks"]),
+        )
+        meta = metadata if isinstance(metadata, dict) else {}
+        artist = str(meta.get("artist") or "")
+        album = str(meta.get("album") or "")
+        year = str(meta.get("year") or "")
+        meta_tracks = meta.get("tracks") if isinstance(meta.get("tracks"), list) else []
+        title_by_num = {}
+        if len(meta_tracks) == len(toc["tracks"]):
+            for disc_track, meta_item in zip(toc["tracks"], meta_tracks):
+                if isinstance(meta_item, dict) and meta_item.get("title"):
+                    title_by_num[int(disc_track["track"])] = str(meta_item["title"])
+        art_data = bytes(artwork) if isinstance(artwork, (bytes, bytearray)) else b""
+        added = 0
+        created = []
+        for track in audio_tracks:
+            num = int(track["track"])
+            sectors = int(track["sectors"])
+            if sectors <= 0:
+                raise ValueError(f"CD track {num} has no audio sectors.")
+            item = CDTrackItem(
+                device=device,
+                track_number=num,
+                start_lba=int(track["start_lba"]),
+                sectors=sectors,
+                duration=float(track.get("duration") or (sectors / 75.0)),
+                leadout_lba=leadout_lba,
+                disc_signature=sig,
+                title=title_by_num.get(num) or str(track.get("title") or f"Track {num:02d}"),
+                artist=artist,
+                album=album,
+                year=year,
+                art_bytes=art_data,
+            )
+            identity = _identity(item)
+            if identity not in self._identities:
+                self._paths.append(item)
+                self._identities.add(identity)
+                added += 1
+            created.append(item)
+        return added, created
+
+    def has_cd_tracks(self, device=None) -> bool:
+        norm = self._norm_cd_device(device) if device else None
+        for item in self._paths:
+            if getattr(item, "is_cd_track", False):
+                if norm is None or self._norm_cd_device(item.device) == norm:
+                    return True
+        return False
+
+    def remove_cd_tracks(self, device=None) -> int:
+        norm = self._norm_cd_device(device) if device else None
+        kept = []
+        removed = 0
+        for item in self._paths:
+            if getattr(item, "is_cd_track", False) and (norm is None or self._norm_cd_device(item.device) == norm):
+                removed += 1
+            else:
+                kept.append(item)
+        if removed:
+            self._paths = kept
+            self._identities = {_identity(item) for item in self._paths}
+        return removed
 
     def add_folder(self, folder):
         path = Path(folder)

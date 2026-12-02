@@ -9,6 +9,30 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
 
+PREVIEW_HISTORY = (
+    ("0.0.6.0 beta 2 media hotfix 1 (0077a76)", (
+        "Restored the bundled Linux native v5 decoder and repaired preview conversion dependencies and FLAC decoding.",
+        "Added desktop PulseAudio and PipeWire shared playback, explicit direct ALSA output, and native gamescope launch checks.",
+        "Improved sample-rate-aware spectrum analysis and the portrait mini player; added Windows system media and taskbar transport controls.",
+        "Windows and Linux automated suites and real-file decoding and conversion checks passed; physical optical drives and direct DAC output remained unverified.",
+    )),
+    ("0.0.6.0 beta 2 (0064c18)", (
+        "Connected the Qt preview queue, shared playback, seeking, volume, artwork, metadata and spectrum.",
+        "Added single and batch v5 conversion with lossless verification and initial selected-track secure WAV ripping.",
+        "Advanced CD features and other explicitly marked legacy settings remained placeholders.",
+    )),
+    ("0.0.6.0 beta 1 (b2fb48c)", (
+        "Added shared appearance controls and artwork-based glass backgrounds for the main and full-screen preview.",
+        "Made preview pages responsive and settings categories wrap; bundled local hardware diagnostics and an offline master release history.",
+        "Media controls and legacy settings were still preview or placeholder features at this stage.",
+    )),
+    ("Earlier UI review builds (9f2185a - 6679eed)", (
+        "Introduced the Qt interface preview and Windows MSI installation and output-folder choices.",
+        "Added native Wayland review packages and an AppImage, window transparency, the About dialog, and appearance fixes.",
+        "These builds were experimental and did not connect the preview media controls.",
+    )),
+)
+
 
 def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args]).decode("utf-8")
@@ -33,13 +57,21 @@ def extract_history(source):
     return history
 
 
-def render_page(commit, date, histories):
+def render_page(commit, date, histories, preview_history=PREVIEW_HISTORY):
     parts = [
         '<!DOCTYPE html><html><head><meta charset="utf-8"><title>7ZLAF Studio - Full change log</title></head><body>',
         '<h1>7ZLAF Studio - Full change log</h1>',
+        '<h2>Experimental Qt preview test builds</h2>',
+        '<p>These historical notes describe each preview at that stage, not the current feature status or a stable release.</p>',
+    ]
+    for version, changes in preview_history:
+        parts.append(f'<h3>{escape(version)}</h3><ul>')
+        parts.extend(f'<li>{escape(item)}</li>' for item in changes)
+        parts.append('</ul>')
+    parts.extend([
         f'<p>Master build source: {escape(commit)}<br>Commit date: {escape(date)}</p>',
         '<p>Release notes and benchmarks reproduced from master. These describe the production player, not features connected in the experimental Qt preview.</p>',
-    ]
+    ])
     for platform, history in histories:
         parts.append(f'<h2>{escape(platform)}</h2>')
         for entry in history:

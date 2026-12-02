@@ -6,10 +6,10 @@ import sys
 from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
-    QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QLineEdit, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from media_services import classic_core, convert_folder, convert_track, disc_presence, disc_signature, eject_disc, read_v5_metadata, rip_tracks, save_v5_metadata_copy
+from media_services import classic_core, convert_folder, convert_track, disc_presence, disc_signature, eject_disc, optical_drive_owner, read_v5_metadata, rip_tracks, save_v5_metadata_copy
 
 
 def music_folder():
@@ -105,10 +105,10 @@ def path_field(layout, label, callback):
 
 
 class ConversionPage(QWidget):
-    def __init__(self, media, batch=False, embed_art=None, override_tags=None, autoload=None, add_to_queue=None):
+    def __init__(self, media, batch=False, embed_art=None, override_tags=None, autoload=None, add_to_queue=None, online_missing=None):
         super().__init__()
         self.media, self.batch, self.embed_art, self.override_tags = media, batch, embed_art, override_tags
-        self.autoload, self.add_to_queue = autoload, add_to_queue
+        self.autoload, self.add_to_queue, self.online_missing = autoload, add_to_queue, online_missing
         layout = QVBoxLayout(self)
         title = QLabel("Batch album conversion" if batch else "Single-track conversion")
         title.setObjectName("title")
@@ -139,7 +139,8 @@ class ConversionPage(QWidget):
                 entry.setEnabled(bool(override_tags and override_tags.isChecked()))
                 if override_tags is not None:
                     override_tags.toggled.connect(entry.setEnabled)
-        description = QLabel("Existing tags are copied. Artwork embedding is controlled in Settings; no online lookups are performed.")
+        description = QLabel("Existing tags are copied. Artwork embedding is controlled in Settings. "
+                             + ("Optional batch lookup sends track title and artist to iTunes; it requires an unambiguous match." if batch else "No online lookup is performed."))
         description.setWordWrap(True)
         layout.addWidget(description)
         self.start = QPushButton("Start conversion" if batch else "Encode to .7ZLAF")
@@ -188,7 +189,8 @@ class ConversionPage(QWidget):
                     self.media.job_failed("Enter at least one batch tag override or disable the override setting.")
                     return
             autoload = self.autoload is not None and self.autoload.isChecked()
-            operation = lambda cancel, progress: convert_folder(source, output, profile, recursive, cancel, progress, embed_art=embed_art, tags=tags, return_outputs=True)
+            online_missing = self.online_missing is not None and self.online_missing.isChecked()
+            operation = lambda cancel, progress: convert_folder(source, output, profile, recursive, cancel, progress, embed_art=embed_art, tags=tags, return_outputs=True, online_missing=online_missing)
             def completed(result):
                 summary, outputs = result
                 if autoload and outputs and self.add_to_queue is not None:
@@ -288,19 +290,45 @@ class MetadataPage(QWidget):
 
 
 class DiscPage(QWidget):
-    def __init__(self, media, save_log=None, autoload=None, add_to_queue=None, c2=None, auto_eject=None, auto_detect=None):
+    def __init__(
+        self,
+        media,
+        save_log=None,
+        autoload=None,
+        add_to_queue=None,
+        c2=None,
+        auto_eject=None,
+        auto_detect=None,
+        embed_art=None,
+        ctdb=None,
+        play_cd_tracks=None,
+        drive_busy=None,
+        release_drive=None,
+        settings=None,
+    ):
         super().__init__()
         self.media, self.toc, self.save_log = media, None, save_log
         self.autoload, self.add_to_queue = autoload, add_to_queue
-        self.c2, self.auto_eject, self.auto_detect = c2, auto_eject, auto_detect
+        self.c2, self.auto_eject, self.auto_detect, self.embed_art = c2, auto_eject, auto_detect, embed_art
+        self.ctdb = ctdb
+        self.play_cd_tracks = play_cd_tracks
+        self.drive_busy = drive_busy
+        self.release_drive = release_drive
+        self._settings = settings
+        self.disc_artwork = b""
+        self.disc_meta_result = None
         self.detected_signature = None
         self.monitor_error = ""
         layout = QVBoxLayout(self)
-        title = QLabel("CD ripper")
+        title = QLabel("CD ripper & direct CD")
         title.setObjectName("title")
         layout.addWidget(title)
-        notice = QLabel("Scan an audio CD and securely rip selected tracks to WAV. C2 reads require Linux SG_IO and a compatible drive.\n"
-                        "Auto-detect scans inserted CDs and sends disc information to external metadata providers; results are displayed only. Disable it in Settings > CD ripper. CTDB repair and direct CD playback are not enabled.")
+        notice = QLabel(
+            "Scan an audio CD to play selected tracks directly or securely rip them to WAV. "
+            "C2 error-pointer reads use Windows SCSI pass-through or Linux SG_IO on compatible drives, and unrecoverable sector errors stop without concealment.\n"
+            "Auto-detect and CTDB verification/repair send disc TOC data to external providers when enabled in Settings > CD ripper. "
+            "Available artwork can be embedded in WAV rips; text metadata is shown in the UI and live CD queue."
+        )
         notice.setWordWrap(True)
         layout.addWidget(notice)
         self.drives = QComboBox()
@@ -308,12 +336,32 @@ class DiscPage(QWidget):
         form = QFormLayout()
         self.output = path_field(form, "Save WAV tracks to", self.browse_output)
         self.output.setText(str(Path(music_folder()) / "7ZLAF CD Rips"))
+        self.read_offset_spin = QSpinBox()
+        self.read_offset_spin.setObjectName("cdReadOffset")
+        self.read_offset_spin.setRange(-4096, 4096)
+        self.read_offset_spin.setSuffix(" samples")
+        saved_offset = settings.value("cd/read_offset_samples", 0, type=int) if settings is not None else 0
+        self.read_offset_spin.setValue(int(saved_offset))
+        if settings is not None:
+            self.read_offset_spin.valueChanged.connect(
+                lambda val: settings.setValue("cd/read_offset_samples", int(val))
+            )
+        form.addRow("Drive read offset", self.read_offset_spin)
         layout.addLayout(form)
         row = QHBoxLayout()
         self.buttons = []
-        for text, callback in (("Refresh drives", self.refresh_drives), ("Scan audio CD", self.scan),
-                               ("Look up disc online", self.lookup_metadata), ("Eject", self.eject), ("Rip selected tracks to WAV", self.rip)):
+        button_specs = [
+            ("Refresh drives", self.refresh_drives, ""),
+            ("Scan audio CD", self.scan, ""),
+            ("Look up disc online", self.lookup_metadata, ""),
+            ("Play selected CD tracks", self.play_selected, "playSelectedCdTracks"),
+            ("Eject", self.eject, ""),
+            ("Rip selected tracks to WAV", self.rip, ""),
+        ]
+        for text, callback, obj_name in button_specs:
             button = QPushButton(text)
+            if obj_name:
+                button.setObjectName(obj_name)
             button.clicked.connect(callback)
             row.addWidget(button)
             self.buttons.append(button)
@@ -345,6 +393,13 @@ class DiscPage(QWidget):
             button.setEnabled(not busy)
         self.drives.setEnabled(not busy)
 
+    def _is_drive_busy_for_playback(self, device: str) -> bool:
+        if not device:
+            return False
+        if self.drive_busy is not None and self.drive_busy(device):
+            return True
+        return optical_drive_owner(device) == "direct CD playback"
+
     def drive_changed(self):
         self.detected_signature = None
         self.monitor_error = ""
@@ -359,10 +414,14 @@ class DiscPage(QWidget):
         if self.auto_detect is None or not self.auto_detect.isChecked() or self.media.closing or self.media.jobs:
             return
         device, previous = self.drives.currentText(), self.detected_signature
+        if device and (optical_drive_owner(device) or self._is_drive_busy_for_playback(device)):
+            return
         def operation(cancel, progress):
             cancel.check()
             if not device:
                 return "drives", classic_core().detect_optical_drives(), None, ""
+            if optical_drive_owner(device):
+                return "busy", None, None, ""
             try:
                 state = disc_presence(device)
                 if state != "ready":
@@ -382,7 +441,7 @@ class DiscPage(QWidget):
                 return "error", None, None, str(error)
         def completed(result):
             state, toc, metadata, error = result
-            if not self.auto_detect.isChecked() or self.drives.currentText() != device:
+            if state == "busy" or not self.auto_detect.isChecked() or self.drives.currentText() != device:
                 return
             if state == "drives":
                 if toc:
@@ -411,6 +470,8 @@ class DiscPage(QWidget):
 
     def clear_disc(self):
         self.toc = None
+        self.disc_artwork = b""
+        self.disc_meta_result = None
         self.table.setRowCount(0)
         self.disc_metadata.setText("No online disc metadata loaded.")
 
@@ -432,11 +493,16 @@ class DiscPage(QWidget):
         if not device:
             self.media.job_failed("Refresh and select an optical drive first.")
             return
+        if self._is_drive_busy_for_playback(device):
+            self.media.job_failed(f"Stop direct CD playback on {device} before rescanning the disc.")
+            return
         self.clear_disc()
         self.media.run_job("Task", lambda cancel, progress: classic_core().read_cd_toc(device), self.disc_loaded)
 
     def disc_loaded(self, toc):
         self.toc = toc
+        self.disc_artwork = b""
+        self.disc_meta_result = None
         self.table.setRowCount(len(toc["tracks"]))
         for row, track in enumerate(toc["tracks"]):
             check = QTableWidgetItem()
@@ -454,11 +520,20 @@ class DiscPage(QWidget):
             self.media.job_failed("Scan an audio CD before looking up its metadata.")
             return
         toc = self.toc
+        if self._is_drive_busy_for_playback(toc["device"]):
+            self.media.job_failed(f"Stop direct CD playback on {toc['device']} before checking disc metadata.")
+            return
         def operation(cancel, progress):
             cancel.check()
+            signature = disc_signature(toc)
+            device = toc["device"]
+            if disc_presence(device) != "ready" or disc_signature(classic_core().read_cd_toc(device)) != signature:
+                raise RuntimeError("The disc changed since scanning; scan it again before lookup.")
             progress("Looking up disc metadata online; provider requests may continue until their timeouts.")
             result = classic_core().fetch_cd_metadata_and_art_full(toc["tracks"], toc["leadout_lba"])
             cancel.check()
+            if disc_presence(device) != "ready" or disc_signature(classic_core().read_cd_toc(device)) != signature:
+                raise RuntimeError("The disc changed during lookup; metadata was not applied.")
             if not isinstance(result, dict):
                 raise RuntimeError("No CD metadata was returned by the online providers.")
             return result
@@ -468,6 +543,12 @@ class DiscPage(QWidget):
         if self.toc is not toc:
             self.media.job_failed("The disc changed during lookup; metadata was not applied.")
             return
+        artwork = result.get("art_bytes") or b""
+        if not isinstance(artwork, bytes):
+            self.media.job_failed("The online provider returned invalid artwork data.")
+            return
+        self.disc_artwork = b""
+        self.disc_meta_result = None
         fields = [str(result.get(key) or "") for key in ("artist", "album", "year")]
         source = str(result.get("source") or "online provider")
         self.disc_metadata.setText(" - ".join(value for value in fields if value) or "No album information returned")
@@ -475,18 +556,43 @@ class DiscPage(QWidget):
         for row in range(self.table.rowCount()):
             self.table.setItem(row, 3, QTableWidgetItem(""))
         if len(titles) != len(toc["tracks"]):
-            self.media.status.emit(f"Metadata from {source}: track count differs; titles were not applied.")
+            self.media.status.emit(f"Metadata from {source}: track count differs; titles and artwork were not applied.")
             return
+        self.disc_artwork = artwork
+        self.disc_meta_result = result
         for row, item in enumerate(titles):
             title = str(item.get("title") or "") if isinstance(item, dict) else ""
             self.table.setItem(row, 3, QTableWidgetItem(title))
-        self.media.status.emit(f"Metadata loaded from {source}. Results are not written to ripped WAV files.")
+        self.media.status.emit(f"Metadata loaded from {source}. Text is not written to ripped WAV files; available artwork can be embedded.")
+
+    def _selected_tracks(self):
+        if self.toc is None:
+            return []
+        return [
+            track for row, track in enumerate(self.toc["tracks"])
+            if self.table.item(row, 0) is not None and self.table.item(row, 0).checkState() == Qt.CheckState.Checked
+        ]
+
+    def play_selected(self):
+        if self.toc is None:
+            self.media.job_failed("Scan an audio CD first.")
+            return
+        tracks = self._selected_tracks()
+        if not tracks:
+            self.media.job_failed("Select at least one audio track.")
+            return
+        if self.play_cd_tracks is None:
+            self.media.job_failed("Direct CD playback is not connected in this view.")
+            return
+        self.play_cd_tracks(self.toc, tracks, metadata=self.disc_meta_result, artwork=self.disc_artwork)
 
     def eject(self):
         device = self.drives.currentText()
         if not device:
             self.media.job_failed("Select an optical drive first.")
             return
+        if self._is_drive_busy_for_playback(device) and self.release_drive is not None:
+            self.release_drive(device)
         def completed(detail):
             self.clear_disc()
             self.media.status.emit(f"Ejected {device}: {detail}")
@@ -496,8 +602,7 @@ class DiscPage(QWidget):
         if self.toc is None:
             self.media.job_failed("Scan an audio CD first.")
             return
-        tracks = [track for row, track in enumerate(self.toc["tracks"])
-                  if self.table.item(row, 0).checkState() == Qt.CheckState.Checked]
+        tracks = self._selected_tracks()
         if not tracks:
             self.media.job_failed("Select at least one audio track.")
             return
@@ -505,12 +610,34 @@ class DiscPage(QWidget):
         if not output:
             self.media.job_failed("Choose an output folder first.")
             return
+        if self._is_drive_busy_for_playback(toc["device"]):
+            self.media.job_failed(f"Stop direct CD playback on {toc['device']} before starting a CD rip.")
+            return
         save_log = self.save_log.isChecked() if self.save_log is not None else False
         autoload = self.autoload is not None and self.autoload.isChecked()
         use_c2 = self.c2 is not None and self.c2.isChecked()
+        use_ctdb = self.ctdb is not None and self.ctdb.isChecked()
+        read_offset = int(self.read_offset_spin.value())
         auto_eject = self.auto_eject is not None and self.auto_eject.isChecked()
+        embed_art = self.embed_art is not None and self.embed_art.isChecked()
+        artwork = self.disc_artwork if embed_art else b""
         def operation(cancel, progress):
-            summary = rip_tracks(toc, tracks, output, cancel, progress, save_log=save_log, use_c2=use_c2)
+            if embed_art and not artwork:
+                progress("No CD artwork is available; ripping WAV tracks without artwork.")
+            summary = rip_tracks(
+                toc,
+                tracks,
+                output,
+                cancel,
+                progress,
+                save_log=save_log,
+                use_c2=use_c2,
+                artwork=artwork,
+                use_ctdb=use_ctdb,
+                read_offset=read_offset,
+            )
+            if embed_art and not artwork:
+                summary += " No artwork was available; tracks were ripped without artwork."
             cancel.check()
             if not auto_eject:
                 return summary, False, ""

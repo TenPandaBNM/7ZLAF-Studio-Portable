@@ -26,9 +26,12 @@ with display name `0.0.6.0beta 3 Preview` and numeric MSI ProductVersion `0.6.3`
 The beta 2 media hotfix used `0.6.2`, original beta 2 used `0.6.1`, and beta 1 used `0.6.0`. Windows Installer cannot encode the beta suffix in
 ProductVersion; future upgrade planning must account for its numeric ordering.
 It includes the complete production application and a separate
-Qt UI preview with its own Start menu shortcut. Beta 2 connects shared playback,
-metadata/artwork display, verified v5 conversion and basic selected-track WAV ripping.
-Advanced legacy options remain placeholders; see README.md for limitations. The
+Qt UI preview with its own Start menu shortcut. Beta 3 connects shared and exclusive
+WASAPI playback, Loop/Shuffle/Clear-queue controls, metadata/artwork editing, verified
+v5 conversion, direct CD playback, opt-in whole-disc CTDB v3 verification/repair,
+Win32 SPTD C2 pointer probing, shared MusicBrainz rate limiting, and live Appearance
+and Diagnostics settings; see README.md for details and hardware-validation caveats.
+Note that the MSI is unsigned (Windows SmartScreen / Installer prompts apply). The
 interactive installer lets the user select installation and default rip/conversion output
 folders. It can upgrade the existing per-user installation: review it in a disposable
 Windows environment. See `windows\WINDOWS_BUILD.txt` for options and test limitations.
@@ -70,7 +73,9 @@ Install Python 3.15.2, for example with uv:
 Then run `bash build_linux_flatpak.sh` from the `linux` folder. The bundle defaults to
 `linux/dist/7ZLAF-Studio-v0.0.5.37-x86_64.flatpak`; set `ZLAF_FLATPAK_OUTPUT` to choose
 another output path. The review bundle opens the experimental Qt preview on Wayland;
-playback, verified conversion and initial WAV ripping are connected. Linux shared
+playback (including Loop/Shuffle, Clear Queue, and direct CD playback), verified v5
+conversion, Metadata editing, SG_IO C2 probing, and opt-in CTDB v3 WAV verification/repair
+are connected. Linux shared
 output uses the desktop PulseAudio/PipeWire route; Settings > Playback offers direct
 ALSA hardware output with no shared fallback for bit-perfect mode. The bundled classic
 application cannot be launched from this Wayland-only package. The Flatpak uses the

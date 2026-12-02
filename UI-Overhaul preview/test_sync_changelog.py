@@ -16,13 +16,26 @@ class ChangelogGenerationTests(unittest.TestCase):
 
     def test_page_preserves_all_notes_and_escapes_rich_text(self):
         history = ({"version": "v1", "title": "Title <tag>", "benchmark": "Size & speed", "changes": ("First", "<script>not executable</script>")},)
-        page = render_page("abc123", "2026-12-01", [("Windows", history), ("Linux", history)])
+        page = render_page("abc123", "2026-12-01", [("Windows", history), ("Linux", history)], ())
         self.assertEqual(page.count("<h3>"), 2)
         self.assertEqual(page.count("<li>"), 4)
         self.assertIn("Master build source: abc123", page)
         self.assertIn("Size &amp; speed", page)
         self.assertIn("&lt;script&gt;", page)
         self.assertNotIn("<script>", page)
+
+    def test_preview_history_is_included_and_escaped(self):
+        page = render_page("abc123", "2026-12-01", [], (("beta <2>", ("A & B",)),))
+        self.assertIn("Experimental Qt preview test builds", page)
+        self.assertIn("<h3>beta &lt;2&gt;</h3>", page)
+        self.assertIn("<li>A &amp; B</li>", page)
+        self.assertLess(page.index("beta &lt;2&gt;"), page.index("Master build source"))
+
+    def test_default_preview_history_stops_at_beta_2_hotfix(self):
+        page = render_page("abc123", "2026-12-01", [])
+        self.assertIn("beta 2 media hotfix 1 (0077a76)", page)
+        self.assertIn("beta 1 (b2fb48c)", page)
+        self.assertNotIn("beta 3", page)
 
 
 if __name__ == "__main__":

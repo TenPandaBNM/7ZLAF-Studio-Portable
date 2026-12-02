@@ -85,6 +85,28 @@ class MediaUITests(unittest.TestCase):
             QTest.qWait(20)
         self.assertFalse(self.window.media.jobs)
 
+    def test_conversion_and_ripping_share_one_task_slot(self):
+        started = threading.Event()
+        release = threading.Event()
+        def operation(cancel, progress):
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("Timed out waiting for test release")
+            return "done"
+        try:
+            self.assertTrue(self.window.media.run_job("Task", operation, lambda result: None))
+            self.assertTrue(started.wait(2))
+            self.assertFalse(self.window.single_conversion.start.isEnabled())
+            self.assertFalse(self.window.batch_conversion.start.isEnabled())
+            self.assertTrue(all(not button.isEnabled() for button in self.window.disc_page.buttons))
+            self.assertFalse(self.window.media.run_job("Task", operation, lambda result: None))
+        finally:
+            release.set()
+        self.wait_jobs()
+        self.assertTrue(self.window.single_conversion.start.isEnabled())
+        self.assertTrue(self.window.batch_conversion.start.isEnabled())
+        self.assertTrue(all(button.isEnabled() for button in self.window.disc_page.buttons))
+
     @unittest.skipUnless(sys.platform == "win32", "Windows WASAPI settings")
     def test_wasapi_selection_opens_exclusive_and_disables_volume(self):
         device = {"index": 7, "hw_id": "Test DAC", "is_wasapi": True, "label": "[WASAPI] Test DAC"}
@@ -322,7 +344,9 @@ class MediaUITests(unittest.TestCase):
         toc = {"device": "test-device", "leadout_lba": 1, "tracks": tracks}
         page.disc_loaded(toc)
         response = {"artist": "Artist", "album": "Album", "year": "2026", "source": "Test provider", "tracks": [{"title": "Online title"}]}
-        with patch.object(self.core, "fetch_cd_metadata_and_art_full", return_value=response) as lookup:
+        with patch("media_pages.disc_presence", return_value="ready"), \
+             patch.object(self.core, "read_cd_toc", return_value=toc), \
+             patch.object(self.core, "fetch_cd_metadata_and_art_full", return_value=response) as lookup:
             page.lookup_metadata()
             self.wait_jobs()
         lookup.assert_called_once_with(tracks, 1)
@@ -330,14 +354,54 @@ class MediaUITests(unittest.TestCase):
         self.assertIn("Artist - Album - 2026", page.disc_metadata.text())
         self.assertEqual(tracks[0]["title"], "Track 01")
         self.assertIn("not written", self.window.activity.text())
-        with patch.object(self.core, "fetch_cd_metadata_and_art_full", return_value={"album": "Other", "tracks": []}):
+        with patch("media_pages.disc_presence", return_value="ready"), \
+             patch.object(self.core, "read_cd_toc", return_value=toc), \
+             patch.object(self.core, "fetch_cd_metadata_and_art_full", return_value={"album": "Other", "tracks": []}):
             page.lookup_metadata()
             self.wait_jobs()
         self.assertIn("track count differs", self.window.activity.text())
-        with patch.object(self.core, "fetch_cd_metadata_and_art_full", return_value=None):
+        with patch("media_pages.disc_presence", return_value="ready"), \
+             patch.object(self.core, "read_cd_toc", return_value=toc), \
+             patch.object(self.core, "fetch_cd_metadata_and_art_full", return_value=None):
             page.lookup_metadata()
             self.wait_jobs()
         self.assertIn("No CD metadata", self.errors[-1])
+
+    def test_cd_artwork_setting_and_manual_lookup_disc_swap(self):
+        page = self.window.disc_page
+        track = {"track": 1, "sectors": 1, "start_lba": 0, "duration": 1 / 75}
+        toc = {"device": "test-device", "leadout_lba": 1, "tracks": [track]}
+        replacement = {"device": "test-device", "leadout_lba": 2, "tracks": [track]}
+        page.disc_loaded(toc)
+        response = {"album": "Album", "art_bytes": b"cover", "tracks": [{"title": "Song"}]}
+        with patch("media_pages.disc_presence", return_value="ready"), \
+             patch.object(self.core, "read_cd_toc", side_effect=[toc, replacement]), \
+             patch.object(self.core, "fetch_cd_metadata_and_art_full", return_value=response):
+            page.lookup_metadata()
+            self.wait_jobs()
+        self.assertIn("disc changed during lookup", self.errors[-1])
+        self.assertEqual(page.disc_artwork, b"")
+        page.display_metadata(toc, response)
+        self.assertEqual(page.disc_artwork, b"cover")
+        page.display_metadata(toc, {"art_bytes": b"wrong", "tracks": []})
+        self.assertEqual(page.disc_artwork, b"")
+        self.assertIn("titles and artwork were not applied", self.window.activity.text())
+        page.output.setText(str(self.root / "rips"))
+        with patch("media_pages.rip_tracks", return_value="done"):
+            page.rip()
+            self.wait_jobs()
+        self.assertIn("without artwork", self.window.activity.text())
+        page.display_metadata(toc, response)
+        with patch("media_pages.rip_tracks", return_value="done") as rip:
+            page.rip()
+            self.wait_jobs()
+            self.assertEqual(rip.call_args.kwargs["artwork"], b"cover")
+            self.window.placeholder_toggles["cd_embed_art_var"].setChecked(False)
+            page.rip()
+            self.wait_jobs()
+            self.assertEqual(rip.call_args.kwargs["artwork"], b"")
+        page.clear_disc()
+        self.assertEqual(page.disc_artwork, b"")
 
     def test_auto_eject_success_and_failure_preserve_completed_rips(self):
         page = self.window.disc_page
@@ -415,8 +479,10 @@ class MediaUITests(unittest.TestCase):
             page.start.click()
             self.wait_jobs()
         self.assertFalse(convert.call_args.kwargs["embed_art"])
+        self.assertFalse(convert.call_args.kwargs["online_missing"])
         self.assertIsNone(convert.call_args.kwargs["tags"])
         self.assertTrue(convert.call_args.kwargs["return_outputs"])
+        self.window.placeholder_toggles["batch_online_missing_var"].setChecked(True)
         self.window.placeholder_toggles["batch_override_tags_var"].setChecked(True)
         self.assertTrue(page.artist_entry.isEnabled())
         page.start.click()
@@ -430,6 +496,7 @@ class MediaUITests(unittest.TestCase):
             page.start.click()
             self.wait_jobs()
         self.assertEqual(convert.call_args.kwargs["tags"], {"artist": "Artist", "album": "Album", "year": "2026"})
+        self.assertTrue(convert.call_args.kwargs["online_missing"])
         self.assertIn(created, self.window.audio_queue.paths)
         self.assertEqual(self.window.media.playback_state, "stopped")
         before = self.window.audio_queue.paths
@@ -438,6 +505,163 @@ class MediaUITests(unittest.TestCase):
             self.wait_jobs()
         self.assertEqual(self.window.audio_queue.paths, before)
         self.assertIn("batch failed", self.errors[-1])
+
+
+    def test_loop_modes_shuffle_and_transport_sync(self):
+        import random
+
+        third = self.root / "Third.wav"
+        fourth = self.root / "Fourth.wav"
+        write_wav(third, 44100 * 2)
+        write_wav(fourth, 44100 * 2)
+        self.window.audio_queue.add_files([third, fourth])
+        self.window.update_queue_view()
+        self.window.media._rng = random.Random(7)
+
+        # Verify Loop button cycles off -> all -> one -> off across main/mini/fullscreen transports
+        main_loop = self.window.transports[0]["loop"]
+        mini_loop = self.window.transports[1]["loop"]
+        full_loop = self.window.transports[2]["loop"]
+        main_shuffle = self.window.transports[0]["shuffle"]
+        mini_shuffle = self.window.transports[1]["shuffle"]
+        full_shuffle = self.window.transports[2]["shuffle"]
+
+        self.assertEqual(self.window.media.loop_mode, "off")
+        main_loop.click()
+        self.assertEqual(self.window.media.loop_mode, "all")
+        self.assertTrue(all(btn.isChecked() for btn in (main_loop, mini_loop, full_loop)))
+        mini_loop.click()
+        self.assertEqual(self.window.media.loop_mode, "one")
+        self.assertEqual(mini_loop.text(), "↻ 1")
+        self.assertEqual(full_loop.text(), "Loop: One")
+        full_loop.click()
+        self.assertEqual(self.window.media.loop_mode, "off")
+        self.assertTrue(all(not btn.isChecked() for btn in (main_loop, mini_loop, full_loop)))
+
+        # Deterministic shuffle visits all 4 tracks once without repeats and stops at cycle end when loop="off"
+        main_shuffle.click()
+        self.assertTrue(self.window.media.shuffle)
+        self.assertTrue(all(btn.isChecked() for btn in (main_shuffle, mini_shuffle, full_shuffle)))
+        self.window.media.play_index(0)
+        self.wait_jobs()
+        visited = [self.window.audio_queue.paths.index(self.window.media.path)]
+        for _ in range(3):
+            self.window.media.skip(1)
+            self.wait_jobs()
+            visited.append(self.window.audio_queue.paths.index(self.window.media.path))
+        self.assertEqual(sorted(visited), [0, 1, 2, 3])
+        # At end of shuffle cycle with loop="off", natural track-end stops instead of wrapping
+        self.window.media.engine.playing = False
+        self.window.media.engine.track_ended = True
+        self.window.media.poll()
+        self.assertEqual(self.window.media.playback_state, "stopped")
+
+        # With loop="all", wrap-around reshuffles without immediately repeating the last track
+        self.window.media.set_loop_mode("all")
+        last_idx = self.window.audio_queue.paths.index(self.window.media.path)
+        self.window.media.skip(1)
+        self.wait_jobs()
+        self.assertNotEqual(self.window.audio_queue.paths.index(self.window.media.path), last_idx)
+
+        # With loop="one", engine.loop_track is armed for single-track repeat
+        self.window.media.set_loop_mode("one")
+        self.assertTrue(self.window.media.engine.loop_track)
+        self.window.media.stop()
+
+    def test_clear_queue_button_cancels_inflight_decode_and_stops_active_playback(self):
+        from PySide6.QtWidgets import QPushButton
+
+        clear_inspector = self.window.findChild(QPushButton, "clearPlayerQueue")
+        self.assertIsNotNone(clear_inspector)
+        self.assertTrue(clear_inspector.isEnabled())
+
+        # 1. Clear while playing stops playback and empties queue
+        self.window.media.play_index(0)
+        self.wait_jobs()
+        self.assertEqual(self.window.media.playback_state, "playing")
+        clear_inspector.click()
+        self.assertEqual(self.window.audio_queue.paths, ())
+        self.assertEqual(self.window.media.playback_state, "stopped")
+        self.assertFalse(clear_inspector.isEnabled())
+
+        # 2. Clear while Decode is in flight cancels pending decode and never starts playback
+        self.window.audio_queue.add_files([self.track, self.second])
+        self.window.update_queue_view()
+        decode_started = threading.Event()
+        release_decode = threading.Event()
+        from media_services import decode_track as real_decode
+
+        def slow_decode(p, cancel=None, progress=None):
+            decode_started.set()
+            release_decode.wait(3)
+            return real_decode(p, cancel, progress)
+
+        with patch("media_controller.decode_track", side_effect=slow_decode):
+            self.window.media.play_index(0)
+            self.assertTrue(decode_started.wait(2))
+            self.assertIsNotNone(self.window.media.pending_path)
+            clear_inspector.click()
+            release_decode.set()
+            self.wait_jobs()
+
+        self.assertEqual(self.window.audio_queue.paths, ())
+        self.assertIsNone(self.window.media.pending_path)
+        self.assertEqual(self.window.media.playback_state, "stopped")
+        self.assertFalse(self.window.media.engine.playing)
+
+    def test_direct_cd_playback_coordinates_drive_and_reports_unconcealed_read_errors(self):
+        import numpy as np
+        from media_services import open_direct_cd_track as orig_open
+
+        page = self.window.disc_page
+        page.drives.clear()
+        page.drives.addItem("E:")
+        toc = {
+            "device": "E:",
+            "leadout_lba": 2000,
+            "tracks": [
+                {"track": 1, "start_lba": 0, "sectors": 30, "duration": 30 / 75.0, "is_audio": True, "title": "Track One"},
+                {"track": 2, "start_lba": 30, "sectors": 30, "duration": 30 / 75.0, "is_audio": True, "title": "Track Two"},
+            ],
+        }
+        page.disc_loaded(toc)
+
+        good_pcm = lambda lba, count: np.zeros((count * 588, 2), dtype="<i2").tobytes()
+
+        with patch("media_services.disc_presence", return_value="ready"),              patch.object(self.core, "read_cd_toc", return_value=toc),              patch(
+                 "media_controller.open_direct_cd_track",
+                 side_effect=lambda *args, **kw: orig_open(*args, reader=good_pcm, **kw),
+             ):
+            page.play_selected()
+            self.wait_jobs()
+            self.assertTrue(self.window.audio_queue.has_cd_tracks())
+            self.assertTrue(self.window.media.uses_cd_device("E:"))
+            self.assertEqual(self.window.media.playback_state, "playing")
+
+            # Starting a rip while direct CD playback holds the drive is blocked cleanly
+            page.output.setText(str(self.root / "rips"))
+            page.rip()
+            self.assertIn("Stop direct CD playback", self.errors[-1])
+
+            # Eject releases direct CD playback first and calls eject_disc cleanly
+            with patch("media_pages.eject_disc", return_value="tray opened") as eject_mock:
+                page.eject()
+                self.wait_jobs()
+                eject_mock.assert_called_once_with("E:")
+            self.assertFalse(self.window.media.uses_cd_device("E:"))
+
+        # Verify rip passes read_offset, use_ctdb, and use_c2 to rip_tracks
+        page.disc_loaded(toc)
+        page.output.setText(str(self.root / "rips"))
+        self.window.placeholder_toggles["cd_ctdb_var"].setChecked(True)
+        self.window.placeholder_toggles["cd_use_c2_var"].setChecked(True)
+        page.read_offset_spin.setValue(48)
+        with patch("media_pages.rip_tracks", return_value="Ripped 2 tracks") as rip_mock:
+            page.rip()
+            self.wait_jobs()
+        self.assertTrue(rip_mock.call_args.kwargs["use_ctdb"])
+        self.assertTrue(rip_mock.call_args.kwargs["use_c2"])
+        self.assertEqual(rip_mock.call_args.kwargs["read_offset"], 48)
 
 
 if __name__ == "__main__":
