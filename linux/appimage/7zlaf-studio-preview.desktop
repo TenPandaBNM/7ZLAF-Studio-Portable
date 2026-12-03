@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=7ZLAF Studio UI Preview
+Comment=Experimental interface preview; media controls are not connected
+Exec=7zlaf-studio-preview
+Icon=7zlaf-studio-preview
+Terminal=false
+Categories=Audio;AudioVideo;Player;
+StartupNotify=true

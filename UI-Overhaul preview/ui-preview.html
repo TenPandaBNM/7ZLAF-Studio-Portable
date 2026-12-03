@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>7ZLAF Studio - UI Preview</title>
+  <link rel="stylesheet" href="windows-media-inspired-style-guide.css">
+  <style>
+    body { margin: 0; }
+    .z7-shell { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+    .preview-header { justify-content: space-between; padding: .45rem .8rem; }
+    .preview-badge { padding: .2rem .55rem; border: 1px solid var(--z7-border); border-radius: .2rem; color: var(--z7-text-muted); font-size: var(--z7-size-small); }
+    .preview-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 1.25rem; padding: .45rem .8rem; border-bottom: 1px solid var(--z7-border); background: linear-gradient(#fff, #e1edf7); }
+    .preview-toolbar a { color: var(--z7-text); text-decoration: none; }
+    .preview-toolbar a[aria-current="page"] { color: var(--z7-accent-strong); font-weight: 700; text-decoration: underline; }
+    .preview-section-heading { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: var(--z7-space-2); }
+    .preview-section-heading h1, .preview-section-heading h2 { margin: 0; }
+    .preview-section-heading p { margin: 0; }
+    .preview-sidebar-title { margin: 0 0 var(--z7-space-2); color: var(--z7-text-muted); font-size: var(--z7-size-small); text-transform: uppercase; letter-spacing: .08em; }
+    .preview-sidebar-note { margin-top: var(--z7-space-5); }
+    .preview-art { display: grid; place-items: center; flex: 0 0 10rem; width: 10rem; background: radial-gradient(circle at center, #80d5f7 0 4%, #203e57 5% 13%, #0c1826 14% 35%, #31566d 36% 37%, #122638 38% 55%, #294b63 56% 57%, #162a3d 58%); }
+    .preview-art span { padding: .15rem .4rem; border-radius: .25rem; color: #f4fbff; background: #101923; font-weight: 700; }
+    .preview-actions { display: flex; flex-wrap: wrap; gap: var(--z7-space-2); margin-top: var(--z7-space-3); }
+    .preview-visualizer { display: flex; align-items: end; gap: .25rem; height: 9rem; padding: 1rem; background: #07121e; }
+    .preview-visualizer span { flex: 1; min-width: .4rem; height: var(--height); background: repeating-linear-gradient(to top, #91bde0 0 3px, #315776 3px 4px); }
+    .preview-inspector { display: grid; align-content: start; gap: var(--z7-space-4); }
+    .preview-queue { margin: 0; padding: 0; list-style: none; }
+    .preview-queue li { padding: .4rem 0; border-bottom: 1px solid var(--z7-border-soft); }
+    .preview-queue time { float: right; color: var(--z7-text-muted); }
+    .preview-playhead { width: 100%; height: 3px; background: linear-gradient(to right, #168bd0 0 27%, #9db8c8 27%); }
+    .preview-controls { display: flex; align-items: center; gap: .25rem; padding: .15rem .45rem; border: 1px solid var(--z7-border); border-radius: 999px; background: linear-gradient(#f9fdff, #cedfeb); }
+    .preview-controls .z7-button { min-height: 2rem; padding: .25rem .6rem; }
+    .preview-controls .z7-button--primary { min-height: 3rem; }
+    .preview-eq { display: flex; align-items: end; justify-content: space-around; gap: .25rem; height: 7rem; }
+    .preview-eq span { display: block; width: .65rem; height: var(--height); border-radius: .25rem; background: var(--z7-accent); }
+    .preview-options { display: flex; flex-wrap: wrap; gap: var(--z7-space-3); margin-top: var(--z7-space-3); }
+    .preview-transport { position: sticky; bottom: 0; z-index: 1; justify-content: center; padding: .25rem .75rem; gap: .5rem; }
+    .preview-transport-label { flex: 1 1 10rem; }
+    .preview-seek { flex: 0 1 10rem; display: flex; align-items: center; gap: var(--z7-space-2); }
+    .preview-volume { flex: 0 1 9rem; display: flex; align-items: center; gap: var(--z7-space-2); }
+    .preview-section { scroll-margin-top: 1rem; }
+    .preview-note { margin: 0; }
+    .preview-static { cursor: default; }
+    @media (max-width: 46rem) { .preview-art { flex-basis: 7rem; width: 7rem; } }
+  </style>
+  <link rel="stylesheet" href="ui-preview-pages.css">
+</head>
+<body class="z7-app">
+  <div class="z7-shell">
+    <header class="z7-header preview-header">
+      <div class="preview-brand"><img class="preview-logo" src="../windows/src/7zlaf-studio-icon.png" alt=""><span class="z7-brand">7ZLAF Studio</span> <span class="z7-muted">&#8250; Library &#8250; Music</span></div>
+      <span class="preview-badge">STATIC UI PREVIEW</span>
+    </header>
+    <nav class="preview-toolbar" aria-label="Preview toolbar"><a href="ui-preview.html" aria-current="page">Player</a><a href="ui-preview-queue.html">Queue</a><a href="ui-preview-cd-ripper.html">CD ripper</a><a href="ui-preview-single-track.html">Single track</a><a href="ui-preview-batch.html">Batch converter</a></nav>
+
+    <div class="z7-workspace">
+      <aside class="z7-sidebar">
+        <p class="preview-sidebar-title">Explore the mock-up</p>
+        <nav class="z7-nav" aria-label="Preview pages">
+          <a class="z7-nav-item" href="ui-preview.html" aria-current="page">Music player</a>
+          <a class="z7-nav-item" href="ui-preview-queue.html">Play queue</a>
+          <a class="z7-nav-item" href="ui-preview-cd-ripper.html">CD ripper</a>
+          <a class="z7-nav-item" href="ui-preview-single-track.html">Single track</a>
+          <a class="z7-nav-item" href="ui-preview-batch.html">Batch converter</a>
+        </nav>
+        <div class="preview-sidebar-note z7-status">
+          <strong>Design preview</strong>
+          <p class="preview-note">Navigation opens separate pages. All app controls are visual only.</p>
+        </div>
+      </aside>
+
+      <main class="z7-main">
+        <div class="preview-section-heading" id="player">
+          <div><h1>Music player</h1><p class="z7-muted">A place for your music collection</p></div>
+          <span class="preview-badge">NOW PLAYING</span>
+        </div>
+        <section class="z7-panel z7-stage" aria-labelledby="now-playing-title">
+          <div class="z7-now-playing">
+            <div class="z7-artwork preview-art" role="img" aria-label="Decorative placeholder album artwork"><span>7ZLAF</span></div>
+            <div>
+              <h2 class="z7-track-title" id="now-playing-title">Example track</h2>
+              <p class="z7-track-meta">Example artist &bull; Example album</p>
+              <p class="z7-track-meta">Lossless audio &bull; 44.1 kHz</p>
+              <div class="preview-actions">
+                <button class="z7-button preview-static" type="button" aria-disabled="true">Add audio files</button>
+                <button class="z7-button preview-static" type="button" aria-disabled="true">Add folder</button>
+                <button class="z7-button preview-static" type="button" aria-disabled="true">Artwork &amp; tags</button>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section class="z7-panel" aria-labelledby="visualizer-title">
+          <h2 class="z7-panel-title" id="visualizer-title">Visualizer</h2>
+          <div class="z7-visualizer preview-visualizer" role="img" aria-label="Static example spectrum visualizer">
+            <span style="--height:25%"></span><span style="--height:45%"></span><span style="--height:72%"></span><span style="--height:57%"></span><span style="--height:84%"></span><span style="--height:65%"></span><span style="--height:93%"></span><span style="--height:70%"></span><span style="--height:48%"></span><span style="--height:74%"></span><span style="--height:55%"></span><span style="--height:35%"></span><span style="--height:61%"></span><span style="--height:42%"></span><span style="--height:23%"></span>
+          </div>
+        </section>
+        </main>
+
+      <aside class="z7-inspector preview-inspector" aria-label="Player settings preview">
+        <section class="z7-panel"><h2 class="z7-panel-title">Now playing</h2><p><strong>Example track</strong><br><span class="z7-muted">Example artist &bull; Example album</span></p><h3 class="z7-panel-title">Play queue</h3><ol class="preview-queue"><li>Example track <time>3:42</time></li><li>Another track <time>4:08</time></li><li>Final track <time>3:15</time></li></ol><p class="z7-muted">3 example tracks</p></section>
+        <section class="z7-panel"><h2 class="z7-panel-title">Output</h2><label class="z7-field"><span class="z7-label">Audio device</span><input class="z7-input" value="Default output" readonly></label><p class="z7-muted">Device and playback settings appear here.</p></section>
+        <section class="z7-panel"><h2 class="z7-panel-title">Equalizer</h2><p class="z7-muted">Flat preset</p><div class="preview-eq" role="img" aria-label="Static equalizer preview"><span style="--height:55%"></span><span style="--height:55%"></span><span style="--height:55%"></span><span style="--height:55%"></span><span style="--height:55%"></span><span style="--height:55%"></span><span style="--height:55%"></span><span style="--height:55%"></span><span style="--height:55%"></span><span style="--height:55%"></span></div></section>
+        <section class="z7-panel"><h2 class="z7-panel-title">Activity</h2><div class="z7-terminal">7ZLAF Studio UI preview<br>No actions are connected.</div></section>
+      </aside>
+    </div>
+
+    <footer class="z7-transport preview-transport" aria-label="Playback controls preview">
+      <div class="preview-playhead" aria-hidden="true"></div>
+      <div class="preview-transport-label"><strong>Example track</strong><br><span class="z7-muted">Example artist</span></div>
+      <div class="preview-seek"><span>1:00 / 3:42</span></div>
+      <div class="preview-controls">
+        <button class="z7-button z7-button--transport preview-static" type="button" aria-disabled="true" aria-label="Previous track">&#9664;&#9664;</button>
+        <button class="z7-button z7-button--primary z7-button--transport preview-static" type="button" aria-disabled="true" aria-label="Play">&#9654;</button>
+        <button class="z7-button z7-button--transport preview-static" type="button" aria-disabled="true" aria-label="Next track">&#9654;&#9654;</button>
+      </div>
+      <div class="preview-volume"><span>Volume</span><input class="z7-range" type="range" min="0" max="100" value="70" disabled aria-label="Volume"></div>
+    </footer>
+  </div>
+</body>
+</html>

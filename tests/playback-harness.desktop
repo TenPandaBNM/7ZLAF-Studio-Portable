@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=7ZLAF Playback Harness
+Exec=playback-harness
+Icon=7zlaf-playback-harness
+Terminal=false
+Categories=AudioVideo;Audio;

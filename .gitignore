@@ -1,10 +1,18 @@
 /.windows-build-venv/
 /.winbuild-venv/
+/windows/.windows-build-venv/
+/windows/.wix/
+/windows/build/
+/windows/dist/
+/linux/build/
+/linux/dist/
+/.flatpak-builder/
 /build/
 /dist/
-.gradle/
-.kotlin/
-local.properties
-**/build/
+/UI-Overhaul preview/hardware/
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/**/build/
 __pycache__/
 *.py[cod]

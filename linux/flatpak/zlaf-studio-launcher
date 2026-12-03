@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+if [ "${1:-}" = "--qt-preview" ]; then
+    shift
+fi
+if [ "$#" -ne 0 ]; then
+    echo "This Wayland-only preview does not accept launch arguments or support the classic X11 application." >&2
+    exit 2
+fi
+# The application validates the compositor socket and records actionable startup errors.
+unset DISPLAY
+export QT_QPA_PLATFORM=wayland
+exec "/app/lib/zlaf-qt-preview/7ZLAF Qt Preview"
