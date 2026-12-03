@@ -14,7 +14,8 @@ if ! command -v "$APPIMAGETOOL" >/dev/null 2>&1; then
   echo "appimagetool not found; set APPIMAGETOOL to its executable path." >&2
   exit 1
 fi
-for file in "$INPUT/app/7ZLAF Studio" "$INPUT/qt-preview/7ZLAF Qt Preview" "$INPUT/zlaf-studio-icon.png" \
+for file in "$INPUT/app/7ZLAF Studio" "$INPUT/app/_internal/libs/_7zlaf_fast.so" \
+  "$INPUT/qt-preview/7ZLAF Qt Preview" "$INPUT/zlaf-studio-icon.png" \
   "$INPUT/qt-preview/_internal/hardware/zlaf-hwinfo" \
   "$INPUT/qt-preview/_internal/libs/_7zlaf_fast.so" \
   "$INPUT/qt-preview/_internal/hardware/licenses/lfreist-hwinfo-MIT.txt" \

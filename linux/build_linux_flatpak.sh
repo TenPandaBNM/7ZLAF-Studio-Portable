@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_ROOT="$ROOT/7ZLAF_Studio_Portable"
+PREVIEW_ROOT="$(cd "$ROOT/../UI-Overhaul preview" && pwd)"
 BUILD_ROOT="${ZLAF_BUILD_ROOT:-$HOME/.cache/7zlaf-flatpak}"
 PYTHON="${PYTHON:-$(command -v python3.15 || true)}"
 APP_ID="com.github.TenPandaBNM.ZLAFStudio"
@@ -25,6 +26,12 @@ if [[ ! -f "$APP_ROOT/7zlaf-studio-icon.png" || ! -f "$APP_ROOT/7zlaf-studio.ico
   echo "Application icon assets are missing." >&2
   exit 1
 fi
+for shared_module in low_end_encoder.py encoder_benchmark.py; do
+  if [[ ! -f "$PREVIEW_ROOT/$shared_module" ]]; then
+    echo "Missing shared V6 encoder module: $PREVIEW_ROOT/$shared_module" >&2
+    exit 1
+  fi
+done
 DB_LIBRARY="$(ldconfig -p | awk '$1 == "libdb-5.3.so" { print $NF; exit }')"
 if [[ -z "$DB_LIBRARY" || ! -f "$DB_LIBRARY" ]]; then
   echo "The system libdb-5.3.so runtime dependency for bundled PortAudio was not found." >&2
@@ -49,12 +56,18 @@ mkdir -p "$BUILD_ROOT/pyinstaller"
 "$VENV/bin/python" -m PyInstaller \
   --noconfirm --clean --onedir --windowed --name '7ZLAF Studio' \
   --specpath "$BUILD_ROOT/pyinstaller" \
+  --paths "$APP_ROOT" \
+  --paths "$PREVIEW_ROOT" \
+  --hidden-import low_end_encoder \
+  --hidden-import encoder_benchmark \
+  --hidden-import linux_audio \
   --add-data "$APP_ROOT/7zlaf-studio-icon.png:." \
   --add-binary "$BUILD_ROOT/native-codec/_7zlaf_fast.so:libs" \
   --add-data "$APP_ROOT/bin:bin" \
   --add-data "$APP_ROOT/libs:libs" \
   --add-binary "$DB_LIBRARY:libs" \
   --add-data "$DB_LICENSE:licenses/BerkeleyDB-copyright.txt" \
+  --collect-all numpy \
   --collect-all sounddevice \
   --collect-all PIL \
   --collect-all soundfile \
@@ -64,8 +77,8 @@ mkdir -p "$BUILD_ROOT/pyinstaller"
   --distpath "$BUILD_ROOT/pyinstaller/dist" \
   --workpath "$BUILD_ROOT/pyinstaller/work" \
   "$APP_ROOT/7zlaf_player.py"
+"$VENV/bin/python" -c 'import sys; from PyInstaller.archive.readers import CArchiveReader; pkg = CArchiveReader(sys.argv[1]); pyz = pkg.open_embedded_archive(next(k for k in pkg.toc if k.endswith(".pyz"))); missing = [m for m in ("low_end_encoder", "encoder_benchmark", "linux_audio") if m not in pyz.toc]; sys.exit("Missing bundled classic modules: " + ", ".join(missing) if missing else 0)' "$BUILD_ROOT/pyinstaller/dist/7ZLAF Studio/7ZLAF Studio"
 
-PREVIEW_ROOT="$ROOT/../UI-Overhaul preview"
 "$VENV/bin/python" "$PREVIEW_ROOT/build_hwinfo.py" --build-dir "$BUILD_ROOT/native-hwinfo" --output-dir "$BUILD_ROOT/hardware"
 "$VENV/bin/python" -m PyInstaller \
   --noconfirm --clean --onedir --windowed --name '7ZLAF Qt Preview' \

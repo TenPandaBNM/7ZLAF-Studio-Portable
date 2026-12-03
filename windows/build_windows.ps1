@@ -6,9 +6,12 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $root = $PSScriptRoot
-$source = Join-Path $root 'src\7zlaf_player.py'
-$iconPng = Join-Path $root 'src\7zlaf-studio-icon.png'
-$iconIco = Join-Path $root 'src\7zlaf-studio.ico'
+$sourceDir = Join-Path $root 'src'
+$source = Join-Path $sourceDir '7zlaf_player.py'
+$previewRoot = [System.IO.Path]::GetFullPath((Join-Path $root '..\UI-Overhaul preview'))
+$sharedEncoderModules = @('low_end_encoder', 'encoder_benchmark')
+$iconPng = Join-Path $sourceDir '7zlaf-studio-icon.png'
+$iconIco = Join-Path $sourceDir '7zlaf-studio.ico'
 $venv = Join-Path $root '.windows-build-venv'
 $python = Join-Path $venv 'Scripts\python.exe'
 $buildDir = Join-Path $root 'build'
@@ -18,6 +21,12 @@ $ffmpegDir = Join-Path $buildDir 'ffmpeg'
 
 if (-not (Test-Path -LiteralPath $source)) {
 	throw "Application source not found: $source"
+}
+foreach ($moduleName in $sharedEncoderModules) {
+	$modulePath = Join-Path $previewRoot "${moduleName}.py"
+	if (-not (Test-Path -LiteralPath $modulePath -PathType Leaf)) {
+		throw "Shared V6 encoder module not found: $modulePath"
+	}
 }
 if (-not (Test-Path -LiteralPath $iconPng) -or -not (Test-Path -LiteralPath $iconIco)) {
 	throw 'Application icon files are missing. Add the PNG artwork and generated ICO before building.'
@@ -114,6 +123,10 @@ $decoder = Join-Path $buildDir 'native-codec\_7zlaf_fast.dll'
 	--windowed `
 	--name '7ZLAF Studio' `
 	--icon $iconIco `
+	--paths $sourceDir `
+	--paths $previewRoot `
+	--hidden-import 'low_end_encoder' `
+	--hidden-import 'encoder_benchmark' `
 	--add-data "$iconPng;." `
 	--collect-all numpy `
 	--collect-all sounddevice `
@@ -135,4 +148,10 @@ if ($LASTEXITCODE -ne 0) {
 	throw 'PyInstaller failed to build 7ZLAF Studio.'
 }
 
-Write-Output "Built: $(Join-Path $distDir '7ZLAF Studio\7ZLAF Studio.exe')"
+$builtExe = Join-Path $distDir '7ZLAF Studio\7ZLAF Studio.exe'
+& $python -c "import sys; from PyInstaller.archive.readers import CArchiveReader; pkg = CArchiveReader(sys.argv[1]); pyz = pkg.open_embedded_archive(next(k for k in pkg.toc if k.endswith('.pyz'))); missing = [m for m in sys.argv[2:] if m not in pyz.toc]; sys.exit('Missing bundled classic modules: ' + ', '.join(missing) if missing else 0)" $builtExe @sharedEncoderModules
+if ($LASTEXITCODE -ne 0) {
+	throw 'Built 7ZLAF Studio.exe is missing required shared V6 encoder modules.'
+}
+
+Write-Output "Built: $builtExe"

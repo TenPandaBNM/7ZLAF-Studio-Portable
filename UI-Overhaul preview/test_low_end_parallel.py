@@ -1820,5 +1820,297 @@ class LowEndParallelEncoderTests(unittest.TestCase):
                 self.assertNotIn("v6", meta_py["mode_label"].lower())
 
 
+class ClassicPackagingAndSpecRegressionTests(unittest.TestCase):
+    """Guard classic packaging scripts and the frozen V6 bootstrap."""
+
+    def setUp(self) -> None:
+        global _CASE_COUNTER
+        _CASE_COUNTER += 1
+        self.root = _SCRATCH_BASE / f"pkg_case_{_CASE_COUNTER}"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.repo_root = _PREVIEW_DIR.parent
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    @staticmethod
+    def _collect_top_imports(path: Path) -> set[str]:
+        import ast
+
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        roots: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    roots.add(alias.name.split(".", 1)[0])
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                roots.add(node.module.split(".", 1)[0])
+        return roots
+
+    def test_windows_and_linux_classic_packaging_scripts_and_module_dependencies(self) -> None:
+        import ast
+
+        win_build = self.repo_root / "windows" / "build_windows.ps1"
+        win_msi = self.repo_root / "windows" / "build_msi.ps1"
+        lin_flatpak = self.repo_root / "linux" / "build_linux_flatpak.sh"
+
+        win_text = win_build.read_text(encoding="utf-8")
+        for expected in (
+            "..\\UI-Overhaul preview",
+            "'low_end_encoder', 'encoder_benchmark'",
+            "--paths $sourceDir",
+            "--paths $previewRoot",
+            "--hidden-import 'low_end_encoder'",
+            "--hidden-import 'encoder_benchmark'",
+            "--collect-all numpy",
+            "--collect-all PIL",
+            "--collect-all sounddevice",
+            "--collect-all soundfile",
+            "--collect-all mutagen",
+            "--collect-all moderngl",
+            "--collect-all glcontext",
+            "CArchiveReader",
+        ):
+            self.assertIn(expected, win_text)
+
+        msi_text = win_msi.read_text(encoding="utf-8")
+        self.assertIn("CArchiveReader", msi_text)
+        self.assertIn("'low_end_encoder', 'encoder_benchmark'", msi_text)
+
+        lin_text = lin_flatpak.read_text(encoding="utf-8")
+        preview_root_idx = lin_text.index('PREVIEW_ROOT="$(cd "$ROOT/../UI-Overhaul preview" && pwd)"')
+        classic_build_idx = lin_text.index("--name '7ZLAF Studio'")
+        preview_build_idx = lin_text.index("--name '7ZLAF Qt Preview'")
+        self.assertLess(preview_root_idx, classic_build_idx)
+        self.assertLess(classic_build_idx, preview_build_idx)
+
+        classic_section = lin_text[classic_build_idx:preview_build_idx]
+        for expected in (
+            '--paths "$APP_ROOT"',
+            '--paths "$PREVIEW_ROOT"',
+            "--hidden-import low_end_encoder",
+            "--hidden-import encoder_benchmark",
+            "--hidden-import linux_audio",
+            "--collect-all numpy",
+            "--collect-all sounddevice",
+            "--collect-all PIL",
+            "--collect-all soundfile",
+            "--collect-all mutagen",
+            "--collect-all moderngl",
+            "--collect-all glcontext",
+            "CArchiveReader",
+        ):
+            self.assertIn(expected, classic_section)
+
+        # Shared V6 encoder & benchmark modules must remain free of Qt/WinRT imports for Classic
+        for shared_name in ("low_end_encoder.py", "encoder_benchmark.py"):
+            imports = self._collect_top_imports(_PREVIEW_DIR / shared_name)
+            for forbidden in ("PySide6", "shiboken6", "winrt", "qt_preview", "media_services", "system_info"):
+                self.assertNotIn(forbidden, imports, f"{shared_name} unexpectedly imports {forbidden}")
+
+        # Verify generated PyInstaller .spec AST for both Windows and Linux classic entrypoints
+        try:
+            import PyInstaller  # noqa: F401
+        except ImportError:
+            return
+
+        spec_cases = [
+            (
+                "win_classic",
+                self.repo_root / "windows" / "src" / "7zlaf_player.py",
+                [str(self.repo_root / "windows" / "src"), str(_PREVIEW_DIR)],
+                ["low_end_encoder", "encoder_benchmark"],
+            ),
+            (
+                "lin_classic",
+                self.repo_root / "linux" / "7ZLAF_Studio_Portable" / "7zlaf_player.py",
+                [str(self.repo_root / "linux" / "7ZLAF_Studio_Portable"), str(_PREVIEW_DIR)],
+                ["low_end_encoder", "encoder_benchmark", "linux_audio"],
+            ),
+        ]
+        for tag, script_path, pathex_dirs, hidden_mods in spec_cases:
+            spec_out_dir = self.root / tag
+            spec_out_dir.mkdir(parents=True, exist_ok=True)
+            makespec_cmd = [
+                sys.executable,
+                "-m",
+                "PyInstaller.utils.cliutils.makespec",
+                "--onedir",
+                "--windowed",
+                "--name",
+                "7ZLAF Studio",
+                "--specpath",
+                str(spec_out_dir),
+            ]
+            for path_entry in pathex_dirs:
+                makespec_cmd.extend(["--paths", path_entry])
+            for mod_name in hidden_mods:
+                makespec_cmd.extend(["--hidden-import", mod_name])
+            makespec_cmd.append(str(script_path))
+            ms_proc = subprocess.run(makespec_cmd, capture_output=True, text=True, timeout=60)
+            self.assertEqual(ms_proc.returncode, 0, ms_proc.stderr)
+            spec_file = spec_out_dir / "7ZLAF Studio.spec"
+            spec_tree = ast.parse(spec_file.read_text(encoding="utf-8"), filename=str(spec_file))
+            analysis_calls = [
+                n
+                for n in ast.walk(spec_tree)
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "Analysis"
+            ]
+            self.assertEqual(len(analysis_calls), 1)
+            kw_map = {kw.arg: kw.value for kw in analysis_calls[0].keywords if kw.arg}
+            pathex_vals = [os.path.normcase(os.path.abspath(v)) for v in ast.literal_eval(kw_map["pathex"])]
+            for expected_dir in pathex_dirs:
+                self.assertIn(os.path.normcase(os.path.abspath(expected_dir)), pathex_vals)
+
+            hidden_kw = kw_map["hiddenimports"]
+            if isinstance(hidden_kw, ast.Name):
+                hidden_vals = next(
+                    ast.literal_eval(n.value)
+                    for n in spec_tree.body
+                    if isinstance(n, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == hidden_kw.id for t in n.targets)
+                )
+            else:
+                hidden_vals = ast.literal_eval(hidden_kw)
+            for mod_name in hidden_mods:
+                self.assertIn(mod_name, hidden_vals)
+
+    def test_frozen_classic_bootstrap_bundles_shared_v6_encoder_and_benchmark_isolated(self) -> None:
+        import ast
+
+        try:
+            import PyInstaller  # noqa: F401
+            from PyInstaller.archive.readers import CArchiveReader
+        except ImportError:
+            self.skipTest("PyInstaller not installed in current Python environment")
+
+        win_player = self.repo_root / "windows" / "src" / "7zlaf_player.py"
+        lin_player = self.repo_root / "linux" / "7ZLAF_Studio_Portable" / "7zlaf_player.py"
+        win_tree = ast.parse(win_player.read_text(encoding="utf-8"), filename=str(win_player))
+        lin_tree = ast.parse(lin_player.read_text(encoding="utf-8"), filename=str(lin_player))
+        win_boot = next(
+            n for n in win_tree.body if isinstance(n, ast.FunctionDef) and n.name == "_bootstrap_shared_v6_encoder"
+        )
+        lin_boot = next(
+            n for n in lin_tree.body if isinstance(n, ast.FunctionDef) and n.name == "_bootstrap_shared_v6_encoder"
+        )
+        self.assertEqual(ast.dump(win_boot), ast.dump(lin_boot))
+
+        boot_src = ast.unparse(win_boot)
+        build_dir = self.root / "classic_pyi_build"
+        src_dir = build_dir / "src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        probe_py = src_dir / "frozen_classic_probe.py"
+        probe_py.write_text(
+            "import json\n"
+            "import multiprocessing as mp\n"
+            "import os\n"
+            "from pathlib import Path\n"
+            "import sys\n\n"
+            f"{boot_src}\n\n"
+            "_SHARED_V6_ENCODER, _SHARED_ENCODER_BENCHMARK = _bootstrap_shared_v6_encoder()\n\n"
+            "def main() -> int:\n"
+            "    out_json = Path(sys.argv[1])\n"
+            "    pcm, _ch, _sw, _sr, _nf = _SHARED_ENCODER_BENCHMARK.build_deterministic_reference_pcm(\n"
+            "        duration_seconds=0.25, sample_rate=44100\n"
+            "    )\n"
+            "    score = _SHARED_ENCODER_BENCHMARK.compute_encoder_benchmark_score(\n"
+            "        input_bytes=len(pcm),\n"
+            "        output_bytes=max(1, len(pcm) // 2),\n"
+            "        elapsed_seconds=0.05,\n"
+            "        lossless_verified=True,\n"
+            "    )\n"
+            "    budget = _SHARED_V6_ENCODER.detect_parallel_worker_budget(\n"
+            "        backend=_SHARED_V6_ENCODER.DEFAULT_ENCODER_BACKEND\n"
+            "    )\n"
+            "    out_json.write_text(json.dumps({\n"
+            "        'frozen': bool(getattr(sys, 'frozen', False)),\n"
+            "        'default_backend': _SHARED_V6_ENCODER.DEFAULT_ENCODER_BACKEND,\n"
+            "        'benchmark_version': _SHARED_ENCODER_BENCHMARK.BENCHMARK_VERSION,\n"
+            "        'pcm_bytes': len(pcm),\n"
+            "        'score': float(score.score),\n"
+            "        'max_workers': int(budget.max_workers),\n"
+            "    }), encoding='utf-8')\n"
+            "    return 0\n\n"
+            "if __name__ == '__main__':\n"
+            "    mp.freeze_support()\n"
+            "    sys.exit(main())\n",
+            encoding="utf-8",
+        )
+
+        cmd = [
+            sys.executable,
+            "-m",
+            "PyInstaller",
+            "--noconfirm",
+            "--clean",
+            "--onedir",
+            "--windowed",
+            "--name",
+            "FrozenClassicProbe",
+            "--paths",
+            str(src_dir),
+            "--paths",
+            str(_PREVIEW_DIR),
+            "--hidden-import",
+            "low_end_encoder",
+            "--hidden-import",
+            "encoder_benchmark",
+            "--exclude-module",
+            "PySide6",
+            "--exclude-module",
+            "winrt",
+            "--distpath",
+            str(build_dir / "dist"),
+            "--workpath",
+            str(build_dir / "work"),
+            "--specpath",
+            str(build_dir / "spec"),
+            str(probe_py),
+        ]
+        env = os.environ.copy()
+        env["TEMP"] = str(self.root)
+        env["TMP"] = str(self.root)
+        env["TMPDIR"] = str(self.root)
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=240)
+        self.assertEqual(proc.returncode, 0, f"PyInstaller failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+
+        # Relocate frozen bundle >=5 levels deep so relative ../.. lookups cannot reach UI-Overhaul preview on disk
+        isolated_dir = self.root / "iso_1" / "iso_2" / "iso_3" / "iso_4" / "iso_5" / "FrozenClassicProbe"
+        isolated_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(build_dir / "dist" / "FrozenClassicProbe"), str(isolated_dir))
+        exe_name = "FrozenClassicProbe.exe" if sys.platform == "win32" else "FrozenClassicProbe"
+        frozen_exe = isolated_dir / exe_name
+        self.assertTrue(frozen_exe.is_file())
+
+        pkg = CArchiveReader(str(frozen_exe))
+        pyz_name = next(k for k in pkg.toc if k.endswith(".pyz"))
+        pyz = pkg.open_embedded_archive(pyz_name)
+        self.assertIn("low_end_encoder", pyz.toc)
+        self.assertIn("encoder_benchmark", pyz.toc)
+
+        result_json = self.root / "frozen_classic_result.json"
+        run_proc = subprocess.run(
+            [str(frozen_exe), str(result_json)],
+            cwd=str(isolated_dir),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=60,
+        )
+        self.assertEqual(
+            run_proc.returncode,
+            0,
+            f"Frozen classic probe exited {run_proc.returncode}:\nSTDOUT:\n{run_proc.stdout}\nSTDERR:\n{run_proc.stderr}",
+        )
+        payload = json.loads(result_json.read_text(encoding="utf-8"))
+        self.assertTrue(payload["frozen"])
+        self.assertEqual(payload["default_backend"], "v6_standard")
+        self.assertEqual(payload["benchmark_version"], "0.0.6.0-rc1")
+        self.assertGreater(payload["pcm_bytes"], 0)
+        self.assertGreaterEqual(payload["score"], 1.0)
+        self.assertGreaterEqual(payload["max_workers"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

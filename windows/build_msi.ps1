@@ -22,6 +22,19 @@ if (-not (Test-Path -LiteralPath $previewExe -PathType Leaf)) {
 if (-not (Test-Path -LiteralPath (Join-Path $PublishDir '_internal\libs\_7zlaf_fast.dll') -PathType Leaf)) {
 	throw 'Native decoder missing from the classic app. Rebuild the Windows application.'
 }
+foreach ($classicResource in @('bin\ffmpeg.exe', 'bin\ffprobe.exe', 'FFmpeg-LICENSE.txt')) {
+	if (-not (Test-Path -LiteralPath (Join-Path $PublishDir "_internal\$classicResource") -PathType Leaf)) {
+		throw "Required bundled classic resource missing: $classicResource. Rebuild the Windows application."
+	}
+}
+$venvPython = Join-Path $root '.windows-build-venv\Scripts\python.exe'
+if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
+	throw 'Windows build environment not found. Run build_windows.ps1 before packaging the MSI.'
+}
+& $venvPython -c "import sys; from PyInstaller.archive.readers import CArchiveReader; pkg = CArchiveReader(sys.argv[1]); pyz = pkg.open_embedded_archive(next(k for k in pkg.toc if k.endswith('.pyz'))); missing = [m for m in ('low_end_encoder', 'encoder_benchmark') if m not in pyz.toc]; sys.exit('Missing bundled classic modules: ' + ', '.join(missing) if missing else 0)" $exe
+if ($LASTEXITCODE -ne 0) {
+	throw 'Could not verify the shared V6 encoder modules in 7ZLAF Studio.exe. Rebuild with build_windows.ps1 before packaging the MSI.'
+}
 $previewChangelog = Join-Path $PreviewDir '_internal\full-changelog.html'
 if (-not (Test-Path -LiteralPath $previewChangelog -PathType Leaf)) {
 	throw "Full master change log not found: $previewChangelog. Rebuild the Qt preview before packaging the MSI."
