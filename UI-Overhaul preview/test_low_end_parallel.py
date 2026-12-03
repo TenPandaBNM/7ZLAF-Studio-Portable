@@ -955,15 +955,21 @@ class LowEndParallelEncoderTests(unittest.TestCase):
 
         for platform_path in (win_player, lin_player):
             src_text = platform_path.read_text(encoding="utf-8")
-            ast.parse(src_text, filename=str(platform_path))
+            tree = ast.parse(src_text, filename=str(platform_path))
             self.assertIn("7ZLAF-Studio/0.0.6.0-rc1", src_text, str(platform_path))
             self.assertIn("def encode_audio_with_backend(", src_text, str(platform_path))
             self.assertIn("def run_studio_encoder_benchmark(", src_text, str(platform_path))
             self.assertIn("def list_audio_output_devices(", src_text, str(platform_path))
-            self.assertIn("Run Encoder Benchmark (1-10 Score)", src_text, str(platform_path))
-            freeze_idx = src_text.index("mp.freeze_support()")
-            single_inst_idx = src_text.index("if _send_to_existing_instance(")
-            self.assertLess(freeze_idx, single_inst_idx, str(platform_path))
+            self.assertIn("def _bootstrap_shared_v6_encoder(", src_text, str(platform_path))
+            class_names = {n.name for n in ast.walk(tree) if isinstance(n, ast.ClassDef)}
+            self.assertTrue(
+                class_names.isdisjoint(
+                    {"SevenZLAFStudioApp", "OnlineLookupDialog", "SpectrumVisualizer", "VerboseTerminalDock", "AeroGPURenderer"}
+                ),
+                str(platform_path),
+            )
+            self.assertNotIn("import tkinter", src_text, str(platform_path))
+            self.assertNotIn("from tkinter", src_text, str(platform_path))
 
         # Exercise loaded platform player's encode_audio_with_backend across V6 + Classic modes
         clip_wav = self.root / "studio_clip.wav"
@@ -1297,6 +1303,8 @@ class LowEndParallelEncoderTests(unittest.TestCase):
             "        'used_process_pool': bool(direct['used_process_pool']),\n"
             "        'effective_workers': int(direct['effective_workers']),\n"
             "        'lossless_ok': bool(direct['lossless_ok']),\n"
+            "        'tkinter_loaded': ('tkinter' in sys.modules or '_tkinter' in sys.modules),\n"
+            "        'classic_ui_attrs': [n for n in ('SevenZLAFStudioApp', 'OnlineLookupDialog', 'SpectrumVisualizer', 'VerboseTerminalDock', 'AeroGPURenderer', 'tk', 'ttk', 'ImageTk') if hasattr(core, n)],\n"
             "        'msgs_head': msgs[:4],\n"
             "    }), encoding='utf-8')\n"
             "    return 0\n"
@@ -1437,6 +1445,40 @@ class LowEndParallelEncoderTests(unittest.TestCase):
         self.assertTrue(telemetry["used_process_pool"])
         self.assertEqual(telemetry["effective_workers"], 2)
         self.assertTrue(telemetry["lossless_ok"])
+        self.assertFalse(telemetry["tkinter_loaded"])
+        self.assertEqual(telemetry["classic_ui_attrs"], [])
+
+        import types
+        from PyInstaller.archive.readers import CArchiveReader
+
+        pkg_reader = CArchiveReader(str(exe_path))
+        pyz_entry = next(k for k in pkg_reader.toc if k.endswith(".pyz"))
+        pyz_reader = pkg_reader.open_embedded_archive(pyz_entry)
+        self.assertIn("7zlaf_player", pyz_reader.toc)
+        self.assertNotIn("tkinter", pyz_reader.toc)
+        self.assertFalse(any("_tkinter" in k.lower() for k in pkg_reader.toc))
+
+        backend_code = pyz_reader.extract("7zlaf_player")
+        self.assertIsInstance(backend_code, types.CodeType)
+        code_stack = [backend_code]
+        packaged_names: set[str] = set()
+        while code_stack:
+            cobj = code_stack.pop()
+            packaged_names.update(cobj.co_names)
+            for const in cobj.co_consts:
+                if isinstance(const, types.CodeType):
+                    code_stack.append(const)
+        for forbidden_sym in (
+            "tkinter",
+            "ImageTk",
+            "moderngl",
+            "SevenZLAFStudioApp",
+            "OnlineLookupDialog",
+            "SpectrumVisualizer",
+            "VerboseTerminalDock",
+            "AeroGPURenderer",
+        ):
+            self.assertNotIn(forbidden_sym, packaged_names)
 
         # Bit-exact roundtrip verification + container identity against unfrozen single-worker low_end
         import media_services as ms
@@ -1820,8 +1862,8 @@ class LowEndParallelEncoderTests(unittest.TestCase):
                 self.assertNotIn("v6", meta_py["mode_label"].lower())
 
 
-class ClassicPackagingAndSpecRegressionTests(unittest.TestCase):
-    """Guard classic packaging scripts and the frozen V6 bootstrap."""
+class QtOnlyPackagingAndSpecRegressionTests(unittest.TestCase):
+    """Guard Qt-only packaging scripts, 7zlaf_player backend hidden-imports, and frozen V6 bootstrap."""
 
     def setUp(self) -> None:
         global _CASE_COUNTER
@@ -1847,85 +1889,93 @@ class ClassicPackagingAndSpecRegressionTests(unittest.TestCase):
                 roots.add(node.module.split(".", 1)[0])
         return roots
 
-    def test_windows_and_linux_classic_packaging_scripts_and_module_dependencies(self) -> None:
+    def test_windows_and_linux_qt_only_packaging_scripts_and_module_dependencies(self) -> None:
         import ast
 
-        win_build = self.repo_root / "windows" / "build_windows.ps1"
+        win_qt_build = _PREVIEW_DIR / "build_qt_preview.ps1"
         win_msi = self.repo_root / "windows" / "build_msi.ps1"
         lin_flatpak = self.repo_root / "linux" / "build_linux_flatpak.sh"
+        lin_appimage = self.repo_root / "linux" / "build_linux_appimage.sh"
 
-        win_text = win_build.read_text(encoding="utf-8")
+        qt_build_text = win_qt_build.read_text(encoding="utf-8")
         for expected in (
-            "..\\UI-Overhaul preview",
-            "'low_end_encoder', 'encoder_benchmark'",
-            "--paths $sourceDir",
-            "--paths $previewRoot",
-            "--hidden-import 'low_end_encoder'",
-            "--hidden-import 'encoder_benchmark'",
-            "--collect-all numpy",
-            "--collect-all PIL",
+            "qt_preview.py",
+            "--paths $coreSource",
+            "--hidden-import '7zlaf_player'",
             "--collect-all sounddevice",
             "--collect-all soundfile",
+            "--collect-all PIL",
             "--collect-all mutagen",
-            "--collect-all moderngl",
-            "--collect-all glcontext",
-            "CArchiveReader",
         ):
-            self.assertIn(expected, win_text)
+            self.assertIn(expected, qt_build_text)
 
         msi_text = win_msi.read_text(encoding="utf-8")
-        self.assertIn("CArchiveReader", msi_text)
-        self.assertIn("'low_end_encoder', 'encoder_benchmark'", msi_text)
+        for expected in (
+            "_internal\\PySide6",
+            "CArchiveReader",
+            "'qt_preview', 'pyi_rth_pyside6'",
+            "'7zlaf_player', 'media_services', 'low_end_encoder', 'encoder_benchmark'",
+        ):
+            self.assertIn(expected, msi_text)
 
         lin_text = lin_flatpak.read_text(encoding="utf-8")
-        preview_root_idx = lin_text.index('PREVIEW_ROOT="$(cd "$ROOT/../UI-Overhaul preview" && pwd)"')
-        classic_build_idx = lin_text.index("--name '7ZLAF Studio'")
-        preview_build_idx = lin_text.index("--name '7ZLAF Qt Preview'")
-        self.assertLess(preview_root_idx, classic_build_idx)
-        self.assertLess(classic_build_idx, preview_build_idx)
-
-        classic_section = lin_text[classic_build_idx:preview_build_idx]
+        self.assertNotIn("--name '7ZLAF Qt Preview'", lin_text)
+        self.assertNotIn('"$APP_ROOT/7zlaf_player.py"', lin_text)
         for expected in (
-            '--paths "$APP_ROOT"',
+            'PREVIEW_ROOT="$(cd "$ROOT/../UI-Overhaul preview" && pwd)"',
+            "--name '7ZLAF Studio'",
             '--paths "$PREVIEW_ROOT"',
+            '--paths "$APP_ROOT"',
+            "--hidden-import 7zlaf_player",
             "--hidden-import low_end_encoder",
             "--hidden-import encoder_benchmark",
             "--hidden-import linux_audio",
-            "--collect-all numpy",
-            "--collect-all sounddevice",
-            "--collect-all PIL",
-            "--collect-all soundfile",
-            "--collect-all mutagen",
-            "--collect-all moderngl",
-            "--collect-all glcontext",
+            "--hidden-import linux_runtime",
+            '"$PREVIEW_ROOT/qt_preview.py"',
             "CArchiveReader",
+            '"qt_preview", "pyi_rth_pyside6"',
+            '"7zlaf_player", "media_services", "low_end_encoder", "encoder_benchmark", "linux_audio", "linux_runtime"',
         ):
-            self.assertIn(expected, classic_section)
+            self.assertIn(expected, lin_text)
 
-        # Shared V6 encoder & benchmark modules must remain free of Qt/WinRT imports for Classic
+        appimage_text = lin_appimage.read_text(encoding="utf-8")
+        self.assertIn("$INPUT/app/_internal/PySide6", appimage_text)
+        self.assertIn("$INPUT/qt-preview", appimage_text)
+
+        # Shared V6 encoder & benchmark modules must remain decoupled from UI toolkits
         for shared_name in ("low_end_encoder.py", "encoder_benchmark.py"):
             imports = self._collect_top_imports(_PREVIEW_DIR / shared_name)
-            for forbidden in ("PySide6", "shiboken6", "winrt", "qt_preview", "media_services", "system_info"):
+            for forbidden in ("PySide6", "shiboken6", "tkinter", "winrt", "qt_preview", "media_services", "system_info"):
                 self.assertNotIn(forbidden, imports, f"{shared_name} unexpectedly imports {forbidden}")
 
-        # Verify generated PyInstaller .spec AST for both Windows and Linux classic entrypoints
+        # Both platform 7zlaf_player.py backends must remain completely Tk-free
+        for backend_path in (
+            self.repo_root / "windows" / "src" / "7zlaf_player.py",
+            self.repo_root / "linux" / "7ZLAF_Studio_Portable" / "7zlaf_player.py",
+        ):
+            backend_imports = self._collect_top_imports(backend_path)
+            for forbidden in ("tkinter", "_tkinter", "moderngl", "PySide6"):
+                self.assertNotIn(forbidden, backend_imports, f"{backend_path} unexpectedly imports {forbidden}")
+
+        # Verify generated PyInstaller .spec AST for both Windows and Linux Qt entrypoints
         try:
             import PyInstaller  # noqa: F401
         except ImportError:
             return
 
+        qt_entry = _PREVIEW_DIR / "qt_preview.py"
         spec_cases = [
             (
-                "win_classic",
-                self.repo_root / "windows" / "src" / "7zlaf_player.py",
-                [str(self.repo_root / "windows" / "src"), str(_PREVIEW_DIR)],
-                ["low_end_encoder", "encoder_benchmark"],
+                "win_qt_studio",
+                qt_entry,
+                [str(_PREVIEW_DIR), str(self.repo_root / "windows" / "src")],
+                ["7zlaf_player", "low_end_encoder", "encoder_benchmark"],
             ),
             (
-                "lin_classic",
-                self.repo_root / "linux" / "7ZLAF_Studio_Portable" / "7zlaf_player.py",
-                [str(self.repo_root / "linux" / "7ZLAF_Studio_Portable"), str(_PREVIEW_DIR)],
-                ["low_end_encoder", "encoder_benchmark", "linux_audio"],
+                "lin_qt_studio",
+                qt_entry,
+                [str(_PREVIEW_DIR), str(self.repo_root / "linux" / "7ZLAF_Studio_Portable")],
+                ["7zlaf_player", "low_end_encoder", "encoder_benchmark", "linux_audio", "linux_runtime"],
             ),
         ]
         for tag, script_path, pathex_dirs, hidden_mods in spec_cases:
@@ -1975,7 +2025,7 @@ class ClassicPackagingAndSpecRegressionTests(unittest.TestCase):
             for mod_name in hidden_mods:
                 self.assertIn(mod_name, hidden_vals)
 
-    def test_frozen_classic_bootstrap_bundles_shared_v6_encoder_and_benchmark_isolated(self) -> None:
+    def test_frozen_backend_bootstrap_bundles_shared_v6_encoder_and_excludes_tkinter_isolated(self) -> None:
         import ast
 
         try:
@@ -1997,10 +2047,10 @@ class ClassicPackagingAndSpecRegressionTests(unittest.TestCase):
         self.assertEqual(ast.dump(win_boot), ast.dump(lin_boot))
 
         boot_src = ast.unparse(win_boot)
-        build_dir = self.root / "classic_pyi_build"
+        build_dir = self.root / "backend_pyi_build"
         src_dir = build_dir / "src"
         src_dir.mkdir(parents=True, exist_ok=True)
-        probe_py = src_dir / "frozen_classic_probe.py"
+        probe_py = src_dir / "frozen_backend_probe.py"
         probe_py.write_text(
             "import json\n"
             "import multiprocessing as mp\n"
@@ -2025,6 +2075,7 @@ class ClassicPackagingAndSpecRegressionTests(unittest.TestCase):
             "    )\n"
             "    out_json.write_text(json.dumps({\n"
             "        'frozen': bool(getattr(sys, 'frozen', False)),\n"
+            "        'tkinter_loaded': any(m == 'tkinter' or m.startswith('tkinter.') or m == '_tkinter' for m in sys.modules),\n"
             "        'default_backend': _SHARED_V6_ENCODER.DEFAULT_ENCODER_BACKEND,\n"
             "        'benchmark_version': _SHARED_ENCODER_BENCHMARK.BENCHMARK_VERSION,\n"
             "        'pcm_bytes': len(pcm),\n"
@@ -2047,7 +2098,7 @@ class ClassicPackagingAndSpecRegressionTests(unittest.TestCase):
             "--onedir",
             "--windowed",
             "--name",
-            "FrozenClassicProbe",
+            "FrozenBackendProbe",
             "--paths",
             str(src_dir),
             "--paths",
@@ -2076,10 +2127,10 @@ class ClassicPackagingAndSpecRegressionTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, f"PyInstaller failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
 
         # Relocate frozen bundle >=5 levels deep so relative ../.. lookups cannot reach UI-Overhaul preview on disk
-        isolated_dir = self.root / "iso_1" / "iso_2" / "iso_3" / "iso_4" / "iso_5" / "FrozenClassicProbe"
+        isolated_dir = self.root / "iso_1" / "iso_2" / "iso_3" / "iso_4" / "iso_5" / "FrozenBackendProbe"
         isolated_dir.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(build_dir / "dist" / "FrozenClassicProbe"), str(isolated_dir))
-        exe_name = "FrozenClassicProbe.exe" if sys.platform == "win32" else "FrozenClassicProbe"
+        shutil.move(str(build_dir / "dist" / "FrozenBackendProbe"), str(isolated_dir))
+        exe_name = "FrozenBackendProbe.exe" if sys.platform == "win32" else "FrozenBackendProbe"
         frozen_exe = isolated_dir / exe_name
         self.assertTrue(frozen_exe.is_file())
 
@@ -2088,8 +2139,10 @@ class ClassicPackagingAndSpecRegressionTests(unittest.TestCase):
         pyz = pkg.open_embedded_archive(pyz_name)
         self.assertIn("low_end_encoder", pyz.toc)
         self.assertIn("encoder_benchmark", pyz.toc)
+        self.assertNotIn("tkinter", pyz.toc)
+        self.assertFalse(any("_tkinter" in k.lower() for k in pkg.toc))
 
-        result_json = self.root / "frozen_classic_result.json"
+        result_json = self.root / "frozen_backend_result.json"
         run_proc = subprocess.run(
             [str(frozen_exe), str(result_json)],
             cwd=str(isolated_dir),
@@ -2101,10 +2154,11 @@ class ClassicPackagingAndSpecRegressionTests(unittest.TestCase):
         self.assertEqual(
             run_proc.returncode,
             0,
-            f"Frozen classic probe exited {run_proc.returncode}:\nSTDOUT:\n{run_proc.stdout}\nSTDERR:\n{run_proc.stderr}",
+            f"Frozen backend probe exited {run_proc.returncode}:\nSTDOUT:\n{run_proc.stdout}\nSTDERR:\n{run_proc.stderr}",
         )
         payload = json.loads(result_json.read_text(encoding="utf-8"))
         self.assertTrue(payload["frozen"])
+        self.assertFalse(payload["tkinter_loaded"])
         self.assertEqual(payload["default_backend"], "v6_standard")
         self.assertEqual(payload["benchmark_version"], "0.0.6.0-rc1")
         self.assertGreater(payload["pcm_bytes"], 0)

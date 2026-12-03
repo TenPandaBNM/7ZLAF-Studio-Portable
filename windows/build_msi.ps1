@@ -1,51 +1,46 @@
 param(
 	[string]$OutputPath,
-	[string]$PublishDir,
-	[string]$PreviewDir
+	[Alias('PreviewDir')][string]$AppDir
 )
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $wix = Join-Path $HOME '.dotnet\tools\wix.exe'
-if (-not $PublishDir) { $PublishDir = Join-Path $root 'dist\7ZLAF Studio' }
-if (-not $PreviewDir) { $PreviewDir = Join-Path $root 'build\qt-preview\dist\7ZLAF Qt Preview' }
-$PublishDir = [System.IO.Path]::GetFullPath($PublishDir)
-$PreviewDir = [System.IO.Path]::GetFullPath($PreviewDir)
-$exe = Join-Path $PublishDir '7ZLAF Studio.exe'
-$previewExe = Join-Path $PreviewDir '7ZLAF Qt Preview.exe'
-if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
-	throw "Windows application build not found: $exe. Run build_windows.ps1 first."
+if (-not $AppDir) {
+	$AppDir = Join-Path $root 'build\qt-preview\dist\7ZLAF Studio'
 }
-if (-not (Test-Path -LiteralPath $previewExe -PathType Leaf)) {
-	throw "Qt preview build not found: $previewExe. Run UI-Overhaul preview\build_qt_preview.ps1 first."
+$AppDir = [System.IO.Path]::GetFullPath($AppDir)
+$appExeName = '7ZLAF Studio.exe'
+$appExe = Join-Path $AppDir $appExeName
+$legacyPreviewExe = Join-Path $AppDir '7ZLAF Qt Preview.exe'
+if (Test-Path -LiteralPath $legacyPreviewExe -PathType Leaf) {
+	throw "Legacy '7ZLAF Qt Preview.exe' found in $AppDir. Clean and rebuild with UI-Overhaul preview\build_qt_preview.ps1 so only '7ZLAF Studio.exe' is packaged."
 }
-if (-not (Test-Path -LiteralPath (Join-Path $PublishDir '_internal\libs\_7zlaf_fast.dll') -PathType Leaf)) {
-	throw 'Native decoder missing from the classic app. Rebuild the Windows application.'
+if (-not (Test-Path -LiteralPath $appExe -PathType Leaf)) {
+	throw "Qt application build not found: $appExe. Run UI-Overhaul preview\build_qt_preview.ps1 first."
 }
-foreach ($classicResource in @('bin\ffmpeg.exe', 'bin\ffprobe.exe', 'FFmpeg-LICENSE.txt')) {
-	if (-not (Test-Path -LiteralPath (Join-Path $PublishDir "_internal\$classicResource") -PathType Leaf)) {
-		throw "Required bundled classic resource missing: $classicResource. Rebuild the Windows application."
+if (-not (Test-Path -LiteralPath (Join-Path $AppDir '_internal\PySide6') -PathType Container)) {
+	throw "PySide6 runtime missing from $AppDir. Classic Tk builds are no longer packaged; rebuild the Qt application with UI-Overhaul preview\build_qt_preview.ps1."
+}
+$changelog = Join-Path $AppDir '_internal\full-changelog.html'
+if (-not (Test-Path -LiteralPath $changelog -PathType Leaf)) {
+	throw "Full master change log not found: $changelog. Rebuild the Qt application before packaging the MSI."
+}
+foreach ($resource in @('default-album-art.png', 'hardware\zlaf-hwinfo.exe', 'hardware\licenses\lfreist-hwinfo-MIT.txt', 'hardware\licenses\PCI-IDS-LICENSE.txt', 'hardware\licenses\pci.ids-source.txt', 'libs\_7zlaf_fast.dll', 'bin\ffmpeg.exe', 'bin\ffprobe.exe', 'FFmpeg-LICENSE.txt')) {
+	if (-not (Test-Path -LiteralPath (Join-Path $AppDir "_internal\$resource") -PathType Leaf)) {
+		throw "Required bundled Qt resource missing: $resource. Rebuild with UI-Overhaul preview\build_qt_preview.ps1."
 	}
 }
 $venvPython = Join-Path $root '.windows-build-venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
-	throw 'Windows build environment not found. Run build_windows.ps1 before packaging the MSI.'
+	throw 'Windows build environment not found. Prepare .windows-build-venv and run UI-Overhaul preview\build_qt_preview.ps1 before packaging the MSI.'
 }
-& $venvPython -c "import sys; from PyInstaller.archive.readers import CArchiveReader; pkg = CArchiveReader(sys.argv[1]); pyz = pkg.open_embedded_archive(next(k for k in pkg.toc if k.endswith('.pyz'))); missing = [m for m in ('low_end_encoder', 'encoder_benchmark') if m not in pyz.toc]; sys.exit('Missing bundled classic modules: ' + ', '.join(missing) if missing else 0)" $exe
+& $venvPython -c "import sys; from PyInstaller.archive.readers import CArchiveReader; pkg = CArchiveReader(sys.argv[1]); missing_pkg = [m for m in ('qt_preview', 'pyi_rth_pyside6') if m not in pkg.toc]; pyz = pkg.open_embedded_archive(next(k for k in pkg.toc if k.endswith('.pyz'))); missing_pyz = [m for m in ('7zlaf_player', 'media_services', 'low_end_encoder', 'encoder_benchmark') if m not in pyz.toc]; present_tk = [m for m in ('tkinter', '_tkinter', 'PIL.ImageTk', 'PIL._tkinter_finder') if m in pkg.toc or m in pyz.toc]; errs = (['Missing Qt entrypoint/hooks: ' + ', '.join(missing_pkg)] if missing_pkg else []) + (['Missing bundled Qt/backend modules: ' + ', '.join(missing_pyz)] if missing_pyz else []) + (['Unexpected Tk modules bundled: ' + ', '.join(present_tk)] if present_tk else []); sys.exit('; '.join(errs) if errs else 0)" $appExe
 if ($LASTEXITCODE -ne 0) {
-	throw 'Could not verify the shared V6 encoder modules in 7ZLAF Studio.exe. Rebuild with build_windows.ps1 before packaging the MSI.'
-}
-$previewChangelog = Join-Path $PreviewDir '_internal\full-changelog.html'
-if (-not (Test-Path -LiteralPath $previewChangelog -PathType Leaf)) {
-	throw "Full master change log not found: $previewChangelog. Rebuild the Qt preview before packaging the MSI."
-}
-foreach ($resource in @('hardware\zlaf-hwinfo.exe', 'hardware\licenses\lfreist-hwinfo-MIT.txt', 'hardware\licenses\PCI-IDS-LICENSE.txt', 'hardware\licenses\pci.ids-source.txt', 'libs\_7zlaf_fast.dll', 'bin\ffmpeg.exe', 'bin\ffprobe.exe', 'FFmpeg-LICENSE.txt')) {
-	if (-not (Test-Path -LiteralPath (Join-Path $PreviewDir "_internal\$resource") -PathType Leaf)) {
-		throw "Required bundled preview resource missing: $resource. Rebuild the Qt preview."
-	}
+	throw "Could not verify the Qt UI, media backend, and V6 encoder modules in $appExeName. Rebuild with UI-Overhaul preview\build_qt_preview.ps1 before packaging the MSI."
 }
 if (-not (Test-Path -LiteralPath $wix)) {
-	throw "WiX CLI not found: $wix. Install it with 'dotnet tool install --global wix'."
+	throw "WiX CLI not found: $wix. Install it with 'dotnet tool install --global wix --version 5.0.2'."
 }
 $uiExtension = Join-Path $root '.wix\extensions\WixToolset.UI.wixext\5.0.2\wixext5\WixToolset.UI.wixext.dll'
 if (-not (Test-Path -LiteralPath $uiExtension -PathType Leaf)) {
@@ -53,7 +48,7 @@ if (-not (Test-Path -LiteralPath $uiExtension -PathType Leaf)) {
 }
 
 if (-not $OutputPath) {
-	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.0-rc1-preview-x64.msi'
+	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.0-rc1-x64.msi'
 }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)
 New-Item -ItemType Directory -Path (Split-Path -Parent $OutputPath) -Force | Out-Null
@@ -63,7 +58,7 @@ New-Item -ItemType Directory -Path $intermediate -Force | Out-Null
 Push-Location $root
 try {
 	& $wix build 'build_msi.wxs' 'installer_ui.wxs' -ext $uiExtension -arch x64 `
-		-d "PublishDir=$PublishDir" -d "PreviewDir=$PreviewDir" -intermediatefolder $intermediate -o $OutputPath
+		-d "AppDir=$AppDir" -d "AppExeName=$appExeName" -intermediatefolder $intermediate -o $OutputPath
 	$buildExitCode = $LASTEXITCODE
 }
 finally {

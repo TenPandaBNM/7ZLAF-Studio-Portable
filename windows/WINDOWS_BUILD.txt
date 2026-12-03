@@ -1,70 +1,70 @@
 Windows build
 =============
 
-Run build_windows.ps1 in PowerShell on 64-bit Windows with Python, internet access,
-and the Visual Studio C++ build tools plus Windows SDK (needed to compile glcontext).
-Install the BtbN static LGPL FFmpeg package first, or pass its ffmpeg.exe path with
-`-FfmpegPath`. The script creates an isolated build environment and packages native
-Windows Python wheels; it does not reuse the Linux-only libraries in the archive.
-Both Windows bundles compile the shared C decoder source into a baseline x64 DLL
-using Visual C++ without requiring AVX or AVX-512. To build just the decoder for
-a source preview, run `powershell -ExecutionPolicy Bypass -File .\build_native_decoder.ps1`.
-The FFmpeg license is included in the output folder. File dialogs start in the
-system Music or Pictures folder, and OpenGL rendering requests the platform's
-native context (WGL on Windows, Cocoa on macOS, EGL on Linux). Audio CD ripping
-uses native Windows CD-ROM IOCTL reads, Linux CDDA ioctls, or `cdparanoia` on macOS.
-For macOS, install `cdparanoia` and ensure `drutil status` can identify the optical
-drive. Windows CD reading depends on the drive and device driver supporting raw
-CDDA reads; it cannot be verified without a physical audio CD drive and disc.
+Starting in 0.0.6.0-rc1, Windows MSI packaging ships only the Qt UI (`UI-Overhaul preview\qt_preview.py`),
+backed by the shared media/codec backend and native baseline x64 C decoder (`_7zlaf_fast.dll`).
+The classic Tk executable (`build_windows.ps1`) is no longer built or bundled into the MSI.
 
-The executable and Tk window use the supplied 7ZLAF Studio icon artwork. The executable is written to:
-  dist\7ZLAF Studio\7ZLAF Studio.exe
+Prerequisites on 64-bit Windows:
+- 64-bit Python, Git, CMake >= 3.22, and Visual Studio C++ build tools (C++23) plus the Windows SDK
+  (used to compile `zlaf-hwinfo.exe`, `_7zlaf_fast.dll`, and `glcontext` without requiring AVX or AVX-512).
+- BtbN static LGPL FFmpeg x64 (`ffmpeg.exe`, `ffprobe.exe`, and `LICENSE.txt` copied to
+  `windows\build\ffmpeg\ffmpeg.exe`, `windows\build\ffmpeg\ffprobe.exe`, and
+  `windows\build\ffmpeg\FFmpeg-LICENSE.txt`).
+- Isolated build venv at `windows\.windows-build-venv` with `windows\requirements-windows.txt`
+  and `UI-Overhaul preview\requirements-qt-preview.txt` installed.
 
-This is a PyInstaller one-directory build. Keep the entire `dist\7ZLAF Studio`
-folder together when moving or launching the application. FFmpeg and FFprobe are bundled for
-media decoding and source format detection. If the optional OpenGL context backend is unavailable, the app
-uses its CPU rendering fallback.
+To compile just the native v5 decoder DLL for a source run from the `windows` directory, run:
+  .\build_native_decoder.ps1
+
+To build the frozen one-directory Qt application from the repository root, run:
+  .\UI-Overhaul preview\build_qt_preview.ps1
+Keep the entire built directory under `windows\build\qt-preview\dist\` together when moving
+or launching the application directly. FFmpeg, FFprobe, `FFmpeg-LICENSE.txt`, `_7zlaf_fast.dll`,
+`zlaf-hwinfo.exe` (with MIT/PCI ID BSD notices), and `full-changelog.html` are bundled inside
+`_internal\`. Audio CD ripping uses native Windows CD-ROM IOCTL / SPTD reads; it cannot be
+verified without a physical audio CD drive and disc.
 
 MSI build and folders
 ---------------------
-Build both the production app and the Qt preview first; run the preview's
-`UI-Overhaul preview\build_qt_preview.ps1` from the repository root. The full MSI
-contains both bundles and separate Start-menu shortcuts. The preview is experimental;
-it does not replace the production app or implement its output-folder preference.
-Missing executables cause the MSI build to fail. Do not mix stale bundles with new
+Build the frozen Qt application first with `.\UI-Overhaul preview\build_qt_preview.ps1`
+from the repository root. The 0.0.6.0-rc1 MSI installs only the Qt bundle directly into
+`INSTALLFOLDER` with a single `7ZLAF Studio` Start-menu shortcut; classic Tk binaries and the
+former `Qt Preview` subfolder/shortcut are omitted. Missing Qt resources, PySide6 runtime files,
+or embedded backend/V6 modules cause `build_msi.ps1` to fail. Do not mix stale bundles with new
 source when producing a release.
 
-With WiX CLI 5.0.2 installed, run the following in the windows directory to restore
+With WiX CLI 5.0.2 installed, run the following in the `windows` directory to restore
 its project-local build extension, then build:
   wix extension add WixToolset.UI.wixext/5.0.2
   .\build_msi.ps1
-The local .wix cache is ignored by git. The default output is
-`dist\7ZLAF-Studio-0.0.6.0-rc1-preview-x64.msi`; use `-OutputPath`, `-PublishDir`, and
-`-PreviewDir` to supply alternative full paths. The displayed product name is
-`7ZLAF Studio 0.0.6.0-rc1 Preview`, while MSI's numeric ProductVersion is `0.6.8`.
+The local `.wix` cache is ignored by git. The default output is
+`dist\7ZLAF-Studio-0.0.6.0-rc1-x64.msi`; use `-OutputPath` and `-AppDir` (alias `-PreviewDir`)
+to supply alternative full paths. Classic `-PublishDir` is removed. The displayed product name is
+`7ZLAF Studio 0.0.6.0-rc1`, while MSI's numeric ProductVersion is `0.6.8` with preserved
+UpgradeCode `6C9F0F19-76AF-4B10-8AE5-14654E2CB56C`.
 Beta 7 used `0.6.7`, beta 6 used `0.6.6`, beta 5 used `0.6.5`, beta 4 used `0.6.4`, beta 3 used `0.6.3`, beta 2 hotfix 1 used `0.6.2`, original beta 2 used `0.6.1` and beta 1 used `0.6.0`. This can upgrade older installations and future installers must use a higher numeric
 version for a major upgrade; test upgrades in a disposable Windows environment.
 
-The per-user installer offers installation and output directory pages. The install
+The per-user installer preserves the installation and output directory pages. The install
 default is `%LOCALAPPDATA%\Programs\7ZLAF Studio`; the output default is the user's
 resolved Windows Music folder (including redirection). If the shell Music registry
-entry is unavailable, the installer falls back to `%USERPROFILE%\Music`. The
-production app reads the per-user registry preference for CD rips, album conversions,
-single-track saves and WAV exports. Missing preferences use the system Music folder;
-invalid values or registry access errors use that folder and emit a Verbose Terminal
-warning. Rips and album conversions still create album subfolders, and output can be
-overridden in the app. Input browsing is unaffected. The installer stores both locations under
-`HKCU\Software\TenPandaBNM\7ZLAFStudio`. An upgrade reuses saved locations unless
-explicitly overridden; older installers without these values use the defaults.
-Uninstall removes the installer-owned values, not the user's output files.
+entry is unavailable, the installer falls back to `%USERPROFILE%\Music`. The installer
+stores both locations under `HKCU\Software\TenPandaBNM\7ZLAFStudio` (`InstallDirectory`
+and `OutputDirectory`) so upgrades reuse saved locations unless explicitly overridden;
+older installers without these values use the defaults. The Qt UI reads `OutputDirectory`
+(falling back to the system Music folder on missing or invalid values) for CD rip,
+conversion, and metadata output defaults while keeping input browsing in the OS Music
+folder. Uninstall removes the installer-owned registry values, not the user's
+output files.
 
 For unattended installation, use full absolute paths if overriding either property:
-  msiexec /i "7ZLAF-Studio-0.0.6.0-rc1-preview-x64.msi" /qn INSTALLFOLDER="C:\Apps\7ZLAF" OUTPUTFOLDER="D:\Audio Output"
+  msiexec /i "7ZLAF-Studio-0.0.6.0-rc1-x64.msi" /qn INSTALLFOLDER="C:\Apps\7ZLAF" OUTPUTFOLDER="D:\Audio Output"
 Omit properties to retain saved upgrade values or use the defaults. Repair uses the
 saved values; change them on a major upgrade or by uninstalling and reinstalling.
 No installer operation creates or deletes the output folder or its contents.
 
-Run `python test_installer.py` on Windows for output-preference regression tests.
-Run `powershell -ExecutionPolicy Bypass -File .\test_msi.ps1 -MsiPath <path>` to
-inspect a built MSI and simulate folder resolution without installing it. A full UI,
-upgrade, repair and removal still require testing in a disposable Windows VM.
+Run `python test_installer.py` in `windows\` for output-preference and Qt-only packaging
+regression tests. Run `.\test_msi.ps1 -MsiPath <path>` in PowerShell to inspect a built MSI
+and simulate folder resolution without installing it. A full UI, upgrade, repair and removal
+still require testing in a disposable Windows VM.

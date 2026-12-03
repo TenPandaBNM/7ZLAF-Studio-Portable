@@ -1,6 +1,9 @@
 ﻿<?xml version="1.0" encoding="UTF-8"?>
+<?ifndef AppExeName ?>
+<?define AppExeName = "7ZLAF Studio.exe" ?>
+<?endif?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="7ZLAF Studio 0.0.6.0-rc1 Preview" Manufacturer="TenPandaBNM" Version="0.6.8"
+  <Package Name="7ZLAF Studio 0.0.6.0-rc1" Manufacturer="TenPandaBNM" Version="0.6.8"
            UpgradeCode="6C9F0F19-76AF-4B10-8AE5-14654E2CB56C" Scope="perUser" InstallerVersion="500">
     <SummaryInformation Description="7ZLAF Studio Windows audio player and CD ripper" Manufacturer="TenPandaBNM" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of 7ZLAF Studio is already installed." />
@@ -25,7 +28,6 @@
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="Programs\7ZLAF Studio">
-        <Directory Id="PREVIEWFOLDER" Name="Qt Preview" />
         <Component Id="FolderPreferences" Guid="1C2A0A84-C4E4-4AF7-B60E-310A017BA7A2">
           <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="InstallDirectory" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
           <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="OutputDirectory" Type="string" Value="[OUTPUTFOLDER]" />
@@ -39,14 +41,9 @@
       <Directory Id="AppProgramMenuFolder" Name="7ZLAF Studio">
         <Component Id="StartMenuShortcut" Guid="2F012729-4C6A-46B9-8EEA-A40AB79929EA">
           <Shortcut Id="AppStartMenuShortcut" Name="7ZLAF Studio" Description="Lossless audio player and CD ripper"
-                    Target="[INSTALLFOLDER]7ZLAF Studio.exe" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+                    Target="[INSTALLFOLDER]$(var.AppExeName)" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
           <RemoveFolder Id="RemoveAppProgramMenuFolder" On="uninstall" />
           <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
-        </Component>
-        <Component Id="PreviewShortcut" Guid="8A55BD9D-3C60-405D-8735-D60E37D231A9">
-          <Shortcut Id="PreviewStartMenuShortcut" Name="7ZLAF Qt Preview" Description="Preview of the new interface"
-                    Target="[PREVIEWFOLDER]7ZLAF Qt Preview.exe" WorkingDirectory="PREVIEWFOLDER" Icon="AppIcon" />
-          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="PreviewInstalled" Type="integer" Value="1" KeyPath="yes" />
         </Component>
       </Directory>
     </StandardDirectory>
@@ -54,19 +51,12 @@
       <ComponentGroupRef Id="AppFiles" />
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="FolderPreferences" />
-      <Feature Id="PreviewFeature" Title="Qt preview" Level="1">
-        <ComponentGroupRef Id="PreviewFiles" />
-        <ComponentRef Id="PreviewShortcut" />
-      </Feature>
     </Feature>
     <UIRef Id="StudioUI" />
   </Package>
   <Fragment>
     <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
-      <Files Include="$(var.PublishDir)\**" />
-    </ComponentGroup>
-    <ComponentGroup Id="PreviewFiles" Directory="PREVIEWFOLDER">
-      <Files Include="$(var.PreviewDir)\**" />
+      <Files Include="$(var.AppDir)\**" />
     </ComponentGroup>
   </Fragment>
 </Wix>

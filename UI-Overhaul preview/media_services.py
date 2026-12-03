@@ -1,4 +1,4 @@
-"""Qt workers around the platform-specific classic codecs and device services."""
+"""Qt workers around the platform-specific Tk-free codecs and device services."""
 
 import ctypes
 import hashlib
@@ -16,7 +16,7 @@ import time
 import wave
 from pathlib import Path
 
-# Load the preview's pinned wheel before the classic bootstrap adds its portable vendor path.
+# Load the Qt app's pinned wheel before the platform backend bootstrap adds its portable vendor path.
 import PIL.Image
 from PySide6.QtCore import QThread, Signal
 
@@ -63,6 +63,9 @@ def classic_core():
                     if not already_present and vendor in sys.path:
                         sys.path.remove(vendor)
         return _core
+
+
+backend_core = classic_core
 
 
 class OperationCancelled(Exception):

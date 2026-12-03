@@ -38,7 +38,7 @@ from system_info import SystemInfoWorker
 
 PREVIEW_VERSION = "0.0.6.0-rc1"
 PREVIEW_CHANGES = (
-    "0.0.6.0-rc1: release candidate built from merged beta 7 with synchronized preview, installer and network version identity (MSI ProductVersion 0.6.8).\n"
+    "0.0.6.0-rc1: Qt-only release candidate built from merged beta 7 over Tk-free Windows/Linux backends, retiring the legacy Tk/X11 classic UI with synchronized app, benchmark, MusicBrainz and installer version identity (MSI ProductVersion 0.6.8).\n"
     "Beta 7: exact Linux ALSA negotiation, V6 encoder provenance, and optical drive tray loading and readiness checks.\n"
     "Beta 6: synchronized version/layouts, shared CD metadata and player controls, V6 encoder modes, local scored benchmark and confirmed audio hot-plug selection.\n"
     "Beta 5: parallel encoding, direct .7ZLAF CD ripping, selectable read modes and manual online metadata/artwork selection.\n"
@@ -746,7 +746,7 @@ class PreviewWindow(QMainWindow):
         self.setObjectName("previewWindow")
         if self.wayland_opacity:
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setWindowTitle("7ZLAF Studio - Experimental Qt Preview")
+        self.setWindowTitle(f"7ZLAF Studio {PREVIEW_VERSION}")
         self.resize(1200, 800)
         if getattr(sys, "frozen", False):
             icon = Path(__file__).resolve().parent / "7zlaf-studio.ico"
@@ -780,7 +780,7 @@ class PreviewWindow(QMainWindow):
         brand.setObjectName("brand")
         header_row.addWidget(brand)
         header_row.addStretch()
-        notice = QLabel(f"{PREVIEW_VERSION} PREVIEW - Parallel encoding, metadata/artwork lookup and CD WAV/7ZLAF ripping")
+        notice = QLabel(f"{PREVIEW_VERSION} RC1 - Parallel encoding, metadata/artwork lookup and CD WAV/7ZLAF ripping")
         notice.setObjectName("notice")
         notice.setWordWrap(True)
         header_row.addWidget(notice, 1)
@@ -844,7 +844,7 @@ class PreviewWindow(QMainWindow):
         sidebar_layout.setContentsMargins(0, 0, 0, 0)
         sidebar_layout.setSpacing(0)
         sidebar_layout.addWidget(self.navigation)
-        note = QLabel("Development preview\nPlayback, direct CD, CTDB verify/repair, conversion, metadata copy and diagnostics are connected.")
+        note = QLabel("Release candidate\nPlayback, direct CD, CTDB verify/repair, conversion, metadata copy and diagnostics are connected.")
         note.setObjectName("previewNote")
         note.setWordWrap(True)
         sidebar_layout.addWidget(note)
@@ -1750,9 +1750,9 @@ class PreviewWindow(QMainWindow):
 
     def reset_all_settings(self):
         result = self.show_message(
-            self.settings_dialog, QMessageBox.Icon.Question, "Reset all preview settings?",
-            "Restore all appearance and placeholder settings to their defaults?\n"
-            "This only affects the Qt preview. Classic player settings, installer folders and media files are not changed.",
+            self.settings_dialog, QMessageBox.Icon.Question, "Reset all settings?",
+            "Restore all application settings to their defaults?\n"
+            "Installer folders and media files are not changed.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -1808,12 +1808,12 @@ class PreviewWindow(QMainWindow):
         logo = QLabel(dialog)
         logo.setPixmap(self.windowIcon().pixmap(64, 64))
         heading.addWidget(logo)
-        details = QLabel(f"7ZLAF Studio\nExperimental Qt preview\nVersion: {PREVIEW_VERSION}", dialog)
+        details = QLabel(f"7ZLAF Studio\nRelease candidate (Qt interface)\nVersion: {PREVIEW_VERSION}", dialog)
         details.setObjectName("aboutVersion")
         details.setWordWrap(True)
         heading.addWidget(details, 1)
         layout.addLayout(heading)
-        notice = QLabel(f"{PREVIEW_VERSION}: responsive player and full-screen controls, parallel encoding, direct .7ZLAF CD ripping and configurable CD loading without autoplay.", dialog)
+        notice = QLabel(f"{PREVIEW_VERSION}: Qt-only release candidate over Tk-free backends with responsive player and full-screen controls, parallel encoding, direct .7ZLAF CD ripping and configurable CD loading without autoplay.", dialog)
         notice.setObjectName("aboutNotice")
         notice.setWordWrap(True)
         layout.addWidget(notice)
@@ -1822,7 +1822,7 @@ class PreviewWindow(QMainWindow):
         runtime.setWordWrap(True)
         runtime.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(runtime)
-        title = QLabel("Changes in this UI review", dialog)
+        title = QLabel("Release candidate and preview history", dialog)
         title.setObjectName("sectionTitle")
         layout.addWidget(title)
         changes = QLabel(PREVIEW_CHANGES, dialog)

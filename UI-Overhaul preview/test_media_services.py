@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication
 
 from audio_queue import AudioQueue
 from media_controller import MediaController
-from media_services import Cancellation, OperationCancelled, classic_core, convert_folder, convert_track, decode_track, disc_presence, read_v5_metadata, rip_tracks, save_v5_metadata_copy
+from media_services import Cancellation, OperationCancelled, backend_core, classic_core, convert_folder, convert_track, decode_track, disc_presence, read_v5_metadata, rip_tracks, save_v5_metadata_copy
 
 
 def write_wav(path, frames=512):
@@ -142,7 +142,9 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(close.call_count, 4)
 
     def test_import_does_not_create_classic_gui_and_decode_preserves_pcm(self):
-        self.assertIsNone(self.core.tk._default_root)
+        self.assertIs(backend_core(), self.core)
+        self.assertFalse(hasattr(self.core, "tk"))
+        self.assertFalse(hasattr(self.core, "SevenZLAFStudioApp"))
         meta, pcm = decode_track(self.source, self.cancel, lambda message: None)
         self.assertEqual(pcm, self.pcm)
         self.assertEqual((meta["channels"], meta["sample_width"], meta["sample_rate"]), (1, 2, 44100))
@@ -1804,6 +1806,160 @@ class DirectCdAndStreamEngineTests(unittest.TestCase):
             self.assertIn("DSP bypassed", status)
         finally:
             engine.close_stream()
+
+
+class TkFreeBackendRegressionTests(unittest.TestCase):
+    FORBIDDEN_IMPORTS = frozenset({
+        "tkinter",
+        "_tkinter",
+        "ttk",
+        "filedialog",
+        "messagebox",
+        "simpledialog",
+        "ImageTk",
+        "PIL.ImageTk",
+        "moderngl",
+    })
+    FORBIDDEN_UI_SYMBOLS = frozenset({
+        "SevenZLAFStudioApp",
+        "OnlineLookupDialog",
+        "SpectrumVisualizer",
+        "VerboseTerminalDock",
+        "AeroGPURenderer",
+        "_HeroLabelProxy",
+        "_HeroSeekProxy",
+        "choose_directory_native",
+        "_pil_to_tk_photo",
+        "_rgb_bytes_to_tk_photo",
+        "_rgba_bytes_to_tk_photo",
+        "_make_aero_9slice_photo",
+        "_make_aero_jewel_case_photo",
+        "_make_terminal_icon_photo",
+        "detect_display_refresh_rate",
+        "_get_ipc_socket_path",
+        "_send_to_existing_instance",
+    })
+    REQUIRED_BACKEND_SYMBOLS = (
+        "MUSICBRAINZ_USER_AGENT",
+        "CHANGELOG_DATA",
+        "MAGIC_V5",
+        "HDR_V5_FMT",
+        "HDR_V5_SIZE",
+        "PROFILES",
+        "AudioEngine",
+        "DirectCDStreamEngine",
+        "Galois16",
+        "decode_7zlaf",
+        "decode_any_audio",
+        "encode_audio_to_7zlaf_v5",
+        "encode_audio_with_backend",
+        "run_studio_encoder_benchmark",
+        "update_7zlaf_v5_tags_art",
+        "compress_artwork_lossless",
+        "decompress_artwork",
+        "extract_any_metadata_and_art",
+        "find_folder_cover_art",
+        "search_musicbrainz_online",
+        "search_itunes_online",
+        "fetch_first_available_art",
+        "list_audio_output_devices",
+        "detect_optical_drives",
+        "control_optical_tray",
+        "eject_optical_drive",
+        "close_optical_tray",
+        "get_optical_tray_state",
+        "toggle_optical_tray",
+        "read_cd_toc",
+        "read_audio_cd_toc",
+        "rip_cd_track_to_wav",
+        "probe_drive_c2_support",
+        "query_ctdb",
+        "ctdb_verify_disc",
+        "ctdb_repair_disc",
+        "fetch_cd_metadata_and_art_full",
+        "_bootstrap_shared_v6_encoder",
+    )
+
+    def test_windows_and_linux_backends_have_no_tk_imports_or_classic_ui_classes(self):
+        import ast
+        from sync_changelog import extract_history
+
+        repo_root = Path(__file__).resolve().parent.parent
+        backend_paths = (
+            repo_root / "windows" / "src" / "7zlaf_player.py",
+            repo_root / "linux" / "7ZLAF_Studio_Portable" / "7zlaf_player.py",
+        )
+        for backend_path in backend_paths:
+            with self.subTest(backend=str(backend_path)):
+                src = backend_path.read_text(encoding="utf-8")
+                tree = ast.parse(src, filename=str(backend_path))
+                code_obj = compile(src, str(backend_path), "exec")
+
+                defined_names = set()
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            self.assertNotIn(alias.name, self.FORBIDDEN_IMPORTS)
+                            self.assertFalse(alias.name.startswith("tkinter"))
+                    elif isinstance(node, ast.ImportFrom):
+                        mod = node.module or ""
+                        self.assertNotIn(mod, self.FORBIDDEN_IMPORTS)
+                        self.assertFalse(mod.startswith("tkinter"))
+                        for alias in node.names:
+                            self.assertNotIn(alias.name, self.FORBIDDEN_IMPORTS)
+                    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        defined_names.add(node.name)
+                        self.assertNotIn(node.name, self.FORBIDDEN_UI_SYMBOLS)
+                    elif isinstance(node, ast.Assign):
+                        for target in node.targets:
+                            if isinstance(target, ast.Name):
+                                defined_names.add(target.id)
+                    elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                        self.assertNotIn(
+                            node.value.id,
+                            ("tk", "ttk", "filedialog", "messagebox", "simpledialog", "ImageTk", "moderngl"),
+                        )
+
+                for req in self.REQUIRED_BACKEND_SYMBOLS:
+                    self.assertIn(req, defined_names, f"Missing backend symbol {req} in {backend_path}")
+                for forbidden in self.FORBIDDEN_UI_SYMBOLS:
+                    self.assertNotIn(forbidden, code_obj.co_names)
+                self.assertGreaterEqual(len(extract_history(src)), 35)
+
+    def test_backend_and_media_services_import_cleanly_when_tkinter_is_blocked(self):
+        preview_dir = Path(__file__).resolve().parent
+        script = (
+            "import json, os, sys\n"
+            "os.environ['QT_QPA_PLATFORM'] = 'offscreen'\n"
+            "for blocked in ('tkinter', '_tkinter', 'tkinter.ttk', 'tkinter.filedialog',\n"
+            "                'tkinter.messagebox', 'tkinter.simpledialog', 'PIL.ImageTk', 'moderngl'):\n"
+            "    sys.modules[blocked] = None\n"
+            f"sys.path.insert(0, {str(preview_dir)!r})\n"
+            "import media_services\n"
+            "core = media_services.backend_core()\n"
+            "assert core is media_services.classic_core()\n"
+            "assert sys.modules.get('tkinter') is None\n"
+            "assert sys.modules.get('_tkinter') is None\n"
+            "for ui_sym in ('tk', 'ttk', 'ImageTk', 'SevenZLAFStudioApp', 'OnlineLookupDialog',\n"
+            "               'SpectrumVisualizer', 'VerboseTerminalDock', 'AeroGPURenderer'):\n"
+            "    assert not hasattr(core, ui_sym), ui_sym\n"
+            "engine = core.AudioEngine()\n"
+            "engine.close_stream()\n"
+            "print(json.dumps({'ok': True, 'module': core.__name__, 'has_changelog': bool(core.CHANGELOG_DATA)}))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=str(preview_dir),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Tk-blocked backend import failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        self.assertIn('"ok": true', proc.stdout)
 
 
 if __name__ == "__main__":

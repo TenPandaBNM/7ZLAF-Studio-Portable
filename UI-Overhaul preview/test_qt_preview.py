@@ -247,18 +247,34 @@ class PreviewTests(unittest.TestCase):
 
     def test_rc1_banner_settings_and_about_versions_match(self):
         self.assertEqual(PREVIEW_VERSION, "0.0.6.0-rc1")
+        self.assertEqual(self.window.windowTitle(), f"7ZLAF Studio {PREVIEW_VERSION}")
         banner = self.window.findChild(QLabel, "notice")
-        self.assertTrue(banner.text().startswith(PREVIEW_VERSION + " PREVIEW"))
+        self.assertTrue(banner.text().startswith(PREVIEW_VERSION + " RC1"))
+        self.assertIn("Release candidate", self.window.findChild(QLabel, "previewNote").text())
         self.assertEqual(self.window.runtime_info.text().splitlines()[0], PREVIEW_VERSION)
         self.window.open_about()
         about = self.window.settings_dialog.findChild(QWidget, "aboutDialog")
-        self.assertIn("Experimental Qt preview", about.findChild(QLabel, "aboutVersion").text())
-        self.assertIn(PREVIEW_VERSION, about.findChild(QLabel, "aboutVersion").text())
+        about_version = about.findChild(QLabel, "aboutVersion").text()
+        about_changes = about.findChild(QLabel, "aboutChanges").text()
+        self.assertIn("Release candidate (Qt interface)", about_version)
+        self.assertNotIn("Experimental Qt preview", about_version)
+        self.assertIn(PREVIEW_VERSION, about_version)
         self.assertIn(PREVIEW_VERSION, about.findChild(QLabel, "aboutNotice").text())
-        self.assertIn("0.0.6.0-rc1:", about.findChild(QLabel, "aboutChanges").text())
-        self.assertIn("Beta 7:", about.findChild(QLabel, "aboutChanges").text())
+        self.assertIn("Qt-only release candidate over Tk-free backends", about.findChild(QLabel, "aboutNotice").text())
+        self.assertIn("0.0.6.0-rc1:", about_changes)
+        self.assertIn("Qt-only release candidate", about_changes)
+        self.assertIn("Tk-free Windows/Linux backends", about_changes)
+        self.assertNotIn("classic player distinct", about_changes)
+        for historical in ("Beta 7:", "Beta 6:", "Beta 5:", "Beta 4:", "Beta 3:", "Beta 2:"):
+            self.assertIn(historical, about_changes)
         self.assertNotIn("Wayland alpha", self.window.runtime_info.text())
         self.assertIn("CD ripping", self.window.findChild(QLabel, "encoderBackendLabel").text())
+        with patch.object(self.window, "show_message", return_value=QMessageBox.StandardButton.No) as prompt:
+            self.window.reset_all_settings()
+        prompt.assert_called_once()
+        self.assertEqual(prompt.call_args.args[2], "Reset all settings?")
+        self.assertNotIn("Classic player settings", prompt.call_args.args[3])
+        self.assertNotIn("only affects the Qt preview", prompt.call_args.args[3])
 
     def test_cd_artwork_is_not_reloaded_on_each_playback_poll(self):
         self.window.refresh_player_cd_panel()
@@ -706,6 +722,10 @@ class PreviewTests(unittest.TestCase):
         self.assertTrue(page.isVisible())
         browser = page.findChild(QTextBrowser, "fullChangelog")
         text = browser.toPlainText()
+        self.assertIn("0.0.6.0-rc1", text)
+        self.assertIn("Retires the legacy Tk/X11 classic player interface", text)
+        self.assertNotIn("bundled classic player distinct", text)
+        self.assertIn("0.0.6.0 beta 7", text)
         self.assertIn("beta 2 media hotfix 1 (0077a76)", text)
         self.assertIn("Master build source:", text)
         self.assertIn("v5.37", text)
@@ -876,24 +896,23 @@ class PreviewTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         expected = {key: default for category, key, label, default in LEGACY_TOGGLES
                     if not key.startswith("terminal_")}
-        expected["aero_win_alpha_var"] = False
-        expected["batch_recursive_var"] = True
-        expected["batch_skip_var"] = True
-        expected["cd_use_c2_var"] = True
-        expected["cd_ctdb_var"] = True
-        expected["cd_auto_eject_var"] = True
-        expected["one_at_a_time_var"] = False
+        self.assertEqual(len(expected), 21)
+        self.assertIn("exclusive_var", expected)
+        self.assertIn("cd_use_c2_var", expected)
+        self.assertIn("cd_ctdb_var", expected)
+        self.assertIn("batch_override_tags_var", expected)
         for path in (root / "windows" / "src" / "7zlaf_player.py",
                      root / "linux" / "7ZLAF_Studio_Portable" / "7zlaf_player.py"):
             source = ast.parse(path.read_text(encoding="utf-8-sig"))
-            actual = {}
             for node in ast.walk(source):
-                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and \
-                        isinstance(node.value.func, ast.Attribute) and node.value.func.attr == "BooleanVar":
-                    for target in node.targets:
-                        if isinstance(target, ast.Attribute) and target.attr != "show_all_var":
-                            actual[target.attr] = next(ast.literal_eval(kw.value) for kw in node.value.keywords if kw.arg == "value")
-            self.assertEqual(expected, actual, str(path))
+                if isinstance(node, ast.ClassDef):
+                    self.assertNotIn(
+                        node.name,
+                        {"SevenZLAFStudioApp", "OnlineLookupDialog", "SpectrumVisualizer", "VerboseTerminalDock", "AeroGPURenderer"},
+                        str(path),
+                    )
+                if isinstance(node, ast.Attribute):
+                    self.assertNotEqual(node.attr, "BooleanVar", str(path))
         terminals = {key: default for category, key, label, default in LEGACY_TOGGLES if key.startswith("terminal_")}
         self.assertEqual(terminals, {f"terminal_{key}_all": key == "changelog"
                                      for key in ("player", "cd", "batch", "encoder", "changelog")})

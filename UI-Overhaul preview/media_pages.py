@@ -1,5 +1,6 @@
 """Conversion and optical-disc pages for the Qt migration."""
 
+import os
 from pathlib import Path
 import sys
 
@@ -55,6 +56,22 @@ def _resolve_effective_encoder_profile(backend: str | None, stored_profile: str 
 
 def music_folder():
     return QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MusicLocation) or str(Path.home())
+
+
+def output_folder():
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\TenPandaBNM\7ZLAFStudio"):
+                pass
+        except FileNotFoundError:
+            return music_folder()
+        except OSError:
+            pass
+        get_default = getattr(classic_core(), "get_default_output_dir", None)
+        if callable(get_default):
+            return get_default()
+    return music_folder()
 
 
 class LinuxPlaybackSettings(QWidget):
@@ -802,9 +819,9 @@ class ConversionPage(QWidget):
 
     def browse_output(self):
         if self.batch:
-            value = QFileDialog.getExistingDirectory(self, "Output folder", music_folder())
+            value = QFileDialog.getExistingDirectory(self, "Output folder", output_folder())
         else:
-            value, _ = QFileDialog.getSaveFileName(self, "Save encoded audio", str(Path(music_folder()) / "Track.7ZLAF"), "7ZLAF audio (*.7ZLAF)")
+            value, _ = QFileDialog.getSaveFileName(self, "Save encoded audio", str(Path(output_folder()) / "Track.7ZLAF"), "7ZLAF audio (*.7ZLAF)")
         if value:
             self.output.setText(value)
 
@@ -937,7 +954,7 @@ class MetadataPage(QWidget):
         self.media.run_job("Task", lambda cancel, progress: read_v5_metadata(path, cancel, progress), completed)
 
     def browse_output(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Save edited copy", str(Path(music_folder()) / "Edited.7ZLAF"), "7ZLAF audio (*.7ZLAF)")
+        path, _ = QFileDialog.getSaveFileName(self, "Save edited copy", str(Path(output_folder()) / "Edited.7ZLAF"), "7ZLAF audio (*.7ZLAF)")
         if path:
             self.output.setText(path)
 
@@ -1060,7 +1077,7 @@ class DiscPage(QWidget):
         form.addRow(self.profile_label, self.profile)
         self.output_label = QLabel("Save WAV tracks to")
         self.output = path_field(form, self.output_label, self.browse_output)
-        self.output.setText(str(Path(music_folder()) / "7ZLAF CD Rips"))
+        self.output.setText(str(Path(output_folder()) / "7ZLAF CD Rips"))
         self.read_offset_spin = QSpinBox()
         self.read_offset_spin.setObjectName("cdReadOffset")
         self.read_offset_spin.setRange(-4096, 4096)
@@ -1574,7 +1591,7 @@ class DiscPage(QWidget):
         self._notify_disc_state_changed()
 
     def browse_output(self):
-        folder = QFileDialog.getExistingDirectory(self, "Save ripped tracks", music_folder())
+        folder = QFileDialog.getExistingDirectory(self, "Save ripped tracks", output_folder())
         if folder:
             self.output.setText(folder)
 

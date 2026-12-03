@@ -26,14 +26,15 @@ $licenses = Join-Path $hardware 'licenses'
 $decoder = Join-Path $root 'windows\build\native-codec\_7zlaf_fast.dll'
 
 & $python -m PyInstaller --noconfirm --clean --onedir --windowed `
-	--name '7ZLAF Qt Preview' --icon $icon --add-data "${icon};." --add-data "${artwork};." --add-data "${changelog};." `
+	--name '7ZLAF Studio' --icon $icon --add-data "${icon};." --add-data "${artwork};." --add-data "${changelog};." `
 	--add-binary "${helper};hardware" --add-data "${licenses};hardware/licenses" `
 	--add-binary "${decoder};libs" --paths $coreSource --hidden-import '7zlaf_player' `
+	--exclude-module tkinter --exclude-module PIL.ImageTk --exclude-module PIL._tkinter_finder `
 	--collect-all sounddevice --collect-all soundfile --collect-all PIL --collect-all mutagen --collect-all moderngl --collect-all glcontext --collect-all winrt `
 	--add-binary "${ffmpeg};bin" --add-binary "${ffprobe};bin" --add-data "${ffmpegLicense};." `
 	--distpath (Join-Path $build 'dist') --workpath (Join-Path $build 'work') `
 	--specpath $build $source
 if ($LASTEXITCODE -ne 0) {
-	throw 'Failed to build the Qt preview. Install the Qt preview requirements and PyInstaller in the Windows build environment.'
+	throw 'Failed to build 7ZLAF Studio. Install the Qt requirements and PyInstaller in the Windows build environment.'
 }
-Write-Output "Built preview: $(Join-Path $build 'dist\7ZLAF Qt Preview\7ZLAF Qt Preview.exe')"
+Write-Output "Built: $(Join-Path $build 'dist\7ZLAF Studio\7ZLAF Studio.exe')"

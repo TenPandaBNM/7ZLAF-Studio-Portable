@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=7ZLAF Studio UI Preview
-Comment=Experimental interface preview; media controls are not connected
+Name=7ZLAF Studio
+Comment=Lossless audio player and CD ripper
 Exec=zlaf-studio
 Icon=com.github.TenPandaBNM.ZLAFStudio
 Terminal=false
