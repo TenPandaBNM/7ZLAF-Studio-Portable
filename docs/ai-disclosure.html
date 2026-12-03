@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Disclosure — 7ZLAF Studio Documentation</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f4f8fb;
+      --surface: #ffffff;
+      --border: #c5d6e2;
+      --text: #182b3a;
+      --muted: #4b6172;
+      --accent: #0067a3;
+      --badge-confirmed-bg: #e3f3ea;
+      --badge-confirmed-fg: #145c36;
+      --badge-likely-bg: #fdf2dc;
+      --badge-likely-fg: #7a4c00;
+      --badge-manual-bg: #e7eff9;
+      --badge-manual-fg: #1b4d89;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #13202b;
+        --surface: #1b2d3c;
+        --border: #334e63;
+        --text: #e6f0f7;
+        --muted: #a9c0d1;
+        --accent: #8ed7ff;
+        --badge-confirmed-bg: #173d2a;
+        --badge-confirmed-fg: #9ce6be;
+        --badge-likely-bg: #453312;
+        --badge-likely-fg: #f8d48c;
+        --badge-manual-bg: #1c3554;
+        --badge-manual-fg: #a9d1ff;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.6;
+      color: var(--text);
+      background: var(--bg);
+    }
+    main {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 2rem 1.25rem 3.5rem;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      margin-bottom: 1.75rem;
+      padding-bottom: 1.25rem;
+      border-bottom: 1px solid var(--border);
+    }
+    header img {
+      width: 64px;
+      height: 64px;
+      border-radius: 10px;
+    }
+    h1 { margin: 0; font-size: 1.85rem; }
+    .subtitle { margin: 0.2rem 0 0; color: var(--muted); }
+    section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.4rem 1.5rem;
+      margin-bottom: 1.25rem;
+    }
+    h2 { margin-top: 0; font-size: 1.25rem; }
+    h3 { font-size: 1.05rem; margin-bottom: 0.45rem; }
+    a { color: var(--accent); }
+    ul { padding-left: 1.25rem; }
+    li + li { margin-top: 0.3rem; }
+    .callout {
+      border-left: 4px solid var(--accent);
+      padding: 0.75rem 1rem;
+      margin: 1rem 0 0;
+      background: color-mix(in srgb, var(--accent) 8%, transparent);
+      border-radius: 0 6px 6px 0;
+    }
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.94rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.65rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th { font-weight: 600; color: var(--muted); }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.88em;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.5rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .badge--confirmed { background: var(--badge-confirmed-bg); color: var(--badge-confirmed-fg); }
+    .badge--likely { background: var(--badge-likely-bg); color: var(--badge-likely-fg); }
+    .badge--manual { background: var(--badge-manual-bg); color: var(--badge-manual-fg); }
+    footer {
+      color: var(--muted);
+      font-size: 0.88rem;
+      text-align: center;
+      margin-top: 1.5rem;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="logo.png" alt="7ZLAF Studio logo">
+      <div>
+        <h1>AI Disclosure</h1>
+        <p class="subtitle">7ZLAF Studio &mdash; Development Tooling Transparency</p>
+      </div>
+    </header>
+
+    <section aria-labelledby="overview-heading">
+      <h2 id="overview-heading">Overview</h2>
+      <p>
+        7ZLAF Studio was developed with assistance from multiple AI-powered development and research tools.
+        AI systems were used to assist with tasks such as code review, debugging, documentation, architecture
+        discussion, testing ideas, UI concepts, and general development support. Final design, implementation,
+        review, testing, and release decisions remained under human control.
+      </p>
+
+      <h3>Confirmed from project records</h3>
+      <ul>
+        <li><strong>GitHub Copilot</strong> &mdash; assistant commits and co-authored changes</li>
+        <li><strong>GitHub Copilot Coding Agent</strong> (<code>copilot-swe-agent[bot]</code>)</li>
+        <li><strong>GitHub Copilot Code Review</strong> (<code>copilot-pull-request-reviewer[bot]</code>)</li>
+        <li><strong>GitHub Copilot Autofix</strong> (<code>Copilot Autofix powered by AI</code>)</li>
+        <li><strong>Cursor Agent</strong> (Cursor Cloud Agents)</li>
+        <li><strong>Gemini 4 Carbon</strong></li>
+      </ul>
+
+      <h3>Manually declared AI systems</h3>
+      <ul>
+        <li><strong>Gemini 4 Hydrogen</strong></li>
+        <li><strong>Gemini 4 Neon</strong></li>
+        <li><strong>Gemini 4 Carbon</strong> (also confirmed in project records)</li>
+        <li><strong>GrokBot</strong></li>
+      </ul>
+
+      <div class="callout">
+        AI assistance does not imply ownership, endorsement, sponsorship, certification, partnership, or
+        affiliation with any AI provider. References to specific AI systems are included solely for transparency
+        regarding development tooling. Model usage may have varied over the project lifetime, and model
+        availability, names, capabilities, and versions may change over time.
+      </div>
+    </section>
+
+    <section aria-labelledby="inventory-heading">
+      <h2 id="inventory-heading">Evidence Inventory</h2>
+      <p>
+        The table below distinguishes between AI tools directly evidenced in repository and project records,
+        an unidentified automated testing reference, and systems explicitly declared by the maintainer.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>AI Model / Tool</th>
+              <th>Evidence Source</th>
+              <th>Confidence</th>
+              <th>Relevant File or Log Location</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>GitHub Copilot</strong></td>
+              <td>Git <code>Co-authored-by</code> trailers and commit author/committer metadata (<code>223556219+Copilot@users.noreply.github.com</code>)</td>
+              <td><span class="badge badge--confirmed">Confirmed</span></td>
+              <td><code>git log --all</code> (30+ commits from <code>67ce8d0</code> through <code>52467ce</code>, plus <code>b95523e</code>, <code>089ce50</code>, <code>572cb66</code>); tags <code>v0.0.5.30</code>&ndash;<code>v0.0.5.37-r2</code>, <code>ui-upgrade-review-7a900b5</code></td>
+            </tr>
+            <tr>
+              <td><strong>GitHub Copilot Coding Agent</strong> (<code>copilot-swe-agent[bot]</code>)</td>
+              <td>Git <code>Co-authored-by</code> trailers (<code>198982749+Copilot@users.noreply.github.com</code>); GitHub Actions workflow</td>
+              <td><span class="badge badge--confirmed">Confirmed</span></td>
+              <td>Commits <code>1f2f2d8</code>, <code>bbaa092</code>, <code>fc0ccbe</code> (PR #6 / <code>special-doodle</code>); workflow <code>dynamic/copilot-swe-agent/copilot</code></td>
+            </tr>
+            <tr>
+              <td><strong>GitHub Copilot Code Review</strong> (<code>copilot-pull-request-reviewer[bot]</code>)</td>
+              <td>Automated PR reviews (<code>ccr-overview-v2</code>) and inline review threads; issue reference; GitHub Actions workflow</td>
+              <td><span class="badge badge--confirmed">Confirmed</span></td>
+              <td>PR #7 reviews (<code>#6130942983</code>, <code>#6132575582</code>, <code>#6132995561</code>) &amp; threads; Issue #11; workflow <code>dynamic/agents/copilot-pull-request-reviewer</code></td>
+            </tr>
+            <tr>
+              <td><strong>GitHub Copilot Autofix</strong></td>
+              <td>Git <code>Co-authored-by: Copilot Autofix powered by AI</code> trailers (<code>175728472+Copilot@users.noreply.github.com</code>)</td>
+              <td><span class="badge badge--confirmed">Confirmed</span></td>
+              <td>Commits <code>55d20b5</code> and <code>a430112</code></td>
+            </tr>
+            <tr>
+              <td><strong>Cursor Agent</strong> (Cursor Cloud Agents)</td>
+              <td>Direct Git commit author/committer (<code>cursoragent@cursor.com</code>); PR body marker (<code>CURSOR_AGENT_PR_BODY_BEGIN</code>); linked test reports (&ldquo;Ori&rdquo;)</td>
+              <td><span class="badge badge--confirmed">Confirmed</span></td>
+              <td>Commit <code>f42ed2e</code> &amp; merge <code>acc0f59</code> (branch <code>cursor/readme-rc1-qt-screenshots-a9d3</code>, PR #34); Issues #27&ndash;#29 and comments on Issues #3, #5, #11, #12, #29</td>
+            </tr>
+            <tr>
+              <td><strong>Gemini 4 Carbon</strong></td>
+              <td>Repository workflow rules, PR #7 notes, and issue comments attributing implementation and testing work to Gemini 4 Carbon / Carbon agents</td>
+              <td><span class="badge badge--confirmed">Confirmed</span></td>
+              <td><code>AI RULES</code> (line 7); PR #7 body &amp; comments (<code>#7353381200</code>, <code>#7361720456</code>); Issues #20, #21, #23, #24, #25 (also manually declared)</td>
+            </tr>
+            <tr>
+              <td><strong>Unnamed automated testing agent (&ldquo;Bot 8&rdquo;)</strong></td>
+              <td>Issue description and comment citing read-only Linux Flatpak verification by &ldquo;Bot 8&rdquo; without identifying a specific model or provider</td>
+              <td><span class="badge badge--likely">Likely</span></td>
+              <td>GitHub Issue #11 description and comment <code>#7375428040</code></td>
+            </tr>
+            <tr>
+              <td><strong>Gemini 4 Hydrogen</strong></td>
+              <td>Maintainer manual disclosure (no automated repository evidence found)</td>
+              <td><span class="badge badge--manual">Manual Declaration</span></td>
+              <td>Maintainer declaration (<code>docs/AI_DISCLOSURE.md</code>, <code>README.md</code>, About dialog)</td>
+            </tr>
+            <tr>
+              <td><strong>Gemini 4 Neon</strong></td>
+              <td>Maintainer manual disclosure (no automated repository evidence found)</td>
+              <td><span class="badge badge--manual">Manual Declaration</span></td>
+              <td>Maintainer declaration (<code>docs/AI_DISCLOSURE.md</code>, <code>README.md</code>, About dialog)</td>
+            </tr>
+            <tr>
+              <td><strong>GrokBot</strong></td>
+              <td>Maintainer manual disclosure (no automated repository evidence found)</td>
+              <td><span class="badge badge--manual">Manual Declaration</span></td>
+              <td>Maintainer declaration (<code>docs/AI_DISCLOSURE.md</code>, <code>README.md</code>, About dialog)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section aria-labelledby="policy-heading">
+      <h2 id="policy-heading">Verification &amp; Transparency Notes</h2>
+      <ul>
+        <li>Only AI systems backed by verifiable repository artifacts, git history, or GitHub project records are listed under <strong>Confirmed from project records</strong>.</li>
+        <li>Systems listed under <strong>Manually declared AI systems</strong> are reported directly by the project maintainer for transparency, even where no automated marker exists in git history or project files.</li>
+        <li>Where an automated reference does not identify a specific vendor or model (such as &ldquo;Bot 8&rdquo; in Issue #11), no provider or model name is inferred.</li>
+        <li>For the full Markdown documentation and copy-ready disclosure variants (About dialog, README, and release notes), see <a href="AI_DISCLOSURE.md"><code>docs/AI_DISCLOSURE.md</code></a>.</li>
+      </ul>
+    </section>
+
+    <footer>
+      7ZLAF Studio &mdash; <a href="../README.md">README</a> &middot; <a href="AI_DISCLOSURE.md">Detailed AI Disclosure (Markdown)</a>
+    </footer>
+  </main>
+</body>
+</html>

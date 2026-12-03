@@ -269,3 +269,25 @@ To build the separate Windows preview executable, install those requirements in 
 The repository is split by platform so a change for one OS cannot break the other: `windows/` and `linux/` each hold their own copy of the application source and build files. A fix that applies to both must be made in both copies.
 
 The sources are [windows/src/7zlaf_player.py](windows/src/7zlaf_player.py) and [linux/7ZLAF_Studio_Portable/7zlaf_player.py](linux/7ZLAF_Studio_Portable/7zlaf_player.py); [HOW_IT_WORKS.txt](linux/7ZLAF_Studio_Portable/HOW_IT_WORKS.txt) provides deeper implementation notes, although some historical version and platform details may be outdated. Build dependencies are listed in `windows/requirements-windows.txt` and `linux/requirements-linux.txt`.
+
+### AI Disclosure
+
+7ZLAF Studio was developed with assistance from multiple AI-powered development and research tools. AI systems were used to assist with tasks such as code review, debugging, documentation, architecture discussion, testing ideas, UI concepts, and general development support. Final design, implementation, review, testing, and release decisions remained under human control.
+
+Confirmed from project records:
+- GitHub Copilot (assistant commits and co-authored changes)
+- GitHub Copilot Coding Agent (`copilot-swe-agent[bot]`)
+- GitHub Copilot Code Review (`copilot-pull-request-reviewer[bot]`)
+- GitHub Copilot Autofix (`Copilot Autofix powered by AI`)
+- Cursor Agent (Cursor Cloud Agents)
+- Gemini 4 Carbon
+
+Manually declared AI systems:
+- Gemini 4 Hydrogen
+- Gemini 4 Neon
+- Gemini 4 Carbon (also confirmed in project records)
+- GrokBot
+
+AI assistance does not imply ownership, endorsement, sponsorship, certification, partnership, or affiliation with any AI provider. References to specific AI systems are included solely for transparency regarding development tooling. Model usage may have varied over the project lifetime, and model availability, names, capabilities, and versions may change over time.
+
+For the full disclosure, evidence inventory, release-notes text, and website documentation page, see [docs/AI_DISCLOSURE.md](docs/AI_DISCLOSURE.md) and [docs/ai-disclosure.html](docs/ai-disclosure.html).
