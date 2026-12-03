@@ -1,0 +1,21 @@
+7ZLAF Studio — preliminary third-party notice index
+
+This file is NOT a complete legal notice, source offer, or evidence that any
+release is redistributable. It is not yet included in build outputs. Before
+shipping, identify the exact components in each artifact and include their
+complete copyright notices, licence texts, and corresponding source or offers
+as required. See LICENSE_REVIEW.md and MISSING_LICENSE_WARNINGS.md.
+
+Known tracked third-party materials include:
+- Mutagen: GPL-2.0-or-later; see the bundled Mutagen COPYING and metadata.
+- NumPy and bundled OpenBLAS/LAPACK/GCC runtime components: see the complete
+  bundled NumPy licence tree.
+- sounddevice, ModernGL, glcontext, soundfile and libsndfile: see their
+  bundled licence and licensing files, and review native codec components.
+- lfreist/hwinfo: MIT; its licence is staged by the hardware helper build.
+- PCI ID database: the helper build stages its source notice and BSD option.
+- Qt/PySide6, FFmpeg and other native libraries require separate complete,
+  version-specific notices and, where applicable, corresponding source.
+
+The tracked Linux FFmpeg configuration contains --enable-nonfree and GPL/FDK
+components; do not treat this notice as permission to distribute it.
