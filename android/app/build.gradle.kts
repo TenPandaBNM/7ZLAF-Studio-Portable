@@ -12,8 +12,9 @@ android {
         applicationId = "com.github.tenpandabnm.zlafplayer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.0.0.1-a"
+        versionCode = 2
+        versionName = "0.0.0.2-a"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildFeatures {
@@ -43,11 +44,15 @@ dependencies {
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.media3.session)
     implementation(libs.media3.common)
+    implementation(libs.ffmpeg.kit)
+    implementation(libs.smart.exception)
     implementation(libs.xz)
     implementation(libs.coroutines)
     debugImplementation(libs.compose.ui.tooling)
 
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation(libs.android.test.runner)
+    androidTestImplementation(libs.android.test.junit)
 }
 
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
@@ -58,5 +63,5 @@ tasks.register<org.gradle.api.tasks.Copy>("copyNamedDebugApk") {
     dependsOn("assembleDebug")
     from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
     into(rootProject.layout.projectDirectory.dir("dist"))
-    rename { "7ZLAF Player.apk" }
+    rename { "7ZLAF-Player-V${android.defaultConfig.versionName}.apk" }
 }

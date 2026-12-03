@@ -14,6 +14,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.io.RandomAccessFile
 
 class AudioEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -74,7 +75,7 @@ class AudioEngine {
         onPositionChanged?.invoke(startFrame, audio.numFrames)
         val frameSize = audio.channels * audio.sampleWidth
         val pcmOffset = startFrame * frameSize
-        val floatData = if (encoding == AudioFormat.ENCODING_PCM_FLOAT) {
+        val floatData = if (encoding == AudioFormat.ENCODING_PCM_FLOAT && audio.pcmFile == null) {
             pcmToFloat(audio.pcm, audio.sampleWidth, audio.channels)
         } else {
             null
@@ -83,7 +84,42 @@ class AudioEngine {
         playbackJob = scope.launch {
             try {
                 var writtenFrames = startFrame
-                if (floatData != null) {
+                if (audio.pcmFile != null) {
+                    RandomAccessFile(audio.pcmFile, "r").use { input ->
+                        input.seek(startFrame.toLong() * frameSize)
+                        val buffer = ByteArray(frameSize * 8192)
+                        while (writtenFrames < audio.numFrames && isActive) {
+                            val frames = minOf(8192, audio.numFrames - writtenFrames)
+                            val byteCount = frames * frameSize
+                            input.readFully(buffer, 0, byteCount)
+                            if (encoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                                val samples = pcmToFloat(buffer.copyOf(byteCount), audio.sampleWidth, audio.channels)
+                                var offset = 0
+                                while (offset < samples.size && isActive) {
+                                    val written = newTrack.write(samples, offset, samples.size - offset, AudioTrack.WRITE_BLOCKING)
+                                    if (written < 0) throw IOException("AudioTrack write failed: $written")
+                                    if (written == 0) continue
+                                    offset += written
+                                    withContext(Dispatchers.Main) {
+                                        onPositionChanged?.invoke(writtenFrames + offset / audio.channels, audio.numFrames)
+                                    }
+                                }
+                            } else {
+                                var offset = 0
+                                while (offset < byteCount && isActive) {
+                                    val written = newTrack.write(buffer, offset, byteCount - offset, AudioTrack.WRITE_BLOCKING)
+                                    if (written < 0) throw IOException("AudioTrack write failed: $written")
+                                    if (written == 0) continue
+                                    offset += written
+                                    withContext(Dispatchers.Main) {
+                                        onPositionChanged?.invoke(writtenFrames + offset / frameSize, audio.numFrames)
+                                    }
+                                }
+                            }
+                            writtenFrames += frames
+                        }
+                    }
+                } else if (floatData != null) {
                     var offset = startFrame * audio.channels
                     while (offset < floatData.size && isActive) {
                         val count = minOf(audio.channels * 8192, floatData.size - offset)

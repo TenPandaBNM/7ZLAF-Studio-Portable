@@ -8,6 +8,7 @@ import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -21,6 +22,8 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.github.tenpandabnm.zlafplayer.R
 import com.github.tenpandabnm.zlafplayer.decoder.DecodedAudio
 import com.github.tenpandabnm.zlafplayer.decoder.SevenZlafDecoder
+import com.github.tenpandabnm.zlafplayer.decoder.StandardAudioDecoder
+import com.github.tenpandabnm.zlafplayer.decoder.isSevenZlafHeader
 import com.github.tenpandabnm.zlafplayer.queue.QueueItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +47,7 @@ data class PlaybackUiState(
     val positionFrames: Int = 0,
     val durationFrames: Int = 0,
     val sampleRate: Int = 0,
+    val bitDepth: Int = 0,
     val playing: Boolean = false,
     val loading: Boolean = false,
     val currentIndex: Int = -1,
@@ -59,6 +63,7 @@ class ZlafMediaSessionService : MediaSessionService() {
     private val localBinder = LocalBinder()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val audioEngine = AudioEngine()
+    private val standardAudioDecoder by lazy { StandardAudioDecoder(this) }
     private val queue = mutableListOf<QueueItem>()
     private val prefetched = mutableMapOf<Int, DecodedAudio>()
 
@@ -95,6 +100,7 @@ class ZlafMediaSessionService : MediaSessionService() {
 
         player = ZlafPlayer()
         session = MediaSession.Builder(this, player).build()
+        addSession(requireNotNull(session))
         audioEngine.onPositionChanged = { frame, frames ->
             uiState = uiState.copy(positionFrames = frame, durationFrames = frames)
             refreshPlayer()
@@ -118,6 +124,7 @@ class ZlafMediaSessionService : MediaSessionService() {
         cancelCurrentDecode()
         cancelPrefetch()
         audioEngine.release()
+        releaseCurrentAudio()
         serviceScope.cancel()
         session?.release()
         session = null
@@ -136,7 +143,7 @@ class ZlafMediaSessionService : MediaSessionService() {
             cancelCurrentDecode()
             cancelPrefetch()
             audioEngine.stop()
-            currentAudio = null
+            releaseCurrentAudio()
             playWhenReady = false
             uiState = PlaybackUiState(currentIndex = -1)
         }
@@ -216,7 +223,7 @@ class ZlafMediaSessionService : MediaSessionService() {
         if (pendingPrefetch == null) cancelPrefetch()
         cancelCurrentDecode()
         audioEngine.stop()
-        currentAudio = null
+        releaseCurrentAudio()
         playWhenReady = true
         requestedPositionFrames = startFrame
         uiState = PlaybackUiState(
@@ -236,15 +243,29 @@ class ZlafMediaSessionService : MediaSessionService() {
                 val decoded = prefetched.remove(index)
                     ?: pendingPrefetch?.await()
                     ?: withContext(Dispatchers.IO) {
-                        SevenZlafDecoder.decode(readDocument(item.uri), cancellation)
+                        decodeAudio(item, cancellation)
                     }
-                if (cancellation.get() || uiState.currentIndex != index) return@launch
+                if (cancellation.get() || uiState.currentIndex != index) {
+                    releaseAudioFile(decoded)
+                    return@launch
+                }
                 currentAudio = decoded
                 requestedPositionFrames = startFrame.coerceIn(0, decoded.numFrames)
                 val tags = decoded.metadata["tags"] as? Map<*, *>
                 val title = tags?.get("title")?.toString()?.takeIf(String::isNotBlank) ?: item.name
                 val artist = tags?.get("artist")?.toString().orEmpty()
-                val art = decoded.metadata["art_bytes"] as? ByteArray
+                val art = (decoded.metadata["art_bytes"] as? ByteArray)?.takeIf { it.isNotEmpty() }
+                    ?: item.artworkUri?.let { uri ->
+                        try {
+                            readDocument(uri)
+                        } catch (error: IOException) {
+                            Log.w("ZlafMediaSessionService", "Unable to read folder artwork", error)
+                            null
+                        } catch (error: SecurityException) {
+                            Log.w("ZlafMediaSessionService", "Unable to access folder artwork", error)
+                            null
+                        }
+                    }
                 uiState = PlaybackUiState(
                     title = title,
                     artist = artist,
@@ -252,6 +273,7 @@ class ZlafMediaSessionService : MediaSessionService() {
                     positionFrames = requestedPositionFrames,
                     durationFrames = decoded.numFrames,
                     sampleRate = decoded.sampleRate,
+                    bitDepth = decoded.sampleWidth * 8,
                     playing = playWhenReady,
                     loading = false,
                     currentIndex = index,
@@ -295,11 +317,35 @@ class ZlafMediaSessionService : MediaSessionService() {
         if (nextIndex == prefetchIndex || nextIndex in prefetched) return
         cancelPrefetch()
         val item = queue[nextIndex]
+        if (!item.name.endsWith(".7zlaf", ignoreCase = true) && item.uri.scheme != "android.resource") return
         val cancellation = AtomicBoolean(false)
         prefetchIndex = nextIndex
         prefetchCancellation = cancellation
         prefetchJob = serviceScope.async(Dispatchers.IO) {
+            decodeAudio(item, cancellation)
+        }
+    }
+
+    private suspend fun decodeAudio(item: QueueItem, cancellation: AtomicBoolean): DecodedAudio =
+        if (item.name.endsWith(".7zlaf", ignoreCase = true) ||
+            item.uri.scheme == "android.resource" || hasSevenZlafHeader(item.uri)) {
             SevenZlafDecoder.decode(readDocument(item.uri), cancellation)
+        } else {
+            standardAudioDecoder.decode(item.uri)
+        }
+
+    private suspend fun hasSevenZlafHeader(uri: Uri): Boolean {
+        val input = contentResolver.openInputStream(uri) ?: throw IOException("Cannot open selected document")
+        return input.use { stream ->
+            val header = ByteArray(5)
+            var offset = 0
+            while (offset < header.size) {
+                currentCoroutineContext().ensureActive()
+                val count = stream.read(header, offset, header.size - offset)
+                if (count < 0) break
+                offset += count
+            }
+            offset == header.size && isSevenZlafHeader(header)
         }
     }
 
@@ -308,6 +354,17 @@ class ZlafMediaSessionService : MediaSessionService() {
         currentDecodeJob?.cancel()
         currentDecodeCancellation = null
         currentDecodeJob = null
+    }
+
+    private fun releaseCurrentAudio() {
+        currentAudio?.let(::releaseAudioFile)
+        currentAudio = null
+    }
+
+    private fun releaseAudioFile(audio: DecodedAudio) {
+        audio.pcmFile?.let { file ->
+            if (!file.delete() && file.exists()) Log.w("ZlafMediaSessionService", "Unable to remove cached audio")
+        }
     }
 
     private fun cancelPrefetch() {

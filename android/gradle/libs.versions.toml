@@ -19,6 +19,10 @@ lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-com
 lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
 media3-session = { module = "androidx.media3:media3-session", version.ref = "media3" }
 media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
+ffmpeg-kit = { module = "dev.ffmpegkit-maintained:ffmpeg-kit-min", version = "8.1.7" }
+smart-exception = { module = "com.arthenica:smart-exception-java", version = "0.2.1" }
+android-test-runner = { module = "androidx.test:runner", version = "1.6.2" }
+android-test-junit = { module = "androidx.test.ext:junit", version = "1.2.1" }
 xz = { module = "org.tukaani:xz", version.ref = "xz" }
 coroutines = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 

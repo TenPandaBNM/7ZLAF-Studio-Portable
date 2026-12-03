@@ -1,5 +1,7 @@
 package com.github.tenpandabnm.zlafplayer.decoder
 
+import java.io.File
+
 data class DecodedAudio(
     val metadata: Map<String, Any?>,
     val channels: Int,
@@ -7,6 +9,7 @@ data class DecodedAudio(
     val sampleRate: Int,
     val numFrames: Int,
     val pcm: ByteArray,
+    val pcmFile: File? = null,
 )
 
 data class ProbeInfo(

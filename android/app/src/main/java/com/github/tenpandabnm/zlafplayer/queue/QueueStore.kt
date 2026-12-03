@@ -5,7 +5,7 @@ import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class QueueItem(val uri: Uri, val name: String)
+data class QueueItem(val uri: Uri, val name: String, val artworkUri: Uri? = null)
 
 class QueueStore(context: Context) {
     private val prefs = context.getSharedPreferences("queue", Context.MODE_PRIVATE)
@@ -30,7 +30,8 @@ class QueueStore(context: Context) {
                             .takeIf(String::isNotBlank)
                             ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf(String::isNotBlank)
                             ?: "Track"
-                        add(QueueItem(uri, name))
+                        val artworkUri = item.optString("artworkUri").takeIf(String::isNotBlank)?.let(Uri::parse)
+                        add(QueueItem(uri, name, artworkUri))
                     }
                     is String -> {
                         val uri = Uri.parse(item)
@@ -45,7 +46,9 @@ class QueueStore(context: Context) {
     fun save(items: List<QueueItem>) {
         val array = JSONArray()
         items.forEach { item ->
-            array.put(JSONObject().put("uri", item.uri.toString()).put("name", item.name))
+            val entry = JSONObject().put("uri", item.uri.toString()).put("name", item.name)
+            item.artworkUri?.let { entry.put("artworkUri", it.toString()) }
+            array.put(entry)
         }
         prefs.edit()
             .putString("items", array.toString())
