@@ -2,3 +2,4 @@
 *.desktop text eol=lf
 linux/flatpak/zlaf-studio-launcher text eol=lf
 linux/appimage/AppRun text eol=lf
+android/gradlew text eol=lf
