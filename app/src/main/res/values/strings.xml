@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">7ZLAF Player</string>
+    <string name="playback_notification_channel">7ZLAF playback</string>
+    <string name="demo_track_name">7ZLAF Demo Track.7ZLAF</string>
+</resources>

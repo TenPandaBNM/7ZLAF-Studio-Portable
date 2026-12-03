@@ -2,5 +2,9 @@
 /.winbuild-venv/
 /build/
 /dist/
+.gradle/
+.kotlin/
+local.properties
+**/build/
 __pycache__/
 *.py[cod]
