@@ -39,6 +39,8 @@ class ChangelogGenerationTests(unittest.TestCase):
         self.assertIn("0.0.6.0 beta 4", page)
         self.assertIn("0.0.6.0 beta 5", page)
         self.assertIn("0.0.6.0 beta 6", page)
+        self.assertIn("0.0.6.0 beta 7", page)
+        self.assertLess(page.index("0.0.6.0 beta 7"), page.index("0.0.6.0 beta 6"))
         self.assertLess(page.index("0.0.6.0 beta 6"), page.index("0.0.6.0 beta 5"))
         self.assertLess(page.index("0.0.6.0 beta 5"), page.index("0.0.6.0 beta 4"))
         self.assertLess(page.index("0.0.6.0 beta 4"), page.index("beta 3 (3924233)"))

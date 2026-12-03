@@ -316,6 +316,51 @@ class MediaUITests(unittest.TestCase):
         self.assertTrue(save.call_args.args[6])
         self.assertIn("Saved verified metadata copy", self.window.activity.text())
 
+    def test_player_and_ripper_load_selected_drive_and_wait_for_disc(self):
+        page = self.window.disc_page
+        page.drives.addItem("test-device")
+        self.window.cd_auto_metadata_checkbox.setChecked(False)
+        self.window.placeholder_toggles["cd_auto_load_var"].setChecked(False)
+        track = {"track": 1, "sectors": 1, "start_lba": 0, "duration": 1 / 75}
+        toc = {"device": "test-device", "leadout_lba": 1, "tracks": [track]}
+        for action, expect_queue in ((page.scan, False), (self.window.load_cd_from_player, True)):
+            with self.subTest(action=action.__name__):
+                page.clear_disc(device="test-device")
+                with patch("media_services.disc_presence", side_effect=["empty", "pending", "ready"]), \
+                     patch.object(self.core, "close_optical_tray", return_value=(True, "closed")) as close, \
+                     patch.object(self.core, "read_cd_toc", return_value=toc) as read:
+                    action()
+                    self.wait_jobs()
+                close.assert_called_once_with("test-device")
+                read.assert_called_once_with("test-device")
+                self.assertIs(page.toc, toc)
+                self.assertEqual(self.window.audio_queue.has_cd_tracks(), expect_queue)
+        page.artist_entry.setText("Manual artist")
+        with patch("media_services.disc_presence", side_effect=["empty", "ready"]), \
+             patch.object(self.core, "close_optical_tray", return_value=(True, "closed")) as close, \
+             patch.object(self.core, "read_cd_toc", return_value=toc):
+            self.window.load_cd_from_player()
+            self.wait_jobs()
+        close.assert_called_once_with("test-device")
+        self.assertEqual(page.artist_entry.text(), "Manual artist")
+        replacement = {"device": "test-device", "leadout_lba": 2, "tracks": [track]}
+        with patch("media_services.disc_presence", return_value="ready"), \
+             patch.object(self.core, "read_cd_toc", return_value=replacement):
+            self.window.load_cd_from_player()
+            self.wait_jobs()
+        self.assertIs(page.toc, replacement)
+        self.assertEqual(page.artist_entry.text(), "")
+        self.assertTrue(self.window.audio_queue.has_cd_tracks())
+        page.clear_disc(device="test-device")
+        with patch("media_services.disc_presence", return_value="empty"), \
+             patch.object(self.core, "close_optical_tray", return_value=(False, "drive blocked")), \
+             patch.object(self.core, "read_cd_toc") as read:
+            self.window.load_cd_from_player()
+            self.wait_jobs()
+        read.assert_not_called()
+        self.assertIn("drive blocked", self.errors[-1])
+        self.assertIsNone(page.toc)
+
     def test_auto_cd_lookup_runs_once_per_insertion_and_respects_disable(self):
         page = self.window.disc_page
         page.drives.addItem("test-device")
@@ -908,8 +953,10 @@ class MediaUITests(unittest.TestCase):
         self.assertEqual(self.window.audio_queue.paths, (completed_rip,))
 
         # 2) Media Player "Load CD" loads disc into queue without autoplay
-        load_cd_btn.click()
-        self.wait_jobs()
+        with patch("media_services.disc_presence", return_value="ready"), \
+             patch.object(self.core, "read_cd_toc", return_value=toc):
+            load_cd_btn.click()
+            self.wait_jobs()
         self.assertEqual(len(self.window.audio_queue.paths), 3)
         self.assertEqual(self.window.media.playback_state, "stopped")
         self.assertEqual(self.window.audio_queue.paths[1].artist, "Edited Unqueued Artist")

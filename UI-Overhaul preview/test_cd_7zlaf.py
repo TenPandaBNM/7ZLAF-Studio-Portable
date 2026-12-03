@@ -1686,6 +1686,7 @@ class CdRip7zlafUiTests(unittest.TestCase):
         # 3) Online lookup failure visibly reports error, keeps playable local CD labels ("Track 01") and does NOT auto-play
         self.errors.clear()
         with patch("media_pages.disc_presence", return_value="ready"), \
+             patch("media_services.disc_presence", return_value="ready"), \
              patch.object(self.core, "read_cd_toc", return_value=toc), \
              patch.object(self.core, "fetch_cd_metadata_and_art_full", side_effect=OSError("Simulated provider TLS failure")):
             disc_page.scan()
@@ -1719,6 +1720,7 @@ class CdRip7zlafUiTests(unittest.TestCase):
             }
 
         with patch("media_pages.disc_presence", return_value="ready"), \
+             patch("media_services.disc_presence", return_value="ready"), \
              patch.object(self.core, "read_cd_toc", return_value=toc), \
              patch.object(self.core, "fetch_cd_metadata_and_art_full", side_effect=slow_late_lookup):
             disc_page.scan()
@@ -2008,6 +2010,7 @@ class CdRip7zlafUiTests(unittest.TestCase):
             }
 
         with patch("media_pages.disc_presence", return_value="ready"), \
+             patch("media_services.disc_presence", return_value="ready"), \
              patch.object(self.core, "read_cd_toc", return_value=toc), \
              patch.object(self.core, "fetch_cd_metadata_and_art_full", side_effect=slow_cd_lookup):
             disc_page.scan()

@@ -23,6 +23,7 @@ from media_services import (
     disc_presence,
     disc_signature,
     eject_disc,
+    load_audio_disc,
     lookup_conversion_metadata,
     normalize_encoder_backend,
     normalize_optical_device,
@@ -1090,7 +1091,7 @@ class DiscPage(QWidget):
         self.rip_button = None
         button_specs = [
             ("Refresh drives", self.refresh_drives, ""),
-            ("Scan audio CD", self.scan, ""),
+            ("Load / scan audio CD", self.scan, "loadRipperCd"),
             ("Look up disc online", self.lookup_metadata, ""),
             ("Eject", self.eject, "ejectRipperCd"),
             ("Rip selected tracks to WAV", self.rip, "ripSelectedCdTracks"),
@@ -1601,7 +1602,7 @@ class DiscPage(QWidget):
         expected_epoch = self._disc_epoch
         self.media.run_job(
             "Task",
-            lambda cancel, progress: classic_core().read_cd_toc(device),
+            lambda cancel, progress: load_audio_disc(device, cancel, progress),
             lambda toc: self._on_scan_completed(toc, expected_epoch=expected_epoch, expected_device=device),
         )
 
@@ -1620,15 +1621,16 @@ class DiscPage(QWidget):
         if not device:
             self.media.job_failed("Refresh and select an optical drive first.")
             return
-        if self.toc is not None and normalize_optical_device(self.toc.get("device")) == normalize_optical_device(device):
+        cached = self.toc if self.toc is not None and normalize_optical_device(self.toc.get("device")) == normalize_optical_device(device) else None
+        if cached is not None and (play_immediately or self._is_drive_busy_for_playback(device)):
             if play_immediately:
                 if self.play_cd_tracks is None:
                     self.media.job_failed("Direct CD playback is not connected in this view.")
                     return
-                self.play_cd_tracks(self.toc, self.toc["tracks"], metadata=self.disc_meta_result, artwork=self.disc_artwork)
+                self.play_cd_tracks(cached, cached["tracks"], metadata=self.disc_meta_result, artwork=self.disc_artwork)
             else:
                 self._sync_queue_for_current_disc(only_if_present=False)
-                self.media.status.emit(f"Loaded {len(self.toc['tracks'])} CD tracks from {device} into player queue.")
+                self.media.status.emit(f"Loaded {len(cached['tracks'])} CD tracks from {device} into player queue.")
             self._notify_disc_state_changed()
             return
         if not play_immediately and self._is_drive_busy_for_playback(device):
@@ -1637,20 +1639,26 @@ class DiscPage(QWidget):
         if play_immediately and self._is_drive_busy_for_playback(device) and self.release_drive is not None:
             self.release_drive(device)
         self._cancel_disc_lookup_jobs()
-        self.clear_disc(device=device)
+        self._disc_epoch += 1
         expected_epoch = self._disc_epoch
 
         def completed(toc):
             if self._disc_epoch != expected_epoch or self.drives.currentText() != device:
                 return
             self.detected_signature = disc_signature(toc)
+            if cached is not None and self.toc is cached and disc_signature(cached) == self.detected_signature:
+                self._sync_queue_for_current_disc(only_if_present=False)
+                self.media.status.emit(f"Loaded {len(cached['tracks'])} CD tracks from {device} into player queue.")
+                self._notify_disc_state_changed()
+                return
+            self.clear_disc(device=device)
             self.disc_loaded(toc, auto_queue=not play_immediately)
             if play_immediately and self.play_cd_tracks is not None:
                 self.play_cd_tracks(toc, toc["tracks"], metadata=self.disc_meta_result, artwork=self.disc_artwork)
             if self._auto_metadata_enabled():
                 self._start_auto_lookup_for_toc(toc, self._metadata_generation)
 
-        self.media.run_job("Task", lambda cancel, progress: classic_core().read_cd_toc(device), completed)
+        self.media.run_job("Task", lambda cancel, progress: load_audio_disc(device, cancel, progress), completed)
 
     def _start_auto_lookup_for_toc(self, toc, expected_generation: int):
         expected_sig = disc_signature(toc)

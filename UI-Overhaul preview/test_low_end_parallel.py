@@ -956,7 +956,7 @@ class LowEndParallelEncoderTests(unittest.TestCase):
         for platform_path in (win_player, lin_player):
             src_text = platform_path.read_text(encoding="utf-8")
             ast.parse(src_text, filename=str(platform_path))
-            self.assertIn("7ZLAF-Studio/0.0.6.0beta6", src_text, str(platform_path))
+            self.assertIn("7ZLAF-Studio/0.0.6.0beta7", src_text, str(platform_path))
             self.assertIn("def encode_audio_with_backend(", src_text, str(platform_path))
             self.assertIn("def run_studio_encoder_benchmark(", src_text, str(platform_path))
             self.assertIn("def list_audio_output_devices(", src_text, str(platform_path))

@@ -33,7 +33,7 @@ import email.utils as _email_utils
 #   anonymous/default-library bucket (per-User-Agent caps are aggregate across callers).
 # - Neither User-Agent identification nor OAuth2 user login increases the ~1 req/sec/IP rate limit
 #   or guarantees zero HTTP 503 responses under server load; retain client pacing + Retry-After backoff.
-MUSICBRAINZ_USER_AGENT = "7ZLAF-Studio/0.0.6.0beta6 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
+MUSICBRAINZ_USER_AGENT = "7ZLAF-Studio/0.0.6.0beta7 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
 _Z7_USER_AGENT = MUSICBRAINZ_USER_AGENT
 _MB_RATE_LOCK = threading.Lock()
 _MB_NEXT_ALLOWED_T = 0.0
@@ -10040,31 +10040,413 @@ def _linux_scsi_send_cdb(fd: int, cdb_bytes: bytes, timeout_ms: int = 8000) -> t
 
 
 def _control_tray_windows(dev: str, open_tray: bool) -> tuple[bool, str]:
-    """Win32 DeviceIoControl (unlock + IOCTL_STORAGE_EJECT/LOAD_MEDIA) with MCI fallback."""
-    drive = _normalize_optical_dev(dev)
-    k32 = _z7_ct.windll.kernel32
+    """Control the selected Windows optical drive via 64-bit typed Win32 IOCTLs, SCSI MMC, and verified MCI fallback."""
+    import ctypes.wintypes as _wt
+
+    raw = str(dev or "").strip()
+    if not raw:
+        detected = detect_optical_drives()
+        if not detected:
+            return False, "No optical drive detected"
+        raw = str(detected[0] or "").strip()
+    m = (
+        re.match(r"^(?:\\\\[.?]\\)?([A-Za-z]):[\\/]*$", raw)
+        or re.match(r"^([A-Za-z])$", raw)
+        or re.match(r"^([A-Za-z]):(?:\s|$)", raw)
+        or re.search(r"\(([A-Za-z]):\)", raw)
+    )
+    if not m:
+        return False, f"Invalid Windows optical drive '{dev}'"
+    drive = f"{m.group(1).upper()}:"
+    action = "EJECT" if open_tray else "LOAD"
+
+    def _invalid_handle(handle) -> bool:
+        return handle in (None, 0, -1, _z7_ct.c_void_p(-1).value)
+
+    def _fmt_win_error(prefix: str, code: int) -> str:
+        if code:
+            try:
+                detail = _z7_ct.FormatError(int(code)).strip()
+            except (OSError, ValueError, OverflowError):
+                detail = ""
+            if detail:
+                return f"{prefix} (WinError {code}: {detail})"
+            return f"{prefix} (WinError {code})"
+        return f"{prefix} (WinError 0)"
+
+    errors: list[str] = []
+    k32 = _win_kernel32()
+    if isinstance(k32, _z7_ct.CDLL):
+        k32.CreateFileW.restype = _wt.HANDLE
+        k32.CreateFileW.argtypes = [
+            _wt.LPCWSTR, _wt.DWORD, _wt.DWORD, _wt.LPVOID, _wt.DWORD, _wt.DWORD, _wt.HANDLE,
+        ]
+        k32.DeviceIoControl.restype = _wt.BOOL
+        k32.DeviceIoControl.argtypes = [
+            _wt.HANDLE, _wt.DWORD, _wt.LPVOID, _wt.DWORD,
+            _wt.LPVOID, _wt.DWORD, _z7_ct.POINTER(_wt.DWORD), _wt.LPVOID,
+        ]
+        k32.CloseHandle.restype = _wt.BOOL
+        k32.CloseHandle.argtypes = [_wt.HANDLE]
+        k32.GetDriveTypeW.restype = _wt.UINT
+        k32.GetDriveTypeW.argtypes = [_wt.LPCWSTR]
+
+    get_drive_type = getattr(k32, "GetDriveTypeW", None)
+    if callable(get_drive_type):
+        drive_type = get_drive_type(f"{drive}\\")
+        if type(drive_type) is int and drive_type != 5:
+            if drive_type in (0, 1):
+                return False, f"Optical drive {drive} not found (Win32 drive type {drive_type})"
+            return False, f"Drive {drive} is not an optical drive (Win32 drive type {drive_type})"
+
     vol = f"\\\\.\\{drive}"
-    h = k32.CreateFileW(vol, 0x80000000, 0x00000001 | 0x00000002, None, 3, 0, None)
-    if h not in (0, -1, _z7_ct.c_void_p(-1).value):
+
+    def _close_handle(handle, label: str, sink: list[str]) -> bool:
         try:
-            br = _z7_ct.c_ulong(0)
-            # IOCTL_STORAGE_MEDIA_REMOVAL (PreventMediaRemoval = 0 -> unlock)
-            unlock_buf = _z7_ct.c_ubyte(0)
-            k32.DeviceIoControl(h, 0x002D4804, _z7_ct.byref(unlock_buf), 1, None, 0, _z7_ct.byref(br), None)
-            code = 0x002D4808 if open_tray else 0x002D480C
-            if k32.DeviceIoControl(h, code, None, 0, None, 0, _z7_ct.byref(br), None):
-                return True, f"Win32 DeviceIoControl ({'EJECT' if open_tray else 'LOAD'})"
-        finally:
-            k32.CloseHandle(h)
+            _z7_ct.set_last_error(0)
+            if not k32.CloseHandle(handle):
+                sink.append(_fmt_win_error(f"Win32 CloseHandle ({label}) failed on {drive}", _z7_ct.get_last_error()))
+                return False
+            return True
+        except (OSError, _z7_ct.ArgumentError) as exc:
+            sink.append(f"Win32 CloseHandle ({label}) error on {drive}: {exc}")
+            return False
+
+    def _sptd_nodata(handle, cdb_bytes: bytes, timeout_s: int = 15) -> tuple[bool, int, int, bytes]:
+        req = _WinScsiPassThroughDirectWithSense()
+        req.sptd.Length = _z7_ct.sizeof(_WinScsiPassThroughDirect)
+        req.sptd.CdbLength = len(cdb_bytes)
+        req.sptd.SenseInfoLength = 32
+        req.sptd.DataIn = 2  # SCSI_IOCTL_DATA_UNSPECIFIED (no data transfer)
+        req.sptd.DataTransferLength = 0
+        req.sptd.TimeOutValue = timeout_s
+        req.sptd.DataBuffer = None
+        req.sptd.SenseInfoOffset = _WinScsiPassThroughDirectWithSense.sense.offset
+        for idx, b_val in enumerate(cdb_bytes):
+            req.sptd.Cdb[idx] = b_val
+        br_sptd = _wt.DWORD(0)
+        _z7_ct.set_last_error(0)
+        ok_sptd = bool(k32.DeviceIoControl(
+            handle, _WIN_IOCTL_SCSI_PASS_THROUGH_DIRECT, _z7_ct.byref(req), _z7_ct.sizeof(req),
+            _z7_ct.byref(req), _z7_ct.sizeof(req), _z7_ct.byref(br_sptd), None,
+        ))
+        return ok_sptd, _z7_ct.get_last_error(), int(req.sptd.ScsiStatus), bytes(req.sense)
+
+    def _open_scsi_rw(prefix: str, sink: list[str] | None):
+        _z7_ct.set_last_error(0)
+        try:
+            h_rw = _win_cd_open(drive, write_access=True)
+            if not _invalid_handle(h_rw):
+                return h_rw
+            err_rw = _z7_ct.get_last_error()
+        except OSError as exc:
+            err_rw = _z7_ct.get_last_error()
+            if err_rw == 32:
+                _z7_ct.set_last_error(0)
+                h_rw = k32.CreateFileW(
+                    vol, 0x80000000 | 0x40000000, 0x00000001 | 0x00000002 | 0x00000004, None, 3, 0, None,
+                )
+                if not _invalid_handle(h_rw):
+                    return h_rw
+                err_rw = _z7_ct.get_last_error()
+            if sink is not None:
+                sink.append(_fmt_win_error(prefix, err_rw) if err_rw else f"{prefix}: {exc}")
+            return None
+        if sink is not None:
+            sink.append(_fmt_win_error(prefix, err_rw))
+        return None
+
+    def _probe_drive_state() -> tuple[bool | None, bool | None, list[str]]:
+        ready_state: bool | None = None
+        door_open_state: bool | None = None
+        probe_notes: list[str] = []
+        try:
+            _z7_ct.set_last_error(0)
+            h_probe = k32.CreateFileW(vol, 0x80, 0x00000001 | 0x00000002 | 0x00000004, None, 3, 0, None)
+            if _invalid_handle(h_probe):
+                probe_notes.append(_fmt_win_error(f"CHECK_VERIFY2 open {vol} failed", _z7_ct.get_last_error()))
+            else:
+                try:
+                    br_probe = _wt.DWORD(0)
+                    _z7_ct.set_last_error(0)
+                    cv_res = k32.DeviceIoControl(h_probe, 0x002D0800, None, 0, None, 0, _z7_ct.byref(br_probe), None)
+                    if type(cv_res) in (int, bool):
+                        if cv_res:
+                            ready_state = True
+                        else:
+                            cv_err = _z7_ct.get_last_error()
+                            if cv_err in (21, 1110, 1112):
+                                ready_state = False
+                            else:
+                                probe_notes.append(_fmt_win_error(f"CHECK_VERIFY2 failed on {drive}", cv_err))
+                    else:
+                        probe_notes.append(f"CHECK_VERIFY2 returned non-boolean status on {drive}")
+                finally:
+                    _close_handle(h_probe, "probe", probe_notes)
+        except (OSError, _z7_ct.ArgumentError) as exc:
+            probe_notes.append(f"CHECK_VERIFY2 probe error on {drive}: {exc}")
+
+        try:
+            h_gesn = _open_scsi_rw(f"GESN open {vol} failed", probe_notes)
+            if h_gesn is not None:
+                try:
+                    ok_g, data_g, sense_g = _win_sptd_exec(
+                        h_gesn, bytes((0x4A, 0x01, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x08, 0x00)), 8, timeout_ms=5000,
+                    )
+                    if ok_g and len(data_g) >= 6 and int.from_bytes(data_g[0:2], "big") >= 4 and (data_g[2] & 0x87) == 0x04:
+                        door_open_state = bool(data_g[5] & 0x01)
+                    elif not ok_g:
+                        sk = (sense_g[2] & 0x0F) if len(sense_g) >= 3 else 0
+                        asc = sense_g[12] if len(sense_g) >= 13 else 0
+                        ascq = sense_g[13] if len(sense_g) >= 14 else 0
+                        probe_notes.append(f"GESN rejected on {drive} (sense {sk:02X}/{asc:02X}/{ascq:02X})")
+                    else:
+                        probe_notes.append(f"GESN media status unavailable on {drive}")
+                finally:
+                    _close_handle(h_gesn, "gesn", probe_notes)
+        except (OSError, _z7_ct.ArgumentError, ValueError) as exc:
+            probe_notes.append(f"GESN probe unavailable on {drive}: {exc}")
+
+        return ready_state, door_open_state, probe_notes
+
+    # 1. Win32 Storage / Volume IOCTLs (with firmware lock-count cycle and locked-only volume dismount retry)
+    primary_open_failed = False
     try:
-        winmm = _z7_ct.windll.winmm
-        cmd = f"set cdaudio door {'open' if open_tray else 'closed'}"
-        rc = winmm.mciSendStringW(cmd, None, 0, None)
-        if rc == 0:
-            return True, "Win32 MCI"
-        return False, f"Win32 MCI error {rc}"
-    except Exception as exc:
-        return False, str(exc)
+        _z7_ct.set_last_error(0)
+        h = k32.CreateFileW(vol, 0x80000000, 0x00000001 | 0x00000002, None, 3, 0, None)
+        open_err = _z7_ct.get_last_error()
+        if open_tray and _invalid_handle(h) and open_err == 32:
+            _z7_ct.set_last_error(0)
+            h = k32.CreateFileW(vol, 0x80000000, 0x00000001 | 0x00000002 | 0x00000004, None, 3, 0, None)
+            open_err = _z7_ct.get_last_error()
+        if not _invalid_handle(h):
+            vol_locked = False
+            ioctl_done = False
+            cleanup_errs: list[str] = []
+            try:
+                br = _wt.DWORD(0)
+                unlock_buf = _z7_ct.c_ubyte(0)
+                k32.DeviceIoControl(
+                    h, 0x002D4804, _z7_ct.byref(unlock_buf), _z7_ct.sizeof(unlock_buf),
+                    None, 0, _z7_ct.byref(br), None,
+                )
+                code = 0x002D4808 if open_tray else 0x002D480C
+                _z7_ct.set_last_error(0)
+                if k32.DeviceIoControl(h, code, None, 0, None, 0, _z7_ct.byref(br), None):
+                    ioctl_done = True
+                else:
+                    ioctl_err = _z7_ct.get_last_error()
+                    if open_tray:
+                        # Cycle cdrom.sys LockCount 0 -> 1 -> 0 so hardware SCSI PAMR(Prevent=0) reaches firmware
+                        lock_buf = _z7_ct.c_ubyte(1)
+                        k32.DeviceIoControl(
+                            h, 0x002D4804, _z7_ct.byref(lock_buf), _z7_ct.sizeof(lock_buf),
+                            None, 0, _z7_ct.byref(br), None,
+                        )
+                        k32.DeviceIoControl(
+                            h, 0x002D4804, _z7_ct.byref(unlock_buf), _z7_ct.sizeof(unlock_buf),
+                            None, 0, _z7_ct.byref(br), None,
+                        )
+                        _z7_ct.set_last_error(0)
+                        if k32.DeviceIoControl(h, 0x002D4808, None, 0, None, 0, _z7_ct.byref(br), None):
+                            ioctl_done = True
+                        else:
+                            ioctl_err = _z7_ct.get_last_error() or ioctl_err
+                            # Only dismount if FSCTL_LOCK_VOLUME succeeds first (never dismount unlocked volumes)
+                            _z7_ct.set_last_error(0)
+                            if k32.DeviceIoControl(h, 0x00090018, None, 0, None, 0, _z7_ct.byref(br), None):
+                                vol_locked = True
+                                _z7_ct.set_last_error(0)
+                                if k32.DeviceIoControl(h, 0x00090020, None, 0, None, 0, _z7_ct.byref(br), None):
+                                    _z7_ct.set_last_error(0)
+                                    if k32.DeviceIoControl(h, 0x002D4808, None, 0, None, 0, _z7_ct.byref(br), None):
+                                        ioctl_done = True
+                                    else:
+                                        ioctl_err = _z7_ct.get_last_error() or ioctl_err
+                                else:
+                                    errors.append(
+                                        _fmt_win_error(f"Win32 FSCTL_DISMOUNT_VOLUME failed on {drive}", _z7_ct.get_last_error())
+                                    )
+                            else:
+                                errors.append(
+                                    _fmt_win_error(f"Win32 FSCTL_LOCK_VOLUME failed on {drive}", _z7_ct.get_last_error())
+                                )
+                    else:
+                        _z7_ct.set_last_error(0)
+                        if k32.DeviceIoControl(h, 0x002D080C, None, 0, None, 0, _z7_ct.byref(br), None):
+                            ioctl_done = True
+                        else:
+                            ioctl_err = _z7_ct.get_last_error() or ioctl_err
+                    if not ioctl_done:
+                        errors.append(_fmt_win_error(f"Win32 DeviceIoControl {action} failed on {drive}", ioctl_err))
+            finally:
+                if vol_locked:
+                    try:
+                        br_unlk = _wt.DWORD(0)
+                        _z7_ct.set_last_error(0)
+                        if not k32.DeviceIoControl(h, 0x0009001C, None, 0, None, 0, _z7_ct.byref(br_unlk), None):
+                            unlk_err = _z7_ct.get_last_error()
+                            if unlk_err != 158:  # ERROR_NOT_LOCKED after dismount
+                                cleanup_errs.append(
+                                    _fmt_win_error(f"Win32 FSCTL_UNLOCK_VOLUME failed on {drive}", unlk_err)
+                                )
+                    except (OSError, _z7_ct.ArgumentError) as exc:
+                        cleanup_errs.append(f"Win32 FSCTL_UNLOCK_VOLUME error on {drive}: {exc}")
+                _close_handle(h, "volume", cleanup_errs)
+            if cleanup_errs:
+                errors.extend(cleanup_errs)
+            elif ioctl_done:
+                return True, f"Win32 DeviceIoControl ({action})"
+        else:
+            primary_open_failed = True
+            errors.append(_fmt_win_error(f"Win32 CreateFileW {vol} failed", open_err))
+            if not open_tray and open_err in (5, 32):
+                _z7_ct.set_last_error(0)
+                h_attr = k32.CreateFileW(vol, 0x80, 0x00000001 | 0x00000002 | 0x00000004, None, 3, 0, None)
+                if not _invalid_handle(h_attr):
+                    load2_done = False
+                    attr_cleanup_errs: list[str] = []
+                    try:
+                        br = _wt.DWORD(0)
+                        _z7_ct.set_last_error(0)
+                        if k32.DeviceIoControl(h_attr, 0x002D080C, None, 0, None, 0, _z7_ct.byref(br), None):
+                            load2_done = True
+                        else:
+                            errors.append(
+                                _fmt_win_error(f"Win32 DeviceIoControl LOAD2 failed on {drive}", _z7_ct.get_last_error())
+                            )
+                    finally:
+                        _close_handle(h_attr, "attributes", attr_cleanup_errs)
+                    if attr_cleanup_errs:
+                        errors.extend(attr_cleanup_errs)
+                    elif load2_done:
+                        return True, f"Win32 DeviceIoControl ({action})"
+    except (OSError, _z7_ct.ArgumentError) as exc:
+        errors.append(f"Win32 DeviceIoControl unavailable for {drive}: {exc}")
+
+    # 2. Direct Win32 SCSI MMC Pass-Through via shared _win_cd_open + _WinScsiPassThroughDirectWithSense
+    try:
+        h_scsi = _open_scsi_rw(f"Win32 SCSI open {vol} failed", None if primary_open_failed else errors)
+        if h_scsi is not None:
+            scsi_done = False
+            scsi_cleanup_errs: list[str] = []
+            try:
+                ok_pamr, err_pamr, st_pamr, _ = _sptd_nodata(
+                    h_scsi, bytes((0x1E, 0x00, 0x00, 0x00, 0x00, 0x00)), timeout_s=5,
+                )
+                ssu_loej = 0x02 if open_tray else 0x03
+                ok_ssu, err_ssu, st_ssu, sense_ssu = _sptd_nodata(
+                    h_scsi, bytes((0x1B, 0x00, 0x00, 0x00, ssu_loej, 0x00)), timeout_s=20,
+                )
+                if ok_ssu and st_ssu == 0:
+                    scsi_done = True
+                else:
+                    if not ok_pamr or st_pamr != 0:
+                        errors.append(
+                            _fmt_win_error(f"Win32 SCSI PAMR unlock failed on {drive}", err_pamr)
+                            if not ok_pamr else f"Win32 SCSI PAMR unlock failed on {drive} (SCSI status 0x{st_pamr:02X})"
+                        )
+                    if not ok_ssu:
+                        errors.append(_fmt_win_error(f"Win32 SCSI START_STOP_UNIT {action} failed on {drive}", err_ssu))
+                    else:
+                        sk = sense_ssu[2] & 0x0F
+                        asc = sense_ssu[12]
+                        ascq = sense_ssu[13]
+                        errors.append(
+                            f"Win32 SCSI START_STOP_UNIT {action} failed on {drive} "
+                            f"(SCSI status 0x{st_ssu:02X}, sense {sk:02X}/{asc:02X}/{ascq:02X})"
+                        )
+            finally:
+                _close_handle(h_scsi, "scsi", scsi_cleanup_errs)
+            if scsi_cleanup_errs:
+                errors.extend(scsi_cleanup_errs)
+            elif scsi_done:
+                return True, f"Win32 SCSI START_STOP_UNIT ({action})"
+    except (OSError, _z7_ct.ArgumentError) as exc:
+        if not primary_open_failed:
+            errors.append(f"Win32 SCSI pass-through unavailable for {drive}: {exc}")
+
+    # 3. Selected-drive Win32 MCI fallback (requires positive physical state verification)
+    pre_ready, pre_door_open, pre_probe_notes = _probe_drive_state()
+    try:
+        winmm = _z7_ct.WinDLL("winmm", use_last_error=True)
+        if isinstance(winmm, _z7_ct.CDLL):
+            winmm.mciSendStringW.restype = _wt.DWORD
+            winmm.mciSendStringW.argtypes = [_wt.LPCWSTR, _wt.LPWSTR, _wt.UINT, _wt.HANDLE]
+            winmm.mciGetErrorStringW.restype = _wt.BOOL
+            winmm.mciGetErrorStringW.argtypes = [_wt.DWORD, _wt.LPWSTR, _wt.UINT]
+
+        def _fmt_mci_error(stage: str, err_code: int) -> str:
+            get_err = getattr(winmm, "mciGetErrorStringW", None)
+            if callable(get_err):
+                err_buf = _z7_ct.create_unicode_buffer(256)
+                try:
+                    if get_err(err_code, err_buf, len(err_buf)):
+                        msg = err_buf.value.strip()
+                        if msg:
+                            return f"Win32 MCI {stage} error {err_code} ({msg})"
+                except (OSError, _z7_ct.ArgumentError, ValueError) as exc:
+                    return f"Win32 MCI {stage} error {err_code} (mciGetErrorStringW failed: {exc})"
+            return f"Win32 MCI {stage} error {err_code}"
+
+        alias = f"zlaf_cd_{drive[0]}_{_z7_threading.get_ident()}"
+        door_state = "open" if open_tray else "closed"
+        rc = int(winmm.mciSendStringW(f"open {drive} type cdaudio alias {alias} shareable wait", None, 0, None)) & 0xFFFFFFFF
+        if rc != 0:
+            errors.append(_fmt_mci_error(f"open {drive}", rc))
+        else:
+            mci_set_ok = False
+            mci_close_ok = False
+            try:
+                rc = int(winmm.mciSendStringW(f"set {alias} door {door_state} wait", None, 0, None)) & 0xFFFFFFFF
+                if rc == 0:
+                    mci_set_ok = True
+                else:
+                    errors.append(_fmt_mci_error(f"set {drive} door {door_state}", rc))
+            finally:
+                try:
+                    close_rc = int(winmm.mciSendStringW(f"close {alias} wait", None, 0, None)) & 0xFFFFFFFF
+                    if close_rc == 0:
+                        mci_close_ok = True
+                    else:
+                        errors.append(_fmt_mci_error(f"close {drive}", close_rc))
+                except (OSError, _z7_ct.ArgumentError) as exc:
+                    errors.append(f"Win32 MCI close {drive} failed: {exc}")
+
+            if mci_set_ok and mci_close_ok:
+                post_ready: bool | None = None
+                post_door_open: bool | None = None
+                post_probe_notes: list[str] = []
+                for attempt in range(6):
+                    if attempt > 0:
+                        _z7_t.sleep(0.25)
+                    post_ready, post_door_open, post_probe_notes = _probe_drive_state()
+                    if open_tray:
+                        if post_door_open is True or (pre_ready is True and post_ready is False):
+                            return True, f"Win32 MCI ({action})"
+                    else:
+                        if post_door_open is False or post_ready is True:
+                            return True, f"Win32 MCI ({action})"
+                    if post_door_open is None and post_ready is None:
+                        break
+                probe_detail = "; ".join(dict.fromkeys(pre_probe_notes + post_probe_notes))
+                suffix = f" ({probe_detail})" if probe_detail else ""
+                if open_tray and (post_door_open is False or (pre_ready is True and post_ready is True)):
+                    errors.append(
+                        f"Win32 MCI set {drive} door open reported success without ejecting media{suffix}"
+                    )
+                elif (not open_tray) and post_door_open is True:
+                    errors.append(
+                        f"Win32 MCI set {drive} door closed reported success while tray remained open{suffix}"
+                    )
+                else:
+                    errors.append(
+                        f"Win32 MCI set {drive} door {door_state} could not be verified{suffix}"
+                    )
+    except (OSError, _z7_ct.ArgumentError) as exc:
+        errors.append(f"Win32 MCI unavailable: {exc}")
+
+    return False, "; ".join(errors) if errors else f"Optical tray {action.lower()} failed for {drive}"
 
 
 def control_optical_tray(dev: str = "", open_tray: bool = True, settle_delay: float = 0.0) -> tuple[bool, str]:

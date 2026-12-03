@@ -595,7 +595,7 @@ class ServiceTests(unittest.TestCase):
         import threading
         import urllib.error
 
-        expected_ua = "7ZLAF-Studio/0.0.6.0beta6 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
+        expected_ua = "7ZLAF-Studio/0.0.6.0beta7 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
         self.assertEqual(self.core.MUSICBRAINZ_USER_AGENT, expected_ua)
         self.assertEqual(self.core.USER_AGENT, expected_ua)
         self.assertEqual(self.core._Z7_USER_AGENT, expected_ua)

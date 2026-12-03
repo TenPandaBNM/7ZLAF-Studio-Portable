@@ -245,8 +245,8 @@ class PreviewTests(unittest.TestCase):
         self.app.processEvents()
         self.assertFalse(self.window.full_screen_player.isVisible())
 
-    def test_beta6_banner_settings_and_about_versions_match(self):
-        self.assertEqual(PREVIEW_VERSION, "0.0.6.0beta 6")
+    def test_beta7_banner_settings_and_about_versions_match(self):
+        self.assertEqual(PREVIEW_VERSION, "0.0.6.0beta 7")
         banner = self.window.findChild(QLabel, "notice")
         self.assertTrue(banner.text().startswith(PREVIEW_VERSION + " PREVIEW"))
         self.assertEqual(self.window.runtime_info.text().splitlines()[0], PREVIEW_VERSION)

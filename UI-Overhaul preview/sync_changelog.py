@@ -10,6 +10,13 @@ import subprocess
 ROOT = Path(__file__).resolve().parent.parent
 
 PREVIEW_HISTORY = (
+    ("0.0.6.0 beta 7", (
+        "Linux exclusive ALSA negotiates exact hardware formats, with adaptive buffering and actionable device diagnostics; physical DAC acceptance remains outstanding.",
+        "V6 output stores encoder and mode provenance while retaining v5-compatible container encoding.",
+        "Player and ripper load actions close supported trays, wait for the disc and retry TOC reads; eject remains available on both platforms.",
+        "Pioneer optical tray and audio CD TOC were tested on Windows and WSL; native Bazzite optical testing remains outstanding.",
+        "MSI ProductVersion advances to 0.6.7; native Wayland remains the Linux preview display backend.",
+    )),
     ("0.0.6.0 beta 6", (
         "The logo banner, Settings and About share one release version; Windows no longer displays a Wayland alpha version suffix.",
         "Player artwork and metadata stay top-aligned in a compact card; full-screen transport reserves space for controls and separates long titles from buttons.",

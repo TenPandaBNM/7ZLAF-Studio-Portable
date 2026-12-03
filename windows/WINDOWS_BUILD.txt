@@ -39,10 +39,10 @@ its project-local build extension, then build:
   wix extension add WixToolset.UI.wixext/5.0.2
   .\build_msi.ps1
 The local .wix cache is ignored by git. The default output is
-`dist\7ZLAF-Studio-0.0.6.0beta6-preview-x64.msi`; use `-OutputPath`, `-PublishDir`, and
+`dist\7ZLAF-Studio-0.0.6.0beta7-preview-x64.msi`; use `-OutputPath`, `-PublishDir`, and
 `-PreviewDir` to supply alternative full paths. The displayed product name is
-`7ZLAF Studio 0.0.6.0beta 6 Preview`, while MSI's numeric ProductVersion is `0.6.6`.
-Beta 5 used `0.6.5`, beta 4 used `0.6.4`, beta 3 used `0.6.3`, beta 2 hotfix 1 used `0.6.2`, original beta 2 used `0.6.1` and beta 1 used `0.6.0`. This can upgrade older installations and future installers must use a higher numeric
+`7ZLAF Studio 0.0.6.0beta 7 Preview`, while MSI's numeric ProductVersion is `0.6.7`.
+Beta 6 used `0.6.6`, beta 5 used `0.6.5`, beta 4 used `0.6.4`, beta 3 used `0.6.3`, beta 2 hotfix 1 used `0.6.2`, original beta 2 used `0.6.1` and beta 1 used `0.6.0`. This can upgrade older installations and future installers must use a higher numeric
 version for a major upgrade; test upgrades in a disposable Windows environment.
 
 The per-user installer offers installation and output directory pages. The install
@@ -59,7 +59,7 @@ explicitly overridden; older installers without these values use the defaults.
 Uninstall removes the installer-owned values, not the user's output files.
 
 For unattended installation, use full absolute paths if overriding either property:
-  msiexec /i "7ZLAF-Studio-0.0.6.0beta6-preview-x64.msi" /qn INSTALLFOLDER="C:\Apps\7ZLAF" OUTPUTFOLDER="D:\Audio Output"
+  msiexec /i "7ZLAF-Studio-0.0.6.0beta7-preview-x64.msi" /qn INSTALLFOLDER="C:\Apps\7ZLAF" OUTPUTFOLDER="D:\Audio Output"
 Omit properties to retain saved upgrade values or use the defaults. Repair uses the
 saved values; change them on a major upgrade or by uninstalling and reinstalling.
 No installer operation creates or deletes the output folder or its contents.

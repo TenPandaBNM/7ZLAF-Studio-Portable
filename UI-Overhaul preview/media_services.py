@@ -12,6 +12,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import wave
 from pathlib import Path
 
@@ -571,6 +572,38 @@ def disc_presence(device):
             return "pending"
         raise OSError(f"Optical drive {device} returned unknown media status {state}.")
     raise RuntimeError("Automatic disc detection is supported on Windows and Linux only.")
+
+
+def load_audio_disc(device, cancellation, progress, *, timeout=30.0, poll_interval=0.5):
+    claim = claim_optical_drive(device, "load audio CD")
+    try:
+        cancellation.check()
+        core = classic_core()
+        if disc_presence(device) != "ready":
+            progress(f"Closing optical drive {device}...")
+            success, detail = core.close_optical_tray(device)
+            if not success:
+                raise RuntimeError(f"Could not close optical drive {device}: {detail}. Close the tray manually if the drive does not support motorized loading.")
+        progress(f"Waiting for an audio CD in {device}...")
+        deadline = time.monotonic() + timeout
+        last_error = None
+        while True:
+            cancellation.check()
+            if disc_presence(device) == "ready":
+                try:
+                    toc = core.read_cd_toc(device)
+                except (OSError, RuntimeError, ValueError) as error:
+                    last_error = error
+                else:
+                    cancellation.check()
+                    return toc
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                detail = f" Last TOC error: {last_error}" if last_error else " No disc became ready."
+                raise RuntimeError(f"Timed out waiting for an audio CD in {device}.{detail}")
+            cancellation.event.wait(min(poll_interval, remaining))
+    finally:
+        release_optical_drive(claim)
 
 
 def disc_signature(toc):
