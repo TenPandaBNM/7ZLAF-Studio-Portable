@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.Image
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -15,14 +17,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.VectorPath
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.github.tenpandabnm.zlafplayer.BuildConfig
 import com.github.tenpandabnm.zlafplayer.R
 import com.github.tenpandabnm.zlafplayer.queue.QueueItem
+import kotlinx.coroutines.delay
 
 @Composable
 fun PlayerScreen(
@@ -33,10 +44,16 @@ fun PlayerScreen(
     position: Int,
     duration: Int,
     sampleRate: Int,
+    bitDepth: Int,
     playing: Boolean,
     decoding: Boolean,
     currentIndex: Int,
     error: String?,
+    expressiveEnabled: Boolean,
+    expressiveSupported: Boolean,
+    showAbout: Boolean,
+    onAboutChange: (Boolean) -> Unit,
+    onExpressiveChange: (Boolean) -> Unit,
     onOpenFiles: () -> Unit,
     onOpenFolder: () -> Unit,
     onClearQueue: () -> Unit,
@@ -46,24 +63,40 @@ fun PlayerScreen(
     onSeek: (Int) -> Unit,
     onSelect: (Int) -> Unit,
 ) {
-    var showAbout by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     if (showAbout) {
         AlertDialog(
-            onDismissRequest = { showAbout = false },
+            onDismissRequest = { onAboutChange(false) },
             title = { Text("About") },
             text = {
                 Column {
-                    Text("7ZLAF Player")
+                    Text("7ZLAF Player v${BuildConfig.VERSION_NAME}")
                     Text("A player port of 7ZLAF Studio")
                     Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Material 3 Expressive")
+                            if (!expressiveSupported) {
+                                Text("Requires Android 16 or newer", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        Switch(
+                            checked = expressiveEnabled,
+                            onCheckedChange = onExpressiveChange,
+                            enabled = expressiveSupported,
+                            modifier = Modifier.semantics { contentDescription = "Material 3 Expressive" },
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
                     Text("XZ for Java 1.12 is used under the 0BSD licence.")
+                    Text("FFmpegKit and FFmpeg are used under the LGPL 3.0 licence.")
                 }
             },
             confirmButton = {
                 Row {
                     TextButton(onClick = { uriHandler.openUri("https://github.com/TenPandaBNM/7ZLAF-Studio-Portable") }) { Text("GitHub") }
-                    TextButton(onClick = { showAbout = false }) { Text("Close") }
+                    TextButton(onClick = { uriHandler.openUri("https://github.com/ffmpegkit-maintained/ffmpeg") }) { Text("FFmpegKit") }
+                    TextButton(onClick = { onAboutChange(false) }) { Text("Close") }
                 }
             },
         )
@@ -72,17 +105,18 @@ fun PlayerScreen(
         if (maxWidth >= 700.dp) {
             Row(Modifier.fillMaxSize()) {
                 QueuePanel(queue, currentIndex, onSelect, onOpenFiles, onOpenFolder, onClearQueue, Modifier.weight(0.36f).fillMaxHeight())
-                PlayerPanel(title, artist, artwork, position, duration, sampleRate, playing, decoding, currentIndex, error, onPlayPause, onPrevious, onNext, onSeek, { showAbout = true }, Modifier.weight(0.64f).fillMaxHeight())
+                PlayerPanel(title, artist, artwork, position, duration, sampleRate, bitDepth, playing, decoding, currentIndex, error, expressiveEnabled, onPlayPause, onPrevious, onNext, onSeek, { onAboutChange(true) }, Modifier.weight(0.64f).fillMaxHeight())
             }
         } else {
             Column(Modifier.fillMaxSize()) {
-                PlayerPanel(title, artist, artwork, position, duration, sampleRate, playing, decoding, currentIndex, error, onPlayPause, onPrevious, onNext, onSeek, { showAbout = true }, Modifier.fillMaxWidth().weight(1f))
+                PlayerPanel(title, artist, artwork, position, duration, sampleRate, bitDepth, playing, decoding, currentIndex, error, expressiveEnabled, onPlayPause, onPrevious, onNext, onSeek, { onAboutChange(true) }, Modifier.fillMaxWidth().weight(1f))
                 QueuePanel(queue, currentIndex, onSelect, onOpenFiles, onOpenFolder, onClearQueue, Modifier.fillMaxWidth().height(260.dp))
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun PlayerPanel(
     title: String,
@@ -91,10 +125,12 @@ private fun PlayerPanel(
     position: Int,
     duration: Int,
     sampleRate: Int,
+    bitDepth: Int,
     playing: Boolean,
     decoding: Boolean,
     currentIndex: Int,
     error: String?,
+    expressiveEnabled: Boolean,
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
@@ -106,6 +142,16 @@ private fun PlayerPanel(
         mutableFloatStateOf(if (duration > 0) position.toFloat() / duration else 0f)
     }
     var isScrubbing by remember { mutableStateOf(false) }
+    val audioFormat = formatAudioInfo(sampleRate, bitDepth)
+    var showAudioFormat by remember(currentIndex, audioFormat) { mutableStateOf(false) }
+    LaunchedEffect(currentIndex, audioFormat) {
+        if (audioFormat != null) {
+            while (true) {
+                delay(4_000)
+                showAudioFormat = !showAudioFormat
+            }
+        }
+    }
     LaunchedEffect(position, duration, currentIndex) {
         if (!isScrubbing) sliderValue = if (duration > 0) position.toFloat() / duration else 0f
     }
@@ -116,15 +162,48 @@ private fun PlayerPanel(
     BoxWithConstraints(modifier.padding(20.dp)) {
         val artworkSize = minOf(220.dp, (maxHeight - 300.dp).coerceAtLeast(140.dp))
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onAbout) { Text("About") }
+            Row(Modifier.fillMaxWidth().statusBarsPadding(), horizontalArrangement = Arrangement.End) {
+                OutlinedIconButton(onClick = onAbout, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                    Icon(Icons.Outlined.Info, contentDescription = "About")
+                }
             }
             Spacer(Modifier.weight(1f))
             Box(Modifier.size(artworkSize), contentAlignment = Alignment.Center) {
                 Surface(Modifier.fillMaxSize(), shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceVariant) {
                     if (bitmap == null) {
+                        val logo = if (expressiveEnabled) {
+                            val source = ImageVector.vectorResource(R.drawable.player_logo_vector)
+                            val primary = MaterialTheme.colorScheme.primary
+                            val detail = MaterialTheme.colorScheme.onSurface
+                            val vector = remember(source, primary, detail) {
+                                ImageVector.Builder(
+                                    defaultWidth = source.defaultWidth,
+                                    defaultHeight = source.defaultHeight,
+                                    viewportWidth = source.viewportWidth,
+                                    viewportHeight = source.viewportHeight,
+                                ).apply {
+                                    source.root.forEach { node ->
+                                        require(node is VectorPath)
+                                        val color = when (node.name) {
+                                            "primary" -> primary
+                                            "detail" -> detail
+                                            else -> error("Unexpected logo path: ${node.name}")
+                                        }
+                                        addPath(
+                                            pathData = node.pathData,
+                                            pathFillType = node.pathFillType,
+                                            fill = SolidColor(color),
+                                            fillAlpha = node.fillAlpha,
+                                        )
+                                    }
+                                }.build()
+                            }
+                            rememberVectorPainter(vector)
+                        } else {
+                            painterResource(R.drawable.player_logo)
+                        }
                         Image(
-                            painter = painterResource(R.drawable.player_logo),
+                            painter = logo,
                             contentDescription = "7ZLAF logo",
                             modifier = Modifier.fillMaxSize().padding(4.dp),
                             contentScale = ContentScale.Fit,
@@ -141,7 +220,16 @@ private fun PlayerPanel(
             }
             Spacer(Modifier.height(20.dp))
             Text(title.ifBlank { "No track selected" }, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(artist.ifBlank { "7ZLAF Player" }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceVariant) {
+                Text(
+                    if (showAudioFormat && audioFormat != null) audioFormat else artist.ifBlank { "7ZLAF Player" },
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Spacer(Modifier.height(12.dp))
             if (decoding) LinearProgressIndicator(Modifier.fillMaxWidth())
             Slider(
@@ -165,13 +253,27 @@ private fun PlayerPanel(
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = onPrevious) { Text("Previous") }
-                FilledTonalButton(onClick = onPlayPause) { Text(if (playing) "Pause" else "Play") }
-                Button(onClick = onNext) { Text("Next") }
+                if (expressiveEnabled) {
+                    Button(onClick = onPrevious, shapes = ButtonDefaults.shapes()) { Text("Previous") }
+                    FilledTonalButton(onClick = onPlayPause, shapes = ButtonDefaults.shapes()) { Text(if (playing) "Pause" else "Play") }
+                    Button(onClick = onNext, shapes = ButtonDefaults.shapes()) { Text("Next") }
+                } else {
+                    Button(onClick = onPrevious) { Text("Previous") }
+                    FilledTonalButton(onClick = onPlayPause) { Text(if (playing) "Pause" else "Play") }
+                    Button(onClick = onNext) { Text("Next") }
+                }
             }
             Spacer(Modifier.weight(1f))
         }
     }
+}
+
+internal fun formatAudioInfo(sampleRate: Int, bitDepth: Int): String? {
+    if (sampleRate <= 0 || bitDepth <= 0) return null
+    val whole = sampleRate / 1000
+    val remainder = sampleRate % 1000
+    val rate = if (remainder == 0) "$whole" else "$whole.${remainder.toString().padStart(3, '0').trimEnd('0')}"
+    return "$rate kHz • $bitDepth-bit"
 }
 
 private fun formatTime(frames: Int, sampleRate: Int): String {

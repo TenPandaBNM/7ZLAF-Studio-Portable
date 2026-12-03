@@ -14,21 +14,34 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.github.tenpandabnm.zlafplayer.player.PlaybackUiState
+import com.github.tenpandabnm.zlafplayer.decoder.isSupportedAudioFile
 import com.github.tenpandabnm.zlafplayer.player.ZlafMediaSessionService
 import com.github.tenpandabnm.zlafplayer.queue.QueueItem
 import com.github.tenpandabnm.zlafplayer.queue.QueueStore
+import com.github.tenpandabnm.zlafplayer.queue.FolderFile
+import com.github.tenpandabnm.zlafplayer.queue.findFolderArtwork
 import com.github.tenpandabnm.zlafplayer.ui.PlayerScreen
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +52,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var queueStore: QueueStore
     private val queue = mutableStateListOf<QueueItem>()
     private var playback by mutableStateOf(PlaybackUiState())
+    private var expressivePreference by mutableStateOf(true)
     private var playerService: ZlafMediaSessionService? = null
     private var bound = false
 
@@ -81,6 +95,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val appearancePreferences = getSharedPreferences("appearance", MODE_PRIVATE)
+        expressivePreference = appearancePreferences.getBoolean("expressive", true)
         queueStore = QueueStore(this)
         val demoTrack = QueueItem(
             Uri.parse("android.resource://$packageName/raw/demo_track"),
@@ -95,7 +111,14 @@ class MainActivity : ComponentActivity() {
         requestNotificationPermissionIfNeeded()
 
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            val expressiveSupported = supportsExpressiveUi(Build.VERSION.SDK_INT)
+            val expressiveEnabled = expressiveSupported && expressivePreference
+            val lightSystemBars = expressiveEnabled && !isSystemInDarkTheme()
+            var showAbout by remember { mutableStateOf(false) }
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = lightSystemBars
+            }
+            PlayerTheme(expressiveEnabled) {
                 Surface(Modifier.fillMaxSize()) {
                     PlayerScreen(
                         queue = queue,
@@ -105,10 +128,19 @@ class MainActivity : ComponentActivity() {
                         position = playback.positionFrames,
                         duration = playback.durationFrames,
                         sampleRate = playback.sampleRate,
+                        bitDepth = playback.bitDepth,
                         playing = playback.playing,
                         decoding = playback.loading,
                         currentIndex = playback.currentIndex,
                         error = playback.error,
+                        expressiveEnabled = expressiveEnabled,
+                        expressiveSupported = expressiveSupported,
+                        showAbout = showAbout,
+                        onAboutChange = { showAbout = it },
+                        onExpressiveChange = {
+                            expressivePreference = it
+                            appearancePreferences.edit().putBoolean("expressive", it).apply()
+                        },
                         onOpenFiles = { openFiles.launch(arrayOf("*/*")) },
                         onOpenFolder = { openTree.launch(null) },
                         onClearQueue = { clearQueue() },
@@ -119,6 +151,7 @@ class MainActivity : ComponentActivity() {
                         onSelect = { playerService?.playAt(it) },
                     )
                 }
+
             }
         }
     }
@@ -203,11 +236,13 @@ class MainActivity : ComponentActivity() {
                     DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                     DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                     DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE,
                 ),
                 null,
                 null,
                 null,
             ) ?: throw IOException("The selected document provider could not list this folder")
+            val files = mutableListOf<FolderFile>()
             cursor.use {
                 while (it.moveToNext()) {
                     val id = it.getString(0) ?: continue
@@ -215,13 +250,18 @@ class MainActivity : ComponentActivity() {
                     val mimeType = it.getString(2)
                     if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
                         pendingDirectories.addLast(id)
-                    } else if (name.endsWith(".7zlaf", ignoreCase = true)) {
-                        result += QueueItem(
-                            DocumentsContract.buildDocumentUriUsingTree(tree, id),
-                            name,
-                        )
+                    } else {
+                        files += FolderFile(id, name, if (it.isNull(3)) 0 else it.getLong(3))
                     }
                 }
+            }
+            for (file in files.filter { isSupportedAudioFile(it.name) }) {
+                val artwork = findFolderArtwork(file.name, files)
+                result += QueueItem(
+                    DocumentsContract.buildDocumentUriUsingTree(tree, file.id),
+                    file.name,
+                    artwork?.let { DocumentsContract.buildDocumentUriUsingTree(tree, it.id) },
+                )
             }
         }
         return result
@@ -229,5 +269,19 @@ class MainActivity : ComponentActivity() {
 
     private fun showError(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+}
+
+internal fun supportsExpressiveUi(sdkInt: Int): Boolean = sdkInt >= Build.VERSION_CODES.BAKLAVA
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PlayerTheme(expressive: Boolean, content: @Composable () -> Unit) {
+    if (expressive) {
+        val context = LocalContext.current
+        val colors = if (isSystemInDarkTheme()) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        MaterialExpressiveTheme(colorScheme = colors, content = content)
+    } else {
+        MaterialTheme(colorScheme = darkColorScheme(), content = content)
     }
 }
