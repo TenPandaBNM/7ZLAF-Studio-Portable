@@ -24,19 +24,80 @@ The player Load CD and ripper Load / scan audio CD actions close the selected tr
 
 ## Screenshots
 
-Captured from the v0.0.5.37 Linux Flatpak in an isolated virtual display with software OpenGL; no music files or CD were loaded. Appearance and available devices depend on your system.
+Captured from the v0.0.6.0-rc1 Qt app on Windows 11. Main pages are a maximised 1920×1009 window; the mini player is 320×640 and full screen is 1920×1080. No music files or CD were loaded. Appearance and available devices depend on your system.
 
-### Music player and visualizer
+### Music player
 
-![Linux music player with spectrum visualizer and equalizer](docs/screenshots/linux-player.png)
+![Music player](docs/screenshots/rc1-win11-music-player.png)
 
-### Audio CD ripper
+### Play queue
 
-![Linux CD ripper with drive selection, metadata and error-correction options](docs/screenshots/linux-cd-ripper.png)
+![Play queue](docs/screenshots/rc1-win11-play-queue.png)
+
+### CD ripper
+
+![CD ripper](docs/screenshots/rc1-win11-cd-ripper.png)
+
+### Single-track conversion
+
+![Single-track conversion](docs/screenshots/rc1-win11-single-track.png)
 
 ### Batch album conversion
 
-![Linux batch album converter with input, output, metadata and conversion settings](docs/screenshots/linux-batch-converter.png)
+![Batch album conversion](docs/screenshots/rc1-win11-batch-converter.png)
+
+### Metadata editor
+
+![Metadata editor](docs/screenshots/rc1-win11-metadata.png)
+
+### Mini player
+
+![Mini player](docs/screenshots/rc1-win11-mini-player.png)
+
+### Full screen
+
+![Full screen](docs/screenshots/rc1-win11-fullscreen.png)
+
+### About
+
+![About](docs/screenshots/rc1-win11-about.png)
+
+<details>
+<summary>Settings tabs</summary>
+
+### Appearance
+
+![Settings — Appearance](docs/screenshots/rc1-win11-settings-appearance.png)
+
+### Playback
+
+![Settings — Playback](docs/screenshots/rc1-win11-settings-playback.png)
+
+### CD ripper
+
+![Settings — CD ripper](docs/screenshots/rc1-win11-settings-cd-ripper.png)
+
+### Conversion
+
+![Settings — Conversion](docs/screenshots/rc1-win11-settings-conversion.png)
+
+### Batch converter
+
+![Settings — Batch converter](docs/screenshots/rc1-win11-settings-batch-converter.png)
+
+### Metadata
+
+![Settings — Metadata](docs/screenshots/rc1-win11-settings-metadata.png)
+
+### Diagnostics
+
+![Settings — Diagnostics](docs/screenshots/rc1-win11-settings-diagnostics.png)
+
+### System info
+
+![Settings — System info](docs/screenshots/rc1-win11-settings-system-info.png)
+
+</details>
 
 ## Features
 
