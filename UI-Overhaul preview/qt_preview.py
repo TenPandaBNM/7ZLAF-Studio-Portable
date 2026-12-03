@@ -99,6 +99,17 @@ LEGACY_TOGGLES = (
     ("Diagnostics", "terminal_changelog_all", "Change-log terminal: all tabs", True),
 )
 
+ABOUT_AI_DISCLOSURE = (
+    "7ZLAF Studio was developed with assistance from AI development and research tools "
+    "(including code review, debugging, documentation, testing ideas, and UI concepts); "
+    "final design, implementation, review, testing, and release decisions remained under human control.\n"
+    "Confirmed from project records: GitHub Copilot (including Copilot Coding Agent, Copilot Code Review, "
+    "and Copilot Autofix), Cursor Agent, and Gemini 4 Carbon.\n"
+    "Manually declared: Gemini 4 Hydrogen, Gemini 4 Neon, Gemini 4 Carbon (also confirmed in project records), and GrokBot.\n"
+    "Usage may have varied over the project lifetime, and model availability, names, and versions may change. "
+    "AI assistance does not imply ownership, endorsement, sponsorship, certification, partnership, or affiliation with any AI provider."
+)
+
 CHANGELOG_LINK_HTML = '<a href="changelog" style="color: {color}; text-decoration: underline;">View full change log</a>'
 
 STYLE = """
@@ -1801,7 +1812,7 @@ class PreviewWindow(QMainWindow):
         dialog = self.create_appearance_dialog(self.settings_dialog)
         dialog.setObjectName("aboutDialog")
         dialog.setWindowTitle("About 7ZLAF Studio")
-        dialog.resize(500, 400)
+        dialog.resize(560, 560)
         layout = QVBoxLayout(dialog)
         heading = QHBoxLayout()
         logo = QLabel(dialog)
@@ -1829,9 +1840,18 @@ class PreviewWindow(QMainWindow):
         changes.setWordWrap(True)
         scroll = QScrollArea(dialog)
         scroll.setObjectName("aboutScroll")
+        scroll.setMinimumHeight(110)
         scroll.setWidgetResizable(True)
         scroll.setWidget(changes)
         layout.addWidget(scroll, 1)
+        ai_title = QLabel("AI Disclosure", dialog)
+        ai_title.setObjectName("sectionTitle")
+        layout.addWidget(ai_title)
+        ai_disclosure = QLabel(ABOUT_AI_DISCLOSURE, dialog)
+        ai_disclosure.setObjectName("aboutAiDisclosure")
+        ai_disclosure.setWordWrap(True)
+        ai_disclosure.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(ai_disclosure)
         link = QLabel(CHANGELOG_LINK_HTML.format(color="#8ed7ff" if self.is_dark_theme() else "#0067a3"), dialog)
         link.setObjectName("fullChangelogLink")
         link.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)

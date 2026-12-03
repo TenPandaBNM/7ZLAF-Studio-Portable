@@ -665,13 +665,22 @@ class PreviewTests(unittest.TestCase):
         self.assertIn("Wayland", dialog.findChild(QLabel, "aboutChanges").text())
         self.assertIn(PREVIEW_VERSION, dialog.findChild(QLabel, "aboutNotice").text())
         self.assertEqual(dialog.findChild(QLabel, "aboutRuntime").text(), self.window.runtime_info.text())
+        ai_text = dialog.findChild(QLabel, "aboutAiDisclosure").text()
+        self.assertIn("human control", ai_text)
+        self.assertIn("Confirmed from project records:", ai_text)
+        self.assertIn("GitHub Copilot", ai_text)
+        self.assertIn("Cursor Agent", ai_text)
+        self.assertIn("Manually declared:", ai_text)
+        for declared in ("Gemini 4 Hydrogen", "Gemini 4 Neon", "Gemini 4 Carbon", "GrokBot"):
+            self.assertIn(declared, ai_text)
+        self.assertIn("does not imply ownership, endorsement", ai_text)
         for theme in ("light", "dark"):
             self.window.theme_combo.setCurrentIndex(self.window.theme_combo.findData(theme))
             self.app.processEvents()
             image = dialog.grab().toImage()
             ratio = image.devicePixelRatio()
             background = image.pixelColor(2, 2)
-            for name in ("aboutVersion", "aboutNotice", "aboutRuntime", "aboutChanges"):
+            for name in ("aboutVersion", "aboutNotice", "aboutRuntime", "aboutChanges", "aboutAiDisclosure"):
                 label = dialog.findChild(QLabel, name)
                 point = label.mapTo(dialog, label.rect().topLeft())
                 left, top = round(point.x() * ratio), round(point.y() * ratio)
