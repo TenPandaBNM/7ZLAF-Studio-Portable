@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+	<!-- InstallDir-style flow with an additional output-folder page. -->
+	<UI Id="StudioUI">
+	  <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+	  <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+	  <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+	  <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+	  <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+	  <Property Id="OUTPUTDIRPROPERTY" Value="OUTPUTFOLDER" />
+	  <Property Id="ARPNOMODIFY" Value="1" />
+	  <DialogRef Id="WelcomeDlg" />
+	  <DialogRef Id="InstallDirDlg" />
+	  <DialogRef Id="BrowseDlg" />
+	  <DialogRef Id="VerifyReadyDlg" />
+	  <DialogRef Id="MaintenanceWelcomeDlg" />
+	  <DialogRef Id="MaintenanceTypeDlg" />
+	  <DialogRef Id="ExitDialog" />
+	  <DialogRef Id="DiskCostDlg" />
+	  <DialogRef Id="ErrorDlg" />
+	  <DialogRef Id="FatalError" />
+	  <DialogRef Id="FilesInUse" />
+	  <DialogRef Id="MsiRMFilesInUse" />
+	  <DialogRef Id="PrepareDlg" />
+	  <DialogRef Id="ProgressDlg" />
+	  <DialogRef Id="ResumeDlg" />
+	  <DialogRef Id="UserExit" />
+	  <DialogRef Id="CancelDlg" />
+
+	  <Dialog Id="OutputDirDlg" Width="370" Height="270" Title="[ProductName] Setup">
+		<Control Id="Title" Type="Text" X="20" Y="20" Width="330" Height="20" Text="{\WixUI_Font_Bigger}Default rip and conversion folder" />
+		<Control Id="Description" Type="Text" X="20" Y="55" Width="330" Height="35" Text="Choose where the production app saves rips and conversions by default. You can choose a different folder in the app." />
+		<Control Id="Folder" Type="PathEdit" X="20" Y="100" Width="320" Height="18" Property="OUTPUTDIRPROPERTY" Indirect="yes" />
+		<Control Id="Change" Type="PushButton" X="20" Y="125" Width="56" Height="17" Text="Browse..." />
+		<Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="&amp;Back" />
+		<Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="&amp;Next" />
+		<Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
+		  <Publish Event="SpawnDialog" Value="CancelDlg" />
+		</Control>
+	  </Dialog>
+
+	  <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Condition="NOT Installed" />
+	  <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed AND PATCH" />
+	  <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" />
+	  <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="_BrowseProperty" Value="INSTALLFOLDER" Order="1" />
+	  <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="SpawnDialog" Value="BrowseDlg" Order="2" />
+	  <Publish Dialog="InstallDirDlg" Control="Next" Event="CheckTargetPath" Value="[WIXUI_INSTALLDIR]" Order="1" />
+	  <Publish Dialog="InstallDirDlg" Control="Next" Event="SetTargetPath" Value="[WIXUI_INSTALLDIR]" Order="2" />
+	  <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="OutputDirDlg" Order="3" />
+	  <Publish Dialog="OutputDirDlg" Control="Change" Property="_BrowseProperty" Value="OUTPUTFOLDER" Order="1" />
+	  <Publish Dialog="OutputDirDlg" Control="Change" Event="SpawnDialog" Value="BrowseDlg" Order="2" />
+	  <Publish Dialog="OutputDirDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg" />
+	  <Publish Dialog="OutputDirDlg" Control="Next" Event="CheckTargetPath" Value="[OUTPUTDIRPROPERTY]" Order="1" />
+	  <Publish Dialog="OutputDirDlg" Control="Next" Event="SetTargetPath" Value="[OUTPUTDIRPROPERTY]" Order="2" />
+	  <Publish Dialog="OutputDirDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="3" />
+	  <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OutputDirDlg" Condition="NOT Installed" />
+	  <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Condition="Installed AND NOT PATCH" />
+	  <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Condition="Installed AND PATCH" />
+	  <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+	  <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+	  <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" Order="2" />
+	  <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" Order="2" />
+	  <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" />
+	</UI>
+	<UIRef Id="WixUI_Common" />
+  </Fragment>
+</Wix>

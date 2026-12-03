@@ -1,6 +1,7 @@
 /.windows-build-venv/
 /.winbuild-venv/
 /windows/.windows-build-venv/
+/windows/.wix/
 /windows/build/
 /windows/dist/
 /linux/build/
@@ -8,5 +9,6 @@
 /.flatpak-builder/
 /build/
 /dist/
+/UI-Overhaul preview/hardware/
 __pycache__/
 *.py[cod]

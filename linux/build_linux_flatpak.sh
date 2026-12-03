@@ -15,7 +15,7 @@ if [[ -z "$PYTHON" ]]; then
   echo "Python 3.15 is required to match the bundled native-extension ABI." >&2
   exit 1
 fi
-for tool in flatpak flatpak-builder; do
+for tool in flatpak flatpak-builder cc; do
   if ! command -v "$tool" >/dev/null 2>&1; then
 	echo "Missing required tool: $tool" >&2
 	exit 1
@@ -37,7 +37,8 @@ if [[ -z "$DB_LICENSE" ]]; then
 fi
 
 cd "$ROOT"
-mkdir -p "$BUILD_ROOT"
+mkdir -p "$BUILD_ROOT/native-codec"
+cc -O3 -fPIC -shared -pthread "$APP_ROOT/_7zlaf_fast.c" -o "$BUILD_ROOT/native-codec/_7zlaf_fast.so"
 VENV="$BUILD_ROOT/venv"
 "$PYTHON" -m venv "$VENV"
 "$VENV/bin/python" -m pip install --upgrade pip
@@ -49,6 +50,7 @@ mkdir -p "$BUILD_ROOT/pyinstaller"
   --noconfirm --clean --onedir --windowed --name '7ZLAF Studio' \
   --specpath "$BUILD_ROOT/pyinstaller" \
   --add-data "$APP_ROOT/7zlaf-studio-icon.png:." \
+  --add-binary "$BUILD_ROOT/native-codec/_7zlaf_fast.so:libs" \
   --add-data "$APP_ROOT/bin:bin" \
   --add-data "$APP_ROOT/libs:libs" \
   --add-binary "$DB_LIBRARY:libs" \
@@ -63,10 +65,31 @@ mkdir -p "$BUILD_ROOT/pyinstaller"
   --workpath "$BUILD_ROOT/pyinstaller/work" \
   "$APP_ROOT/7zlaf_player.py"
 
+PREVIEW_ROOT="$ROOT/../UI-Overhaul preview"
+"$VENV/bin/python" "$PREVIEW_ROOT/build_hwinfo.py" --build-dir "$BUILD_ROOT/native-hwinfo" --output-dir "$BUILD_ROOT/hardware"
+"$VENV/bin/python" -m PyInstaller \
+  --noconfirm --clean --onedir --windowed --name '7ZLAF Qt Preview' \
+  --specpath "$BUILD_ROOT/pyinstaller" \
+  --add-data "$APP_ROOT/7zlaf-studio.ico:." \
+  --add-data "$PREVIEW_ROOT/default-album-art.png:." \
+  --add-data "$PREVIEW_ROOT/full-changelog.html:." \
+  --add-binary "$BUILD_ROOT/hardware/zlaf-hwinfo:hardware" \
+  --add-data "$BUILD_ROOT/hardware/licenses:hardware/licenses" \
+  --paths "$APP_ROOT" --hidden-import 7zlaf_player \
+  --add-binary "$BUILD_ROOT/native-codec/_7zlaf_fast.so:libs" \
+  --add-data "$APP_ROOT/bin:bin" --add-data "$APP_ROOT/libs:libs" \
+  --add-binary "$DB_LIBRARY:libs" --add-data "$DB_LICENSE:licenses/BerkeleyDB-copyright.txt" \
+  --collect-all sounddevice --collect-all PIL --collect-all soundfile --collect-all mutagen \
+  --collect-all moderngl --collect-all glcontext \
+  --distpath "$BUILD_ROOT/pyinstaller/dist" \
+  --workpath "$BUILD_ROOT/pyinstaller/work" \
+  "$PREVIEW_ROOT/qt_preview.py"
+
 INPUT="$ROOT/build/linux-flatpak-input"
 rm -rf "$INPUT"
 mkdir -p "$INPUT"
 cp -a "$BUILD_ROOT/pyinstaller/dist/7ZLAF Studio" "$INPUT/app"
+cp -a "$BUILD_ROOT/pyinstaller/dist/7ZLAF Qt Preview" "$INPUT/qt-preview"
 install -Dm755 "$ROOT/flatpak/zlaf-studio-launcher" "$INPUT/zlaf-studio-launcher"
 install -Dm644 "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.desktop" "$INPUT/com.github.TenPandaBNM.ZLAFStudio.desktop"
 sed -i 's/\r$//' "$INPUT/zlaf-studio-launcher" "$INPUT/com.github.TenPandaBNM.ZLAFStudio.desktop"
@@ -77,8 +100,8 @@ BUILD_DIR="$BUILD_ROOT/flatpak-build"
 STATE_DIR="$BUILD_ROOT/flatpak-state"
 flatpak-builder --force-clean --default-branch="$BRANCH" --state-dir="$STATE_DIR" --repo="$REPO" "$BUILD_DIR" "$ROOT/linux-flatpak.yaml"
 
-mkdir -p "$ROOT/dist"
-OUTPUT="$ROOT/dist/7ZLAF-Studio-v0.0.5.37-x86_64.flatpak"
+OUTPUT="${ZLAF_FLATPAK_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.6.0beta7-x86_64.flatpak}"
+mkdir -p "$(dirname "$OUTPUT")"
 flatpak build-bundle "$REPO" "$OUTPUT" "$APP_ID" "$BRANCH"
 flatpak build-update-repo "$REPO"
 printf 'Built: %s\n' "$OUTPUT"
