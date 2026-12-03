@@ -194,7 +194,7 @@ class EncoderBenchmarkTests(unittest.TestCase):
         self.assertIn("AMD Ryzen 7 7800X3D", res.cpu_models)
 
         # Human-readable raw log + structured JSON report written locally
-        self.assertIn("7ZLAF Encoder Benchmark 0.0.6.0beta7", res.raw_log)
+        self.assertIn("7ZLAF Encoder Benchmark 0.0.6.0-rc1", res.raw_log)
         self.assertIn("EXACT MATCH (SHA-256 + byte-for-byte verified)", res.raw_log)
         self.assertIn("not a universal", res.raw_log.lower())
         self.assertIsNotNone(res.txt_report_path)

@@ -40,7 +40,7 @@ if (-not (Test-Path -LiteralPath $uiExtension -PathType Leaf)) {
 }
 
 if (-not $OutputPath) {
-	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.0beta7-preview-x64.msi'
+	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.0-rc1-preview-x64.msi'
 }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)
 New-Item -ItemType Directory -Path (Split-Path -Parent $OutputPath) -Force | Out-Null

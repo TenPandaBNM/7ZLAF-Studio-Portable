@@ -41,7 +41,7 @@ from low_end_encoder import (
     resolve_low_end_profile,
 )
 
-BENCHMARK_VERSION = "0.0.6.0beta7"
+BENCHMARK_VERSION = "0.0.6.0-rc1"
 SCORE_MIN = 1.0
 SCORE_MAX = 10.0
 SPEED_WEIGHT = 0.60

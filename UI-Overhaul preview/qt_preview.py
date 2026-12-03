@@ -36,8 +36,9 @@ from media_services import output_device_key
 from system_info import SystemInfoWorker
 
 
-PREVIEW_VERSION = "0.0.6.0beta 7"
+PREVIEW_VERSION = "0.0.6.0-rc1"
 PREVIEW_CHANGES = (
+    "0.0.6.0-rc1: release candidate built from merged beta 7 with synchronized preview, installer and network version identity (MSI ProductVersion 0.6.8).\n"
     "Beta 7: exact Linux ALSA negotiation, V6 encoder provenance, and optical drive tray loading and readiness checks.\n"
     "Beta 6: synchronized version/layouts, shared CD metadata and player controls, V6 encoder modes, local scored benchmark and confirmed audio hot-plug selection.\n"
     "Beta 5: parallel encoding, direct .7ZLAF CD ripping, selectable read modes and manual online metadata/artwork selection.\n"

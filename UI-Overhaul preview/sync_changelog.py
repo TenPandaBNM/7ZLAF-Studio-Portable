@@ -10,6 +10,10 @@ import subprocess
 ROOT = Path(__file__).resolve().parent.parent
 
 PREVIEW_HISTORY = (
+    ("0.0.6.0-rc1", (
+        "Promotes the merged beta 7 preview baseline to release candidate 0.0.6.0-rc1 across the Qt preview, encoder benchmark, MusicBrainz User-Agent, and Windows/Linux package output defaults while keeping the bundled classic player distinct.",
+        "MSI ProductVersion advances to 0.6.8; native Wayland remains the Linux preview display backend, and physical Bazzite DAC/optical-drive acceptance remains outstanding.",
+    )),
     ("0.0.6.0 beta 7", (
         "Linux exclusive ALSA negotiates exact hardware formats, with adaptive buffering and actionable device diagnostics; physical DAC acceptance remains outstanding.",
         "V6 output stores encoder and mode provenance while retaining v5-compatible container encoding.",

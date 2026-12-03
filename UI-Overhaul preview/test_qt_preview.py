@@ -245,15 +245,18 @@ class PreviewTests(unittest.TestCase):
         self.app.processEvents()
         self.assertFalse(self.window.full_screen_player.isVisible())
 
-    def test_beta7_banner_settings_and_about_versions_match(self):
-        self.assertEqual(PREVIEW_VERSION, "0.0.6.0beta 7")
+    def test_rc1_banner_settings_and_about_versions_match(self):
+        self.assertEqual(PREVIEW_VERSION, "0.0.6.0-rc1")
         banner = self.window.findChild(QLabel, "notice")
         self.assertTrue(banner.text().startswith(PREVIEW_VERSION + " PREVIEW"))
         self.assertEqual(self.window.runtime_info.text().splitlines()[0], PREVIEW_VERSION)
         self.window.open_about()
         about = self.window.settings_dialog.findChild(QWidget, "aboutDialog")
+        self.assertIn("Experimental Qt preview", about.findChild(QLabel, "aboutVersion").text())
         self.assertIn(PREVIEW_VERSION, about.findChild(QLabel, "aboutVersion").text())
         self.assertIn(PREVIEW_VERSION, about.findChild(QLabel, "aboutNotice").text())
+        self.assertIn("0.0.6.0-rc1:", about.findChild(QLabel, "aboutChanges").text())
+        self.assertIn("Beta 7:", about.findChild(QLabel, "aboutChanges").text())
         self.assertNotIn("Wayland alpha", self.window.runtime_info.text())
         self.assertIn("CD ripping", self.window.findChild(QLabel, "encoderBackendLabel").text())
 

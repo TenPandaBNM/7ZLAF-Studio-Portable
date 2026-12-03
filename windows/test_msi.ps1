@@ -51,8 +51,8 @@ function Simulate($savedInstall, $savedOutput, $requestedInstall, $requestedOutp
 
 $properties = @{}
 Rows 'SELECT `Property`, `Value` FROM `Property`' 2 | ForEach-Object { $properties[$_[0]] = $_[1] }
-Check ($properties['ProductName'] -eq '7ZLAF Studio 0.0.6.0beta 7 Preview') 'Incorrect beta installer product name'
-Check ($properties['ProductVersion'] -eq '0.6.7') 'Incorrect numeric MSI product version'
+Check ($properties['ProductName'] -eq '7ZLAF Studio 0.0.6.0-rc1 Preview') 'Incorrect preview installer product name'
+Check ($properties['ProductVersion'] -eq '0.6.8') 'Incorrect numeric MSI product version'
 
 $events = @(Rows 'SELECT `Dialog_`, `Control_`, `Event`, `Argument` FROM `ControlEvent`' 4 | ForEach-Object { $_ -join '|' })
 Check ($events -contains 'InstallDirDlg|Next|NewDialog|OutputDirDlg') 'Missing output dialog navigation'
