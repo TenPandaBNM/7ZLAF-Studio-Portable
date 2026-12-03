@@ -14,5 +14,6 @@ android/.gradle/
 android/.kotlin/
 android/local.properties
 android/**/build/
+android/dist/
 __pycache__/
 *.py[cod]
