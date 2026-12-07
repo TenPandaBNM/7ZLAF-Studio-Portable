@@ -134,10 +134,22 @@ def _detect_bundle_root() -> str:
     return os.path.dirname(os.path.abspath(__file__))
 
 
+def _resolve_portable_subdir(bundle_root: str, subdir: str) -> str:
+    direct = os.path.join(bundle_root, subdir)
+    if os.path.isdir(direct) or getattr(sys, "frozen", False) or os.environ.get("APPDIR"):
+        return direct
+    repo_dep = os.path.normpath(
+        os.path.join(bundle_root, os.pardir, os.pardir, "dependencies", "linux-portable", subdir)
+    )
+    if os.path.isdir(repo_dep):
+        return repo_dep
+    return direct
+
+
 _BUNDLE_ROOT = _detect_bundle_root()
-_BUNDLE_VENDOR = os.path.join(_BUNDLE_ROOT, "vendor")
-_BUNDLE_LIBS = os.path.join(_BUNDLE_ROOT, "libs")
-_BUNDLE_BIN = os.path.join(_BUNDLE_ROOT, "bin")
+_BUNDLE_VENDOR = _resolve_portable_subdir(_BUNDLE_ROOT, "vendor")
+_BUNDLE_LIBS = _resolve_portable_subdir(_BUNDLE_ROOT, "libs")
+_BUNDLE_BIN = _resolve_portable_subdir(_BUNDLE_ROOT, "bin")
 _RUNNING_BUNDLED = os.path.isdir(_BUNDLE_VENDOR) or getattr(sys, "frozen", False)
 
 # vendor/ holds Linux-only wheels; putting it on sys.path elsewhere breaks numpy and friends
@@ -5234,6 +5246,7 @@ def _load_fast_decoder_lib():
     _so_cands = (
         os.path.join(_BUNDLE_ROOT, "_7zlaf_fast.so"),
         os.path.join(_BUNDLE_LIBS, "_7zlaf_fast.so"),
+        os.path.join(os.path.dirname(_BUNDLE_LIBS), "_7zlaf_fast.so"),
         os.path.join(_sdir, "_7zlaf_fast.so"),
     )
     so_path = next((p for p in _so_cands if os.path.isfile(p)), "")

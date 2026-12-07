@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-export LD_LIBRARY_PATH="$HERE/libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export PATH="$HERE/bin:$PATH"
-export PYTHONPATH="$HERE/vendor${PYTHONPATH:+:$PYTHONPATH}"
+if [ -d "$HERE/libs" ]; then
+  PORTABLE_DEPS="$HERE"
+else
+  PORTABLE_DEPS="$(cd "$HERE/../../dependencies/linux-portable" && pwd)"
+fi
+export LD_LIBRARY_PATH="$PORTABLE_DEPS/libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PATH="$PORTABLE_DEPS/bin:$PATH"
+export PYTHONPATH="$PORTABLE_DEPS/vendor${PYTHONPATH:+:$PYTHONPATH}"
 
 if command -v python3.15 >/dev/null 2>&1; then
   PY_CMD="python3.15"

@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 APP_ID="com.github.tenpandabnm.Z7lafStudio"
-ARCHIVE="$ROOT/7ZLAF_Studio_Portable 0-0-5-31.7z"
+ARCHIVE="$ROOT/../dependencies/archives/7ZLAF_Studio_Portable 0-0-5-31.7z"
 WORK="$ROOT/build-flatpak"
 APPDIR="$WORK/app"
 REPO="$WORK/repo"

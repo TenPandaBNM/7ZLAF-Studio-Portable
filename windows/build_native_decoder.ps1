@@ -3,7 +3,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$source = Join-Path (Split-Path -Parent $PSScriptRoot) 'linux\7ZLAF_Studio_Portable\_7zlaf_fast.c'
+$source = Join-Path (Split-Path -Parent $PSScriptRoot) 'dependencies\native\codec\_7zlaf_fast.c'
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 if (-not (Test-Path -LiteralPath $source) -or -not (Test-Path -LiteralPath $vswhere)) {
 	throw 'Native decoder source or Visual Studio Installer locator is missing.'

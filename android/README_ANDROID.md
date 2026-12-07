@@ -2,7 +2,7 @@
 
 Open this directory in Android Studio with JDK 17. The project uses the Android
 Gradle Plugin, Gradle wrapper, Kotlin Compose plugin, and SDK levels specified
-in `gradle/libs.versions.toml`.
+in `../dependencies/android/libs.versions.toml`.
 
 ```bash
 ./gradlew :app:copyNamedDebugApk

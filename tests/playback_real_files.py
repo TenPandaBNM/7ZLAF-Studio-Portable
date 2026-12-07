@@ -26,7 +26,12 @@ def load_player(source):
     if str(source_path.parent) not in sys.path:
         sys.path.insert(0, str(source_path.parent))
     if not getattr(sys, "frozen", False) and sys.platform.startswith("linux"):
-        vendor = os.path.join(os.path.dirname(os.path.abspath(source_path)), "vendor")
+        source_dir = os.path.dirname(os.path.abspath(source_path))
+        vendor = os.path.join(source_dir, "vendor")
+        if not os.path.isdir(vendor) and os.path.basename(source_dir) == "7ZLAF_Studio_Portable":
+            relocated = os.path.normpath(os.path.join(source_dir, os.pardir, os.pardir, "dependencies", "linux-portable", "vendor"))
+            if os.path.isdir(relocated):
+                vendor = relocated
         numpy_core = Path(vendor) / "numpy" / "_core"
         cache_tag = getattr(sys.implementation, "cache_tag", "")
         if numpy_core.is_dir() and cache_tag and not any(numpy_core.glob(f"*{cache_tag}*.so")):
