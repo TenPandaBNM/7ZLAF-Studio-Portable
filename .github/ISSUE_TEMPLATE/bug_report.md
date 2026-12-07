@@ -25,7 +25,7 @@ If applicable, add screenshots to help explain your problem.
 
 **Desktop (please complete the following information):**
  - OS: [e.g. Bazzite]
- - Browser [e.g. chrome, safari]
+ - Browser [e.g. chrome, Firefox]
  - Version [e.g. 22]
 
 **Smartphone (please complete the following information):**
