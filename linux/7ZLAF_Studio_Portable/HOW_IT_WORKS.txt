@@ -13,7 +13,10 @@ ripper built around the custom .7ZLAF (7-Zip Lossless Audio Format) container.
   7zlaf_player.py            Main application (codec, player, EQ, CD ripper,
                              Aero GPU shaders, batch converter, terminals).
   _7zlaf_fast.c              Zero-dependency C + pthreads SIMD decoder source.
+                             (Now at dependencies/native/codec/_7zlaf_fast.c.)
   _7zlaf_fast.so             Compiled native decoder library loaded via ctypes.
+                             (Now at dependencies/linux-portable/_7zlaf_fast.so;
+                             vendor/, libs/ and bin/ also moved to dependencies/linux-portable/.)
   7ZLAF_Studio_Portable/     Self-contained offline bundle created by v5.15:
       7ZLAF_Studio             Portable launcher script (sets PATH/PYTHONPATH).
       7zlaf_player.py          Bundled copy of the player.
