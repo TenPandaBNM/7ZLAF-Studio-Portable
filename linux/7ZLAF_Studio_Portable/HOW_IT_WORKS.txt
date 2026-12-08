@@ -1,11 +1,17 @@
 ================================================================================
-         7ZLAF STUDIO (v0.0.5.37 / 0.0.6.0beta7 Preview) — HOW IT WORKS
+            7ZLAF STUDIO (0.0.6.0beta7 Qt UI / v0.0.5.37) — HOW IT WORKS
 ================================================================================
 
 7ZLAF Studio is a lossless audio compressor, desktop and mobile music player,
 real-time spectrum visualizer, 10-band linear-phase equalizer, and Audio CD
 player/ripper built around the custom .7ZLAF (7-Zip Lossless Audio Format)
 container.
+
+UI Status: The native Qt Widgets application (UI-Overhaul preview/qt_preview.py)
+is the new desktop UI for Windows and native Wayland Linux. The original Tkinter
+UI inside 7zlaf_player.py is now deprecated; 7zlaf_player.py is retained as the
+shared codec, audio-engine, and CD backend imported headlessly by the Qt UI
+(and for legacy v0.0.5.37 compatibility).
 
 
 --------------------------------------------------------------------------------
@@ -15,21 +21,39 @@ The repository separates platform builds so changes on one OS do not break
 another, while centralizing shared manifests, native helpers, portable Linux
 runtimes, icons, and historical archives under dependencies/:
 
-  windows/                     Windows classic app & MSI installer pipeline:
-      src/7zlaf_player.py        Windows classic player, codec, ripper & Aero UI.
+  UI-Overhaul preview/         New Qt Widgets desktop UI (0.0.6.0beta7) & shared
+                               V6 encoder modules:
+      qt_preview.py              New primary Qt Widgets desktop UI (Windows 11 &
+                                 native Wayland Linux).
+      low_end_encoder.py         V6 low-memory single- & multi-worker .7ZLAF v5
+                                 encoder shared by the Qt UI and backend copies.
+      encoder_benchmark.py       Non-destructive local 1-10 encoder benchmark.
+      media_services.py          Headless bridge connecting Qt to the platform
+                                 codecs, Pulse/ALSA/WASAPI, CD, C2 & CTDB.
+      system_info.py             Background zlaf-hwinfo & OS fallback inventory.
+      windows_media_integration.py WinRT SMTC & Explorer taskbar media buttons.
+      build_qt_preview.ps1       Builds zlaf-hwinfo.exe and freezes the Qt UI.
+      sync_changelog.py          Extracts master CHANGELOG_DATA to offline HTML.
+      ui-preview*.html / *.css   Static browser UI mock-ups and style tokens.
+
+  windows/                     Windows backend & MSI installer pipeline:
+      src/7zlaf_player.py        Windows codec/audio/CD backend (includes the
+                                 deprecated legacy Tkinter UI).
       build_native_decoder.ps1   Compiles _7zlaf_fast.c -> _7zlaf_fast.dll (MSVC).
-      build_windows.ps1          Freezes the Windows classic app via PyInstaller.
+      build_windows.ps1          Freezes the legacy Windows bundle via PyInstaller.
       build_msi.ps1 / .wxs       Packages the WiX v5 per-user Windows x64 MSI.
 
-  linux/                       Linux classic app, Flatpak & AppImage pipeline:
+  linux/                       Linux backend, Flatpak & AppImage pipeline:
       7ZLAF_Studio_Portable/
-          7zlaf_player.py        Linux classic player, codec, ripper & Aero UI.
-          7ZLAF_Studio           Portable launcher script (PATH/PYTHONPATH/libs).
+          7zlaf_player.py        Linux codec/audio/CD backend (includes the
+                                 deprecated legacy Tkinter UI).
+          7ZLAF_Studio           Legacy portable launcher (PATH/PYTHONPATH/libs).
           linux_audio.py         Direct PulseAudio & raw libasound2 ALSA streams.
           HOW_IT_WORKS.txt       This technical architecture reference.
       build_linux_flatpak.sh     Builds _7zlaf_fast.so, zlaf-hwinfo, PyInstaller
-                                 bundles, and the Freedesktop 26.08 Flatpak.
-      build_linux_appimage.sh    Packages the staged Wayland review AppImage.
+                                 bundles, and the Freedesktop 26.08 Flatpak
+                                 (launches the Qt UI on native Wayland).
+      build_linux_appimage.sh    Packages the staged Wayland Qt AppImage.
       build_flatpak.sh           Legacy portable-archive Flatpak packaging script.
 
   dependencies/                Centralized third-party & native dependencies:
@@ -50,19 +74,6 @@ runtimes, icons, and historical archives under dependencies/:
       assets/                    Shared 7zlaf-studio-icon.png, .ico, and .svg.
       archives/                  Historical .7z portable release archives.
 
-  UI-Overhaul preview/         Experimental 0.0.6.0beta7 Qt Widgets frontend &
-                               shared V6 encoder modules:
-      qt_preview.py              Native Qt Widgets app (Windows 11 & Wayland).
-      low_end_encoder.py         V6 low-memory single- & multi-worker .7ZLAF v5
-                                 encoder shared by Qt preview and classic apps.
-      encoder_benchmark.py       Non-destructive local 1-10 encoder benchmark.
-      media_services.py          Codec, Pulse/ALSA/WASAPI, CD, C2 & CTDB bridge.
-      system_info.py             Background zlaf-hwinfo & OS fallback inventory.
-      windows_media_integration.py WinRT SMTC & Explorer taskbar media buttons.
-      build_qt_preview.ps1       Builds zlaf-hwinfo.exe and freezes Qt preview.
-      sync_changelog.py          Extracts master CHANGELOG_DATA to offline HTML.
-      ui-preview*.html / *.css   Static browser UI mock-ups and style tokens.
-
   android/                     Android player (0.0.0.2-a, Kotlin + Compose):
       app/src/main/java/...      Pure-Kotlin .7ZLAF v1-v5 & 7ZART decoders,
                                  LGPL FFmpegKit standard audio decoding
@@ -75,9 +86,8 @@ runtimes, icons, and historical archives under dependencies/:
       playback_app.py            Standalone Qt/CLI playback, encoder & DAC tester
                                  (built via build_playback_{windows.ps1,linux.sh}).
 
-Note: Fixes that apply to the classic desktop application on both Windows and
-Linux must be made in both windows/src/7zlaf_player.py and
-linux/7ZLAF_Studio_Portable/7zlaf_player.py.
+Note: Cross-platform backend fixes in 7zlaf_player.py must be applied to both
+windows/src/7zlaf_player.py and linux/7ZLAF_Studio_Portable/7zlaf_player.py.
 
 
 --------------------------------------------------------------------------------
@@ -138,8 +148,8 @@ Core .7ZLAF v5 Encoding Pipeline:
      or reporting success.
 
 V6 Low-Memory & Parallel Encoder Backends (low_end_encoder.py):
-  Both the Qt preview and the Windows/Linux classic players share five
-  selectable encoder backends:
+  Both the new Qt UI and the deprecated Tkinter UI share five selectable
+  encoder backends:
     - v6_standard     : V6 - Standard (8 Threads mode) [default]
     - v6_potato       : V6 - Potato (1 Thread Mode, zero worker subprocesses)
     - v6_high         : V6 - High (1/2 logical CPU threads)
@@ -208,12 +218,12 @@ standard image bytes for display and Save Art export (with a pure-Python PNG
 encoder fallback when Pillow is absent).
 
 Tag & Art Editing:
-  - Classic app: Rewrites .7ZLAF v5 header/JSON/artwork slices in place (and
-    supports in-place 7ZART recompression), or edits MP3/FLAC/M4A/OGG/Opus via
-    Mutagen.
-  - Qt preview Metadata page: Writes a new .7ZLAF v5 output file without
-    overwriting the source or existing files, verifying audio header fields and
-    encoded audio payload byte-for-byte before publishing.
+  - Qt UI Metadata page: Writes a new .7ZLAF v5 output file without overwriting
+    the source or existing files, verifying audio header fields and encoded
+    audio payload byte-for-byte before publishing.
+  - Deprecated Tkinter UI: Rewrites .7ZLAF v5 header/JSON/artwork slices in
+    place (and supports in-place 7ZART recompression), or edits
+    MP3/FLAC/M4A/OGG/Opus via Mutagen.
 
 Online Metadata & Artwork Lookup (No API Key or Login Required):
   - File & album lookup uses the iTunes Search API and MusicBrainz API v2 +
@@ -315,17 +325,17 @@ Unified Direct Audio CD Playback (DirectCDStreamEngine & Preview CD Streamer):
 
 Hardware C2 Error Pointers & Error Correction:
   - Probes MMC READ CD (0xBE) 294/296-byte C2 error pointer masks via Linux
-    SG_IO or Windows IOCTL_SCSI_PASS_THROUGH_DIRECT (SPTD). In the Qt preview,
+    SG_IO or Windows IOCTL_SCSI_PASS_THROUGH_DIRECT (SPTD). In the new Qt UI,
     opt-in C2 fails closed with actionable guidance if privileges, USB bridges,
     or drives reject C2 commands rather than silently downgrading or concealing
     unreadable sectors.
-  - Classic ripper supports Burst (1-pass), Secure (2-pass + >=12,000-sector
-    hardware cache-defeat seeks), and Paranoid (3-pass + 2-sector cross-
-    correlation jitter alignment) plus per-byte C2 clean-pass stitching,
-    cdparanoia, and icedax/cdda2wav. Qt preview offers Secure (multi-pass /
-    paranoia) and Fast / Burst (1-pass, explicitly labelled unverified in UI and
-    rip_log.txt) to WAV (with ID3v2 tags/art) or verified .7ZLAF v5, with
-    configurable drive read offsets and optional post-rip auto-eject.
+  - The Qt UI offers Secure (multi-pass / paranoia) and Fast / Burst (1-pass,
+    explicitly labelled unverified in UI and rip_log.txt) ripping to WAV (with
+    ID3v2 tags/art) or verified .7ZLAF v5, with configurable drive read offsets
+    and optional post-rip auto-eject. The deprecated Tkinter ripper additionally
+    exposes Burst, Secure (>=12,000-sector hardware cache-defeat seeks), and
+    Paranoid (3-pass + 2-sector cross-correlation jitter alignment) tiers plus
+    per-byte C2 clean-pass stitching, cdparanoia, and icedax/cdda2wav.
 
 CUETools Database (CTDB) Verification & GF(2^16) Reed-Solomon Repair:
   - Queries db.cuetools.net (lookup2.php v3 over verified HTTPS; no plaintext
@@ -340,22 +350,13 @@ CUETools Database (CTDB) Verification & GF(2^16) Reed-Solomon Repair:
 
 
 --------------------------------------------------------------------------------
-7. DESKTOP & MOBILE FRONTENDS (CLASSIC AERO, QT PREVIEW & ANDROID)
+7. DESKTOP & MOBILE FRONTENDS (NEW QT UI, ANDROID & DEPRECATED TK UI)
 --------------------------------------------------------------------------------
-Classic Desktop UI (Tkinter + OpenGL 3.3 Core GLSL, v0.0.5.37):
-  - Tear-free unified OpenGL 3.3 Core GLSL compositor (ModernGL / Mesa EGL with
-    automatic Pillow/NumPy CPU fallback) synced to the display refresh rate.
-  - Uploads album art (or procedural Win7 Aurora), computes a 4-pass separable
-    GPU Gaussian blur, and renders Windows 7 AeroGlassBlur colorization/afterglow
-    with 8 tint presets, screen-space parallax glass reflections, glossy 9-slice
-    controls, Full-Art Stage mode, and a 48-band logarithmic GPU spectrum.
-  - Supports sibling album auto-queueing when opening an audio file and
-    single-instance window handoff.
-
-Experimental Qt Widgets Preview (UI-Overhaul preview/qt_preview.py, 0.0.6.0beta7):
-  - Native Qt Widgets frontend for Windows 11 and native Wayland Linux
-    (wayland / wayland-egl only, including gamescope --expose-wayland; X11 and
-    XWayland fallback is intentionally disabled).
+New Desktop UI — Qt Widgets (UI-Overhaul preview/qt_preview.py, 0.0.6.0beta7):
+  - Replaces the deprecated Tkinter interface as the desktop frontend for
+    Windows 11 and native Wayland Linux (wayland / wayland-egl only, including
+    gamescope --expose-wayland; X11 and XWayland fallback is intentionally
+    disabled).
   - Synchronizes playback, Loop (Off / Loop All / Loop One), deterministic
     Shuffle, seek, volume, artwork, and a 30 Hz 15-band stereo-preserving
     (-72 to 0 dBFS) spectrum across the Main window, 1:2 portrait Mini Player,
@@ -379,50 +380,52 @@ Android Player (android/, 0.0.0.2-a):
     MP3, M4A, AAC, Ogg, Opus, AIFF, WV, APE, WMA, CAF) decode via LGPL
     FFmpegKit on arm64-v8a and x86_64 into Android AudioTrack + MediaSession.
 
+Deprecated Desktop UI — Tkinter + OpenGL 3.3 Core GLSL (legacy v0.0.5.37):
+  - Retained in windows/src/7zlaf_player.py and
+    linux/7ZLAF_Studio_Portable/7zlaf_player.py for legacy compatibility while
+    its codec, audio-engine, and CD modules serve the Qt UI headlessly; the
+    Tkinter GUI itself (X11-bound on Linux) is deprecated and is not launched by
+    the Wayland Flatpak or AppImage packages.
+  - Uses an OpenGL 3.3 Core GLSL Aero Glass compositor (ModernGL / Mesa EGL with
+    Pillow/NumPy CPU fallback), 4-pass separable GPU Gaussian blur, Win7
+    AeroGlassBlur tinting, parallax reflections, 9-slice controls, Full-Art
+    Stage mode, and a 48-band GPU spectrum, plus sibling album auto-queueing and
+    single-instance window handoff.
+
 
 --------------------------------------------------------------------------------
 8. DIAGNOSTICS, VERBOSE TERMINALS & KEYBOARD SHORTCUTS
 --------------------------------------------------------------------------------
-Classic Per-Tab Verbose Terminals:
-  Every classic tab (Player, CD Ripper, Batch Album, Single Track, Changelog)
-  includes a collapsible Verbose Terminal dock fed by a thread-safe
-  VerboseLogBus teeing stdout/stderr and live AUDIO, CACHE, GPU, CD, CTDB, ENC,
-  BATCH, and NET events (toggle with the terminal button or F12).
-  - Built-in console commands:
-      help | status | cache | audio | gpu | drives | clear | copy
-
-Qt Preview Diagnostics & Startup Logs:
+Qt UI Diagnostics & Startup Logs:
   Settings > Diagnostics provides a live event log and optional cross-tab status
   bar; Wayland preflight diagnostics log to $XDG_STATE_HOME/7zlaf-studio/
-  startup.log (~/.local/state/7zlaf-studio/startup.log).
+  startup.log (~/.local/state/7zlaf-studio/startup.log). Ctrl+Tab and
+  Ctrl+Shift+Tab cycle Settings categories, and Escape closes Full Screen / Mini
+  Player back to the main window.
 
-Classic Global Keyboard Shortcuts (outside text inputs):
-  Space       Play / Pause
-  Left/Right  Seek -5s / +5s
-  Up/Down     Volume +5% / -5%
-  M           Mute / Unmute
-  L           Cycle Loop Mode (Off -> Gapless Track -> Playlist All)
-  F12         Hide / Show current tab's Verbose Terminal
+Deprecated Tkinter UI Per-Tab Verbose Terminals & Shortcuts:
+  Every legacy Tk tab (Player, CD Ripper, Batch Album, Single Track, Changelog)
+  includes a collapsible Verbose Terminal dock fed by VerboseLogBus (toggle with
+  the terminal button or F12; built-in commands: help | status | cache | audio |
+  gpu | drives | clear | copy), plus legacy global shortcuts outside text boxes
+  (Space Play/Pause, Left/Right Seek -/+5s, Up/Down Volume +/-5%, M Mute,
+  L Loop Mode, F12 Terminal).
 
 
 --------------------------------------------------------------------------------
 9. PORTABLE RUNTIME RESOLUTION, PACKAGING & TESTING
 --------------------------------------------------------------------------------
-Runtime Dependency Resolution (Linux Classic App):
-  At startup, linux/7ZLAF_Studio_Portable/7zlaf_player.py and the 7ZLAF_Studio
-  launcher look for vendor/, libs/, bin/, and _7zlaf_fast.so adjacent to the
-  bundle (or inside PyInstaller _MEIPASS / AppImage APPDIR), and automatically
-  fall back to ../../dependencies/linux-portable/ when run directly from a
-  repository checkout—keeping host Mesa OpenGL/EGL, PipeWire/ALSA, and glibc
-  native. Spawned Qt preview workers on Linux isolate their environment so they
-  use the preview's pinned dependencies rather than classic portable wheels.
+Runtime Dependency Resolution:
+  Spawned Qt UI workers on Linux isolate their environment so they use the Qt
+  environment's pinned dependencies rather than legacy portable wheels. When
+  linux/7ZLAF_Studio_Portable/7zlaf_player.py or 7ZLAF_Studio runs directly, it
+  looks for vendor/, libs/, bin/, and _7zlaf_fast.so adjacent to the bundle (or
+  inside PyInstaller _MEIPASS / AppImage APPDIR), falling back automatically to
+  ../../dependencies/linux-portable/ in a repository checkout while keeping host
+  Mesa OpenGL/EGL, PipeWire/ALSA, and glibc native.
 
 Running & Building:
-  - Classic Linux source : ./linux/7ZLAF_Studio_Portable/7ZLAF_Studio
-                           or python linux/7ZLAF_Studio_Portable/7zlaf_player.py
-  - Classic Windows src  : powershell -File windows\build_native_decoder.ps1
-                           python windows\src\7zlaf_player.py
-  - Qt Preview (source)  : pip install -r dependencies/python/requirements-qt-preview.txt
+  - Qt Desktop UI (src)  : pip install -r dependencies/python/requirements-qt-preview.txt
                            python dependencies/native/hwinfo/build_hwinfo.py \
                              --build-dir <cache> --output-dir "UI-Overhaul preview/hardware"
                            python "UI-Overhaul preview/qt_preview.py"
@@ -431,6 +434,9 @@ Running & Building:
   - Linux Flatpak/AppImg : bash linux/build_linux_flatpak.sh
                            bash linux/build_linux_appimage.sh
   - Android debug APK    : (in android/) ./gradlew :app:copyNamedDebugApk
+  - Legacy Tk UI (depr.) : ./linux/7ZLAF_Studio_Portable/7ZLAF_Studio
+                           or python windows\src\7zlaf_player.py (after
+                           windows\build_native_decoder.ps1)
   - Regression tests     : python -m unittest discover -s tests -p "test_*.py" -v
                            python tests/playback_real_files.py --source linux <PATH>
 ================================================================================
