@@ -55,13 +55,17 @@ def classic_core():
                 relative = Path("windows") / "src" if sys.platform == "win32" else Path("linux") / "7ZLAF_Studio_Portable"
                 source = root / relative
                 sys.path.insert(0, str(source))
-                vendor = str(source / "vendor")
-                already_present = vendor in sys.path
+                vendors = (
+                    str(source / "vendor"),
+                    str(root / "dependencies" / "linux-portable" / "vendor"),
+                )
+                already_present = {v for v in vendors if v in sys.path}
                 try:
                     _core = importlib.import_module("7zlaf_player")
                 finally:
-                    if not already_present and vendor in sys.path:
-                        sys.path.remove(vendor)
+                    for v in vendors:
+                        if v not in already_present and v in sys.path:
+                            sys.path.remove(v)
         return _core
 
 

@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $root 'windows\.windows-build-venv\Scripts\python.exe'
-$icon = Join-Path $root 'windows\src\7zlaf-studio.ico'
+$icon = Join-Path $root 'dependencies\assets\7zlaf-studio.ico'
 $artwork = Join-Path $PSScriptRoot 'default-album-art.png'
 $changelog = Join-Path $PSScriptRoot 'full-changelog.html'
 $source = Join-Path $PSScriptRoot 'qt_preview.py'
@@ -18,7 +18,7 @@ foreach ($path in @($python, $icon, $artwork, $changelog, $source, $ffmpeg, $ffp
 }
 
 $hardware = Join-Path $build 'hardware'
-& $python (Join-Path $PSScriptRoot 'build_hwinfo.py') --build-dir (Join-Path $build 'native-hwinfo') --output-dir $hardware
+& $python (Join-Path $root 'dependencies\native\hwinfo\build_hwinfo.py') --build-dir (Join-Path $build 'native-hwinfo') --output-dir $hardware
 if ($LASTEXITCODE -ne 0) { throw 'Failed to build required lfreist/hwinfo helper.' }
 $helper = Join-Path $hardware 'zlaf-hwinfo.exe'
 $licenses = Join-Path $hardware 'licenses'

@@ -4,9 +4,10 @@ Installer builds
 The repository is split by platform so that changes to one build cannot affect the
 other. Each folder has its own copy of the application source:
 
-  windows/   src/7zlaf_player.py + icons, build_windows.ps1, build_msi.ps1/.wxs
-  linux/     7ZLAF_Studio_Portable/ (portable bundle), build_linux_flatpak.sh,
-             linux-flatpak.yaml, flatpak/
+  windows/       src/7zlaf_player.py, build_windows.ps1, build_msi.ps1/.wxs
+  linux/         7ZLAF_Studio_Portable/ (application sources), build_linux_flatpak.sh,
+                 linux-flatpak.yaml, flatpak/
+  dependencies/  python/, android/, native/, linux-portable/, assets/, archives/
 
 Fixes that apply to both platforms must be made in both copies of 7zlaf_player.py.
 

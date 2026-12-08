@@ -10,9 +10,9 @@ from media_services import Cancellation, classic_core, convert_track
 
 def main():
     core = classic_core()
-    vendor = str(Path(core.__file__).resolve().parent / "vendor")
-    if vendor in sys.path:
-        raise RuntimeError(f"Legacy vendor path leaked into preview workers: {vendor}")
+    for vendor in {str(Path(core.__file__).resolve().parent / "vendor"), str(getattr(core, "_BUNDLE_VENDOR", ""))}:
+        if vendor and vendor in sys.path:
+            raise RuntimeError(f"Legacy vendor path leaked into preview workers: {vendor}")
     with patch.object(core.os, "cpu_count", return_value=2):
         convert_track(Path(sys.argv[1]), Path(sys.argv[2]), "Fast", Cancellation(), lambda message: None)
     print("spawn conversion verified", flush=True)

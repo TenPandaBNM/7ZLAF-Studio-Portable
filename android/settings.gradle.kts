@@ -14,6 +14,11 @@ dependencyResolutionManagement {
         google()
         mavenCentral()
     }
+    versionCatalogs {
+        create("libs") {
+            from(files("../dependencies/android/libs.versions.toml"))
+        }
+    }
 }
 rootProject.name = "7ZLAF Player"
 include(":app")

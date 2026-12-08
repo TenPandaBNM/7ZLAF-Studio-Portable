@@ -14,7 +14,12 @@ $codecDir = Join-Path $root 'windows\build\native-codec'
 $codec = Join-Path $codecDir '_7zlaf_fast.dll'
 if (-not (Test-Path -LiteralPath $codec)) { throw 'Native decoder build did not produce _7zlaf_fast.dll.' }
 
-& $CMake -S (Join-Path $PSScriptRoot 'hwinfo') -B $hwbuild -A x64
+$hwSource = Join-Path $root 'dependencies\native\hwinfo'
+$hwCache = Join-Path $hwbuild 'CMakeCache.txt'
+if ((Test-Path -LiteralPath $hwCache) -and -not (Select-String -LiteralPath $hwCache -SimpleMatch -Quiet "dependencies/native/hwinfo") -and -not (Select-String -LiteralPath $hwCache -SimpleMatch -Quiet "dependencies\native\hwinfo")) {
+	Remove-Item -LiteralPath $hwbuild -Recurse -Force
+}
+& $CMake -S $hwSource -B $hwbuild -A x64 -DZLAF_HWINFO_BUILD_EXAMPLES=ON
 if ($LASTEXITCODE -ne 0) { throw 'hwinfo configuration failed; install CMake, Git and a C++23 MSVC toolchain.' }
 & $CMake --build $hwbuild --config Release --target system_info
 if ($LASTEXITCODE -ne 0) { throw 'hwinfo build failed.' }

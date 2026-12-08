@@ -19,8 +19,8 @@ command -v "$APPIMAGETOOL" >/dev/null || { echo 'appimagetool is required (or se
 }
 
 PORTAUDIO=""
-if [[ "$ARCH" == "x86_64" && -f "$ROOT/linux/7ZLAF_Studio_Portable/libs/libportaudio.so.2" ]]; then
-  PORTAUDIO="$ROOT/linux/7ZLAF_Studio_Portable/libs/libportaudio.so.2"
+if [[ "$ARCH" == "x86_64" && -f "$ROOT/dependencies/linux-portable/libs/libportaudio.so.2" ]]; then
+  PORTAUDIO="$ROOT/dependencies/linux-portable/libs/libportaudio.so.2"
 else
   PORTAUDIO="$("$PYTHON" -c 'import ctypes.util, os; from PyInstaller.depend.utils import _resolveCtypesImports; n = ctypes.util.find_library("portaudio"); r = _resolveCtypesImports([os.path.basename(n)]) if n else []; print(r[0][1] if r else "")')"
 fi
@@ -29,7 +29,10 @@ test -n "$PORTAUDIO" && test -f "$PORTAUDIO" || {
   exit 1
 }
 
-"$CMAKE" -S "$ROOT/tests/hwinfo" -B "$HWBUILD" -DCMAKE_BUILD_TYPE=Release
+if [[ -f "$HWBUILD/CMakeCache.txt" ]] && ! grep -qF "CMAKE_HOME_DIRECTORY:INTERNAL=$ROOT/dependencies/native/hwinfo" "$HWBUILD/CMakeCache.txt"; then
+  rm -rf "$HWBUILD"
+fi
+"$CMAKE" -S "$ROOT/dependencies/native/hwinfo" -B "$HWBUILD" -DCMAKE_BUILD_TYPE=Release -DZLAF_HWINFO_BUILD_EXAMPLES=ON
 "$CMAKE" --build "$HWBUILD" --config Release --target system_info
 HELPER="$HWBUILD/system_info"
 LICENSE="$HWBUILD/_deps/hwinfo-src/LICENSE"
@@ -41,7 +44,7 @@ ARGS=(--noconfirm --clean --onedir --name playback-harness
   --add-data "$LICENSE:hwinfo" --add-binary "$HELPER:hwinfo"
   --add-binary "$PORTAUDIO:libs"
   --distpath "$BUILD/dist" --workpath "$BUILD/work" --specpath "$BUILD")
-FAST="$ROOT/linux/7ZLAF_Studio_Portable/_7zlaf_fast.so"
+FAST="$ROOT/dependencies/linux-portable/_7zlaf_fast.so"
 if [[ "$ARCH" == "x86_64" ]]; then
   test -f "$FAST" || { echo 'Native x86_64 decoder _7zlaf_fast.so is required.' >&2; exit 1; }
   ARGS+=(--add-binary "$FAST:.")
@@ -58,7 +61,7 @@ tr -d '\r' < "$ROOT/tests/playback_appimage_run.sh" > "$APPDIR/AppRun"
 chmod 755 "$APPDIR/AppRun"
 tr -d '\r' < "$ROOT/tests/playback-harness.desktop" > "$APPDIR/7zlaf-playback-harness.desktop"
 chmod 644 "$APPDIR/7zlaf-playback-harness.desktop"
-"$PYTHON" - "$ROOT/linux/7ZLAF_Studio_Portable/7zlaf-studio.ico" "$APPDIR/7zlaf-playback-harness.png" <<'PY'
+"$PYTHON" - "$ROOT/dependencies/assets/7zlaf-studio.ico" "$APPDIR/7zlaf-playback-harness.png" <<'PY'
 import pathlib, struct, sys
 ico = pathlib.Path(sys.argv[1]).read_bytes()
 count = struct.unpack_from("<H", ico, 4)[0]

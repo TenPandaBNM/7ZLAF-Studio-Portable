@@ -1,17 +1,23 @@
 cmake_minimum_required(VERSION 3.22)
 project(zlaf_hwinfo LANGUAGES CXX)
 
+option(ZLAF_HWINFO_BUILD_EXAMPLES "Build upstream lfreist/hwinfo example targets (system_info)" OFF)
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(HWINFO_STATIC ON CACHE BOOL "" FORCE)
 set(HWINFO_SHARED OFF CACHE BOOL "" FORCE)
-set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+if(ZLAF_HWINFO_BUILD_EXAMPLES)
+	set(BUILD_EXAMPLES ON CACHE BOOL "" FORCE)
+else()
+	set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+	foreach(component OS COMPUTER MAINBOARD DISK BATTERY NETWORK)
+		set(HWINFO_${component} OFF CACHE BOOL "" FORCE)
+	endforeach()
+	set(HWINFO_GPU_BACKENDS OFF CACHE BOOL "" FORCE)
+endif()
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
-foreach(component OS COMPUTER MAINBOARD DISK BATTERY NETWORK)
-	set(HWINFO_${component} OFF CACHE BOOL "" FORCE)
-endforeach()
-set(HWINFO_GPU_BACKENDS OFF CACHE BOOL "" FORCE)
 
 include(FetchContent)
 FetchContent_Declare(hwinfo

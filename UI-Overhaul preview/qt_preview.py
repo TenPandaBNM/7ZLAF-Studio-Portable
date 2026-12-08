@@ -761,7 +761,7 @@ class PreviewWindow(QMainWindow):
         if getattr(sys, "frozen", False):
             icon = Path(__file__).resolve().parent / "7zlaf-studio.ico"
         else:
-            icon = Path(__file__).resolve().parent.parent / "windows" / "src" / "7zlaf-studio.ico"
+            icon = Path(__file__).resolve().parent.parent / "dependencies" / "assets" / "7zlaf-studio.ico"
         if not icon.is_file():
             raise FileNotFoundError(f"Preview icon not found: {icon}")
         window_icon = QIcon(str(icon))

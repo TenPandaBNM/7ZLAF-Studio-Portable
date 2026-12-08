@@ -5,7 +5,7 @@
     <SummaryInformation Description="7ZLAF Studio Windows audio player and CD ripper" Manufacturer="TenPandaBNM" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of 7ZLAF Studio is already installed." />
     <MediaTemplate EmbedCab="yes" />
-    <Icon Id="AppIcon" SourceFile="src\7zlaf-studio.ico" />
+    <Icon Id="AppIcon" SourceFile="..\dependencies\assets\7zlaf-studio.ico" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />
     <Property Id="INSTALLFOLDER" Secure="yes" />
     <Property Id="OUTPUTFOLDER" Secure="yes" />

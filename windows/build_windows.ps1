@@ -6,9 +6,10 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $root = $PSScriptRoot
+$repoRoot = Split-Path -Parent $root
 $source = Join-Path $root 'src\7zlaf_player.py'
-$iconPng = Join-Path $root 'src\7zlaf-studio-icon.png'
-$iconIco = Join-Path $root 'src\7zlaf-studio.ico'
+$iconPng = Join-Path $repoRoot 'dependencies\assets\7zlaf-studio-icon.png'
+$iconIco = Join-Path $repoRoot 'dependencies\assets\7zlaf-studio.ico'
 $venv = Join-Path $root '.windows-build-venv'
 $python = Join-Path $venv 'Scripts\python.exe'
 $buildDir = Join-Path $root 'build'
@@ -71,7 +72,7 @@ if (Test-Path -LiteralPath $vsWhere) {
 }
 
 if (-not $SkipDependencyInstall) {
-	& $python -m pip install -r (Join-Path $root 'requirements-windows.txt')
+	& $python -m pip install -r (Join-Path $repoRoot 'dependencies\python\requirements-windows.txt')
 	if ($LASTEXITCODE -ne 0) {
 		throw 'Failed to install Windows build requirements.'
 	}

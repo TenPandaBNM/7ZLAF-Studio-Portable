@@ -66,10 +66,10 @@ if [[ ! -x "$VENV_DIR/bin/python" ]]; then
   uv venv --python 3.15.2 "$VENV_DIR"
 fi
 
-if [[ -f "$REPO_ROOT/linux/requirements-linux.txt" ]]; then
-  uv pip install --python "$VENV_DIR/bin/python" -r "$REPO_ROOT/linux/requirements-linux.txt"
-elif [[ -f "$REPO_ROOT/UI-Overhaul preview/requirements-qt-preview.txt" ]]; then
-  uv pip install --python "$VENV_DIR/bin/python" -r "$REPO_ROOT/UI-Overhaul preview/requirements-qt-preview.txt"
+if [[ -f "$REPO_ROOT/dependencies/python/requirements-linux.txt" ]]; then
+  uv pip install --python "$VENV_DIR/bin/python" -r "$REPO_ROOT/dependencies/python/requirements-linux.txt"
+elif [[ -f "$REPO_ROOT/dependencies/python/requirements-qt-preview.txt" ]]; then
+  uv pip install --python "$VENV_DIR/bin/python" -r "$REPO_ROOT/dependencies/python/requirements-qt-preview.txt"
 fi
 
 # 4. Install non-intrusive compatibility hooks in venv site-packages:
@@ -92,13 +92,15 @@ _VENDOR_PKGS = frozenset({
     "moderngl", "_moderngl", "glcontext", "mutagen", "pycparser",
 })
 
+_VENDOR_SUFFIXES = ("/dependencies/linux-portable/vendor", "/7ZLAF_Studio_Portable/vendor")
+
 class _SkipIncompatiblePortableVendorFinder(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path, target=None):
         if path is not None or fullname.split(".", 1)[0] not in _VENDOR_PKGS:
             return None
         filtered = [
             p for p in sys.path
-            if not os.path.normpath(p).replace("\\", "/").endswith("/7ZLAF_Studio_Portable/vendor")
+            if not os.path.normpath(p).replace("\\", "/").endswith(_VENDOR_SUFFIXES)
         ]
         if len(filtered) == len(sys.path):
             return None
@@ -126,8 +128,18 @@ def _install_hooks():
             if isinstance(name, (str, os.PathLike)):
                 path_str = os.fspath(name)
                 if os.path.basename(path_str) == "_7zlaf_fast.so" and os.path.isfile(path_str):
-                    c_src = os.path.join(os.path.dirname(path_str), "_7zlaf_fast.c")
-                    if os.path.isfile(c_src):
+                    so_dir = os.path.dirname(path_str)
+                    c_src = next(
+                        (
+                            c for c in (
+                                os.path.join(so_dir, "_7zlaf_fast.c"),
+                                os.path.join(so_dir, "..", "native", "codec", "_7zlaf_fast.c"),
+                            )
+                            if os.path.isfile(c)
+                        ),
+                        "",
+                    )
+                    if c_src:
                         cache_dir = os.path.expanduser("~/.cache/7zlaf-native")
                         with open(c_src, "rb") as cf:
                             digest = hashlib.sha256(cf.read()).hexdigest()[:16]
@@ -149,18 +161,20 @@ _install_hooks()
 EOF
 echo "import zlaf_fast_compat" > "$VENV_SITE_PACKAGES/zlaf_fast_compat.pth"
 
-if [[ -f "$REPO_ROOT/linux/7ZLAF_Studio_Portable/_7zlaf_fast.c" ]]; then
+FAST_SRC="$REPO_ROOT/dependencies/native/codec/_7zlaf_fast.c"
+if [[ -f "$FAST_SRC" ]]; then
   mkdir -p "$HOME/.cache/7zlaf-native"
-  FAST_HASH="$(sha256sum "$REPO_ROOT/linux/7ZLAF_Studio_Portable/_7zlaf_fast.c" | cut -c1-16)"
+  FAST_HASH="$(sha256sum "$FAST_SRC" | cut -c1-16)"
   FAST_CACHE="$HOME/.cache/7zlaf-native/_7zlaf_fast-${FAST_HASH}.so"
   if [[ ! -f "$FAST_CACHE" ]]; then
-    gcc-14 -O3 -fPIC -shared -pthread "$REPO_ROOT/linux/7ZLAF_Studio_Portable/_7zlaf_fast.c" -o "$FAST_CACHE"
+    gcc-14 -O3 -fPIC -shared -pthread "$FAST_SRC" -o "$FAST_CACHE"
   fi
 fi
 
 # 5. Pre-build C++23 lfreist/hwinfo helper cache outside the git working tree
-if [[ -f "$REPO_ROOT/UI-Overhaul preview/build_hwinfo.py" && ! -x "$HOME/.cache/7zlaf-hwinfo/zlaf-hwinfo" ]]; then
-  CC=gcc-14 CXX=g++-14 "$VENV_DIR/bin/python" "$REPO_ROOT/UI-Overhaul preview/build_hwinfo.py" \
+HWINFO_BUILDER="$REPO_ROOT/dependencies/native/hwinfo/build_hwinfo.py"
+if [[ -f "$HWINFO_BUILDER" && ! -x "$HOME/.cache/7zlaf-hwinfo/zlaf-hwinfo" ]]; then
+  CC=gcc-14 CXX=g++-14 "$VENV_DIR/bin/python" "$HWINFO_BUILDER" \
     --build-dir "$HOME/.cache/7zlaf-hwinfo-build" \
     --output-dir "$HOME/.cache/7zlaf-hwinfo"
 fi

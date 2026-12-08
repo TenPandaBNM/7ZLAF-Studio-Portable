@@ -496,9 +496,9 @@ class LowEndParallelEncoderTests(unittest.TestCase):
             "from media_services import Cancellation, classic_core, convert_track\n"
             "def main():\n"
             "    core = classic_core()\n"
-            "    vendor = str(Path(core.__file__).resolve().parent / 'vendor')\n"
-            "    if vendor in sys.path:\n"
-            "        raise RuntimeError(f'Legacy vendor path leaked into Linux preview workers: {vendor}')\n"
+            "    for vendor in {str(Path(core.__file__).resolve().parent / 'vendor'), str(getattr(core, '_BUNDLE_VENDOR', ''))}:\n"
+            "        if vendor and vendor in sys.path:\n"
+            "            raise RuntimeError(f'Legacy vendor path leaked into Linux preview workers: {vendor}')\n"
             "    msgs = []\n"
             "    convert_track(Path(sys.argv[1]), Path(sys.argv[2]), 'Fast', Cancellation(), msgs.append, encoder_backend='v6_standard')\n"
             "    print('LINUX_BRIDGE:' + json.dumps({'msgs_count': len(msgs), 'has_parallel': any('V6 - Standard (8 Threads mode)' in m for m in msgs)}), flush=True)\n"
@@ -1323,6 +1323,7 @@ class LowEndParallelEncoderTests(unittest.TestCase):
             for cand in (
                 platform_src / "libs" / "_7zlaf_fast.so",
                 platform_src / "_7zlaf_fast.so",
+                repo_root / "dependencies" / "linux-portable" / "_7zlaf_fast.so",
                 Path.home() / ".cache" / "7zlaf-ui-upgrade" / "native-codec" / "_7zlaf_fast.so",
             ):
                 if cand.is_file():
