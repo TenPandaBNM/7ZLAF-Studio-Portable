@@ -4774,7 +4774,81 @@ def _extract_wav_tags_art(wav_path: str) -> tuple[dict, bytes, str]:
     return tags, art, src
 
 
+class _ZlafMediaTagsC(ctypes.Structure):
+    _fields_ = [
+        ("title", ctypes.c_char * 512),
+        ("artist", ctypes.c_char * 512),
+        ("album", ctypes.c_char * 512),
+        ("year", ctypes.c_char * 32),
+        ("genre", ctypes.c_char * 128),
+        ("track_number", ctypes.c_char * 32),
+        ("duration_sec", ctypes.c_double),
+        ("sample_rate", ctypes.c_uint32),
+        ("channels", ctypes.c_uint16),
+        ("bits_per_sample", ctypes.c_uint16),
+        ("artwork_mime", ctypes.c_char * 32),
+        ("artwork_source", ctypes.c_char * 48),
+        ("artwork_data", ctypes.POINTER(ctypes.c_uint8)),
+        ("artwork_len", ctypes.c_size_t),
+    ]
+
+
+def _extract_native_c_tags_art(filepath: str) -> tuple[dict, bytes, str, float] | None:
+    lib = globals().get("_FAST_LIB")
+    if lib is None or not getattr(lib, "_has_native_tagger", False):
+        return None
+    st = _ZlafMediaTagsC()
+    try:
+        rc = lib.zlaf_read_media_tags(os.fsencode(filepath) if os.name != "nt" else filepath.encode("utf-8"), ctypes.byref(st))
+        if rc != 0:
+            return None
+        tags = {
+            "title": st.title.decode("utf-8", errors="replace").strip(),
+            "artist": st.artist.decode("utf-8", errors="replace").strip(),
+            "album": st.album.decode("utf-8", errors="replace").strip(),
+            "year": st.year.decode("utf-8", errors="replace").strip()[:4],
+        }
+        art = (
+            ctypes.string_at(st.artwork_data, st.artwork_len)
+            if (bool(st.artwork_data) and st.artwork_len > 0)
+            else b""
+        )
+        src = st.artwork_source.decode("utf-8", errors="replace")
+        return tags, art, src, float(st.duration_sec)
+    except Exception:
+        return None
+    finally:
+        try:
+            lib.zlaf_free_media_tags(ctypes.byref(st))
+        except Exception:
+            pass
+
+
+def _write_native_c_tags_art(filepath: str, new_tags: dict, new_art_bytes: bytes) -> bool:
+    lib = globals().get("_FAST_LIB")
+    if lib is None or not getattr(lib, "_has_native_tagger", False):
+        return False
+    st = _ZlafMediaTagsC()
+    has_text = bool(new_tags)
+    if new_tags:
+        st.title = str(new_tags.get("title") or "").encode("utf-8")[:511]
+        st.artist = str(new_tags.get("artist") or "").encode("utf-8")[:511]
+        st.album = str(new_tags.get("album") or "").encode("utf-8")[:511]
+        st.year = str(new_tags.get("year") or "").encode("utf-8")[:31]
+        st.genre = str(new_tags.get("genre") or "").encode("utf-8")[:127]
+    has_art = bool(new_art_bytes)
+    art_arr = (ctypes.c_uint8 * len(new_art_bytes)).from_buffer_copy(new_art_bytes) if has_art else None
+    if art_arr is not None:
+        st.artwork_data = art_arr
+        st.artwork_len = len(new_art_bytes)
+    u8 = os.fsencode(filepath) if os.name != "nt" else filepath.encode("utf-8")
+    return lib.zlaf_write_media_tags(u8, ctypes.byref(st), 1 if has_text else 0, 1 if has_art else 0, 0) == 0
+
+
 def _extract_mutagen_tags_art(filepath: str) -> tuple[dict, bytes, str, float]:
+    native_res = _extract_native_c_tags_art(filepath)
+    if native_res is not None:
+        return native_res
     tags = {"title": "", "artist": "", "album": "", "year": ""}
     art, src, dur = b"", "", 0.0
     if not HAS_MUTAGEN:
@@ -4930,6 +5004,9 @@ def write_tags_art_to_file(filepath: str, new_tags: dict, new_art_bytes: bytes) 
                     f"{ainfo['stored_bytes']/1024:.0f} KB, -{ainfo['savings_pct']:.1f}%)."
                 )
             return "Embedded into .7ZLAF v5 (zero re-encoding)."
+
+    if ext in (".mp3", ".flac", ".m4a", ".ogg", ".opus") and _write_native_c_tags_art(filepath, new_tags, new_art_bytes):
+        return f"Saved into {ext.upper()} tags (native C++23)."
 
     if HAS_MUTAGEN and ext in (".mp3", ".flac", ".m4a", ".ogg", ".opus"):
         try:
@@ -5186,14 +5263,17 @@ def peek_audio_info(filepath: str) -> dict:
         info["has_embedded_art"] = bool(wa)
         return info
 
-    if HAS_MUTAGEN:
+    if getattr(globals().get("_FAST_LIB"), "_has_native_tagger", False) or HAS_MUTAGEN:
         mt, ma, _, dur = _extract_mutagen_tags_art(filepath)
         for k, v in mt.items():
             if v:
                 info["tags"][k] = v
         info["has_embedded_art"] = bool(ma)
-        info["duration"] = dur
-        return info
+        if dur > 0:
+            info["duration"] = dur
+            return info
+        if HAS_MUTAGEN and not getattr(globals().get("_FAST_LIB"), "_has_native_tagger", False):
+            return info
 
     if FFPROBE_BIN:
         probe = _ffprobe_info(filepath)
@@ -5243,7 +5323,11 @@ def _get_system_ram_bytes() -> tuple[int, int]:
 
 def _load_fast_decoder_lib():
     _sdir = os.path.dirname(os.path.abspath(__file__))
+    _repo_root = os.path.abspath(os.path.join(_sdir, os.pardir, os.pardir))
     _so_cands = (
+        os.path.join(_BUNDLE_ROOT, "lib7zlaf_core.so"),
+        os.path.join(_BUNDLE_LIBS, "lib7zlaf_core.so"),
+        os.path.join(_repo_root, "native", "build", "lib7zlaf_core.so"),
         os.path.join(_BUNDLE_ROOT, "_7zlaf_fast.so"),
         os.path.join(_BUNDLE_LIBS, "_7zlaf_fast.so"),
         os.path.join(os.path.dirname(_BUNDLE_LIBS), "_7zlaf_fast.so"),
@@ -5278,6 +5362,19 @@ def _load_fast_decoder_lib():
             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
         ]
         lib.fast_decode_v5_all.restype = ctypes.c_int
+
+        if hasattr(lib, "zlaf_read_media_tags") and hasattr(lib, "zlaf_write_media_tags"):
+            lib.zlaf_read_media_tags.argtypes = [ctypes.c_char_p, ctypes.POINTER(_ZlafMediaTagsC)]
+            lib.zlaf_read_media_tags.restype = ctypes.c_int
+            lib.zlaf_write_media_tags.argtypes = [
+                ctypes.c_char_p, ctypes.POINTER(_ZlafMediaTagsC), ctypes.c_int, ctypes.c_int, ctypes.c_int
+            ]
+            lib.zlaf_write_media_tags.restype = ctypes.c_int
+            lib.zlaf_free_media_tags.argtypes = [ctypes.POINTER(_ZlafMediaTagsC)]
+            lib.zlaf_free_media_tags.restype = None
+            lib._has_native_tagger = True
+        else:
+            lib._has_native_tagger = False
         return lib
     except Exception:
         return None

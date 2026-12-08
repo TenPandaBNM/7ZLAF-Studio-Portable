@@ -9,6 +9,7 @@
 /.flatpak-builder/
 /build/
 /dist/
+/native/build/
 /UI-Overhaul preview/hardware/
 android/.gradle/
 android/.kotlin/
