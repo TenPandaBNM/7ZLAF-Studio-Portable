@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -408,6 +409,217 @@ void test_first_party_multi_format_tagger() {
     std::filesystem::remove_all(tmp_dir, ec);
 }
 
+void test_fft_spectrum_analyzer() {
+    const uint32_t rates[] = {22050, 44100, 48000, 96000, 192000};
+    for (uint32_t sr : rates) {
+        const size_t frames = 4096;
+        const double bin_aligned_freq = std::round(1000.0 * static_cast<double>(frames) / static_cast<double>(sr))
+                                      * static_cast<double>(sr) / static_cast<double>(frames);
+        std::vector<float> mono(frames);
+        for (size_t t = 0; t < frames; ++t) {
+            mono[t] = static_cast<float>(0.5 * std::sin(2.0 * 3.14159265358979323846 * bin_aligned_freq * static_cast<double>(t) / static_cast<double>(sr)));
+        }
+        double db[ZLAF_SPECTRUM_BANDS]{};
+        CHECK(zlaf_compute_spectrum_db(mono.data(), frames, 1, sr, -72.0, db) == ZLAF_OK, "spectrum_db mono 4096");
+        double peak = -100.0;
+        for (double v : db) peak = std::max(peak, v);
+        CHECK(std::fabs(peak - (20.0 * std::log10(0.5))) < 0.025, "1kHz 0.5-amp sine peak == -6.02 dBFS across sample rates");
+    }
+
+    /* Arbitrary non-power-of-two Bluestein chirp-Z FFT frame counts (3000 even, 4099 prime) */
+    for (size_t frames : {static_cast<size_t>(3000), static_cast<size_t>(4099)}) {
+        const uint32_t sr = 48000;
+        const double freq = std::round(1000.0 * static_cast<double>(frames) / static_cast<double>(sr))
+                          * static_cast<double>(sr) / static_cast<double>(frames);
+        std::vector<float> sig(frames);
+        for (size_t t = 0; t < frames; ++t) {
+            sig[t] = static_cast<float>(0.5 * std::sin(2.0 * 3.14159265358979323846 * freq * static_cast<double>(t) / static_cast<double>(sr)));
+        }
+        double db[ZLAF_SPECTRUM_BANDS]{};
+        CHECK(zlaf_compute_spectrum_db(sig.data(), frames, 1, sr, -72.0, db) == ZLAF_OK, "Bluestein arbitrary-N FFT");
+        double peak = -100.0;
+        for (double v : db) peak = std::max(peak, v);
+        CHECK(std::fabs(peak - (20.0 * std::log10(0.5))) < 0.04, "Bluestein arbitrary-N peak matches -6.02 dBFS");
+    }
+
+    /* Anti-phase stereo [+tone, -tone] must NEVER cancel out */
+    {
+        const size_t frames = 4096;
+        const uint32_t sr = 48000;
+        const double freq = std::round(1000.0 * 4096.0 / 48000.0) * 48000.0 / 4096.0;
+        std::vector<float> mono(frames);
+        std::vector<float> antiphase(frames * 2);
+        for (size_t t = 0; t < frames; ++t) {
+            float v = static_cast<float>(0.5 * std::sin(2.0 * 3.14159265358979323846 * freq * static_cast<double>(t) / 48000.0));
+            mono[t] = v;
+            antiphase[t * 2] = v;
+            antiphase[t * 2 + 1] = -v;
+        }
+        double db_mono[ZLAF_SPECTRUM_BANDS]{}, db_anti[ZLAF_SPECTRUM_BANDS]{};
+        zlaf_compute_spectrum_db(mono.data(), frames, 1, sr, -72.0, db_mono);
+        zlaf_compute_spectrum_db(antiphase.data(), frames, 2, sr, -72.0, db_anti);
+        for (int i = 0; i < ZLAF_SPECTRUM_BANDS; ++i) {
+            CHECK(std::fabs(db_mono[i] - db_anti[i]) < 1e-6, "anti-phase stereo matches mono per-band dBFS");
+        }
+    }
+
+    /* Pure DC offset & silence reach 0 across all 15 level bands */
+    {
+        std::vector<float> dc(4096 * 2, 1.0f);
+        int32_t levels[ZLAF_SPECTRUM_BANDS]{};
+        CHECK(zlaf_compute_spectrum_levels(dc.data(), 4096, 2, 96000, -72.0, levels) == ZLAF_OK, "DC levels");
+        for (int i = 0; i < ZLAF_SPECTRUM_BANDS; ++i) {
+            CHECK(levels[i] == 0, "DC offset subtracted to 0 level");
+        }
+    }
+}
+
+void test_spsc_ring_and_bitperfect_staging() {
+    /* Multi-threaded lock-free SPSC stress test with small 1024-byte ring and 512 KiB stream */
+    zlaf_audio_ring_t *ring = nullptr;
+    CHECK(zlaf_audio_ring_create(1024, &ring) == ZLAF_OK && ring != nullptr, "create SPSC ring");
+
+    constexpr size_t kTotal = 512 * 1024;
+    std::vector<uint8_t> tx(kTotal);
+    for (size_t i = 0; i < kTotal; ++i) {
+        tx[i] = static_cast<uint8_t>((i * 131u + 17u) & 0xFFu);
+    }
+    std::vector<uint8_t> rx(kTotal, 0);
+
+    std::jthread prod([&]() {
+        size_t pos = 0;
+        uint32_t step = 37;
+        while (pos < kTotal) {
+            step = (step * 73u + 19u) % 251u + 1u;
+            const size_t chunk = std::min<size_t>(step, kTotal - pos);
+            const size_t w = zlaf_audio_ring_write(ring, tx.data() + pos, chunk);
+            pos += w;
+            if (w == 0) std::this_thread::yield();
+        }
+    });
+
+    std::jthread cons([&]() {
+        size_t pos = 0;
+        uint32_t step = 53;
+        while (pos < kTotal) {
+            step = (step * 41u + 11u) % 197u + 1u;
+            const size_t chunk = std::min<size_t>(step, kTotal - pos);
+            const size_t r = zlaf_audio_ring_read(ring, rx.data() + pos, chunk);
+            pos += r;
+            if (r == 0) std::this_thread::yield();
+        }
+    });
+
+    prod.join();
+    cons.join();
+    CHECK(tx == rx, "lock-free SPSC ring preserved exact byte stream across concurrent wrap-arounds");
+    zlaf_audio_ring_destroy(ring);
+
+    /* Lossless bit-perfect integer staging rules */
+    {
+        /* 8-bit signed (-64 = 0xC0) -> 16-bit signed LE (-16384 = 0xC000 -> [0x00, 0xC0]) */
+        const uint8_t in8[2] = {0xC0u, 0x40u};
+        uint8_t out16[4]{};
+        size_t wr = 0;
+        CHECK(zlaf_stage_bitperfect_pcm(in8, 1, 2, 1, 2, 2, 16, out16, sizeof(out16), &wr) == ZLAF_OK && wr == 4, "8->16 bit-perfect shift");
+        CHECK(out16[0] == 0x00 && out16[1] == 0xC0 && out16[2] == 0x00 && out16[3] == 0x40, "8->16 exact MSB alignment");
+
+        /* 24-bit S24_3LE -> 24-in-32 MSB-aligned (WASAPI Exclusive WAVEFORMATEXTENSIBLE) */
+        const uint8_t in24[6] = {0x12, 0x34, 0x56, 0xAA, 0xBB, 0xCC};
+        uint8_t out32[8]{};
+        CHECK(zlaf_stage_bitperfect_pcm(in24, 1, 2, 3, 2, 4, 24, out32, sizeof(out32), &wr) == ZLAF_OK && wr == 8, "24->24-in-32 staging");
+        CHECK(out32[0] == 0x00 && out32[1] == 0x12 && out32[2] == 0x34 && out32[3] == 0x56, "24-in-32 ch0 exact");
+        CHECK(out32[4] == 0x00 && out32[5] == 0xAA && out32[6] == 0xBB && out32[7] == 0xCC, "24-in-32 ch1 exact");
+
+        /* Narrowing 24-bit -> 16-bit or 32-bit -> 24-bit MUST fail closed */
+        CHECK(zlaf_stage_bitperfect_pcm(in24, 1, 2, 3, 2, 2, 16, out16, sizeof(out16), &wr) == ZLAF_ERR_UNSUPPORTED, "reject lossy 24->16 truncation");
+        CHECK(zlaf_stage_bitperfect_pcm(out32, 1, 2, 4, 2, 4, 24, out32, sizeof(out32), &wr) == ZLAF_ERR_UNSUPPORTED, "reject lossy 32->24 truncation");
+    }
+}
+
+void test_audio_device_inventory_and_strict_routing() {
+    zlaf_audio_device_info_t *devs = nullptr;
+    size_t count = 0;
+    CHECK(zlaf_list_audio_output_devices(&devs, &count) == ZLAF_OK, "list_audio_output_devices");
+    zlaf_free_audio_devices(devs);
+
+    /* Explicit nonexistent device MUST fail closed (never silently route to default output) */
+    zlaf_audio_stream_config_t bad_dev{};
+    bad_dev.device_hw_id = "__nonexistent_7zlaf_dac_endpoint__";
+    bad_dev.sample_rate = 44100;
+    bad_dev.channels = 2;
+    bad_dev.sample_width = 2;
+    bad_dev.exclusive_bitperfect = 0;
+    zlaf_audio_stream_t *stream = nullptr;
+    char err[256]{};
+    CHECK(zlaf_audio_stream_open(&bad_dev, &stream, nullptr, err, sizeof(err)) != ZLAF_OK && stream == nullptr, "refuse silent fallback to default device");
+
+    /* Impossible sample rate in Exclusive mode MUST fail closed (never silently open Shared mode) */
+    zlaf_audio_stream_config_t bad_excl{};
+    bad_excl.device_hw_id = nullptr;
+    bad_excl.sample_rate = 999999;
+    bad_excl.channels = 2;
+    bad_excl.sample_width = 3;
+    bad_excl.exclusive_bitperfect = 1;
+    CHECK(zlaf_audio_stream_open(&bad_excl, &stream, nullptr, err, sizeof(err)) != ZLAF_OK && stream == nullptr, "refuse silent fallback from Exclusive to Shared");
+}
+
+void test_cd_discid_enhanced_toc_c2_stitch_and_consensus() {
+    /* 1. Enhanced CD / Blue Book multisession TOC (-11400 leadout adjustment & -data CTDB prefix) */
+    zlaf_cd_toc_t toc{};
+    toc.track_count = 3;
+    toc.raw_leadout_lba = 45000;
+    toc.tracks[0] = {1, 0, 0, 0, 0, 0.0};
+    toc.tracks[1] = {2, 12000, 0, 0, 0, 0.0};
+    toc.tracks[2] = {3, 36400, 0, 0, 1 /* data track */, 0.0};
+    CHECK(zlaf_cd_build_toc_ids(&toc) == ZLAF_OK, "build Enhanced CD TOC IDs");
+    CHECK(toc.audio_track_count == 2, "2 audio tracks on Enhanced CD");
+    CHECK(toc.audio_leadout_lba == 36400 - 11400, "Enhanced CD audio leadout == data_lba - 11400 (25000)");
+    CHECK(toc.tracks[1].end_lba == 25000 && toc.tracks[1].sectors == 13000, "last audio track clamped to audio leadout");
+    CHECK(std::strcmp(toc.ctdb_toc, "0:12000:-36400:45000") == 0, "CTDB TOC formats data track with '-' prefix");
+    CHECK(std::strlen(toc.musicbrainz_disc_id) == 28 && toc.musicbrainz_disc_id[27] == '-', "28-char MusicBrainz DiscID");
+    CHECK(std::strlen(toc.cddb_disc_id) == 8, "8-char hex CDDB DiscID");
+
+    /* 2. Hardware C2 byte-level stitching across 3 disjointly damaged sector reads */
+    std::vector<uint8_t> clean_sec(ZLAF_CD_SECTOR_BYTES);
+    for (size_t i = 0; i < ZLAF_CD_SECTOR_BYTES; ++i) {
+        clean_sec[i] = static_cast<uint8_t>((i * 73u + 41u) & 0xFFu);
+    }
+
+    std::vector<uint8_t> aud_passes(3 * ZLAF_CD_SECTOR_BYTES);
+    std::vector<uint8_t> c2_passes(3 * ZLAF_CD_C2_BYTES, 0);
+    auto set_c2_bit = [&](size_t pass, size_t byte_idx) {
+        c2_passes[pass * ZLAF_CD_C2_BYTES + (byte_idx >> 3)] |= static_cast<uint8_t>(0x80u >> (byte_idx & 7u));
+    };
+
+    for (size_t p = 0; p < 3; ++p) {
+        std::memcpy(aud_passes.data() + p * ZLAF_CD_SECTOR_BYTES, clean_sec.data(), ZLAF_CD_SECTOR_BYTES);
+    }
+    /* Corrupt disjoint regions and flag their hardware C2 error bits */
+    for (size_t b = 0; b < 850; ++b) { aud_passes[0 * ZLAF_CD_SECTOR_BYTES + b] ^= 0xFFu; set_c2_bit(0, b); }
+    for (size_t b = 750; b < 1650; ++b) { aud_passes[1 * ZLAF_CD_SECTOR_BYTES + b] ^= 0xAAu; set_c2_bit(1, b); }
+    for (size_t b = 1550; b < ZLAF_CD_SECTOR_BYTES; ++b) { aud_passes[2 * ZLAF_CD_SECTOR_BYTES + b] ^= 0x55u; set_c2_bit(2, b); }
+
+    uint8_t stitched[ZLAF_CD_SECTOR_BYTES]{};
+    int32_t unres = -1, used_stitch = 0;
+    CHECK(zlaf_cd_assemble_sector_c2(aud_passes.data(), c2_passes.data(), 3, stitched, &unres, &used_stitch) == ZLAF_OK, "assemble_sector_c2");
+    CHECK(unres == 0 && used_stitch == 1, "zero unresolved C2 bytes + used_stitch == 1");
+    CHECK(std::memcmp(stitched, clean_sec.data(), ZLAF_CD_SECTOR_BYTES) == 0, "C2 stitch recovered 100% exact sector bytes");
+
+    /* 3. Unresolved C2 bytes fall back to 2-of-3 int16 consensus */
+    set_c2_bit(0, 100); set_c2_bit(0, 101);
+    set_c2_bit(1, 100); set_c2_bit(1, 101);
+    set_c2_bit(2, 100); set_c2_bit(2, 101);
+    /* Pass 1 & Pass 2 agree on clean_sec[100..101]; Pass 0 is corrupted */
+    aud_passes[1 * ZLAF_CD_SECTOR_BYTES + 100] = clean_sec[100];
+    aud_passes[1 * ZLAF_CD_SECTOR_BYTES + 101] = clean_sec[101];
+    aud_passes[2 * ZLAF_CD_SECTOR_BYTES + 100] = clean_sec[100];
+    aud_passes[2 * ZLAF_CD_SECTOR_BYTES + 101] = clean_sec[101];
+    CHECK(zlaf_cd_assemble_sector_c2(aud_passes.data(), c2_passes.data(), 3, stitched, &unres, &used_stitch) == ZLAF_OK, "assemble_sector_c2 with unresolved sample");
+    CHECK(unres == 2, "explicitly reports 2 unresolved C2 bytes");
+    CHECK(std::memcmp(stitched, clean_sec.data(), ZLAF_CD_SECTOR_BYTES) == 0, "int16 consensus recovered 2-of-3 sample");
+}
+
 } // namespace
 
 int main() {
@@ -416,6 +628,10 @@ int main() {
     test_v6_worker_budgets_and_labels();
     test_codec_roundtrips_all_widths_and_modes();
     test_first_party_multi_format_tagger();
+    test_fft_spectrum_analyzer();
+    test_spsc_ring_and_bitperfect_staging();
+    test_audio_device_inventory_and_strict_routing();
+    test_cd_discid_enhanced_toc_c2_stitch_and_consensus();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "FAILED with %d failure(s).\n", g_failures);

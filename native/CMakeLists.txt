@@ -54,8 +54,19 @@ set(ZLAF_CORE_SOURCES
     src/zlaf_decoder.cpp
     src/zlaf_encoder.cpp
     src/media_tags.cpp
+    src/spectrum.cpp
+    src/audio_ring.cpp
+    src/audio_backend.cpp
+    src/cd_optical.cpp
     src/jni_bridge.cpp
 )
+
+set(ZLAF_PLATFORM_LIBS "")
+if(WIN32)
+    list(APPEND ZLAF_PLATFORM_LIBS ole32 avrt)
+elseif(UNIX AND NOT APPLE AND NOT ANDROID)
+    list(APPEND ZLAF_PLATFORM_LIBS ${CMAKE_DL_LIBS})
+endif()
 
 # Static library for native C++ tools, Qt 6 native app, and CTest suite
 add_library(7zlaf_static STATIC ${ZLAF_CORE_SOURCES})
@@ -63,7 +74,7 @@ target_include_directories(7zlaf_static
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR}
 )
-target_link_libraries(7zlaf_static PUBLIC ${ZLAF_LZMA_TARGET} Threads::Threads)
+target_link_libraries(7zlaf_static PUBLIC ${ZLAF_LZMA_TARGET} Threads::Threads ${ZLAF_PLATFORM_LIBS})
 if(MSVC)
     target_compile_definitions(7zlaf_static PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     target_compile_options(7zlaf_static PRIVATE /W4 /utf-8 /O2 /EHsc)
@@ -78,7 +89,7 @@ target_include_directories(7zlaf_core
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR}
 )
-target_link_libraries(7zlaf_core PRIVATE ${ZLAF_LZMA_TARGET} Threads::Threads)
+target_link_libraries(7zlaf_core PRIVATE ${ZLAF_LZMA_TARGET} Threads::Threads ${ZLAF_PLATFORM_LIBS})
 set_target_properties(7zlaf_core PROPERTIES PREFIX "")
 if(UNIX AND NOT APPLE AND NOT ANDROID)
     set_target_properties(7zlaf_core PROPERTIES PREFIX "lib")

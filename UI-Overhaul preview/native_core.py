@@ -16,6 +16,7 @@ from ctypes import (
     c_char,
     c_char_p,
     c_double,
+    c_float,
     c_int,
     c_int16,
     c_int32,
@@ -155,6 +156,88 @@ class ZlafMediaTagsC(Structure):
     ]
 
 
+class ZlafAudioDeviceInfoC(Structure):
+    _fields_ = [
+        ("index", c_int32),
+        ("hw_id", c_char * 256),
+        ("name", c_char * 256),
+        ("host_api", c_char * 64),
+        ("default_sample_rate", c_uint32),
+        ("max_output_channels", c_uint16),
+        ("is_default_output", c_int32),
+        ("is_wasapi", c_int32),
+        ("supports_exclusive_bitperfect", c_int32),
+    ]
+
+
+class ZlafAudioStreamConfigC(Structure):
+    _fields_ = [
+        ("device_hw_id", c_char_p),
+        ("sample_rate", c_uint32),
+        ("channels", c_uint16),
+        ("sample_width", c_uint16),
+        ("exclusive_bitperfect", c_int32),
+        ("buffer_ms", c_uint32),
+    ]
+
+
+class ZlafAudioStreamStateC(Structure):
+    _fields_ = [
+        ("active_device_hw_id", c_char * 256),
+        ("active_device_name", c_char * 256),
+        ("backend_label", c_char * 96),
+        ("stream_sample_rate", c_uint32),
+        ("stream_channels", c_uint16),
+        ("stream_container_bytes", c_uint16),
+        ("stream_valid_bits", c_uint16),
+        ("active_exclusive", c_int32),
+        ("active_bitperfect", c_int32),
+        ("paused", c_int32),
+        ("frames_rendered", c_uint64),
+        ("underrun_count", c_uint64),
+        ("last_error", c_char * 256),
+    ]
+
+
+class ZlafCdTrackC(Structure):
+    _fields_ = [
+        ("track_number", c_int32),
+        ("start_lba", c_int32),
+        ("end_lba", c_int32),
+        ("sectors", c_int32),
+        ("is_data", c_int32),
+        ("duration_sec", c_double),
+    ]
+
+
+class ZlafCdTocC(Structure):
+    _fields_ = [
+        ("device", c_char * 128),
+        ("first_track", c_int32),
+        ("last_track", c_int32),
+        ("track_count", c_int32),
+        ("audio_track_count", c_int32),
+        ("audio_leadout_lba", c_int32),
+        ("raw_leadout_lba", c_int32),
+        ("musicbrainz_disc_id", c_char * 40),
+        ("cddb_disc_id", c_char * 16),
+        ("ctdb_toc", c_char * 1024),
+        ("tracks", ZlafCdTrackC * 99),
+    ]
+
+
+class ZlafCdC2ProbeC(Structure):
+    _fields_ = [
+        ("supported", c_int32),
+        ("byte1", c_uint8),
+        ("byte9", c_uint8),
+        ("sector_stride", c_uint16),
+        ("c2_offset", c_uint16),
+        ("mode_label", c_char * 48),
+        ("detail", c_char * 256),
+    ]
+
+
 class NativeZlafError(RuntimeError):
     def __init__(self, status: int, message: str):
         super().__init__(message)
@@ -278,6 +361,93 @@ def load_native_core() -> ctypes.CDLL:
         POINTER(c_int64), POINTER(c_int64), POINTER(c_int), POINTER(c_uint8),
     ]
     lib.fast_decode_v5_all.restype = c_int
+
+    # Phase 2: Native FFT Spectrum, Lock-Free Ring Buffer, WASAPI/ALSA Audio, Optical CD
+    lib.zlaf_compute_spectrum_db.argtypes = [
+        POINTER(c_float), c_size_t, c_uint32, c_uint32, c_double, POINTER(c_double)
+    ]
+    lib.zlaf_compute_spectrum_db.restype = c_int
+
+    lib.zlaf_compute_spectrum_levels.argtypes = [
+        POINTER(c_float), c_size_t, c_uint32, c_uint32, c_double, POINTER(c_int32)
+    ]
+    lib.zlaf_compute_spectrum_levels.restype = c_int
+
+    lib.zlaf_stage_bitperfect_pcm.argtypes = [
+        POINTER(c_uint8), c_size_t, c_uint16, c_uint16,
+        c_uint16, c_uint16, c_uint16,
+        POINTER(c_uint8), c_size_t, POINTER(c_size_t),
+    ]
+    lib.zlaf_stage_bitperfect_pcm.restype = c_int
+
+    lib.zlaf_list_audio_output_devices.argtypes = [
+        POINTER(POINTER(ZlafAudioDeviceInfoC)), POINTER(c_size_t)
+    ]
+    lib.zlaf_list_audio_output_devices.restype = c_int
+
+    lib.zlaf_free_audio_devices.argtypes = [POINTER(ZlafAudioDeviceInfoC)]
+    lib.zlaf_free_audio_devices.restype = None
+
+    lib.zlaf_check_bitperfect_format.argtypes = [
+        c_char_p, c_uint32, c_uint16, c_uint16,
+        POINTER(c_uint16), POINTER(c_uint16), c_char_p, c_size_t,
+    ]
+    lib.zlaf_check_bitperfect_format.restype = c_int
+
+    lib.zlaf_audio_stream_open.argtypes = [
+        POINTER(ZlafAudioStreamConfigC), POINTER(c_void_p),
+        POINTER(ZlafAudioStreamStateC), c_char_p, c_size_t,
+    ]
+    lib.zlaf_audio_stream_open.restype = c_int
+
+    lib.zlaf_audio_stream_write_pcm.argtypes = [
+        c_void_p, POINTER(c_uint8), c_size_t, POINTER(c_size_t)
+    ]
+    lib.zlaf_audio_stream_write_pcm.restype = c_int
+
+    lib.zlaf_audio_stream_available_write.argtypes = [c_void_p]
+    lib.zlaf_audio_stream_available_write.restype = c_size_t
+
+    lib.zlaf_audio_stream_set_paused.argtypes = [c_void_p, c_int]
+    lib.zlaf_audio_stream_set_paused.restype = c_int
+
+    lib.zlaf_audio_stream_set_volume.argtypes = [c_void_p, c_float]
+    lib.zlaf_audio_stream_set_volume.restype = c_int
+
+    lib.zlaf_audio_stream_flush.argtypes = [c_void_p]
+    lib.zlaf_audio_stream_flush.restype = c_int
+
+    lib.zlaf_audio_stream_get_state.argtypes = [c_void_p, POINTER(ZlafAudioStreamStateC)]
+    lib.zlaf_audio_stream_get_state.restype = c_int
+
+    lib.zlaf_audio_stream_close.argtypes = [c_void_p]
+    lib.zlaf_audio_stream_close.restype = None
+
+    lib.zlaf_cd_list_drives.argtypes = [c_void_p, c_size_t, POINTER(c_size_t)]
+    lib.zlaf_cd_list_drives.restype = c_int
+
+    lib.zlaf_cd_compute_musicbrainz_discid.argtypes = [
+        c_int32, c_int32, c_int32, POINTER(c_int32), c_char_p
+    ]
+    lib.zlaf_cd_compute_musicbrainz_discid.restype = c_int
+
+    lib.zlaf_cd_build_toc_ids.argtypes = [POINTER(ZlafCdTocC)]
+    lib.zlaf_cd_build_toc_ids.restype = c_int
+
+    lib.zlaf_cd_read_toc.argtypes = [c_char_p, POINTER(ZlafCdTocC), c_char_p, c_size_t]
+    lib.zlaf_cd_read_toc.restype = c_int
+
+    lib.zlaf_cd_probe_c2.argtypes = [c_char_p, c_int32, POINTER(ZlafCdC2ProbeC)]
+    lib.zlaf_cd_probe_c2.restype = c_int
+
+    lib.zlaf_cd_assemble_sector_c2.argtypes = [
+        POINTER(c_uint8), POINTER(c_uint8), c_size_t,
+        POINTER(c_uint8), POINTER(c_int32), POINTER(c_int32),
+    ]
+    lib.zlaf_cd_assemble_sector_c2.restype = c_int
+
+    lib.zlaf_cd_consensus_sector.argtypes = [POINTER(c_uint8), c_size_t, POINTER(c_uint8)]
+    lib.zlaf_cd_consensus_sector.restype = c_int
 
     _LIB_CACHE = lib
     return lib
@@ -539,3 +709,137 @@ def native_write_media_tags(
         1 if remove_artwork else 0,
     )
     _raise_for_status(lib, rc)
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 Python Wrappers: FFT Spectrum, Bit-Perfect Audio, Optical CD
+# ---------------------------------------------------------------------------
+
+
+def native_spectrum_db_list(
+    flat_float32_bytes: bytes | memoryview,
+    frames: int,
+    channels: int,
+    sample_rate: int,
+    floor_db: float = -72.0,
+) -> list[float]:
+    lib = load_native_core()
+    out = (c_double * 15)()
+    if frames < 32 or channels <= 0 or sample_rate < 40:
+        return [float(floor_db)] * 15
+    raw = bytes(flat_float32_bytes)
+    n_floats = frames * channels
+    buf = (c_float * n_floats).from_buffer_copy(raw[: n_floats * 4])
+    rc = lib.zlaf_compute_spectrum_db(
+        buf, int(frames), int(channels), int(sample_rate), float(floor_db), out
+    )
+    _raise_for_status(lib, rc)
+    return [float(out[i]) for i in range(15)]
+
+
+def native_stage_bitperfect_pcm(
+    in_pcm: bytes,
+    in_frames: int,
+    in_channels: int,
+    in_sample_width: int,
+    out_channels: int,
+    out_container_bytes: int,
+    out_valid_bits: int,
+) -> bytes:
+    lib = load_native_core()
+    cap = int(in_frames) * int(out_channels) * int(out_container_bytes)
+    src = (c_uint8 * len(in_pcm)).from_buffer_copy(in_pcm) if in_pcm else None
+    dst = (c_uint8 * max(1, cap))()
+    written = c_size_t(0)
+    rc = lib.zlaf_stage_bitperfect_pcm(
+        src,
+        int(in_frames),
+        int(in_channels),
+        int(in_sample_width),
+        int(out_channels),
+        int(out_container_bytes),
+        int(out_valid_bits),
+        dst,
+        cap,
+        byref(written),
+    )
+    _raise_for_status(lib, rc)
+    return ctypes.string_at(dst, written.value)
+
+
+def native_list_audio_output_devices() -> list[dict[str, Any]]:
+    lib = load_native_core()
+    ptr = POINTER(ZlafAudioDeviceInfoC)()
+    count = c_size_t(0)
+    rc = lib.zlaf_list_audio_output_devices(byref(ptr), byref(count))
+    _raise_for_status(lib, rc)
+    try:
+        out: list[dict[str, Any]] = []
+        for i in range(count.value):
+            d = ptr[i]
+            out.append({
+                "index": int(d.index),
+                "hw_id": d.hw_id.decode("utf-8", errors="replace"),
+                "name": d.name.decode("utf-8", errors="replace"),
+                "hostapi_name": d.host_api.decode("utf-8", errors="replace"),
+                "default_samplerate": int(d.default_sample_rate),
+                "max_output_channels": int(d.max_output_channels),
+                "is_default": bool(d.is_default_output),
+                "is_wasapi": bool(d.is_wasapi),
+                "supports_exclusive_bitperfect": bool(d.supports_exclusive_bitperfect),
+            })
+        return out
+    finally:
+        if bool(ptr):
+            lib.zlaf_free_audio_devices(ptr)
+
+
+def native_cd_compute_musicbrainz_discid(
+    first_track: int,
+    last_track: int,
+    leadout_lba: int,
+    offsets_map: Mapping[int, int],
+) -> str:
+    lib = load_native_core()
+    arr = (c_int32 * 100)(*([-1] * 100))
+    for trk, lba in offsets_map.items():
+        t_int = int(trk)
+        if 1 <= t_int <= 99:
+            arr[t_int] = int(lba)
+    out = ctypes.create_string_buffer(40)
+    rc = lib.zlaf_cd_compute_musicbrainz_discid(
+        int(first_track), int(last_track), int(leadout_lba), arr, out
+    )
+    _raise_for_status(lib, rc)
+    return out.value.decode("ascii")
+
+
+def native_cd_assemble_sector_c2(
+    reads_with_c2: list[tuple[bytes, bytes]],
+) -> tuple[bytes, int, bool]:
+    lib = load_native_core()
+    k = len(reads_with_c2)
+    if k == 0:
+        raise ValueError("reads_with_c2 must not be empty")
+    aud_blob = b"".join(a for a, _ in reads_with_c2)
+    c2_blob = b"".join(c for _, c in reads_with_c2)
+    aud_arr = (c_uint8 * len(aud_blob)).from_buffer_copy(aud_blob)
+    c2_arr = (c_uint8 * len(c2_blob)).from_buffer_copy(c2_blob)
+    out_sec = (c_uint8 * 2352)()
+    unres = c_int32(0)
+    stitched = c_int32(0)
+    rc = lib.zlaf_cd_assemble_sector_c2(
+        aud_arr, c2_arr, k, out_sec, byref(unres), byref(stitched)
+    )
+    _raise_for_status(lib, rc)
+    return ctypes.string_at(out_sec, 2352), int(unres.value), bool(stitched.value)
+
+
+def native_cd_list_drives() -> list[str]:
+    lib = load_native_core()
+    Row = c_char * 64
+    buf = (Row * 26)()
+    cnt = c_size_t(0)
+    rc = lib.zlaf_cd_list_drives(ctypes.cast(buf, c_void_p), 26, byref(cnt))
+    _raise_for_status(lib, rc)
+    return [bytes(buf[i]).split(b"\x00", 1)[0].decode("utf-8", errors="replace") for i in range(min(26, cnt.value))]

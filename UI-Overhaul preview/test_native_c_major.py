@@ -30,9 +30,15 @@ from low_end_encoder import (
 )
 from media_services import classic_core
 from native_core import (
+    NativeZlafError,
+    native_cd_assemble_sector_c2,
+    native_cd_compute_musicbrainz_discid,
+    native_cd_list_drives,
     native_decode_7zlaf,
     native_encode_wav_to_7zlaf,
+    native_list_audio_output_devices,
     native_read_media_tags,
+    native_stage_bitperfect_pcm,
     native_version,
     native_write_media_tags,
     resolve_native_worker_budget,
@@ -291,6 +297,119 @@ class NativeCMajorParityTests(unittest.TestCase):
                 self.assertEqual(got_src, "Embedded FLAC")
             finally:
                 core.HAS_MUTAGEN = old_flag
+
+    def test_phase2_cpp_fft_spectrum_matches_numpy_and_runs_without_numpy(self):
+        """C++23 Cooley-Tukey/Bluestein FFT spectrum must match NumPy rfft and run when np=None."""
+        import numpy as np
+        import audio_spectrum
+
+        self.assertTrue(audio_spectrum._HAS_NATIVE_SPECTRUM)
+
+        def numpy_ref_db(arr: np.ndarray, sr: int) -> np.ndarray:
+            if arr.ndim == 1:
+                arr = arr[:, None]
+            win = np.hanning(len(arr))
+            freqs = np.fft.rfftfreq(len(arr), 1.0 / sr)
+            edges = np.geomspace(20.0, min(20000.0, sr / 2.0), 16)
+            bins = np.searchsorted(freqs, edges)
+            centered = arr - arr.mean(axis=0)
+            amp = np.abs(np.fft.rfft(centered * win[:, None], axis=0)) * (2.0 / win.sum())
+            peak = amp.max(axis=1)
+            bands = np.array([peak[s:e].max() if e > s else 0.0 for s, e in zip(bins, bins[1:])])
+            return np.clip(20.0 * np.log10(np.maximum(bands, 10.0 ** (-72.0 / 20.0))), -72.0, 0.0)
+
+        for frames, sr in ((4096, 44100), (3000, 48000), (4099, 96000)):
+            t = np.arange(frames, dtype=np.float32) / float(sr)
+            left = 0.55 * np.sin(2.0 * np.pi * 440.0 * t) + 0.25 * np.sin(2.0 * np.pi * 6400.0 * t)
+            right = -left + 0.10 * np.cos(2.0 * np.pi * 120.0 * t)
+            stereo = np.column_stack((left, right)).astype(np.float32)
+
+            got = audio_spectrum.spectrum_db(stereo, sr)
+            ref = numpy_ref_db(stereo, sr)
+            np.testing.assert_allclose(got, ref, atol=2e-4, err_msg=f"Mismatch at frames={frames}, sr={sr}")
+
+        # Verify pure-Python list input works when audio_spectrum.np is None (zero NumPy runtime dependency!)
+        saved_np = audio_spectrum.np
+        try:
+            audio_spectrum.np = None
+            py_samples = [
+                [0.5 * math.sin(2.0 * math.pi * 1000.0 * i / 48000.0), -0.5 * math.sin(2.0 * math.pi * 1000.0 * i / 48000.0)]
+                for i in range(1024)
+            ]
+            levels = audio_spectrum.spectrum_levels(py_samples, 48000)
+            self.assertEqual(len(levels), 15)
+            self.assertGreater(max(levels), 90.0)
+        finally:
+            audio_spectrum.np = saved_np
+
+    def test_phase2_cpp_cd_musicbrainz_discid_and_c2_stitching_match_python(self):
+        """C++23 MusicBrainz SHA-1 DiscID and hardware C2 sector stitching must match Python classic_core."""
+        core = classic_core()
+
+        cases = [
+            (1, 1, 21000, {1: 0}),
+            (1, 12, 234567, {i: (i - 1) * 18450 for i in range(1, 13)}),
+            (1, 99, 330000, {i: (i - 1) * 3200 for i in range(1, 100)}),
+        ]
+        for first_t, last_t, leadout, offsets in cases:
+            py_id = core._orig_compute_musicbrainz_discid(first_t, last_t, leadout, offsets)
+            cpp_id = native_cd_compute_musicbrainz_discid(first_t, last_t, leadout, offsets)
+            self.assertEqual(cpp_id, py_id)
+
+        # Compare C2 clean-byte stitching + int16 consensus fallback byte-for-byte
+        clean = bytes(((i * 97 + 29) & 0xFF) for i in range(2352))
+        p0, p1, p2 = bytearray(clean), bytearray(clean), bytearray(clean)
+        c0, c1, c2 = bytearray(294), bytearray(294), bytearray(294)
+
+        def flag(mask: bytearray, idx: int) -> None:
+            mask[idx >> 3] |= (0x80 >> (idx & 7))
+
+        for b in range(0, 900):
+            p0[b] ^= 0xE7
+            flag(c0, b)
+        for b in range(800, 1700):
+            p1[b] ^= 0x9B
+            flag(c1, b)
+        for b in range(1600, 2352):
+            p2[b] ^= 0x3D
+            flag(c2, b)
+
+        # Also poison bytes 50..51 across all 3 C2 masks while keeping p1 & p2 matching clean
+        for b in (50, 51):
+            p1[b] = clean[b]
+            p2[b] = clean[b]
+            for m in (c0, c1, c2):
+                flag(m, b)
+
+        reads = [(bytes(p0), bytes(c0)), (bytes(p1), bytes(c1)), (bytes(p2), bytes(c2))]
+        py_sec, py_unres, py_stitch = core._assemble_sector_with_c2(reads)
+        cpp_sec, cpp_unres, cpp_stitch = native_cd_assemble_sector_c2(reads)
+        self.assertEqual(cpp_unres, py_unres)
+        self.assertEqual(cpp_stitch, py_stitch)
+        self.assertEqual(cpp_sec, py_sec)
+        self.assertEqual(cpp_sec, clean)
+
+    def test_phase2_cpp_bitperfect_staging_and_audio_cd_enumeration(self):
+        """C++23 bit-perfect PCM staging and WASAPI/CD hardware enumeration execute cleanly."""
+        # 8-bit signed -> 16-bit LE left-shift parity with windows_media_integration
+        raw8 = bytes([0x80, 0xFF, 0x00, 0x7F])  # -128, -1, 0, +127
+        staged16 = native_stage_bitperfect_pcm(raw8, 2, 2, 1, 2, 2, 16)
+        self.assertEqual(staged16, struct.pack("<hhhh", -128 << 8, -1 << 8, 0, 127 << 8))
+
+        # Reject lossy 24-bit -> 16-bit truncation
+        with self.assertRaises(NativeZlafError):
+            native_stage_bitperfect_pcm(b"\x11\x22\x33\x44\x55\x66", 1, 2, 3, 2, 2, 16)
+
+        devices = native_list_audio_output_devices()
+        self.assertIsInstance(devices, list)
+        for d in devices:
+            self.assertTrue(d["hw_id"])
+            self.assertTrue(d["name"])
+            if sys.platform == "win32":
+                self.assertTrue(d["is_wasapi"])
+
+        drives = native_cd_list_drives()
+        self.assertIsInstance(drives, list)
 
 
 if __name__ == "__main__":

@@ -1,10 +1,13 @@
 #include "zlaf/zlaf_core.h"
 #include "../src/sha256.hpp"
+#include "../src/wav_io.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -20,7 +23,14 @@ void print_usage() {
         "  7zlaf-cli decode <in.7zlaf> <out.wav> [--threads N]\n"
         "  7zlaf-cli tags-read <media_file>\n"
         "  7zlaf-cli tags-write <media_file> [--title T] [--artist A] [--album B] [--year Y]\n"
-        "                       [--genre G] [--track N] [--artwork <img_file>] [--remove-artwork]\n",
+        "                       [--genre G] [--track N] [--artwork <img_file>] [--remove-artwork]\n"
+        "  7zlaf-cli devices\n"
+        "  7zlaf-cli spectrum <file.7zlaf|file.wav>\n"
+        "  7zlaf-cli play <file.7zlaf|file.wav> [--device <hw_id>] [--exclusive] [--seconds N]\n"
+        "  7zlaf-cli cd-drives\n"
+        "  7zlaf-cli cd-toc <drive>\n"
+        "  7zlaf-cli cd-rip <drive> <track_num> <out.wav|out.7zlaf> [--fast|--secure|--paranoid]\n"
+        "                   [--c2] [--offset N] [--backend <id>] [-f]\n",
         zlaf_version_string()
     );
 }
@@ -236,6 +246,269 @@ int main(int argc, char **argv) {
             return 2;
         }
         std::printf("Updated tags in '%s'.\n", argv[2]);
+        return 0;
+    }
+
+    if (cmd == "devices") {
+        zlaf_audio_device_info_t *devs = nullptr;
+        size_t count = 0;
+        int rc = zlaf_list_audio_output_devices(&devs, &count);
+        if (rc != ZLAF_OK) {
+            std::fprintf(stderr, "Audio device enumeration failed: %s (%d)\n", zlaf_status_message(rc), rc);
+            return 2;
+        }
+        std::printf("Detected %zu audio output endpoint(s):\n", count);
+        for (size_t i = 0; i < count; ++i) {
+            std::printf(
+                "  [%d]%s %s\n      API: %s | Default: %u Hz, %u ch | Exclusive bit-perfect: %s\n      ID:  %s\n",
+                devs[i].index,
+                devs[i].is_default_output ? " *" : "  ",
+                devs[i].name,
+                devs[i].host_api,
+                devs[i].default_sample_rate,
+                devs[i].max_output_channels,
+                devs[i].supports_exclusive_bitperfect ? "YES" : "NO",
+                devs[i].hw_id
+            );
+        }
+        zlaf_free_audio_devices(devs);
+        return 0;
+    }
+
+    if (cmd == "spectrum" && argc >= 3) {
+        std::vector<uint8_t> pcm;
+        uint16_t ch = 0, sw = 0;
+        uint32_t sr = 0;
+        std::string p_str = argv[2];
+        if (p_str.size() >= 6 && (p_str.substr(p_str.size() - 6) == ".7zlaf" || p_str.substr(p_str.size() - 6) == ".7ZLAF")) {
+            zlaf_decoded_audio_t dec{};
+            int rc = zlaf_decode_file_to_pcm(argv[2], 0, nullptr, &dec);
+            if (rc != ZLAF_OK) {
+                std::fprintf(stderr, "Decode failed: %s\n", zlaf_status_message(rc));
+                return 2;
+            }
+            ch = dec.info.channels;
+            sw = dec.info.sample_width;
+            sr = dec.info.sample_rate;
+            pcm.assign(dec.pcm_data, dec.pcm_data + dec.pcm_len);
+            zlaf_free_decoded_audio(&dec);
+        } else {
+            zlaf::WavPcmData wav;
+            int rc = zlaf::read_riff_wav_pcm(zlaf::path_from_utf8(argv[2]), wav);
+            if (rc != ZLAF_OK) {
+                std::fprintf(stderr, "WAV read failed: %s\n", zlaf_status_message(rc));
+                return 2;
+            }
+            ch = wav.channels;
+            sw = wav.sample_width;
+            sr = wav.sample_rate;
+            pcm = std::move(wav.pcm);
+        }
+        const size_t win_bytes = std::min(pcm.size(), static_cast<size_t>(4096) * ch * sw);
+        int32_t levels[ZLAF_SPECTRUM_BANDS]{};
+        zlaf_compute_spectrum_pcm_levels(pcm.data(), win_bytes, ch, sw, sr, -72.0, levels);
+        std::printf("15-Band Spectrum (%u Hz, %u ch, %u-bit):\n", sr, ch, static_cast<unsigned>(sw * 8));
+        for (int b = 0; b < ZLAF_SPECTRUM_BANDS; ++b) {
+            std::printf("  Band %2d: %3d%% | ", b + 1, levels[b]);
+            for (int k = 0; k < levels[b] / 4; ++k) std::putchar('#');
+            std::putchar('\n');
+        }
+        return 0;
+    }
+
+    if (cmd == "play" && argc >= 3) {
+        const char *dev_id = nullptr;
+        bool excl = false;
+        double max_sec = 0.0;
+        for (int i = 3; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--device" && i + 1 < argc) dev_id = argv[++i];
+            else if (a == "--exclusive") excl = true;
+            else if (a == "--seconds" && i + 1 < argc) max_sec = std::atof(argv[++i]);
+        }
+
+        std::vector<uint8_t> pcm;
+        uint16_t ch = 0, sw = 0;
+        uint32_t sr = 0;
+        std::string p_str = argv[2];
+        if (p_str.size() >= 6 && (p_str.substr(p_str.size() - 6) == ".7zlaf" || p_str.substr(p_str.size() - 6) == ".7ZLAF")) {
+            zlaf_decoded_audio_t dec{};
+            int rc = zlaf_decode_file_to_pcm(argv[2], 0, nullptr, &dec);
+            if (rc != ZLAF_OK) {
+                std::fprintf(stderr, "Decode failed: %s\n", zlaf_status_message(rc));
+                return 2;
+            }
+            ch = dec.info.channels;
+            sw = dec.info.sample_width;
+            sr = dec.info.sample_rate;
+            pcm.assign(dec.pcm_data, dec.pcm_data + dec.pcm_len);
+            zlaf_free_decoded_audio(&dec);
+        } else {
+            zlaf::WavPcmData wav;
+            int rc = zlaf::read_riff_wav_pcm(zlaf::path_from_utf8(argv[2]), wav);
+            if (rc != ZLAF_OK) {
+                std::fprintf(stderr, "WAV read failed: %s\n", zlaf_status_message(rc));
+                return 2;
+            }
+            ch = wav.channels;
+            sw = wav.sample_width;
+            sr = wav.sample_rate;
+            pcm = std::move(wav.pcm);
+        }
+
+        if (max_sec > 0.0) {
+            const size_t cap = static_cast<size_t>(max_sec * sr) * ch * sw;
+            if (cap < pcm.size()) pcm.resize(cap);
+        }
+
+        zlaf_audio_stream_config_t cfg{};
+        cfg.device_hw_id = dev_id;
+        cfg.sample_rate = sr;
+        cfg.channels = ch;
+        cfg.sample_width = sw;
+        cfg.exclusive_bitperfect = excl ? 1 : 0;
+
+        zlaf_audio_stream_t *stream = nullptr;
+        zlaf_audio_stream_state_t st{};
+        char err[256]{};
+        int rc = zlaf_audio_stream_open(&cfg, &stream, &st, err, sizeof(err));
+        if (rc != ZLAF_OK || stream == nullptr) {
+            std::fprintf(stderr, "Audio stream open failed: %s\n", err[0] ? err : zlaf_status_message(rc));
+            return 2;
+        }
+        std::printf(
+            "Playing '%s' via %s on '%s' (%u Hz, %u-in-%u bit, bit-perfect=%s)\n",
+            argv[2], st.backend_label, st.active_device_name,
+            st.stream_sample_rate, st.stream_valid_bits,
+            static_cast<unsigned>(st.stream_container_bytes * 8),
+            st.active_bitperfect ? "YES" : "NO"
+        );
+
+        size_t off = 0;
+        while (off < pcm.size()) {
+            size_t wr = 0;
+            zlaf_audio_stream_write_pcm(stream, pcm.data() + off, pcm.size() - off, &wr);
+            if (wr == 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            } else {
+                off += wr;
+            }
+        }
+        const uint64_t total_frames = pcm.size() / (static_cast<size_t>(ch) * sw);
+        while (true) {
+            zlaf_audio_stream_get_state(stream, &st);
+            if (st.frames_rendered >= total_frames || st.last_error[0] != '\0') break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        zlaf_audio_stream_close(stream);
+        return 0;
+    }
+
+    if (cmd == "cd-drives") {
+        char drives[16][64]{};
+        size_t count = 0;
+        zlaf_cd_list_drives(drives, 16, &count);
+        std::printf("Detected %zu optical drive(s):\n", count);
+        for (size_t i = 0; i < std::min<size_t>(16, count); ++i) {
+            std::printf("  %s\n", drives[i]);
+        }
+        return 0;
+    }
+
+    if (cmd == "cd-toc" && argc >= 3) {
+        zlaf_cd_toc_t toc{};
+        char err[256]{};
+        int rc = zlaf_cd_read_toc(argv[2], &toc, err, sizeof(err));
+        if (rc != ZLAF_OK) {
+            std::fprintf(stderr, "cd-toc failed: %s\n", err[0] ? err : zlaf_status_message(rc));
+            return 2;
+        }
+        zlaf_cd_c2_probe_t c2{};
+        zlaf_cd_probe_c2(argv[2], toc.tracks[0].start_lba, &c2);
+        std::printf(
+            "Drive:       %s\n"
+            "MusicBrainz: %s\n"
+            "CDDB DiscID: %s\n"
+            "CTDB TOC:    %s\n"
+            "C2 Support:  %s (%s)\n"
+            "Tracks (%d audio / %d total, audio leadout LBA %d):\n",
+            toc.device, toc.musicbrainz_disc_id, toc.cddb_disc_id, toc.ctdb_toc,
+            c2.supported ? "YES" : "NO", c2.detail,
+            toc.audio_track_count, toc.track_count, toc.audio_leadout_lba
+        );
+        for (int32_t i = 0; i < toc.track_count; ++i) {
+            const auto& tr = toc.tracks[i];
+            std::printf(
+                "  Track %02d [%s]: LBA %6d .. %6d (%6d sectors, %6.2f s)\n",
+                tr.track_number, tr.is_data ? "DATA " : "AUDIO",
+                tr.start_lba, tr.end_lba, tr.sectors, tr.duration_sec
+            );
+        }
+        return 0;
+    }
+
+    if (cmd == "cd-rip" && argc >= 5) {
+        const char *drive = argv[2];
+        const int trk_num = std::atoi(argv[3]);
+        const char *out_path = argv[4];
+
+        zlaf_cd_toc_t toc{};
+        char err[256]{};
+        int rc = zlaf_cd_read_toc(drive, &toc, err, sizeof(err));
+        if (rc != ZLAF_OK) {
+            std::fprintf(stderr, "cd-toc failed: %s\n", err[0] ? err : zlaf_status_message(rc));
+            return 2;
+        }
+        const zlaf_cd_track_t *found = nullptr;
+        for (int32_t i = 0; i < toc.track_count; ++i) {
+            if (toc.tracks[i].track_number == trk_num && toc.tracks[i].is_data == 0) {
+                found = &toc.tracks[i];
+                break;
+            }
+        }
+        if (!found) {
+            std::fprintf(stderr, "Audio track %d not found on disc.\n", trk_num);
+            return 2;
+        }
+
+        zlaf_cd_rip_options_t ropts{};
+        ropts.read_mode = ZLAF_CD_READ_SECURE;
+        ropts.encode_opts.backend = ZLAF_BACKEND_V6_STANDARD;
+        ropts.encode_opts.classic_profile = "Fast";
+        ropts.progress_cb = on_progress;
+
+        std::string out_s = out_path;
+        if (out_s.size() >= 6 && (out_s.substr(out_s.size() - 6) == ".7zlaf" || out_s.substr(out_s.size() - 6) == ".7ZLAF")) {
+            ropts.output_format = ZLAF_CD_OUT_7ZLAF;
+        }
+
+        for (int i = 5; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--fast") ropts.read_mode = ZLAF_CD_READ_FAST;
+            else if (a == "--secure") ropts.read_mode = ZLAF_CD_READ_SECURE;
+            else if (a == "--paranoid") ropts.read_mode = ZLAF_CD_READ_PARANOID;
+            else if (a == "--c2") ropts.use_c2 = 1;
+            else if (a == "-f" || a == "--overwrite") ropts.overwrite = 1;
+            else if (a == "--offset" && i + 1 < argc) ropts.read_offset_samples = std::atoi(argv[++i]);
+            else if (a == "--backend" && i + 1 < argc) ropts.encode_opts.backend = argv[++i];
+        }
+
+        zlaf_cd_rip_result_t res{};
+        rc = zlaf_cd_rip_track(drive, found->start_lba, found->end_lba, toc.audio_leadout_lba, out_path, &ropts, &res, err, sizeof(err));
+        if (rc != ZLAF_OK) {
+            std::fprintf(stderr, "cd-rip failed: %s\n", err[0] ? err : zlaf_status_message(rc));
+            return 2;
+        }
+        std::printf(
+            "Ripped Track %02d -> '%s'\n"
+            "  Engine:     %s\n"
+            "  CRC-32:     %s | PCM SHA-256: %s\n"
+            "  Sectors:    %d (reads=%d, retries=%d, C2 stitched=%d, verified=%s)\n"
+            "  Disclosure: %s\n",
+            trk_num, out_path, res.engine_label, res.crc32_hex, res.pcm_sha256,
+            res.sectors_ripped, res.total_sector_reads, res.retries, res.c2_stitched_sectors,
+            res.verified_clean ? "YES" : "NO", res.disclosure
+        );
         return 0;
     }
 

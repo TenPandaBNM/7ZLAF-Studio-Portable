@@ -1,0 +1,1585 @@
+#include "audio_ring.hpp"
+#include "zlaf/zlaf_core.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <new>
+#include <string>
+#include <thread>
+#include <vector>
+
+#ifdef _WIN32
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
+  #include <windows.h>
+  #include <objbase.h>
+  #include <mmreg.h>
+  #include <ks.h>
+  #include <ksmedia.h>
+  #include <mmdeviceapi.h>
+  #include <audioclient.h>
+  #include <avrt.h>
+#elif defined(__linux__) && !defined(__ANDROID__)
+  #include <dlfcn.h>
+  #include <fstream>
+  #include <sstream>
+#endif
+
+namespace {
+
+void copy_cstr(char *dst, size_t cap, const char *src) noexcept {
+    if (dst == nullptr || cap == 0) {
+        return;
+    }
+    if (src == nullptr) {
+        dst[0] = '\0';
+        return;
+    }
+    const size_t n = std::min(cap - 1, std::strlen(src));
+    std::memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+void set_err(char *err_out, size_t err_cap, const std::string& msg) noexcept {
+    copy_cstr(err_out, err_cap, msg.c_str());
+}
+
+// Convert integer PCM (1/2/3/4 bytes LE) into interleaved float32 [-1.0, 1.0] for Shared-mode output.
+void pcm_to_float32(
+    const uint8_t *pcm,
+    size_t frames,
+    uint16_t channels,
+    uint16_t sample_width,
+    float *out_f32
+) noexcept {
+    const size_t total = frames * static_cast<size_t>(channels);
+    if (sample_width == 1) {
+        for (size_t i = 0; i < total; ++i) {
+            out_f32[i] = static_cast<float>(static_cast<int8_t>(pcm[i])) / 128.0f;
+        }
+    } else if (sample_width == 2) {
+        for (size_t i = 0; i < total; ++i) {
+            const uint8_t *p = pcm + i * 2;
+            const int16_t s = static_cast<int16_t>(static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8));
+            out_f32[i] = static_cast<float>(s) / 32768.0f;
+        }
+    } else if (sample_width == 3) {
+        for (size_t i = 0; i < total; ++i) {
+            const uint8_t *p = pcm + i * 3;
+            int32_t u = static_cast<int32_t>(p[0]) | (static_cast<int32_t>(p[1]) << 8) | (static_cast<int32_t>(p[2]) << 16);
+            if (u & 0x800000) {
+                u -= 0x1000000;
+            }
+            out_f32[i] = static_cast<float>(u) / 8388608.0f;
+        }
+    } else {
+        for (size_t i = 0; i < total; ++i) {
+            const uint8_t *p = pcm + i * 4;
+            const uint32_t u = static_cast<uint32_t>(p[0])
+                             | (static_cast<uint32_t>(p[1]) << 8)
+                             | (static_cast<uint32_t>(p[2]) << 16)
+                             | (static_cast<uint32_t>(p[3]) << 24);
+            out_f32[i] = static_cast<float>(static_cast<double>(static_cast<int32_t>(u)) / 2147483648.0);
+        }
+    }
+}
+
+#ifdef _WIN32
+
+struct ComInitGuard {
+    HRESULT hr{E_FAIL};
+    bool should_uninit{false};
+    ComInitGuard() noexcept {
+        hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (SUCCEEDED(hr)) {
+            should_uninit = true;
+        } else if (hr == RPC_E_CHANGED_MODE) {
+            hr = S_OK;
+        }
+    }
+    ~ComInitGuard() {
+        if (should_uninit) {
+            CoUninitialize();
+        }
+    }
+};
+
+static const PROPERTYKEY kPkeyDeviceFriendlyName = {
+    {0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}},
+    14
+};
+
+static const GUID kSubtypePcm = {
+    0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}
+};
+
+static const GUID kSubtypeIeeeFloat = {
+    0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}
+};
+
+#ifndef AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+  #define AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM 0x80000000
+#endif
+#ifndef AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+  #define AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY 0x08000000
+#endif
+
+std::string wide_to_utf8(const wchar_t *wstr) {
+    if (wstr == nullptr || wstr[0] == L'\0') {
+        return {};
+    }
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1) {
+        return {};
+    }
+    std::string out(static_cast<size_t>(needed - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wstr, -1, out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+std::wstring utf8_to_wide(const char *str) {
+    if (str == nullptr || str[0] == '\0') {
+        return {};
+    }
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, str, -1, nullptr, 0);
+    if (needed <= 1) {
+        return {};
+    }
+    std::wstring out(static_cast<size_t>(needed - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, str, -1, out.data(), needed);
+    return out;
+}
+
+DWORD channel_mask_for_count(uint16_t channels) noexcept {
+    switch (channels) {
+        case 1: return KSAUDIO_SPEAKER_MONO;
+        case 2: return KSAUDIO_SPEAKER_STEREO;
+        case 4: return KSAUDIO_SPEAKER_QUAD;
+        case 6: return KSAUDIO_SPEAKER_5POINT1_SURROUND;
+        case 8: return KSAUDIO_SPEAKER_7POINT1_SURROUND;
+        default: return 0;
+    }
+}
+
+void build_waveformat_pcm(
+    WAVEFORMATEXTENSIBLE& wf,
+    uint32_t sample_rate,
+    uint16_t channels,
+    uint16_t container_bytes,
+    uint16_t valid_bits,
+    bool use_plain_wfex
+) noexcept {
+    std::memset(&wf, 0, sizeof(wf));
+    wf.Format.nChannels = channels;
+    wf.Format.nSamplesPerSec = sample_rate;
+    wf.Format.wBitsPerSample = static_cast<WORD>(container_bytes * 8);
+    wf.Format.nBlockAlign = static_cast<WORD>(channels * container_bytes);
+    wf.Format.nAvgBytesPerSec = sample_rate * static_cast<DWORD>(wf.Format.nBlockAlign);
+    if (use_plain_wfex && channels <= 2 && container_bytes == 2 && valid_bits == 16) {
+        wf.Format.wFormatTag = WAVE_FORMAT_PCM;
+        wf.Format.cbSize = 0;
+    } else {
+        wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        wf.Format.cbSize = 22;
+        wf.Samples.wValidBitsPerSample = valid_bits;
+        wf.dwChannelMask = channel_mask_for_count(channels);
+        wf.SubFormat = kSubtypePcm;
+    }
+}
+
+void build_waveformat_float(
+    WAVEFORMATEXTENSIBLE& wf,
+    uint32_t sample_rate,
+    uint16_t channels
+) noexcept {
+    std::memset(&wf, 0, sizeof(wf));
+    wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    wf.Format.nChannels = channels;
+    wf.Format.nSamplesPerSec = sample_rate;
+    wf.Format.wBitsPerSample = 32;
+    wf.Format.nBlockAlign = static_cast<WORD>(channels * 4);
+    wf.Format.nAvgBytesPerSec = sample_rate * static_cast<DWORD>(wf.Format.nBlockAlign);
+    wf.Format.cbSize = 22;
+    wf.Samples.wValidBitsPerSample = 32;
+    wf.dwChannelMask = channel_mask_for_count(channels);
+    wf.SubFormat = kSubtypeIeeeFloat;
+}
+
+std::string get_device_friendly_name(IMMDevice *dev) {
+    if (dev == nullptr) {
+        return "Unknown WASAPI Endpoint";
+    }
+    IPropertyStore *props = nullptr;
+    if (FAILED(dev->OpenPropertyStore(STGM_READ, &props)) || props == nullptr) {
+        return "WASAPI Endpoint";
+    }
+    PROPVARIANT pv;
+    PropVariantInit(&pv);
+    std::string name = "WASAPI Endpoint";
+    if (SUCCEEDED(props->GetValue(kPkeyDeviceFriendlyName, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal != nullptr) {
+        name = wide_to_utf8(pv.pwszVal);
+    }
+    PropVariantClear(&pv);
+    props->Release();
+    return name;
+}
+
+std::string get_device_id_utf8(IMMDevice *dev) {
+    if (dev == nullptr) {
+        return {};
+    }
+    LPWSTR wid = nullptr;
+    if (FAILED(dev->GetId(&wid)) || wid == nullptr) {
+        return {};
+    }
+    std::string id = wide_to_utf8(wid);
+    CoTaskMemFree(wid);
+    return id;
+}
+
+// Resolve an explicit MMDevice endpoint (NEVER falls back to default when hw_id is non-empty!).
+HRESULT resolve_wasapi_endpoint(
+    const char *device_hw_id,
+    IMMDevice **out_device,
+    std::string& err_msg
+) {
+    *out_device = nullptr;
+    IMMDeviceEnumerator *enumerator = nullptr;
+    HRESULT hr = CoCreateInstance(
+        __uuidof(MMDeviceEnumerator),
+        nullptr,
+        CLSCTX_ALL,
+        __uuidof(IMMDeviceEnumerator),
+        reinterpret_cast<void**>(&enumerator)
+    );
+    if (FAILED(hr) || enumerator == nullptr) {
+        err_msg = "Failed to initialize Windows MMDeviceEnumerator.";
+        return FAILED(hr) ? hr : E_FAIL;
+    }
+
+    if (device_hw_id != nullptr && device_hw_id[0] != '\0') {
+        const std::wstring wid = utf8_to_wide(device_hw_id);
+        hr = enumerator->GetDevice(wid.c_str(), out_device);
+        if (FAILED(hr) || *out_device == nullptr) {
+            enumerator->Release();
+            err_msg = std::string("Requested WASAPI output device '") + device_hw_id +
+                      "' is unavailable (no silent fallback to another audio output).";
+            return FAILED(hr) ? hr : E_FAIL;
+        }
+        DWORD state = 0;
+        if (SUCCEEDED((*out_device)->GetState(&state)) && state != DEVICE_STATE_ACTIVE) {
+            (*out_device)->Release();
+            *out_device = nullptr;
+            enumerator->Release();
+            err_msg = std::string("Requested WASAPI output device '") + device_hw_id +
+                      "' is disconnected or disabled (no silent fallback to another audio output).";
+            return E_FAIL;
+        }
+    } else {
+        hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, out_device);
+        if (FAILED(hr) || *out_device == nullptr) {
+            enumerator->Release();
+            err_msg = "No active default Windows WASAPI audio output endpoint found.";
+            return FAILED(hr) ? hr : E_FAIL;
+        }
+    }
+
+    enumerator->Release();
+    return S_OK;
+}
+
+struct ExclusiveCandidate {
+    uint16_t container_bytes;
+    uint16_t valid_bits;
+    bool plain_wfex;
+};
+
+bool negotiate_wasapi_exclusive(
+    IAudioClient *client,
+    uint32_t sample_rate,
+    uint16_t channels,
+    uint16_t sample_width,
+    WAVEFORMATEXTENSIBLE& out_wf,
+    uint16_t& out_container_bytes,
+    uint16_t& out_valid_bits
+) {
+    std::vector<ExclusiveCandidate> cands;
+    if (sample_width <= 2) {
+        cands.push_back({2, 16, false});
+        cands.push_back({2, 16, true});
+        cands.push_back({4, 24, false});
+        cands.push_back({3, 24, false});
+        cands.push_back({4, 32, false});
+    } else if (sample_width == 3) {
+        cands.push_back({3, 24, false});
+        cands.push_back({4, 24, false});
+        cands.push_back({4, 32, false});
+    } else {
+        cands.push_back({4, 32, false});
+    }
+
+    for (const auto& c : cands) {
+        WAVEFORMATEXTENSIBLE wf;
+        build_waveformat_pcm(wf, sample_rate, channels, c.container_bytes, c.valid_bits, c.plain_wfex);
+        const HRESULT hr = client->IsFormatSupported(
+            AUDCLNT_SHAREMODE_EXCLUSIVE,
+            reinterpret_cast<const WAVEFORMATEX*>(&wf),
+            nullptr
+        );
+        if (hr == S_OK) {
+            out_wf = wf;
+            out_container_bytes = c.container_bytes;
+            out_valid_bits = c.valid_bits;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string format_wasapi_hresult(HRESULT hr) {
+    char hex[32];
+    std::snprintf(hex, sizeof(hex), "0x%08lX", static_cast<unsigned long>(hr));
+    if (hr == AUDCLNT_E_UNSUPPORTED_FORMAT) {
+        return std::string("DAC rejected sample rate/bit depth in WASAPI Exclusive (") + hex + ")";
+    }
+    if (hr == AUDCLNT_E_DEVICE_IN_USE) {
+        return std::string("Audio device is currently in exclusive use by another application (") + hex + ")";
+    }
+    if (hr == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED) {
+        return std::string("WASAPI Exclusive mode is disabled in Windows Sound properties for this endpoint (") + hex + ")";
+    }
+    if (hr == AUDCLNT_E_DEVICE_INVALIDATED) {
+        return std::string("Audio endpoint was disconnected or reconfigured (") + hex + ")";
+    }
+    return std::string("WASAPI error ") + hex;
+}
+
+#elif defined(__linux__) && !defined(__ANDROID__)
+
+// Dynamic ALSA (libasound.so.2) & PulseAudio (libpulse-simple.so.0) symbols for zero build-time header dependency
+enum {
+    ZLAF_SND_PCM_STREAM_PLAYBACK = 0,
+    ZLAF_SND_PCM_FORMAT_S16_LE   = 2,
+    ZLAF_SND_PCM_FORMAT_S24_LE   = 6,  // 24-in-32 LSB? Note: ALSA S24_3LE = 32, S32_LE = 10
+    ZLAF_SND_PCM_FORMAT_S32_LE   = 10,
+    ZLAF_SND_PCM_FORMAT_S24_3LE  = 32,
+    ZLAF_SND_PCM_ACCESS_RW_INTERLEAVED = 3
+};
+
+struct AlsaApi {
+    void *handle{nullptr};
+    int (*pcm_open)(void **, const char *, int, int){nullptr};
+    int (*pcm_close)(void *){nullptr};
+    int (*pcm_prepare)(void *){nullptr};
+    int (*pcm_drop)(void *){nullptr};
+    int (*pcm_pause)(void *, int){nullptr};
+    long (*pcm_writei)(void *, const void *, unsigned long){nullptr};
+    int (*pcm_recover)(void *, int, int){nullptr};
+    const char *(*strerror_fn)(int){nullptr};
+
+    int (*hw_malloc)(void **){nullptr};
+    void (*hw_free)(void *){nullptr};
+    int (*hw_any)(void *, void *){nullptr};
+    int (*hw_set_rate_resample)(void *, void *, unsigned int){nullptr};
+    int (*hw_set_access)(void *, void *, int){nullptr};
+    int (*hw_set_format)(void *, void *, int){nullptr};
+    int (*hw_set_channels)(void *, void *, unsigned int){nullptr};
+    int (*hw_set_rate_near)(void *, void *, unsigned int *, int *){nullptr};
+    int (*hw_set_buffer_time_near)(void *, void *, unsigned int *, int *){nullptr};
+    int (*hw_apply)(void *, void *){nullptr};
+    int (*hw_get_rate)(const void *, unsigned int *, int *){nullptr};
+    int (*hw_get_channels)(const void *, unsigned int *){nullptr};
+    int (*hw_get_format)(const void *, int *){nullptr};
+
+    bool load() {
+        if (handle != nullptr) {
+            return true;
+        }
+        handle = dlopen("libasound.so.2", RTLD_LAZY | RTLD_LOCAL);
+        if (handle == nullptr) {
+            return false;
+        }
+        auto sym = [this](const char *name) { return dlsym(handle, name); };
+        pcm_open = reinterpret_cast<decltype(pcm_open)>(sym("snd_pcm_open"));
+        pcm_close = reinterpret_cast<decltype(pcm_close)>(sym("snd_pcm_close"));
+        pcm_prepare = reinterpret_cast<decltype(pcm_prepare)>(sym("snd_pcm_prepare"));
+        pcm_drop = reinterpret_cast<decltype(pcm_drop)>(sym("snd_pcm_drop"));
+        pcm_pause = reinterpret_cast<decltype(pcm_pause)>(sym("snd_pcm_pause"));
+        pcm_writei = reinterpret_cast<decltype(pcm_writei)>(sym("snd_pcm_writei"));
+        pcm_recover = reinterpret_cast<decltype(pcm_recover)>(sym("snd_pcm_recover"));
+        strerror_fn = reinterpret_cast<decltype(strerror_fn)>(sym("snd_strerror"));
+
+        hw_malloc = reinterpret_cast<decltype(hw_malloc)>(sym("snd_pcm_hw_params_malloc"));
+        hw_free = reinterpret_cast<decltype(hw_free)>(sym("snd_pcm_hw_params_free"));
+        hw_any = reinterpret_cast<decltype(hw_any)>(sym("snd_pcm_hw_params_any"));
+        hw_set_rate_resample = reinterpret_cast<decltype(hw_set_rate_resample)>(sym("snd_pcm_hw_params_set_rate_resample"));
+        hw_set_access = reinterpret_cast<decltype(hw_set_access)>(sym("snd_pcm_hw_params_set_access"));
+        hw_set_format = reinterpret_cast<decltype(hw_set_format)>(sym("snd_pcm_hw_params_set_format"));
+        hw_set_channels = reinterpret_cast<decltype(hw_set_channels)>(sym("snd_pcm_hw_params_set_channels"));
+        hw_set_rate_near = reinterpret_cast<decltype(hw_set_rate_near)>(sym("snd_pcm_hw_params_set_rate_near"));
+        hw_set_buffer_time_near = reinterpret_cast<decltype(hw_set_buffer_time_near)>(sym("snd_pcm_hw_params_set_buffer_time_near"));
+        hw_apply = reinterpret_cast<decltype(hw_apply)>(sym("snd_pcm_hw_params"));
+        hw_get_rate = reinterpret_cast<decltype(hw_get_rate)>(sym("snd_pcm_hw_params_get_rate"));
+        hw_get_channels = reinterpret_cast<decltype(hw_get_channels)>(sym("snd_pcm_hw_params_get_channels"));
+        hw_get_format = reinterpret_cast<decltype(hw_get_format)>(sym("snd_pcm_hw_params_get_format"));
+
+        return pcm_open && pcm_close && pcm_prepare && pcm_writei && hw_malloc && hw_free &&
+               hw_any && hw_set_rate_resample && hw_set_access && hw_set_format &&
+               hw_set_channels && hw_set_rate_near && hw_apply && hw_get_rate &&
+               hw_get_channels && hw_get_format;
+    }
+};
+
+AlsaApi& alsa_api() {
+    static AlsaApi api;
+    return api;
+}
+
+struct PulseSampleSpec {
+    int format; // PA_SAMPLE_FLOAT32LE = 5
+    uint32_t rate;
+    uint8_t channels;
+};
+
+struct PulseApi {
+    void *handle{nullptr};
+    void *(*simple_new)(const char *, const char *, int, const char *, const char *, const PulseSampleSpec *, const void *, const void *, int *){nullptr};
+    void (*simple_free)(void *){nullptr};
+    int (*simple_write)(void *, const void *, size_t, int *){nullptr};
+    int (*simple_flush)(void *, int *){nullptr};
+    const char *(*strerror_fn)(int){nullptr};
+
+    bool load() {
+        if (handle != nullptr) {
+            return true;
+        }
+        handle = dlopen("libpulse-simple.so.0", RTLD_LAZY | RTLD_LOCAL);
+        if (handle == nullptr) {
+            return false;
+        }
+        simple_new = reinterpret_cast<decltype(simple_new)>(dlsym(handle, "pa_simple_new"));
+        simple_free = reinterpret_cast<decltype(simple_free)>(dlsym(handle, "pa_simple_free"));
+        simple_write = reinterpret_cast<decltype(simple_write)>(dlsym(handle, "pa_simple_write"));
+        simple_flush = reinterpret_cast<decltype(simple_flush)>(dlsym(handle, "pa_simple_flush"));
+        strerror_fn = reinterpret_cast<decltype(strerror_fn)>(dlsym(handle, "pa_strerror"));
+        return simple_new && simple_free && simple_write && simple_flush;
+    }
+};
+
+PulseApi& pulse_api() {
+    static PulseApi api;
+    return api;
+}
+
+bool is_direct_alsa_hw_id(const std::string& id) {
+    if (id.rfind("hw:", 0) != 0) {
+        return false;
+    }
+    if (id.find("plug") != std::string::npos || id.find("dmix") != std::string::npos) {
+        return false;
+    }
+    return id.size() > 3;
+}
+
+struct LinuxAlsaCard {
+    int index{0};
+    std::string short_id;
+    std::string long_name;
+};
+
+std::vector<LinuxAlsaCard> parse_proc_asound_cards() {
+    std::vector<LinuxAlsaCard> cards;
+    std::ifstream f("/proc/asound/cards");
+    std::string line;
+    while (std::getline(f, line)) {
+        // Format: " 0 [PCH            ]: HDA-Intel - HDA Intel PCH"
+        const size_t lb = line.find('[');
+        const size_t rb = line.find(']');
+        const size_t colon = line.find(':');
+        if (lb != std::string::npos && rb != std::string::npos && rb > lb && colon != std::string::npos) {
+            int idx = std::atoi(line.substr(0, lb).c_str());
+            std::string sid = line.substr(lb + 1, rb - lb - 1);
+            while (!sid.empty() && sid.back() == ' ') {
+                sid.pop_back();
+            }
+            std::string desc = (colon + 2 < line.size()) ? line.substr(colon + 2) : sid;
+            cards.push_back({idx, sid, desc});
+        }
+    }
+    return cards;
+}
+
+std::vector<zlaf_audio_device_info_t> enumerate_linux_devices() {
+    std::vector<zlaf_audio_device_info_t> list;
+    int32_t idx = 0;
+
+    if (pulse_api().load()) {
+        zlaf_audio_device_info_t d{};
+        d.index = idx++;
+        copy_cstr(d.hw_id, sizeof(d.hw_id), "pulse:default");
+        copy_cstr(d.name, sizeof(d.name), "System Audio Server (PipeWire / PulseAudio Shared)");
+        copy_cstr(d.host_api, sizeof(d.host_api), "PulseAudio / PipeWire");
+        d.default_sample_rate = 48000;
+        d.max_output_channels = 8;
+        d.is_default_output = 1;
+        d.is_wasapi = 0;
+        d.supports_exclusive_bitperfect = 0;
+        list.push_back(d);
+    }
+
+    const auto cards = parse_proc_asound_cards();
+    std::ifstream pcm_f("/proc/asound/pcm");
+    std::string line;
+    while (std::getline(pcm_f, line)) {
+        // Format: "00-03: HDMI 0 : HDMI 0 : playback 1"
+        if (line.find("playback") == std::string::npos) {
+            continue;
+        }
+        const size_t dash = line.find('-');
+        const size_t colon = line.find(':');
+        if (dash == std::string::npos || colon == std::string::npos || dash > colon) {
+            continue;
+        }
+        const int card_num = std::atoi(line.substr(0, dash).c_str());
+        const int dev_num = std::atoi(line.substr(dash + 1, colon - dash - 1).c_str());
+        std::string card_id = std::to_string(card_num);
+        std::string card_desc = "ALSA Card " + card_id;
+        for (const auto& c : cards) {
+            if (c.index == card_num) {
+                if (!c.short_id.empty()) {
+                    card_id = c.short_id;
+                }
+                card_desc = c.long_name;
+                break;
+            }
+        }
+        const size_t second_colon = line.find(':', colon + 1);
+        std::string pcm_name = (second_colon != std::string::npos)
+            ? line.substr(colon + 1, second_colon - colon - 1)
+            : line.substr(colon + 1);
+        while (!pcm_name.empty() && pcm_name.front() == ' ') pcm_name.erase(pcm_name.begin());
+        while (!pcm_name.empty() && pcm_name.back() == ' ') pcm_name.pop_back();
+
+        zlaf_audio_device_info_t d{};
+        d.index = idx++;
+        std::string hw = "hw:CARD=" + card_id + ",DEV=" + std::to_string(dev_num);
+        std::string disp = card_desc + " - " + pcm_name + " (" + hw + ")";
+        copy_cstr(d.hw_id, sizeof(d.hw_id), hw.c_str());
+        copy_cstr(d.name, sizeof(d.name), disp.c_str());
+        copy_cstr(d.host_api, sizeof(d.host_api), "ALSA Direct Hardware");
+        d.default_sample_rate = 48000;
+        d.max_output_channels = 8;
+        d.is_default_output = list.empty() ? 1 : 0;
+        d.is_wasapi = 0;
+        d.supports_exclusive_bitperfect = 1;
+        list.push_back(d);
+    }
+
+    return list;
+}
+
+#endif
+
+} // namespace
+
+struct zlaf_audio_stream_s {
+    zlaf::SpscByteRing ring;
+    uint16_t src_channels{2};
+    uint16_t src_sample_width{2};
+    uint32_t stream_rate{44100};
+    uint16_t stream_channels{2};
+    uint16_t stream_container_bytes{2};
+    uint16_t stream_valid_bits{16};
+    bool exclusive{false};
+    bool bitperfect{false};
+
+    std::atomic<bool> stop_requested{false};
+    std::atomic<bool> paused{false};
+    std::atomic<bool> flush_requested{false};
+    std::atomic<float> linear_gain{1.0f};
+    std::atomic<uint64_t> frames_rendered{0};
+    std::atomic<uint64_t> underrun_count{0};
+
+    mutable std::mutex meta_mutex;
+    std::string active_hw_id;
+    std::string active_name;
+    std::string backend_label;
+    std::string last_error;
+
+    std::jthread worker;
+
+#ifdef _WIN32
+    std::wstring win_device_id;
+    WAVEFORMATEXTENSIBLE win_wf{};
+    uint32_t buffer_ms{40};
+#elif defined(__linux__) && !defined(__ANDROID__)
+    void *alsa_pcm{nullptr};
+    void *pulse_simple{nullptr};
+    int alsa_format{0};
+#endif
+
+    explicit zlaf_audio_stream_s(size_t ring_cap) : ring(ring_cap) {}
+};
+
+extern "C" {
+
+ZLAF_API int zlaf_list_audio_output_devices(
+    zlaf_audio_device_info_t **out_devices,
+    size_t *out_count
+) {
+    if (out_devices == nullptr || out_count == nullptr) {
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    *out_devices = nullptr;
+    *out_count = 0;
+
+#ifdef _WIN32
+    ComInitGuard com;
+    if (FAILED(com.hr)) {
+        return ZLAF_ERR_IO;
+    }
+
+    IMMDeviceEnumerator *enumerator = nullptr;
+    HRESULT hr = CoCreateInstance(
+        __uuidof(MMDeviceEnumerator),
+        nullptr,
+        CLSCTX_ALL,
+        __uuidof(IMMDeviceEnumerator),
+        reinterpret_cast<void**>(&enumerator)
+    );
+    if (FAILED(hr) || enumerator == nullptr) {
+        return ZLAF_ERR_IO;
+    }
+
+    std::string default_id;
+    IMMDevice *def_dev = nullptr;
+    if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &def_dev)) && def_dev != nullptr) {
+        default_id = get_device_id_utf8(def_dev);
+        def_dev->Release();
+    }
+
+    IMMDeviceCollection *collection = nullptr;
+    hr = enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &collection);
+    if (FAILED(hr) || collection == nullptr) {
+        enumerator->Release();
+        return ZLAF_ERR_IO;
+    }
+
+    UINT count = 0;
+    collection->GetCount(&count);
+    if (count == 0) {
+        collection->Release();
+        enumerator->Release();
+        return ZLAF_OK;
+    }
+
+    auto *arr = static_cast<zlaf_audio_device_info_t*>(std::calloc(count, sizeof(zlaf_audio_device_info_t)));
+    if (arr == nullptr) {
+        collection->Release();
+        enumerator->Release();
+        return ZLAF_ERR_OOM;
+    }
+
+    size_t valid = 0;
+    for (UINT i = 0; i < count; ++i) {
+        IMMDevice *dev = nullptr;
+        if (FAILED(collection->Item(i, &dev)) || dev == nullptr) {
+            continue;
+        }
+        const std::string id = get_device_id_utf8(dev);
+        const std::string name = get_device_friendly_name(dev);
+
+        uint32_t mix_rate = 48000;
+        uint16_t mix_ch = 2;
+        IAudioClient *client = nullptr;
+        if (SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client))) && client != nullptr) {
+            WAVEFORMATEX *mix = nullptr;
+            if (SUCCEEDED(client->GetMixFormat(&mix)) && mix != nullptr) {
+                mix_rate = mix->nSamplesPerSec;
+                mix_ch = mix->nChannels;
+                CoTaskMemFree(mix);
+            }
+            client->Release();
+        }
+
+        zlaf_audio_device_info_t& info = arr[valid];
+        info.index = static_cast<int32_t>(valid);
+        copy_cstr(info.hw_id, sizeof(info.hw_id), id.c_str());
+        copy_cstr(info.name, sizeof(info.name), name.c_str());
+        copy_cstr(info.host_api, sizeof(info.host_api), "Windows WASAPI");
+        info.default_sample_rate = mix_rate;
+        info.max_output_channels = mix_ch;
+        info.is_default_output = (!default_id.empty() && id == default_id) ? 1 : 0;
+        info.is_wasapi = 1;
+        info.supports_exclusive_bitperfect = 1;
+        ++valid;
+        dev->Release();
+    }
+
+    collection->Release();
+    enumerator->Release();
+    *out_devices = arr;
+    *out_count = valid;
+    return ZLAF_OK;
+
+#elif defined(__linux__) && !defined(__ANDROID__)
+    const auto vec = enumerate_linux_devices();
+    if (vec.empty()) {
+        return ZLAF_OK;
+    }
+    auto *arr = static_cast<zlaf_audio_device_info_t*>(std::calloc(vec.size(), sizeof(zlaf_audio_device_info_t)));
+    if (arr == nullptr) {
+        return ZLAF_ERR_OOM;
+    }
+    std::memcpy(arr, vec.data(), vec.size() * sizeof(zlaf_audio_device_info_t));
+    *out_devices = arr;
+    *out_count = vec.size();
+    return ZLAF_OK;
+#else
+    return ZLAF_OK;
+#endif
+}
+
+ZLAF_API void zlaf_free_audio_devices(zlaf_audio_device_info_t *devices) {
+    std::free(devices);
+}
+
+ZLAF_API int zlaf_check_bitperfect_format(
+    const char *device_hw_id,
+    uint32_t sample_rate,
+    uint16_t channels,
+    uint16_t sample_width,
+    uint16_t *out_container_bytes,
+    uint16_t *out_valid_bits,
+    char *detail_out,
+    size_t detail_cap
+) {
+    if (sample_rate == 0 || channels == 0 || sample_width < 1 || sample_width > 4) {
+        set_err(detail_out, detail_cap, "Invalid PCM format parameters for bit-perfect check.");
+        return ZLAF_ERR_INVALID_ARG;
+    }
+
+#ifdef _WIN32
+    ComInitGuard com;
+    if (FAILED(com.hr)) {
+        set_err(detail_out, detail_cap, "COM initialization failed.");
+        return ZLAF_ERR_IO;
+    }
+    IMMDevice *dev = nullptr;
+    std::string err;
+    if (FAILED(resolve_wasapi_endpoint(device_hw_id, &dev, err)) || dev == nullptr) {
+        set_err(detail_out, detail_cap, err);
+        return ZLAF_ERR_IO;
+    }
+    IAudioClient *client = nullptr;
+    HRESULT hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client));
+    if (FAILED(hr) || client == nullptr) {
+        dev->Release();
+        set_err(detail_out, detail_cap, "Failed to activate WASAPI IAudioClient on endpoint.");
+        return ZLAF_ERR_IO;
+    }
+
+    WAVEFORMATEXTENSIBLE wf{};
+    uint16_t cbytes = 0;
+    uint16_t vbits = 0;
+    const bool ok = negotiate_wasapi_exclusive(client, sample_rate, channels, sample_width, wf, cbytes, vbits);
+    const std::string dev_name = get_device_friendly_name(dev);
+    client->Release();
+    dev->Release();
+
+    if (!ok) {
+        char msg[256];
+        std::snprintf(
+            msg, sizeof(msg),
+            "WASAPI Exclusive rejected %u Hz / %u-bit / %u ch on '%s' (no silent fallback to shared mixer).",
+            sample_rate, static_cast<unsigned>(sample_width * 8), static_cast<unsigned>(channels), dev_name.c_str()
+        );
+        set_err(detail_out, detail_cap, msg);
+        return ZLAF_ERR_UNSUPPORTED;
+    }
+
+    if (out_container_bytes != nullptr) *out_container_bytes = cbytes;
+    if (out_valid_bits != nullptr) *out_valid_bits = vbits;
+    char msg[256];
+    std::snprintf(
+        msg, sizeof(msg),
+        "Verified WASAPI Exclusive %u Hz / %u-bit (%u-in-%u) / %u ch on '%s'",
+        sample_rate, static_cast<unsigned>(vbits), static_cast<unsigned>(vbits),
+        static_cast<unsigned>(cbytes * 8), static_cast<unsigned>(channels), dev_name.c_str()
+    );
+    set_err(detail_out, detail_cap, msg);
+    return ZLAF_OK;
+
+#elif defined(__linux__) && !defined(__ANDROID__)
+    const std::string hw = (device_hw_id != nullptr) ? device_hw_id : "";
+    if (!is_direct_alsa_hw_id(hw)) {
+        set_err(
+            detail_out, detail_cap,
+            "Direct ALSA bit-perfect playback requires an explicit hw:CARD=...,DEV=... hardware device (no plug/shared fallback)."
+        );
+        return ZLAF_ERR_UNSUPPORTED;
+    }
+    auto& alsa = alsa_api();
+    if (!alsa.load()) {
+        set_err(detail_out, detail_cap, "libasound.so.2 is unavailable for Direct ALSA hardware verification.");
+        return ZLAF_ERR_IO;
+    }
+    void *pcm = nullptr;
+    int rc = alsa.pcm_open(&pcm, hw.c_str(), ZLAF_SND_PCM_STREAM_PLAYBACK, 1 /* SND_PCM_NONBLOCK */);
+    if (rc < 0 || pcm == nullptr) {
+        std::string em = "Direct ALSA open failed on '" + hw + "'";
+        if (alsa.strerror_fn) em += std::string(": ") + alsa.strerror_fn(rc);
+        set_err(detail_out, detail_cap, em);
+        return ZLAF_ERR_IO;
+    }
+
+    struct Cand { int fmt; uint16_t cbytes; uint16_t vbits; };
+    std::vector<Cand> cands;
+    if (sample_width <= 2) {
+        cands = {{ZLAF_SND_PCM_FORMAT_S16_LE, 2, 16}, {ZLAF_SND_PCM_FORMAT_S24_3LE, 3, 24}, {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 32}};
+    } else if (sample_width == 3) {
+        cands = {{ZLAF_SND_PCM_FORMAT_S24_3LE, 3, 24}, {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 24}};
+    } else {
+        cands = {{ZLAF_SND_PCM_FORMAT_S32_LE, 4, 32}};
+    }
+
+    bool matched = false;
+    uint16_t best_cb = 0;
+    uint16_t best_vb = 0;
+    for (const auto& c : cands) {
+        void *hwp = nullptr;
+        alsa.hw_malloc(&hwp);
+        alsa.hw_any(pcm, hwp);
+        if (alsa.hw_set_rate_resample(pcm, hwp, 0) >= 0 &&
+            alsa.hw_set_access(pcm, hwp, ZLAF_SND_PCM_ACCESS_RW_INTERLEAVED) >= 0 &&
+            alsa.hw_set_format(pcm, hwp, c.fmt) >= 0 &&
+            alsa.hw_set_channels(pcm, hwp, channels) >= 0) {
+            unsigned int r = sample_rate;
+            int dir = 0;
+            if (alsa.hw_set_rate_near(pcm, hwp, &r, &dir) >= 0 && r == sample_rate && dir == 0) {
+                matched = true;
+                best_cb = c.cbytes;
+                best_vb = c.vbits;
+                alsa.hw_free(hwp);
+                break;
+            }
+        }
+        alsa.hw_free(hwp);
+    }
+    alsa.pcm_close(pcm);
+
+    if (!matched) {
+        set_err(detail_out, detail_cap, "ALSA hardware endpoint rejected exact no-resample PCM rate/bit depth.");
+        return ZLAF_ERR_UNSUPPORTED;
+    }
+    if (out_container_bytes) *out_container_bytes = best_cb;
+    if (out_valid_bits) *out_valid_bits = best_vb;
+    set_err(detail_out, detail_cap, "Verified Direct ALSA hw: exact no-resample hardware format.");
+    return ZLAF_OK;
+#else
+    set_err(detail_out, detail_cap, "Bit-perfect hardware verification is not supported on this OS target.");
+    return ZLAF_ERR_UNSUPPORTED;
+#endif
+}
+
+ZLAF_API int zlaf_audio_stream_open(
+    const zlaf_audio_stream_config_t *cfg,
+    zlaf_audio_stream_t **out_stream,
+    zlaf_audio_stream_state_t *out_state,
+    char *err_out,
+    size_t err_cap
+) {
+    if (cfg == nullptr || out_stream == nullptr) {
+        set_err(err_out, err_cap, "Invalid audio stream configuration pointer.");
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    *out_stream = nullptr;
+    if (out_state != nullptr) {
+        std::memset(out_state, 0, sizeof(*out_state));
+    }
+    if (cfg->sample_rate == 0 || cfg->channels == 0 || cfg->sample_width < 1 || cfg->sample_width > 4) {
+        set_err(err_out, err_cap, "Invalid audio stream PCM parameters.");
+        return ZLAF_ERR_INVALID_ARG;
+    }
+
+#ifdef _WIN32
+    ComInitGuard com;
+    if (FAILED(com.hr)) {
+        set_err(err_out, err_cap, "COM initialization failed for WASAPI.");
+        return ZLAF_ERR_IO;
+    }
+
+    IMMDevice *dev = nullptr;
+    std::string resolve_err;
+    if (FAILED(resolve_wasapi_endpoint(cfg->device_hw_id, &dev, resolve_err)) || dev == nullptr) {
+        set_err(err_out, err_cap, resolve_err);
+        return ZLAF_ERR_IO;
+    }
+
+    const std::string dev_id = get_device_id_utf8(dev);
+    const std::string dev_name = get_device_friendly_name(dev);
+
+    IAudioClient *probe_client = nullptr;
+    HRESULT hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&probe_client));
+    if (FAILED(hr) || probe_client == nullptr) {
+        dev->Release();
+        set_err(err_out, err_cap, "Failed to activate WASAPI IAudioClient.");
+        return ZLAF_ERR_IO;
+    }
+
+    WAVEFORMATEXTENSIBLE wf{};
+    uint16_t container_bytes = 4;
+    uint16_t valid_bits = 32;
+    const bool want_excl = (cfg->exclusive_bitperfect != 0);
+
+    if (want_excl) {
+        if (!negotiate_wasapi_exclusive(probe_client, cfg->sample_rate, cfg->channels, cfg->sample_width, wf, container_bytes, valid_bits)) {
+            probe_client->Release();
+            dev->Release();
+            char msg[256];
+            std::snprintf(
+                msg, sizeof(msg),
+                "WASAPI Exclusive rejected %u Hz / %u-bit / %u ch on '%s' (refusing silent fallback to Shared mixer).",
+                cfg->sample_rate, static_cast<unsigned>(cfg->sample_width * 8),
+                static_cast<unsigned>(cfg->channels), dev_name.c_str()
+            );
+            set_err(err_out, err_cap, msg);
+            return ZLAF_ERR_UNSUPPORTED;
+        }
+    } else {
+        build_waveformat_float(wf, cfg->sample_rate, cfg->channels);
+        container_bytes = 4;
+        valid_bits = 32;
+    }
+    probe_client->Release();
+
+    // Verify actual Initialize synchronously on a dedicated handshake promise so caller gets immediate
+    // deterministic failure if the device is in exclusive use by another process!
+    const size_t bytes_per_sec = static_cast<size_t>(cfg->sample_rate) * static_cast<size_t>(cfg->channels) * static_cast<size_t>(container_bytes);
+    const size_t ring_bytes = std::max<size_t>(65536, bytes_per_sec); // ~1 second lock-free SPSC buffer
+    auto *stream = new (std::nothrow) zlaf_audio_stream_s(ring_bytes);
+    if (stream == nullptr) {
+        dev->Release();
+        set_err(err_out, err_cap, "Out of memory allocating lock-free audio ring buffer.");
+        return ZLAF_ERR_OOM;
+    }
+
+    stream->src_channels = cfg->channels;
+    stream->src_sample_width = cfg->sample_width;
+    stream->stream_rate = cfg->sample_rate;
+    stream->stream_channels = cfg->channels;
+    stream->stream_container_bytes = container_bytes;
+    stream->stream_valid_bits = valid_bits;
+    stream->exclusive = want_excl;
+    stream->bitperfect = want_excl; // Strictly true ONLY in verified Exclusive mode!
+    stream->active_hw_id = dev_id;
+    stream->active_name = dev_name;
+    stream->backend_label = want_excl ? "WASAPI Exclusive (bit-perfect)" : "WASAPI Shared (not bit-perfect)";
+    stream->win_device_id = utf8_to_wide(dev_id.c_str());
+    stream->win_wf = wf;
+    stream->buffer_ms = (cfg->buffer_ms > 0) ? cfg->buffer_ms : (want_excl ? 40u : 60u);
+    dev->Release();
+
+    std::atomic<int> init_state{0}; // 0 = pending, 1 = ok, -1 = failed
+    std::string init_err;
+
+    stream->worker = std::jthread([stream, &init_state, &init_err]() {
+        ComInitGuard thread_com;
+        DWORD mmcss_idx = 0;
+        HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &mmcss_idx);
+
+        IMMDeviceEnumerator *en = nullptr;
+        IMMDevice *endpoint = nullptr;
+        IAudioClient *client = nullptr;
+        IAudioRenderClient *render = nullptr;
+        HANDLE event_handle = nullptr;
+
+        auto fail_init = [&](const std::string& msg) {
+            init_err = msg;
+            init_state.store(-1, std::memory_order_release);
+            if (render) render->Release();
+            if (client) client->Release();
+            if (endpoint) endpoint->Release();
+            if (en) en->Release();
+            if (event_handle) CloseHandle(event_handle);
+            if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
+        };
+
+        HRESULT hr_w = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&en));
+        if (FAILED(hr_w) || !en) {
+            fail_init("Failed to create MMDeviceEnumerator on WASAPI render thread.");
+            return;
+        }
+        hr_w = en->GetDevice(stream->win_device_id.c_str(), &endpoint);
+        if (FAILED(hr_w) || !endpoint) {
+            fail_init("WASAPI endpoint disappeared before initialization.");
+            return;
+        }
+        hr_w = endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client));
+        if (FAILED(hr_w) || !client) {
+            fail_init("Failed to activate IAudioClient on render thread.");
+            return;
+        }
+
+        const REFERENCE_TIME req_dur = static_cast<REFERENCE_TIME>(stream->buffer_ms) * 10000;
+        if (stream->exclusive) {
+            event_handle = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            REFERENCE_TIME def_period = 0, min_period = 0;
+            client->GetDevicePeriod(&def_period, &min_period);
+            REFERENCE_TIME excl_dur = std::max(req_dur, def_period > 0 ? def_period : 200000);
+
+            hr_w = client->Initialize(
+                AUDCLNT_SHAREMODE_EXCLUSIVE,
+                AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                excl_dur,
+                excl_dur,
+                reinterpret_cast<const WAVEFORMATEX*>(&stream->win_wf),
+                nullptr
+            );
+            if (hr_w == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
+                UINT32 aligned_frames = 0;
+                if (SUCCEEDED(client->GetBufferSize(&aligned_frames)) && aligned_frames > 0) {
+                    client->Release();
+                    client = nullptr;
+                    if (SUCCEEDED(endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client))) && client != nullptr) {
+                        excl_dur = static_cast<REFERENCE_TIME>((10000000.0 * static_cast<double>(aligned_frames) / static_cast<double>(stream->stream_rate)) + 0.5);
+                        hr_w = client->Initialize(
+                            AUDCLNT_SHAREMODE_EXCLUSIVE,
+                            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                            excl_dur,
+                            excl_dur,
+                            reinterpret_cast<const WAVEFORMATEX*>(&stream->win_wf),
+                            nullptr
+                        );
+                    }
+                }
+            }
+            if (FAILED(hr_w)) {
+                fail_init(format_wasapi_hresult(hr_w) + " (refusing silent fallback to Shared mixer).");
+                return;
+            }
+            hr_w = client->SetEventHandle(event_handle);
+            if (FAILED(hr_w)) {
+                fail_init("WASAPI SetEventHandle failed.");
+                return;
+            }
+        } else {
+            hr_w = client->Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                req_dur,
+                0,
+                reinterpret_cast<const WAVEFORMATEX*>(&stream->win_wf),
+                nullptr
+            );
+            if (FAILED(hr_w)) {
+                fail_init(format_wasapi_hresult(hr_w));
+                return;
+            }
+        }
+
+        UINT32 buffer_frames = 0;
+        client->GetBufferSize(&buffer_frames);
+        hr_w = client->GetService(__uuidof(IAudioRenderClient), reinterpret_cast<void**>(&render));
+        if (FAILED(hr_w) || !render || buffer_frames == 0) {
+            fail_init("WASAPI GetService(IAudioRenderClient) failed.");
+            return;
+        }
+
+        // Prime initial buffer with silence so Start() never clicks
+        BYTE *init_buf = nullptr;
+        if (SUCCEEDED(render->GetBuffer(buffer_frames, &init_buf))) {
+            render->ReleaseBuffer(buffer_frames, AUDCLNT_BUFFERFLAGS_SILENT);
+        }
+        hr_w = client->Start();
+        if (FAILED(hr_w)) {
+            fail_init("WASAPI IAudioClient::Start() failed.");
+            return;
+        }
+
+        init_state.store(1, std::memory_order_release);
+
+        const size_t frame_bytes = static_cast<size_t>(stream->stream_channels) * static_cast<size_t>(stream->stream_container_bytes);
+        bool running_hw = true;
+
+        while (!stream->stop_requested.load(std::memory_order_acquire)) {
+            if (stream->flush_requested.exchange(false, std::memory_order_acq_rel)) {
+                stream->ring.clear();
+            }
+
+            const bool want_pause = stream->paused.load(std::memory_order_acquire);
+            if (want_pause && running_hw) {
+                client->Stop();
+                running_hw = false;
+            } else if (!want_pause && !running_hw) {
+                client->Start();
+                running_hw = true;
+            }
+            if (want_pause) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+
+            UINT32 frames_to_write = 0;
+            if (stream->exclusive) {
+                const DWORD wait_rc = WaitForSingleObject(event_handle, 50);
+                if (wait_rc != WAIT_OBJECT_0) {
+                    continue;
+                }
+                frames_to_write = buffer_frames;
+            } else {
+                UINT32 padding = 0;
+                if (FAILED(client->GetCurrentPadding(&padding))) {
+                    std::lock_guard<std::mutex> lk(stream->meta_mutex);
+                    stream->last_error = "WASAPI endpoint invalidated during playback.";
+                    break;
+                }
+                frames_to_write = (buffer_frames > padding) ? (buffer_frames - padding) : 0;
+                if (frames_to_write == 0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(4));
+                    continue;
+                }
+            }
+
+            BYTE *dst = nullptr;
+            hr_w = render->GetBuffer(frames_to_write, &dst);
+            if (FAILED(hr_w) || dst == nullptr) {
+                if (hr_w == AUDCLNT_E_DEVICE_INVALIDATED) {
+                    std::lock_guard<std::mutex> lk(stream->meta_mutex);
+                    stream->last_error = "Audio output device disconnected during playback.";
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                continue;
+            }
+
+            const size_t want_bytes = static_cast<size_t>(frames_to_write) * frame_bytes;
+            const size_t got_bytes = stream->ring.read(dst, want_bytes);
+            const size_t got_frames = got_bytes / frame_bytes;
+
+            if (got_bytes < want_bytes) {
+                std::memset(dst + got_bytes, 0, want_bytes - got_bytes);
+                if (got_bytes > 0) {
+                    stream->underrun_count.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+
+            // Apply software gain ONLY in Shared mode; NEVER touch samples in Bit-Perfect Exclusive mode!
+            if (!stream->bitperfect && got_frames > 0) {
+                const float gain = std::clamp(stream->linear_gain.load(std::memory_order_relaxed), 0.0f, 2.0f);
+                if (std::fabs(gain - 1.0f) > 1e-6f) {
+                    auto *fbuf = reinterpret_cast<float*>(dst);
+                    const size_t n_floats = got_frames * static_cast<size_t>(stream->stream_channels);
+                    for (size_t i = 0; i < n_floats; ++i) {
+                        fbuf[i] = std::clamp(fbuf[i] * gain, -1.0f, 1.0f);
+                    }
+                }
+            }
+
+            const DWORD flags = (got_bytes == 0) ? AUDCLNT_BUFFERFLAGS_SILENT : 0;
+            render->ReleaseBuffer(frames_to_write, flags);
+            if (got_frames > 0) {
+                stream->frames_rendered.fetch_add(got_frames, std::memory_order_relaxed);
+            }
+        }
+
+        if (running_hw) {
+            client->Stop();
+        }
+        render->Release();
+        client->Release();
+        endpoint->Release();
+        en->Release();
+        if (event_handle) CloseHandle(event_handle);
+        if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
+    });
+
+    while (init_state.load(std::memory_order_acquire) == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    if (init_state.load(std::memory_order_acquire) < 0) {
+        stream->stop_requested.store(true, std::memory_order_release);
+        if (stream->worker.joinable()) {
+            stream->worker.join();
+        }
+        delete stream;
+        set_err(err_out, err_cap, init_err);
+        return ZLAF_ERR_IO;
+    }
+
+    *out_stream = stream;
+    if (out_state != nullptr) {
+        zlaf_audio_stream_get_state(stream, out_state);
+    }
+    return ZLAF_OK;
+
+#elif defined(__linux__) && !defined(__ANDROID__)
+    const std::string req_hw = (cfg->device_hw_id != nullptr) ? cfg->device_hw_id : "";
+    const bool want_excl = (cfg->exclusive_bitperfect != 0);
+
+    if (want_excl) {
+        if (!is_direct_alsa_hw_id(req_hw)) {
+            set_err(
+                err_out, err_cap,
+                "Direct ALSA bit-perfect mode requires an explicit hw:CARD=...,DEV=... hardware target (refusing shared/plug fallback)."
+            );
+            return ZLAF_ERR_UNSUPPORTED;
+        }
+        auto& alsa = alsa_api();
+        if (!alsa.load()) {
+            set_err(err_out, err_cap, "libasound.so.2 is unavailable for Direct ALSA output.");
+            return ZLAF_ERR_IO;
+        }
+        void *pcm = nullptr;
+        int rc = alsa.pcm_open(&pcm, req_hw.c_str(), ZLAF_SND_PCM_STREAM_PLAYBACK, 0);
+        if (rc < 0 || pcm == nullptr) {
+            std::string em = "Failed to open Direct ALSA hardware '" + req_hw + "' (no silent fallback)";
+            if (alsa.strerror_fn) em += std::string(": ") + alsa.strerror_fn(rc);
+            set_err(err_out, err_cap, em);
+            return ZLAF_ERR_IO;
+        }
+
+        struct Cand { int fmt; uint16_t cb; uint16_t vb; };
+        std::vector<Cand> cands;
+        if (cfg->sample_width <= 2) {
+            cands = {{ZLAF_SND_PCM_FORMAT_S16_LE, 2, 16}, {ZLAF_SND_PCM_FORMAT_S24_3LE, 3, 24}, {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 32}};
+        } else if (cfg->sample_width == 3) {
+            cands = {{ZLAF_SND_PCM_FORMAT_S24_3LE, 3, 24}, {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 24}};
+        } else {
+            cands = {{ZLAF_SND_PCM_FORMAT_S32_LE, 4, 32}};
+        }
+
+        bool ok_hw = false;
+        uint16_t cb = 0, vb = 0;
+        int chosen_fmt = 0;
+        for (const auto& c : cands) {
+            void *hwp = nullptr;
+            alsa.hw_malloc(&hwp);
+            alsa.hw_any(pcm, hwp);
+            unsigned int r = cfg->sample_rate;
+            int dir = 0;
+            unsigned int buf_us = ((cfg->buffer_ms > 0) ? cfg->buffer_ms : 40u) * 1000u;
+            int bdir = 0;
+            if (alsa.hw_set_rate_resample(pcm, hwp, 0) >= 0 &&
+                alsa.hw_set_access(pcm, hwp, ZLAF_SND_PCM_ACCESS_RW_INTERLEAVED) >= 0 &&
+                alsa.hw_set_format(pcm, hwp, c.fmt) >= 0 &&
+                alsa.hw_set_channels(pcm, hwp, cfg->channels) >= 0 &&
+                alsa.hw_set_rate_near(pcm, hwp, &r, &dir) >= 0 && r == cfg->sample_rate && dir == 0) {
+                if (alsa.hw_set_buffer_time_near) {
+                    alsa.hw_set_buffer_time_near(pcm, hwp, &buf_us, &bdir);
+                }
+                if (alsa.hw_apply(pcm, hwp) >= 0) {
+                    unsigned int got_r = 0, got_ch = 0;
+                    int got_dir = 0, got_fmt = -1;
+                    alsa.hw_get_rate(hwp, &got_r, &got_dir);
+                    alsa.hw_get_channels(hwp, &got_ch);
+                    alsa.hw_get_format(hwp, &got_fmt);
+                    if (got_r == cfg->sample_rate && got_dir == 0 && got_ch == cfg->channels && got_fmt == c.fmt) {
+                        ok_hw = true;
+                        cb = c.cb;
+                        vb = c.vb;
+                        chosen_fmt = c.fmt;
+                        alsa.hw_free(hwp);
+                        break;
+                    }
+                }
+            }
+            alsa.hw_free(hwp);
+        }
+
+        if (!ok_hw) {
+            alsa.pcm_close(pcm);
+            set_err(err_out, err_cap, "ALSA hardware endpoint rejected exact no-resample PCM format (refusing shared fallback).");
+            return ZLAF_ERR_UNSUPPORTED;
+        }
+        alsa.pcm_prepare(pcm);
+
+        const size_t ring_bytes = std::max<size_t>(65536, static_cast<size_t>(cfg->sample_rate) * cfg->channels * cb);
+        auto *stream = new (std::nothrow) zlaf_audio_stream_s(ring_bytes);
+        if (!stream) {
+            alsa.pcm_close(pcm);
+            return ZLAF_ERR_OOM;
+        }
+        stream->src_channels = cfg->channels;
+        stream->src_sample_width = cfg->sample_width;
+        stream->stream_rate = cfg->sample_rate;
+        stream->stream_channels = cfg->channels;
+        stream->stream_container_bytes = cb;
+        stream->stream_valid_bits = vb;
+        stream->exclusive = true;
+        stream->bitperfect = true;
+        stream->active_hw_id = req_hw;
+        stream->active_name = req_hw;
+        stream->backend_label = "Direct ALSA hw: (bit-perfect)";
+        stream->alsa_pcm = pcm;
+        stream->alsa_format = chosen_fmt;
+
+        stream->worker = std::jthread([stream]() {
+            auto& a = alsa_api();
+            const size_t frame_bytes = static_cast<size_t>(stream->stream_channels) * stream->stream_container_bytes;
+            const size_t chunk_frames = 512;
+            std::vector<uint8_t> buf(chunk_frames * frame_bytes, 0);
+            while (!stream->stop_requested.load(std::memory_order_acquire)) {
+                if (stream->flush_requested.exchange(false, std::memory_order_acq_rel)) {
+                    stream->ring.clear();
+                }
+                if (stream->paused.load(std::memory_order_acquire)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    continue;
+                }
+                const size_t got = stream->ring.read(buf.data(), buf.size());
+                const size_t frames = got / frame_bytes;
+                if (frames == 0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(3));
+                    continue;
+                }
+                long wr = a.pcm_writei(stream->alsa_pcm, buf.data(), static_cast<unsigned long>(frames));
+                if (wr < 0) {
+                    stream->underrun_count.fetch_add(1, std::memory_order_relaxed);
+                    if (a.pcm_recover) {
+                        a.pcm_recover(stream->alsa_pcm, static_cast<int>(wr), 1);
+                    } else {
+                        a.pcm_prepare(stream->alsa_pcm);
+                    }
+                } else {
+                    stream->frames_rendered.fetch_add(static_cast<uint64_t>(wr), std::memory_order_relaxed);
+                }
+            }
+            if (a.pcm_drop) a.pcm_drop(stream->alsa_pcm);
+            a.pcm_close(stream->alsa_pcm);
+            stream->alsa_pcm = nullptr;
+        });
+
+        *out_stream = stream;
+        if (out_state) zlaf_audio_stream_get_state(stream, out_state);
+        return ZLAF_OK;
+    } else {
+        auto& pulse = pulse_api();
+        if (!pulse.load()) {
+            set_err(err_out, err_cap, "libpulse-simple.so.0 is unavailable for Linux Shared output.");
+            return ZLAF_ERR_IO;
+        }
+        if (!req_hw.empty() && req_hw != "pulse:default" && req_hw.rfind("pulse:", 0) != 0) {
+            set_err(err_out, err_cap, "Shared Linux output requested non-Pulse device ID (refusing silent device change).");
+            return ZLAF_ERR_INVALID_ARG;
+        }
+        const char *sink = (req_hw.rfind("pulse:", 0) == 0 && req_hw != "pulse:default") ? (req_hw.c_str() + 6) : nullptr;
+        PulseSampleSpec ss{5 /* PA_SAMPLE_FLOAT32LE */, cfg->sample_rate, static_cast<uint8_t>(cfg->channels)};
+        int pa_err = 0;
+        void *pa = pulse.simple_new(nullptr, "7ZLAF Studio", 1 /* PA_STREAM_PLAYBACK */, sink, "Audio Playback", &ss, nullptr, nullptr, &pa_err);
+        if (!pa) {
+            std::string em = "PulseAudio/PipeWire stream open failed";
+            if (pulse.strerror_fn) em += std::string(": ") + pulse.strerror_fn(pa_err);
+            set_err(err_out, err_cap, em);
+            return ZLAF_ERR_IO;
+        }
+        const size_t ring_bytes = std::max<size_t>(65536, static_cast<size_t>(cfg->sample_rate) * cfg->channels * 4);
+        auto *stream = new (std::nothrow) zlaf_audio_stream_s(ring_bytes);
+        if (!stream) {
+            pulse.simple_free(pa);
+            return ZLAF_ERR_OOM;
+        }
+        stream->src_channels = cfg->channels;
+        stream->src_sample_width = cfg->sample_width;
+        stream->stream_rate = cfg->sample_rate;
+        stream->stream_channels = cfg->channels;
+        stream->stream_container_bytes = 4;
+        stream->stream_valid_bits = 32;
+        stream->exclusive = false;
+        stream->bitperfect = false;
+        stream->active_hw_id = req_hw.empty() ? "pulse:default" : req_hw;
+        stream->active_name = "PipeWire / PulseAudio Shared";
+        stream->backend_label = "PulseAudio/PipeWire Shared (not bit-perfect)";
+        stream->pulse_simple = pa;
+
+        stream->worker = std::jthread([stream]() {
+            auto& p = pulse_api();
+            const size_t frame_bytes = static_cast<size_t>(stream->stream_channels) * 4;
+            std::vector<uint8_t> buf(512 * frame_bytes, 0);
+            while (!stream->stop_requested.load(std::memory_order_acquire)) {
+                if (stream->flush_requested.exchange(false, std::memory_order_acq_rel)) {
+                    stream->ring.clear();
+                    int pe = 0;
+                    p.simple_flush(stream->pulse_simple, &pe);
+                }
+                if (stream->paused.load(std::memory_order_acquire)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    continue;
+                }
+                const size_t got = stream->ring.read(buf.data(), buf.size());
+                const size_t frames = got / frame_bytes;
+                if (frames == 0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(4));
+                    continue;
+                }
+                const float gain = std::clamp(stream->linear_gain.load(std::memory_order_relaxed), 0.0f, 2.0f);
+                if (std::fabs(gain - 1.0f) > 1e-6f) {
+                    auto *fbuf = reinterpret_cast<float*>(buf.data());
+                    const size_t nf = frames * stream->stream_channels;
+                    for (size_t i = 0; i < nf; ++i) {
+                        fbuf[i] = std::clamp(fbuf[i] * gain, -1.0f, 1.0f);
+                    }
+                }
+                int pe = 0;
+                if (p.simple_write(stream->pulse_simple, buf.data(), frames * frame_bytes, &pe) >= 0) {
+                    stream->frames_rendered.fetch_add(frames, std::memory_order_relaxed);
+                }
+            }
+            p.simple_free(stream->pulse_simple);
+            stream->pulse_simple = nullptr;
+        });
+
+        *out_stream = stream;
+        if (out_state) zlaf_audio_stream_get_state(stream, out_state);
+        return ZLAF_OK;
+    }
+#else
+    set_err(err_out, err_cap, "Native hardware audio backend is unavailable on this platform.");
+    return ZLAF_ERR_UNSUPPORTED;
+#endif
+}
+
+ZLAF_API int zlaf_audio_stream_write_pcm(
+    zlaf_audio_stream_t *stream,
+    const uint8_t *pcm_data,
+    size_t pcm_len,
+    size_t *out_written
+) {
+    if (out_written != nullptr) {
+        *out_written = 0;
+    }
+    if (stream == nullptr || (pcm_len > 0 && pcm_data == nullptr)) {
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    const size_t in_frame_bytes = static_cast<size_t>(stream->src_channels) * static_cast<size_t>(stream->src_sample_width);
+    const size_t out_frame_bytes = static_cast<size_t>(stream->stream_channels) * static_cast<size_t>(stream->stream_container_bytes);
+    const size_t in_frames = pcm_len / in_frame_bytes;
+    if (in_frames == 0) {
+        return ZLAF_OK;
+    }
+
+    const size_t max_out_frames = stream->ring.available_write() / out_frame_bytes;
+    const size_t frames_to_stage = std::min(in_frames, max_out_frames);
+    if (frames_to_stage == 0) {
+        return ZLAF_OK;
+    }
+
+    const size_t stage_bytes = frames_to_stage * out_frame_bytes;
+    std::vector<uint8_t> staged(stage_bytes);
+
+    if (stream->bitperfect) {
+        size_t written_stage = 0;
+        const int rc = zlaf_stage_bitperfect_pcm(
+            pcm_data,
+            frames_to_stage,
+            stream->src_channels,
+            stream->src_sample_width,
+            stream->stream_channels,
+            stream->stream_container_bytes,
+            stream->stream_valid_bits,
+            staged.data(),
+            staged.size(),
+            &written_stage
+        );
+        if (rc != ZLAF_OK) {
+            return rc;
+        }
+    } else {
+        pcm_to_float32(
+            pcm_data,
+            frames_to_stage,
+            stream->src_channels,
+            stream->src_sample_width,
+            reinterpret_cast<float*>(staged.data())
+        );
+    }
+
+    const size_t ring_wr = stream->ring.write(staged.data(), stage_bytes);
+    const size_t actual_frames = ring_wr / out_frame_bytes;
+    if (out_written != nullptr) {
+        *out_written = actual_frames * in_frame_bytes;
+    }
+    return ZLAF_OK;
+}
+
+ZLAF_API size_t zlaf_audio_stream_available_write(const zlaf_audio_stream_t *stream) {
+    if (stream == nullptr) {
+        return 0;
+    }
+    const size_t in_fb = static_cast<size_t>(stream->src_channels) * static_cast<size_t>(stream->src_sample_width);
+    const size_t out_fb = static_cast<size_t>(stream->stream_channels) * static_cast<size_t>(stream->stream_container_bytes);
+    return (stream->ring.available_write() / out_fb) * in_fb;
+}
+
+ZLAF_API int zlaf_audio_stream_set_paused(zlaf_audio_stream_t *stream, int paused) {
+    if (stream == nullptr) {
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    stream->paused.store(paused != 0, std::memory_order_release);
+    return ZLAF_OK;
+}
+
+ZLAF_API int zlaf_audio_stream_set_volume(zlaf_audio_stream_t *stream, float linear_gain) {
+    if (stream == nullptr) {
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    if (!std::isfinite(linear_gain)) {
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    stream->linear_gain.store(std::clamp(linear_gain, 0.0f, 2.0f), std::memory_order_relaxed);
+    return ZLAF_OK;
+}
+
+ZLAF_API int zlaf_audio_stream_flush(zlaf_audio_stream_t *stream) {
+    if (stream == nullptr) {
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    stream->ring.clear();
+    stream->flush_requested.store(true, std::memory_order_release);
+    return ZLAF_OK;
+}
+
+ZLAF_API int zlaf_audio_stream_get_state(const zlaf_audio_stream_t *stream, zlaf_audio_stream_state_t *out_state) {
+    if (stream == nullptr || out_state == nullptr) {
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    std::memset(out_state, 0, sizeof(*out_state));
+    {
+        std::lock_guard<std::mutex> lk(stream->meta_mutex);
+        copy_cstr(out_state->active_device_hw_id, sizeof(out_state->active_device_hw_id), stream->active_hw_id.c_str());
+        copy_cstr(out_state->active_device_name, sizeof(out_state->active_device_name), stream->active_name.c_str());
+        copy_cstr(out_state->backend_label, sizeof(out_state->backend_label), stream->backend_label.c_str());
+        copy_cstr(out_state->last_error, sizeof(out_state->last_error), stream->last_error.c_str());
+    }
+    out_state->stream_sample_rate = stream->stream_rate;
+    out_state->stream_channels = stream->stream_channels;
+    out_state->stream_container_bytes = stream->stream_container_bytes;
+    out_state->stream_valid_bits = stream->stream_valid_bits;
+    out_state->active_exclusive = stream->exclusive ? 1 : 0;
+    out_state->active_bitperfect = stream->bitperfect ? 1 : 0;
+    out_state->paused = stream->paused.load(std::memory_order_acquire) ? 1 : 0;
+    out_state->frames_rendered = stream->frames_rendered.load(std::memory_order_relaxed);
+    out_state->underrun_count = stream->underrun_count.load(std::memory_order_relaxed);
+    return ZLAF_OK;
+}
+
+ZLAF_API void zlaf_audio_stream_close(zlaf_audio_stream_t *stream) {
+    if (stream == nullptr) {
+        return;
+    }
+    stream->stop_requested.store(true, std::memory_order_release);
+    if (stream->worker.joinable()) {
+        stream->worker.join();
+    }
+    delete stream;
+}
+
+} // extern "C"

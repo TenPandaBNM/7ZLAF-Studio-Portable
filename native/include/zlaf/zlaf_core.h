@@ -313,6 +313,292 @@ ZLAF_API int fast_decode_v5_all(
     uint8_t *pcm_out
 );
 
+/* =========================================================================
+ * Phase 2: Native C++23 Real-Time Spectrum DSP, Lock-Free Ring Buffer,
+ *          Bit-Perfect WASAPI / ALSA Audio Engine, and Optical CD Engine
+ * ========================================================================= */
+
+#define ZLAF_SPECTRUM_BANDS 15
+#define ZLAF_CD_SECTOR_BYTES 2352
+#define ZLAF_CD_C2_BYTES     294
+
+/* 1. Real-Time 15-Band dBFS FFT Spectrum Analyzer (replaces NumPy rfft) */
+ZLAF_API int zlaf_compute_spectrum_db(
+    const float *interleaved_samples,
+    size_t frames,
+    uint32_t channels,
+    uint32_t sample_rate,
+    double floor_db,
+    double out_db[ZLAF_SPECTRUM_BANDS]
+);
+
+ZLAF_API int zlaf_compute_spectrum_levels(
+    const float *interleaved_samples,
+    size_t frames,
+    uint32_t channels,
+    uint32_t sample_rate,
+    double floor_db,
+    int32_t out_levels[ZLAF_SPECTRUM_BANDS]
+);
+
+ZLAF_API int zlaf_compute_spectrum_pcm_levels(
+    const uint8_t *pcm_data,
+    size_t pcm_len,
+    uint16_t channels,
+    uint16_t sample_width,
+    uint32_t sample_rate,
+    double floor_db,
+    int32_t out_levels[ZLAF_SPECTRUM_BANDS]
+);
+
+/* 2. Lock-Free SPSC Playback Ring Buffer & Bit-Perfect Integer Framing */
+typedef struct zlaf_audio_ring_s zlaf_audio_ring_t;
+
+ZLAF_API int zlaf_audio_ring_create(size_t capacity_bytes, zlaf_audio_ring_t **out_ring);
+ZLAF_API void zlaf_audio_ring_destroy(zlaf_audio_ring_t *ring);
+ZLAF_API void zlaf_audio_ring_clear(zlaf_audio_ring_t *ring);
+ZLAF_API size_t zlaf_audio_ring_available_read(const zlaf_audio_ring_t *ring);
+ZLAF_API size_t zlaf_audio_ring_available_write(const zlaf_audio_ring_t *ring);
+ZLAF_API size_t zlaf_audio_ring_write(zlaf_audio_ring_t *ring, const uint8_t *data, size_t len);
+ZLAF_API size_t zlaf_audio_ring_read(zlaf_audio_ring_t *ring, uint8_t *out_data, size_t max_len);
+
+ZLAF_API int zlaf_stage_bitperfect_pcm(
+    const uint8_t *in_pcm,
+    size_t in_frames,
+    uint16_t in_channels,
+    uint16_t in_sample_width,
+    uint16_t out_channels,
+    uint16_t out_container_bytes,
+    uint16_t out_valid_bits,
+    uint8_t *out_pcm,
+    size_t out_cap_bytes,
+    size_t *out_written_bytes
+);
+
+/* 3. Hardware Audio Device Inventory & WASAPI Exclusive / ALSA hw: Output Engine */
+typedef struct {
+    int32_t  index;
+    char     hw_id[256];
+    char     name[256];
+    char     host_api[64];
+    uint32_t default_sample_rate;
+    uint16_t max_output_channels;
+    int32_t  is_default_output;
+    int32_t  is_wasapi;
+    int32_t  supports_exclusive_bitperfect;
+} zlaf_audio_device_info_t;
+
+typedef struct {
+    const char *device_hw_id;         /* NULL or "" for system default; explicit ID never falls back to other device */
+    uint32_t    sample_rate;
+    uint16_t    channels;
+    uint16_t    sample_width;         /* 1, 2, 3, or 4 bytes per sample */
+    int32_t     exclusive_bitperfect; /* 1 = strict Exclusive/hw: (no silent fallback to shared); 0 = OS Shared mixer */
+    uint32_t    buffer_ms;            /* 0 = default (40 ms exclusive, 60 ms shared) */
+} zlaf_audio_stream_config_t;
+
+typedef struct {
+    char     active_device_hw_id[256];
+    char     active_device_name[256];
+    char     backend_label[96];
+    uint32_t stream_sample_rate;
+    uint16_t stream_channels;
+    uint16_t stream_container_bytes;
+    uint16_t stream_valid_bits;
+    int32_t  active_exclusive;
+    int32_t  active_bitperfect; /* Strictly 0 in Shared mode; 1 ONLY on verified Exclusive / ALSA hw: no-resample */
+    int32_t  paused;
+    uint64_t frames_rendered;
+    uint64_t underrun_count;
+    char     last_error[256];
+} zlaf_audio_stream_state_t;
+
+typedef struct zlaf_audio_stream_s zlaf_audio_stream_t;
+
+ZLAF_API int zlaf_list_audio_output_devices(
+    zlaf_audio_device_info_t **out_devices,
+    size_t *out_count
+);
+
+ZLAF_API void zlaf_free_audio_devices(zlaf_audio_device_info_t *devices);
+
+ZLAF_API int zlaf_check_bitperfect_format(
+    const char *device_hw_id,
+    uint32_t sample_rate,
+    uint16_t channels,
+    uint16_t sample_width,
+    uint16_t *out_container_bytes,
+    uint16_t *out_valid_bits,
+    char *detail_out,
+    size_t detail_cap
+);
+
+ZLAF_API int zlaf_audio_stream_open(
+    const zlaf_audio_stream_config_t *cfg,
+    zlaf_audio_stream_t **out_stream,
+    zlaf_audio_stream_state_t *out_state,
+    char *err_out,
+    size_t err_cap
+);
+
+ZLAF_API int zlaf_audio_stream_write_pcm(
+    zlaf_audio_stream_t *stream,
+    const uint8_t *pcm_data,
+    size_t pcm_len,
+    size_t *out_written
+);
+
+ZLAF_API size_t zlaf_audio_stream_available_write(const zlaf_audio_stream_t *stream);
+ZLAF_API int zlaf_audio_stream_set_paused(zlaf_audio_stream_t *stream, int paused);
+ZLAF_API int zlaf_audio_stream_set_volume(zlaf_audio_stream_t *stream, float linear_gain);
+ZLAF_API int zlaf_audio_stream_flush(zlaf_audio_stream_t *stream);
+ZLAF_API int zlaf_audio_stream_get_state(const zlaf_audio_stream_t *stream, zlaf_audio_stream_state_t *out_state);
+ZLAF_API void zlaf_audio_stream_close(zlaf_audio_stream_t *stream);
+
+/* 4. Native Optical CD TOC, DiscID, Hardware C2 Error Pointers & Multi-Pass Ripper */
+enum {
+    ZLAF_CD_READ_SECURE   = 0,
+    ZLAF_CD_READ_FAST     = 1,
+    ZLAF_CD_READ_PARANOID = 2
+};
+
+enum {
+    ZLAF_CD_OUT_WAV   = 0,
+    ZLAF_CD_OUT_7ZLAF = 1
+};
+
+typedef struct {
+    int32_t track_number;
+    int32_t start_lba;
+    int32_t end_lba;
+    int32_t sectors;
+    int32_t is_data;
+    double  duration_sec;
+} zlaf_cd_track_t;
+
+typedef struct {
+    char            device[128];
+    int32_t         first_track;
+    int32_t         last_track;
+    int32_t         track_count;
+    int32_t         audio_track_count;
+    int32_t         audio_leadout_lba;
+    int32_t         raw_leadout_lba;
+    char            musicbrainz_disc_id[40];
+    char            cddb_disc_id[16];
+    char            ctdb_toc[1024];
+    zlaf_cd_track_t tracks[99];
+} zlaf_cd_toc_t;
+
+typedef struct {
+    int32_t  supported;
+    uint8_t  byte1;
+    uint8_t  byte9;
+    uint16_t sector_stride;
+    uint16_t c2_offset;
+    char     mode_label[48];
+    char     detail[256];
+} zlaf_cd_c2_probe_t;
+
+typedef struct {
+    int32_t               read_mode;           /* ZLAF_CD_READ_SECURE (0), FAST (1), PARANOID (2) */
+    int32_t               use_c2;              /* 1 = require SCSI 0xBE C2 (fail closed if unsupported); 0 = raw CDDA */
+    int32_t               read_offset_samples; /* Drive read offset in stereo frames */
+    int32_t               allow_concealment;   /* 0 = fail closed on unreadable sector; 1 = interpolate + disclose */
+    int32_t               output_format;       /* ZLAF_CD_OUT_WAV (0) or ZLAF_CD_OUT_7ZLAF (1) */
+    int32_t               overwrite;
+    zlaf_encode_options_t encode_opts;         /* Used when output_format == ZLAF_CD_OUT_7ZLAF */
+    volatile int         *cancel_flag;
+    zlaf_progress_cb      progress_cb;
+    void                 *progress_user_data;
+} zlaf_cd_rip_options_t;
+
+typedef struct {
+    uint32_t            crc32;
+    char                crc32_hex[16];
+    char                pcm_sha256[65];
+    int32_t             sectors_ripped;
+    int32_t             total_sector_reads;
+    int32_t             retries;
+    int32_t             jitter_fixes;
+    int32_t             consensus_fixes;
+    int32_t             c2_flagged_sectors;
+    int32_t             c2_stitched_sectors;
+    int32_t             c2_unresolved_sectors;
+    int32_t             concealed_sectors;
+    int32_t             verified_clean;
+    char                engine_label[96];
+    char                disclosure[256];
+    zlaf_encode_stats_t encode_stats;
+} zlaf_cd_rip_result_t;
+
+ZLAF_API int zlaf_cd_list_drives(
+    char out_drives[][64],
+    size_t max_drives,
+    size_t *out_count
+);
+
+ZLAF_API int zlaf_cd_compute_musicbrainz_discid(
+    int32_t first_track,
+    int32_t last_track,
+    int32_t leadout_lba,
+    const int32_t track_lbas_100[100], /* 1-indexed [1..99]; -1 for absent tracks */
+    char out_disc_id[40]
+);
+
+ZLAF_API int zlaf_cd_build_toc_ids(zlaf_cd_toc_t *toc);
+
+ZLAF_API int zlaf_cd_read_toc(
+    const char *device,
+    zlaf_cd_toc_t *out_toc,
+    char *err_out,
+    size_t err_cap
+);
+
+ZLAF_API int zlaf_cd_probe_c2(
+    const char *device,
+    int32_t test_lba,
+    zlaf_cd_c2_probe_t *out_probe
+);
+
+ZLAF_API int zlaf_cd_assemble_sector_c2(
+    const uint8_t *audio_passes, /* pass_count * 2352 bytes */
+    const uint8_t *c2_passes,    /* pass_count * 294 bytes (MSB-first error bitmap) */
+    size_t pass_count,
+    uint8_t out_sector[ZLAF_CD_SECTOR_BYTES],
+    int32_t *out_unresolved_bytes,
+    int32_t *out_used_stitch
+);
+
+ZLAF_API int zlaf_cd_consensus_sector(
+    const uint8_t *audio_passes, /* pass_count * 2352 bytes */
+    size_t pass_count,
+    uint8_t out_sector[ZLAF_CD_SECTOR_BYTES]
+);
+
+ZLAF_API int zlaf_cd_read_sectors_raw(
+    const char *device,
+    int32_t start_lba,
+    int32_t sector_count,
+    int32_t use_c2,
+    uint8_t *out_pcm,         /* sector_count * 2352 bytes */
+    uint8_t *out_c2_optional, /* optional: sector_count * 294 bytes when use_c2 != 0 */
+    char *err_out,
+    size_t err_cap
+);
+
+ZLAF_API int zlaf_cd_rip_track(
+    const char *device,
+    int32_t start_lba,
+    int32_t end_lba,
+    int32_t leadout_lba,
+    const char *utf8_out_path,
+    const zlaf_cd_rip_options_t *options,
+    zlaf_cd_rip_result_t *out_result,
+    char *err_out,
+    size_t err_cap
+);
+
 #ifdef __cplusplus
 }
 #endif
