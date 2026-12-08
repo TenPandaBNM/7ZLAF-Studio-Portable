@@ -106,24 +106,32 @@ Historical benchmark progression on the 59.11 MB test WAV:
   .7ZLAF v5     : 44.50 MB  (-24.72% vs WAV; 400 KB smaller than FLAC)
 
 Core .7ZLAF v5 Encoding Pipeline:
+  Encoder profiles set the search depth (V6 UI jobs are locked to Fast):
+       Profile     Block sizes        LPC order  Cross taps        LZMA2
+       Fast        8192 / 4096        24         9  (radius 4)     preset 6
+       Aggressive  16384 -> 4096      48         17 (radius 8)     preset 9e
+       Insane      16384 -> 2048      64         25 (radius 12)    preset 9e
+
   1. Source Decoding
      Reads 8/16/24/32-bit integer PCM from WAV natively, decodes standard FLAC
      in-process via libsndfile/SoundFile to preserve exact integer PCM, or
      decodes MP3, M4A, AAC, OGG, Opus, AIFF, WV, APE, and WMA via FFmpeg.
 
-  2. Recursive Variable Block Splitting (16384 -> 8192 -> 4096 -> 2048)
-     Keeps sustained passages in 16,384-sample blocks for high predictor
-     efficiency while subdividing sharp transients down to 2,048 samples.
+  2. Recursive Variable Block Splitting (up to 16384 -> 8192 -> 4096 -> 2048)
+     Keeps sustained passages in large blocks (16,384 samples in Aggressive /
+     Insane) for high predictor efficiency while subdividing sharp transients
+     down to the profile's minimum (2,048 samples in Insane).
 
-  3. Joint Stereo Decorrelation + Order-64 Regularized Covariance LPC
+  3. Joint Stereo Decorrelation + Regularized Covariance LPC (up to Order 64)
      For stereo blocks, evaluates three exact integer-reversible channel pairs:
        - Mode 1: Left + (Right predicted from Left)
        - Mode 2: Right + (Left predicted from Right)
        - Mode 3: Mid + (Side predicted from Mid), using exact integer lifting:
                  S = L - R,  M = R + (S >> 1)
-     Fits unwindowed least-squares Covariance LPC up to Order 64 with L2 ridge
-     regularization, plus up to 25 cross-channel taps (t-12 .. t+12) on the
-     second channel to cancel stereo panning, delay, and phase shifts.
+     Fits unwindowed least-squares Covariance LPC (Order 24/48/64 by profile)
+     with L2 ridge regularization, plus cross-channel taps on the second
+     channel (up to 25 taps, t-12 .. t+12, in Insane) to cancel stereo panning,
+     delay, and phase shifts.
      Quantizes coefficients into exact int16 fixed-point arithmetic.
 
   4. 7-Mode Single & 2-Stage Cascaded Adaptive Sign-LMS Post-Filter
@@ -151,10 +159,10 @@ V6 Low-Memory & Parallel Encoder Backends (low_end_encoder.py):
   Both the new Qt UI and the deprecated Tkinter UI share five selectable
   encoder backends:
     - v6_standard     : V6 - Standard (8 Threads mode) [default]
-    - v6_potato       : V6 - Potato (1 Thread Mode, zero worker subprocesses)
-    - v6_high         : V6 - High (1/2 logical CPU threads)
-    - v6_experimental : V6 - Experimental (all logical CPU threads)
-    - classic         : Standard v5 (original unbounded multi-core pipeline)
+    - v6_potato       : V6 - Potato (1 Thread Mode; zero worker subprocesses)
+    - v6_high         : V6 - High (1/2 CPU Mode; half the logical threads)
+    - v6_experimental : V6 - Experimental (ALL THE THREADS)
+    - classic         : Standard v5 (multi-core; original unbounded pipeline)
   All V6 modes write standard, bit-exact .7ZLAF v5 ("7ZLAF\x05") containers
   playable by every existing C, Python, and Android v5 decoder, while recording
   V6 encoder generation and mode provenance in the JSON metadata (preserved on
@@ -205,9 +213,10 @@ bit-exact or pixel-exact lossless representations and stores the smallest:
   - JPEG covers: Never decoded and re-encoded as lossy pixels. Strips
     non-rendering EXIF/XMP/COM bloat while keeping JFIF & ICC profiles, runs
     lossless jpegtran optimization when available, and races raw LZMA2 Extreme
-    wrapping (7ZART\x01) against 7ZART\x03 (7ZART-JPEG, which splits JPEG
-    headers, DCT DC/AC streams, and bit planes into separate LZMA2 blobs and
-    enforces a byte-for-byte round-trip equality check before storing).
+    wrapping (7ZART\x01) against 7ZART\x03 (7ZART-JPEG, which entropy-decodes
+    baseline/progressive JPEG scans into DC/AC coefficient streams, nonzero
+    maps, and sign/magnitude bit streams compressed with LZMA2, and enforces a
+    byte-for-byte round-trip equality check before storing).
   - PNG / BMP / WebP / static GIF covers: Races Lossless WebP, Optimized PNG-9,
     7ZART\x01 (LZMA2 raw wrapper), and 7ZART\x02 (a custom pixel-exact planar
     image codec using reversible SubtractGreen [G, R-G, B-G, A] + 2D spatial
@@ -228,8 +237,9 @@ Tag & Art Editing:
 Online Metadata & Artwork Lookup (No API Key or Login Required):
   - File & album lookup uses the iTunes Search API and MusicBrainz API v2 +
     Cover Art Archive (with previewable manual candidate search in the Qt UI).
-  - CD TOC lookup cascades across MusicBrainz DiscID / Cover Art Archive,
-    CUETools Database (CTDB) XML metadata, GnuDB, iTunes, and Deezer.
+  - CD TOC lookup in the Qt UI cascades across MusicBrainz DiscID / Cover Art
+    Archive, CUETools Database (CTDB) XML metadata, and GnuDB; the deprecated
+    Tkinter backend additionally falls back to iTunes and Deezer searches.
   - All MusicBrainz / Cover Art Archive calls send an explicit application
     User-Agent, share a cross-thread monotonic rate limiter (~1.1-1.15s spacing),
     and honor numeric and HTTP-date Retry-After headers on HTTP 503 responses.
@@ -253,13 +263,15 @@ dependencies/native/codec/_7zlaf_fast.c (C + pthreads):
     and queue clears abort stale in-flight decodes immediately without overload.
 
 Dynamic Album-Sized RAM Cache:
-  - Queries live system RAM (/proc/meminfo on Linux; GlobalMemoryStatusEx on
-    Windows).
-  - Scales the PCM cache budget to fit the loaded album while capping safely at
-    45% of available RAM (minimum 256 MB).
-  - Prefetches upcoming tracks outward from the active track (+1, +2, +3, -1...);
-    selecting an in-flight track joins its active decode worker rather than
-    restarting it.
+  - Queries live system RAM from /proc/meminfo on Linux; where that is
+    unavailable (e.g. Windows) the backend assumes 8 GB total with half
+    available.
+  - Sizes the PCM cache budget to the loaded album (needed x 1.15 + 64 MB,
+    minimum 256 MB) under a hard cap of min(45% of available, 50% of total)
+    RAM (never below 512 MB).
+  - Two background workers prefetch upcoming tracks outward from the active
+    track (+1, +2, +3, -1, +4...); selecting an in-flight track joins its
+    active decode worker rather than restarting it.
 
 
 --------------------------------------------------------------------------------
@@ -290,8 +302,9 @@ Exclusive (Bit-Perfect) Hardware Output:
     /proc/asound/pcm playback devices by stable hw:CARD=...,DEV=... identity and
     opens libasound.so.2 directly without ALSA conversion plugins. Checks exact
     hardware rate, channel count, and integer format separately (adapting only
-    period/buffer sizes), suspends matching PipeWire card sinks and sources
-    while active, and restores them afterward.
+    period/buffer sizes). While a direct ALSA stream is active, the
+    7zlaf_player.py backend suspends the matching PipeWire card sinks and
+    sources via pactl suspend-sink / suspend-source and restores them afterward.
   - Windows WASAPI Exclusive: Opens the selected unique WASAPI endpoint in
     exclusive integer mode at the source sample rate.
   - Fail-Closed Policy: Busy endpoints, ambiguous duplicate names, or
@@ -343,7 +356,7 @@ CUETools Database (CTDB) Verification & GF(2^16) Reed-Solomon Repair:
     CRCs, and parity payloads.
   - Uses GF(2) crc32_combine matrix shifting to scan drive read offsets in
     milliseconds, and runs canonical CUETools v3 GF(2^16) (polynomial 0x1100B)
-    Reed-Solomon recovery (Vandermonde erasure solver + Berlekamp-Massey / Chien
+    Reed-Solomon recovery (C2-located erasure hints + Berlekamp-Massey / Chien
     search) when parity data is available.
   - Strict Proof Gate: Repaired audio is published ONLY if the post-repair CRC32
     mathematically matches CTDB; full diagnostics are written to rip_log.txt.
@@ -385,7 +398,9 @@ Deprecated Desktop UI — Tkinter + OpenGL 3.3 Core GLSL (legacy v0.0.5.37):
     linux/7ZLAF_Studio_Portable/7zlaf_player.py for legacy compatibility while
     its codec, audio-engine, and CD modules serve the Qt UI headlessly; the
     Tkinter GUI itself (X11-bound on Linux) is deprecated and is not launched by
-    the Wayland Flatpak or AppImage packages.
+    the Wayland Flatpak or AppImage packages. The Windows MSI still installs it
+    as a legacy app with its own "7ZLAF Studio" Start-menu shortcut alongside
+    "7ZLAF Qt Preview".
   - Uses an OpenGL 3.3 Core GLSL Aero Glass compositor (ModernGL / Mesa EGL with
     Pillow/NumPy CPU fallback), 4-pass separable GPU Gaussian blur, Win7
     AeroGlassBlur tinting, parallax reflections, 9-slice controls, Full-Art
