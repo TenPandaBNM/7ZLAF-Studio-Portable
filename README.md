@@ -268,7 +268,7 @@ To build the separate Windows preview executable, install those requirements in 
 
 The repository is split by platform so a change for one OS cannot break the other: `windows/` and `linux/` each hold their own copy of the application source and build files, while shared third-party manifests, native helpers, portable Linux libraries, icons, and historical archives live under [`dependencies/`](dependencies/). A fix that applies to both platforms must be made in both copies of `7zlaf_player.py`.
 
-The sources are [windows/src/7zlaf_player.py](windows/src/7zlaf_player.py) and [linux/7ZLAF_Studio_Portable/7zlaf_player.py](linux/7ZLAF_Studio_Portable/7zlaf_player.py); [HOW_IT_WORKS.txt](linux/7ZLAF_Studio_Portable/HOW_IT_WORKS.txt) provides deeper implementation notes, although some historical version and platform details may be outdated. Build dependencies are listed under `dependencies/python/` (`requirements-core.txt`, `requirements-windows.txt`, `requirements-linux.txt`, and `requirements-qt-preview.txt`).
+The sources are [windows/src/7zlaf_player.py](windows/src/7zlaf_player.py) and [linux/7ZLAF_Studio_Portable/7zlaf_player.py](linux/7ZLAF_Studio_Portable/7zlaf_player.py); [HOW_IT_WORKS.txt](linux/7ZLAF_Studio_Portable/HOW_IT_WORKS.txt) provides deeper architecture and implementation notes across the codec, audio engine, CD ripper, UI frontends, and packaging. Build dependencies are listed under `dependencies/python/` (`requirements-core.txt`, `requirements-windows.txt`, `requirements-linux.txt`, and `requirements-qt-preview.txt`).
 
 ### AI Disclosure
 
