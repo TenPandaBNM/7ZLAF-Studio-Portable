@@ -34,10 +34,14 @@ from native_core import (
     native_cd_assemble_sector_c2,
     native_cd_compute_musicbrainz_discid,
     native_cd_list_drives,
+    native_collect_system_info,
+    native_compute_benchmark_score,
     native_decode_7zlaf,
+    native_decode_any_audio_file,
     native_encode_wav_to_7zlaf,
     native_list_audio_output_devices,
     native_read_media_tags,
+    native_run_encoder_benchmark,
     native_stage_bitperfect_pcm,
     native_version,
     native_write_media_tags,
@@ -410,6 +414,76 @@ class NativeCMajorParityTests(unittest.TestCase):
 
         drives = native_cd_list_drives()
         self.assertIsInstance(drives, list)
+
+    def test_phase3_hwinfo_media_foundation_decode_and_benchmark_parity(self):
+        """Phase 3 in-process lfreist/hwinfo, Media Foundation FLAC/MP3 decode, and 1-10 benchmark math match Python."""
+        from encoder_benchmark import compute_encoder_benchmark_score
+
+        # 1. In-process lfreist/hwinfo report & auto HWI worker budget
+        hw_report = native_collect_system_info()
+        self.assertIn("7ZLAF Studio Native C++23", hw_report)
+        self.assertIn("RAM:", hw_report)
+        if sys.platform == "win32":
+            self.assertIn("lfreist/hwinfo", hw_report)
+            self.assertIn("GPU:", hw_report)
+            auto_budget = resolve_native_worker_budget(ENCODER_BACKEND_V6_HIGH)
+            self.assertEqual(auto_budget["logical_source"], "hwi")
+
+        # 2. Exact numerical equivalence of 1-10 deterministic benchmark curves across varied throughput/gain vectors
+        vectors = [
+            (2_500_000, 1_750_000, 2_499_956, 0.35, True),
+            (5_000_000, 4_200_000, 4_999_956, 6.20, True),
+            (10_000_000, 5_100_000, 9_999_956, 0.12, True),
+            (2_500_000, 1_750_000, 2_499_956, 0.35, False),
+        ]
+        for inp, outp, pcmp, elapsed, ok in vectors:
+            py_s = compute_encoder_benchmark_score(
+                input_bytes=inp, output_bytes=outp, pcm_bytes=pcmp, elapsed_seconds=elapsed, lossless_verified=ok
+            )
+            cpp_s = native_compute_benchmark_score(
+                input_bytes=inp, output_bytes=outp, pcm_bytes=pcmp, elapsed_seconds=elapsed, lossless_verified=ok
+            )
+            if not ok:
+                self.assertIsNone(py_s.score)
+                self.assertIsNone(cpp_s["score"])
+            else:
+                self.assertAlmostEqual(cpp_s["score"], py_s.score, places=9)
+                self.assertAlmostEqual(cpp_s["score_unrounded"], py_s.score_unrounded, places=9)
+                self.assertAlmostEqual(cpp_s["speed_subscore"], py_s.speed_subscore_0_to_1, places=9)
+                self.assertAlmostEqual(cpp_s["compression_subscore"], py_s.compression_subscore_0_to_1, places=9)
+
+        # 3. End-to-end C++23 synthetic benchmark + standalone 7ZLAF-Studio.exe --self-test
+        bench = native_run_encoder_benchmark(backend=ENCODER_BACKEND_V6_STANDARD)
+        self.assertTrue(bench["passed"])
+        self.assertTrue(bench["lossless_verified"])
+        self.assertEqual(bench["pcm_sha256"], bench["decoded_pcm_sha256"])
+        self.assertGreaterEqual(bench["score"], 1.0)
+        self.assertLessEqual(bench["score"], 10.0)
+
+        # 4. Windows Media Foundation lossless FLAC decode bit-exactness (zero FFmpeg needed at runtime!)
+        if sys.platform == "win32":
+            repo_root = PREVIEW_DIR.parent
+            bundled_ff = repo_root / "windows" / "dist" / "7ZLAF Studio" / "_internal" / "bin" / "ffmpeg.exe"
+            ffmpeg = str(bundled_ff) if bundled_ff.is_file() else shutil.which("ffmpeg")
+            if ffmpeg:
+                with tempfile.TemporaryDirectory() as tmp:
+                    tdir = Path(tmp)
+                    wav_p = tdir / "mf_src.wav"
+                    pcm_orig = _make_wav_file(wav_p, frames=12000, channels=2, sampwidth=2, rate=44100)
+                    flac_p = tdir / "mf_lossless.flac"
+                    subprocess.run([ffmpeg, "-y", "-v", "error", "-i", str(wav_p), "-c:a", "flac", str(flac_p)], check=True)
+                    native_write_media_tags(flac_p, tags={"title": "MF Native FLAC", "artist": "C++23"})
+
+                    meta_mf, pcm_mf = native_decode_any_audio_file(flac_p)
+                    self.assertEqual(meta_mf["sample_rate"], 44100)
+                    self.assertEqual(meta_mf["channels"], 2)
+                    self.assertEqual(pcm_mf, pcm_orig)
+                    self.assertEqual(meta_mf["tags"]["title"], "MF Native FLAC")
+
+            gui_exe = repo_root / "native" / "build" / "7ZLAF-Studio.exe"
+            if gui_exe.is_file():
+                gui_res = subprocess.run([str(gui_exe), "--self-test"], capture_output=True, timeout=15)
+                self.assertEqual(gui_res.returncode, 0, f"7ZLAF-Studio.exe --self-test failed with {gui_res.returncode}")
 
 
 if __name__ == "__main__":

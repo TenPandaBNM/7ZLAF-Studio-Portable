@@ -599,6 +599,129 @@ ZLAF_API int zlaf_cd_rip_track(
     size_t err_cap
 );
 
+/* =========================================================================
+ * Phase 3: Native C++23 In-Process Hardware Inventory (lfreist/hwinfo),
+ *          Universal Audio Decoder, Scored V6 Encoder Benchmark, and
+ *          TLS-Verified HTTPS / MusicBrainz Lookup Services
+ * ========================================================================= */
+
+/* 1. In-Process Hardware Inventory (MIT lfreist/hwinfo + OS fallback + CPUID ISA report) */
+ZLAF_API int32_t zlaf_detect_hwi_logical_cpus(void);
+
+ZLAF_API int zlaf_collect_system_info(
+    char *report_out,
+    size_t report_cap
+);
+
+/* 2. Universal Audio File Decoder & Any-Format -> .7ZLAF V6 Converter */
+ZLAF_API int zlaf_decode_any_audio_file(
+    const char *utf8_path,
+    int32_t n_threads,
+    volatile int *cancel_flag,
+    zlaf_decoded_audio_t *out_decoded,
+    char *err_out,
+    size_t err_cap
+);
+
+ZLAF_API int zlaf_convert_any_audio_to_v5_file(
+    const char *utf8_in_path,
+    const char *utf8_out_7zlaf_path,
+    int overwrite,
+    const zlaf_encode_options_t *options,
+    zlaf_encode_stats_t *out_stats,
+    char *err_out,
+    size_t err_cap
+);
+
+/* 3. Deterministic 1-10 V6 / Classic Encoder Benchmark (local only; never uploads) */
+typedef struct {
+    int32_t              passed;
+    double               score;              /* Bounded [1.00, 10.00] rounded to 2 decimals; 0.0 if failed */
+    double               score_unrounded;
+    double               speed_subscore;     /* [0.0, 1.0] */
+    double               compression_subscore; /* [0.0, 1.0] */
+    double               throughput_mib_s;
+    double               realtime_factor;
+    double               compression_ratio;
+    double               space_savings_pct;
+    double               elapsed_sec;
+    double               audio_duration_sec;
+    uint32_t             sample_rate;
+    uint16_t             channels;
+    uint16_t             sample_width;
+    uint64_t             num_frames;
+    uint64_t             pcm_bytes;
+    uint64_t             input_bytes;
+    uint64_t             output_bytes;
+    int32_t              lossless_verified;
+    char                 pcm_sha256[65];
+    char                 decoded_pcm_sha256[65];
+    char                 backend_id[32];
+    char                 backend_label[64];
+    char                 effective_profile[16];
+    zlaf_worker_budget_t budget;
+    char                 input_source_label[256];
+    char                 disclosure[512];
+    char                 raw_log[4096];
+    char                 error_message[256];
+} zlaf_benchmark_result_t;
+
+ZLAF_API int zlaf_compute_benchmark_score(
+    uint64_t input_bytes,
+    uint64_t output_bytes,
+    uint64_t pcm_bytes,
+    double elapsed_sec,
+    int lossless_verified,
+    double *out_score,
+    double *out_score_unrounded,
+    double *out_speed_subscore,
+    double *out_compression_subscore,
+    double *out_throughput_mib_s,
+    double *out_compression_ratio
+);
+
+ZLAF_API int zlaf_run_encoder_benchmark(
+    const char *optional_utf8_source_path, /* NULL or "" uses built-in 14.0 s stereo reference fixture */
+    const char *backend,
+    const char *classic_profile,
+    double max_excerpt_sec,
+    volatile int *cancel_flag,
+    zlaf_progress_cb progress_cb,
+    void *progress_user_data,
+    zlaf_benchmark_result_t *out_result
+);
+
+/* 4. Strict TLS-Verified HTTPS Client & MusicBrainz DiscID / Cover Art Lookup */
+typedef struct {
+    int32_t found;
+    char    release_id[64];
+    char    release_group_id[64];
+    char    album[512];
+    char    artist[512];
+    char    year[16];
+    char    cover_art_url[512];
+    int32_t track_count;
+    char    track_titles[99][256];
+} zlaf_musicbrainz_release_t;
+
+ZLAF_API int zlaf_https_get(
+    const char *https_url,
+    uint32_t timeout_ms,
+    uint8_t **out_body,      /* Freed via zlaf_free_buffer */
+    size_t *out_len,
+    uint32_t *out_http_status,
+    char *err_out,
+    size_t err_cap
+);
+
+ZLAF_API int zlaf_lookup_musicbrainz_discid(
+    const char *disc_id,
+    int32_t expected_track_count,
+    zlaf_musicbrainz_release_t *out_release,
+    char *err_out,
+    size_t err_cap
+);
+
 #ifdef __cplusplus
 }
 #endif

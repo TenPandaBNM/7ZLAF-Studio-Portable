@@ -220,11 +220,16 @@ ZLAF_API int zlaf_resolve_worker_budget(
     int32_t os_logical = 1, os_affinity = 1;
     detect_os_cpus(os_logical, os_affinity);
 
-    int32_t eff_logical = (hwi_logical_cpus > 0) ? hwi_logical_cpus : os_logical;
+    int32_t auto_hwi = hwi_logical_cpus;
+    if (auto_hwi <= 0 && affinity_cpus_override <= 0 && avail_mem_override == 0 && total_mem_override == 0) {
+        auto_hwi = zlaf_detect_hwi_logical_cpus();
+    }
+
+    int32_t eff_logical = (auto_hwi > 0) ? auto_hwi : os_logical;
     copy_cstr(
         out_budget->logical_source,
         sizeof(out_budget->logical_source),
-        (hwi_logical_cpus > 0) ? "hwi" : "os_fallback"
+        (auto_hwi > 0) ? "hwi" : "os_fallback"
     );
 
     int32_t eff_affinity = (affinity_cpus_override > 0) ? affinity_cpus_override : os_affinity;

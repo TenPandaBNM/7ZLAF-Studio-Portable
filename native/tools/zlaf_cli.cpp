@@ -30,7 +30,10 @@ void print_usage() {
         "  7zlaf-cli cd-drives\n"
         "  7zlaf-cli cd-toc <drive>\n"
         "  7zlaf-cli cd-rip <drive> <track_num> <out.wav|out.7zlaf> [--fast|--secure|--paranoid]\n"
-        "                   [--c2] [--offset N] [--backend <id>] [-f]\n",
+        "                   [--c2] [--offset N] [--backend <id>] [-f]\n"
+        "  7zlaf-cli hwinfo\n"
+        "  7zlaf-cli convert <in.audio> <out.7zlaf> [--backend <id>] [-f]\n"
+        "  7zlaf-cli benchmark [--source <audio_file>] [--backend <id>] [--profile Fast|Aggressive|Insane]\n",
         zlaf_version_string()
     );
 }
@@ -509,6 +512,65 @@ int main(int argc, char **argv) {
             res.sectors_ripped, res.total_sector_reads, res.retries, res.c2_stitched_sectors,
             res.verified_clean ? "YES" : "NO", res.disclosure
         );
+        return 0;
+    }
+
+    if (cmd == "hwinfo") {
+        char report[8192]{};
+        int rc = zlaf_collect_system_info(report, sizeof(report));
+        if (rc != ZLAF_OK) {
+            std::fprintf(stderr, "hwinfo failed: %s\n", zlaf_status_message(rc));
+            return 2;
+        }
+        std::printf("%s\n", report);
+        return 0;
+    }
+
+    if (cmd == "convert" && argc >= 4) {
+        const char *in_p = argv[2];
+        const char *out_p = argv[3];
+        const char *backend = ZLAF_BACKEND_V6_STANDARD;
+        bool overwrite = false;
+        for (int i = 4; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "-f" || a == "--overwrite") overwrite = true;
+            else if (a == "--backend" && i + 1 < argc) backend = argv[++i];
+        }
+        zlaf_encode_options_t opts{};
+        opts.backend = backend;
+        opts.classic_profile = "Fast";
+        opts.progress_cb = on_progress;
+        zlaf_encode_stats_t st{};
+        char err[256]{};
+        int rc = zlaf_convert_any_audio_to_v5_file(in_p, out_p, overwrite ? 1 : 0, &opts, &st, err, sizeof(err));
+        if (rc != ZLAF_OK) {
+            std::fprintf(stderr, "convert failed: %s\n", err[0] ? err : zlaf_status_message(rc));
+            return 2;
+        }
+        std::printf(
+            "Converted '%s' -> '%s' [%s, %d workers, %.2f%% savings, SHA-256=%s]\n",
+            in_p, out_p, st.backend_label, st.budget.effective_workers, st.savings_pct, st.pcm_sha256
+        );
+        return 0;
+    }
+
+    if (cmd == "benchmark") {
+        const char *src = nullptr;
+        const char *backend = ZLAF_BACKEND_V6_STANDARD;
+        const char *profile = "Fast";
+        for (int i = 2; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--source" && i + 1 < argc) src = argv[++i];
+            else if (a == "--backend" && i + 1 < argc) backend = argv[++i];
+            else if (a == "--profile" && i + 1 < argc) profile = argv[++i];
+        }
+        zlaf_benchmark_result_t res{};
+        int rc = zlaf_run_encoder_benchmark(src, backend, profile, 30.0, nullptr, on_progress, nullptr, &res);
+        if (rc != ZLAF_OK || !res.passed) {
+            std::fprintf(stderr, "benchmark failed: %s\n", res.error_message[0] ? res.error_message : zlaf_status_message(rc));
+            return 2;
+        }
+        std::printf("%s\n", res.raw_log);
         return 0;
     }
 

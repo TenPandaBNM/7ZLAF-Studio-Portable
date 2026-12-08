@@ -238,6 +238,40 @@ class ZlafCdC2ProbeC(Structure):
     ]
 
 
+class ZlafBenchmarkResultC(Structure):
+    _fields_ = [
+        ("passed", c_int32),
+        ("score", c_double),
+        ("score_unrounded", c_double),
+        ("speed_subscore", c_double),
+        ("compression_subscore", c_double),
+        ("throughput_mib_s", c_double),
+        ("realtime_factor", c_double),
+        ("compression_ratio", c_double),
+        ("space_savings_pct", c_double),
+        ("elapsed_sec", c_double),
+        ("audio_duration_sec", c_double),
+        ("sample_rate", c_uint32),
+        ("channels", c_uint16),
+        ("sample_width", c_uint16),
+        ("num_frames", c_uint64),
+        ("pcm_bytes", c_uint64),
+        ("input_bytes", c_uint64),
+        ("output_bytes", c_uint64),
+        ("lossless_verified", c_int32),
+        ("pcm_sha256", c_char * 65),
+        ("decoded_pcm_sha256", c_char * 65),
+        ("backend_id", c_char * 32),
+        ("backend_label", c_char * 64),
+        ("effective_profile", c_char * 16),
+        ("budget", ZlafWorkerBudgetC),
+        ("input_source_label", c_char * 256),
+        ("disclosure", c_char * 512),
+        ("raw_log", c_char * 4096),
+        ("error_message", c_char * 256),
+    ]
+
+
 class NativeZlafError(RuntimeError):
     def __init__(self, status: int, message: str):
         super().__init__(message)
@@ -448,6 +482,36 @@ def load_native_core() -> ctypes.CDLL:
 
     lib.zlaf_cd_consensus_sector.argtypes = [POINTER(c_uint8), c_size_t, POINTER(c_uint8)]
     lib.zlaf_cd_consensus_sector.restype = c_int
+
+    # Phase 3: Hardware Inventory, Universal Audio Decoder, Scored V6 Benchmark
+    lib.zlaf_detect_hwi_logical_cpus.argtypes = []
+    lib.zlaf_detect_hwi_logical_cpus.restype = c_int32
+
+    lib.zlaf_collect_system_info.argtypes = [c_char_p, c_size_t]
+    lib.zlaf_collect_system_info.restype = c_int
+
+    lib.zlaf_decode_any_audio_file.argtypes = [
+        c_char_p, c_int32, POINTER(c_int), POINTER(ZlafDecodedAudioC), c_char_p, c_size_t
+    ]
+    lib.zlaf_decode_any_audio_file.restype = c_int
+
+    lib.zlaf_convert_any_audio_to_v5_file.argtypes = [
+        c_char_p, c_char_p, c_int, POINTER(ZlafEncodeOptionsC), POINTER(ZlafEncodeStatsC), c_char_p, c_size_t
+    ]
+    lib.zlaf_convert_any_audio_to_v5_file.restype = c_int
+
+    lib.zlaf_compute_benchmark_score.argtypes = [
+        c_uint64, c_uint64, c_uint64, c_double, c_int,
+        POINTER(c_double), POINTER(c_double), POINTER(c_double),
+        POINTER(c_double), POINTER(c_double), POINTER(c_double),
+    ]
+    lib.zlaf_compute_benchmark_score.restype = c_int
+
+    lib.zlaf_run_encoder_benchmark.argtypes = [
+        c_char_p, c_char_p, c_char_p, c_double,
+        POINTER(c_int), PROGRESS_CB_TYPE, c_void_p, POINTER(ZlafBenchmarkResultC),
+    ]
+    lib.zlaf_run_encoder_benchmark.restype = c_int
 
     _LIB_CACHE = lib
     return lib
@@ -843,3 +907,128 @@ def native_cd_list_drives() -> list[str]:
     rc = lib.zlaf_cd_list_drives(ctypes.cast(buf, c_void_p), 26, byref(cnt))
     _raise_for_status(lib, rc)
     return [bytes(buf[i]).split(b"\x00", 1)[0].decode("utf-8", errors="replace") for i in range(min(26, cnt.value))]
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 Python Wrappers: Hardware Inventory, Universal Decode, Benchmark
+# ---------------------------------------------------------------------------
+
+
+def native_collect_system_info() -> str:
+    lib = load_native_core()
+    buf = ctypes.create_string_buffer(8192)
+    rc = lib.zlaf_collect_system_info(buf, len(buf))
+    _raise_for_status(lib, rc)
+    return buf.value.decode("utf-8", errors="replace")
+
+
+def native_decode_any_audio_file(filepath: str | Path) -> tuple[dict[str, Any], bytes]:
+    lib = load_native_core()
+    dec = ZlafDecodedAudioC()
+    err = ctypes.create_string_buffer(256)
+    try:
+        rc = lib.zlaf_decode_any_audio_file(
+            str(Path(filepath)).encode("utf-8"), 0, None, byref(dec), err, len(err)
+        )
+        if rc != ZLAF_OK:
+            detail = err.value.decode("utf-8", errors="replace")
+            raise NativeZlafError(rc, detail or f"decode failed ({rc})")
+        meta = _probe_struct_to_dict(dec.info)
+        meta["pcm_sha256"] = dec.pcm_sha256.decode("ascii", errors="replace")
+        pcm = ctypes.string_at(dec.pcm_data, dec.pcm_len) if dec.pcm_len > 0 else b""
+        return meta, pcm
+    finally:
+        lib.zlaf_free_decoded_audio(byref(dec))
+
+
+def native_compute_benchmark_score(
+    *,
+    input_bytes: int,
+    output_bytes: int,
+    pcm_bytes: int | None = None,
+    elapsed_seconds: float,
+    lossless_verified: bool,
+) -> dict[str, float | None]:
+    lib = load_native_core()
+    score = c_double(0.0)
+    unrounded = c_double(0.0)
+    sp = c_double(0.0)
+    cp = c_double(0.0)
+    mib_s = c_double(0.0)
+    cr = c_double(0.0)
+    rc = lib.zlaf_compute_benchmark_score(
+        int(input_bytes),
+        int(output_bytes),
+        int(input_bytes if pcm_bytes is None else pcm_bytes),
+        float(elapsed_seconds),
+        1 if lossless_verified else 0,
+        byref(score),
+        byref(unrounded),
+        byref(sp),
+        byref(cp),
+        byref(mib_s),
+        byref(cr),
+    )
+    _raise_for_status(lib, rc)
+    if not lossless_verified:
+        return {
+            "score": None,
+            "score_unrounded": None,
+            "speed_subscore": None,
+            "compression_subscore": None,
+            "throughput_mib_s": float(mib_s.value),
+            "compression_ratio": float(cr.value),
+        }
+    return {
+        "score": float(score.value),
+        "score_unrounded": float(unrounded.value),
+        "speed_subscore": float(sp.value),
+        "compression_subscore": float(cp.value),
+        "throughput_mib_s": float(mib_s.value),
+        "compression_ratio": float(cr.value),
+    }
+
+
+def native_run_encoder_benchmark(
+    source_path: str | Path | None = None,
+    *,
+    backend: str = "v6_standard",
+    classic_profile: str = "Fast",
+    max_excerpt_seconds: float = 30.0,
+) -> dict[str, Any]:
+    lib = load_native_core()
+    res = ZlafBenchmarkResultC()
+    src_b = str(Path(source_path)).encode("utf-8") if source_path else None
+    rc = lib.zlaf_run_encoder_benchmark(
+        src_b,
+        backend.encode("utf-8"),
+        classic_profile.encode("utf-8"),
+        float(max_excerpt_seconds),
+        None,
+        PROGRESS_CB_TYPE(),
+        None,
+        byref(res),
+    )
+    if rc != ZLAF_OK:
+        msg = res.error_message.decode("utf-8", errors="replace")
+        raise NativeZlafError(rc, msg or f"benchmark failed ({rc})")
+    return {
+        "passed": bool(res.passed),
+        "score": float(res.score),
+        "score_unrounded": float(res.score_unrounded),
+        "speed_subscore": float(res.speed_subscore),
+        "compression_subscore": float(res.compression_subscore),
+        "throughput_mib_s": float(res.throughput_mib_s),
+        "realtime_factor": float(res.realtime_factor),
+        "compression_ratio": float(res.compression_ratio),
+        "space_savings_pct": float(res.space_savings_pct),
+        "elapsed_seconds": float(res.elapsed_sec),
+        "lossless_verified": bool(res.lossless_verified),
+        "pcm_sha256": res.pcm_sha256.decode("ascii", errors="replace"),
+        "decoded_pcm_sha256": res.decoded_pcm_sha256.decode("ascii", errors="replace"),
+        "backend": res.backend_id.decode("utf-8", errors="replace"),
+        "backend_label": res.backend_label.decode("utf-8", errors="replace"),
+        "budget": _budget_to_dict(res.budget),
+        "raw_log": res.raw_log.decode("utf-8", errors="replace"),
+        "disclosure": res.disclosure.decode("utf-8", errors="replace"),
+    }

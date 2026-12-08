@@ -620,6 +620,57 @@ void test_cd_discid_enhanced_toc_c2_stitch_and_consensus() {
     CHECK(std::memcmp(stitched, clean_sec.data(), ZLAF_CD_SECTOR_BYTES) == 0, "int16 consensus recovered 2-of-3 sample");
 }
 
+void test_phase3_hwinfo_benchmark_and_tls_guards() {
+    /* 1. In-process system & hardware inventory */
+    char report[4096]{};
+    CHECK(zlaf_collect_system_info(report, sizeof(report)) == ZLAF_OK, "collect_system_info");
+    CHECK(std::strstr(report, "OS:") != nullptr && std::strstr(report, "RAM:") != nullptr, "system_info contains OS and RAM");
+    const int32_t hwi_cpus = zlaf_detect_hwi_logical_cpus();
+    if (hwi_cpus > 0) {
+        zlaf_worker_budget_t auto_b{};
+        CHECK(zlaf_resolve_worker_budget(ZLAF_BACKEND_V6_HIGH, 0, 0, 0, 0, 0, &auto_b) == ZLAF_OK, "auto HWI budget");
+        CHECK(std::strcmp(auto_b.logical_source, "hwi") == 0, "auto budget prefers in-process lfreist/hwinfo");
+        CHECK(auto_b.logical_cpus == hwi_cpus, "auto budget matches lfreist/hwinfo logical CPUs");
+    }
+
+    /* 2. Deterministic 1-10 Benchmark anchor math (at 1.25 MiB/s and 1.38x gain -> 5.50 exact midpoint!) */
+    double score = 0.0, unrounded = 0.0, sp_sub = 0.0, cp_sub = 0.0, mib_s = 0.0, cr = 0.0;
+    const uint64_t ref_pcm = 125 * 1024 * 1024ULL / 100; /* 1.25 MiB */
+    const uint64_t ref_in = 1380000ULL;
+    const uint64_t ref_out = 1000000ULL;
+    CHECK(zlaf_compute_benchmark_score(ref_in, ref_out, ref_pcm, 1.0, 1, &score, &unrounded, &sp_sub, &cp_sub, &mib_s, &cr) == ZLAF_OK, "benchmark anchor score");
+    CHECK(std::fabs(sp_sub - 0.5) < 1e-9 && std::fabs(cp_sub - 0.5) < 1e-9, "subscores == 0.5 at reference anchors");
+    CHECK(std::fabs(score - 5.50) < 1e-9, "composite score == 5.50 at reference anchors");
+
+    /* Unverified lossless flag MUST award 0.0 score */
+    CHECK(zlaf_compute_benchmark_score(ref_in, ref_out, ref_pcm, 1.0, 0, &score, &unrounded, &sp_sub, &cp_sub, &mib_s, &cr) == ZLAF_OK, "unverified score call");
+    CHECK(score == 0.0 && sp_sub == 0.0 && cp_sub == 0.0, "unverified encode never receives a numeric score");
+
+    /* Silent audio file MUST fail closed without awarding a benchmark score */
+    auto silent_wav = std::filesystem::temp_directory_path() / "zlaf_silent_bench.wav";
+    std::vector<uint8_t> zeros(44100 * 4, 0);
+    zlaf::write_riff_wav_pcm(silent_wav, 2, 2, 44100, zeros.data(), zeros.size());
+    zlaf_benchmark_result_t silent_res{};
+    CHECK(zlaf_run_encoder_benchmark(silent_wav.string().c_str(), ZLAF_BACKEND_V6_POTATO, "Fast", 5.0, nullptr, nullptr, nullptr, &silent_res) != ZLAF_OK, "refuse benchmark score on pure silence");
+    CHECK(silent_res.passed == 0, "silent_res.passed == 0");
+    std::error_code ec;
+    std::filesystem::remove(silent_wav, ec);
+
+    /* End-to-end deterministic 14.0 s stereo benchmark with SHA-256 verification */
+    zlaf_benchmark_result_t bench{};
+    CHECK(zlaf_run_encoder_benchmark(nullptr, ZLAF_BACKEND_V6_STANDARD, "Fast", 30.0, nullptr, nullptr, nullptr, &bench) == ZLAF_OK, "end-to-end V6 benchmark");
+    CHECK(bench.passed == 1 && bench.lossless_verified == 1, "benchmark passed & lossless_verified");
+    CHECK(bench.score >= 1.0 && bench.score <= 10.0, "benchmark score bounded in [1.0, 10.0]");
+    CHECK(std::strcmp(bench.pcm_sha256, bench.decoded_pcm_sha256) == 0, "benchmark SHA-256 roundtrip exact");
+
+    /* 3. Strict HTTPS enforcement: cleartext http:// MUST fail closed */
+    uint8_t *body = nullptr;
+    size_t body_len = 0;
+    uint32_t http_st = 0;
+    char herr[256]{};
+    CHECK(zlaf_https_get("http://musicbrainz.org/ws/2/", 3000, &body, &body_len, &http_st, herr, sizeof(herr)) == ZLAF_ERR_INVALID_ARG, "reject cleartext http:// URL");
+}
+
 } // namespace
 
 int main() {
@@ -632,6 +683,7 @@ int main() {
     test_spsc_ring_and_bitperfect_staging();
     test_audio_device_inventory_and_strict_routing();
     test_cd_discid_enhanced_toc_c2_stitch_and_consensus();
+    test_phase3_hwinfo_benchmark_and_tls_guards();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "FAILED with %d failure(s).\n", g_failures);
