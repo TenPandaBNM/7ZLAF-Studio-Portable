@@ -7,12 +7,25 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Optional Git tag to create or update as a GitHub pre-release'
+        description: 'Git tag to create or update as a Draft GitHub pre-release'
+        required: false
+        type: string
+      reuse_artifact_run_id:
+        description: 'Optional earlier workflow run ID to reuse linux-x86_64-packages from'
+        required: false
+        type: string
+      msi_sha256:
+        description: 'Optional SHA-256 of Windows x64 MSI to include in SHA256SUMS.txt'
+        required: false
+        type: string
+      apk_sha256:
+        description: 'Optional SHA-256 of Android APK to include in SHA256SUMS.txt'
         required: false
         type: string
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   linux-packages:
@@ -25,7 +38,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Reuse built Linux packages from earlier run
+        if: ${{ inputs.reuse_artifact_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-x86_64-packages
+          run-id: ${{ inputs.reuse_artifact_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: packaging/linux/dist
+
       - name: Install native C++23, Qt 6 Wayland, AppImage & Flatpak dependencies
+        if: ${{ inputs.reuse_artifact_run_id == '' }}
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           sudo apt-get update
@@ -51,10 +74,12 @@ jobs:
             curl
 
       - name: Build native C11/C++23 Linux binaries & run CTest verification suite
+        if: ${{ inputs.reuse_artifact_run_id == '' }}
         run: |
           python3 scripts/build.py --test
 
       - name: Stage LGPL-3.0 Qt 6 Wayland runtime & build Linux x86_64 AppImage
+        if: ${{ inputs.reuse_artifact_run_id == '' }}
         run: |
           set -euo pipefail
           APPIMAGETOOL_BIN="$RUNNER_TEMP/appimagetool-x86_64.AppImage"
@@ -111,6 +136,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE_PATH" --self-test
 
       - name: Build Linux x86_64 Flatpak (org.kde.Platform 6.8)
+        if: ${{ inputs.reuse_artifact_run_id == '' }}
         run: |
           set -euo pipefail
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
@@ -120,13 +146,26 @@ jobs:
           FLATPAK_PATH="$(ls -1 packaging/linux/dist/*.flatpak | head -n 1)"
           test -f "$FLATPAK_PATH"
 
-      - name: Compute Linux package checksums
+      - name: Compute release package checksums
+        env:
+          MSI_SHA256: ${{ inputs.msi_sha256 }}
+          APK_SHA256: ${{ inputs.apk_sha256 }}
         run: |
+          set -euo pipefail
           cd packaging/linux/dist
-          sha256sum *.AppImage *.flatpak | tee SHA256SUMS-linux.txt
-          ls -lh *.AppImage *.flatpak SHA256SUMS-linux.txt
+          sha256sum *.AppImage *.flatpak > SHA256SUMS-linux.txt
+          cp SHA256SUMS-linux.txt SHA256SUMS.txt
+          if [[ -n "${MSI_SHA256:-}" ]]; then
+            printf '%s  7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi\n' "${MSI_SHA256,,}" >> SHA256SUMS.txt
+          fi
+          if [[ -n "${APK_SHA256:-}" ]]; then
+            printf '%s  7ZLAF-Player-V0.0.0.2-a.apk\n' "${APK_SHA256,,}" >> SHA256SUMS.txt
+          fi
+          cat SHA256SUMS.txt
+          ls -lh *.AppImage *.flatpak SHA256SUMS.txt
 
       - name: Upload Linux packages as workflow artifacts
+        if: ${{ inputs.reuse_artifact_run_id == '' }}
         uses: actions/upload-artifact@v4
         with:
           name: linux-x86_64-packages
@@ -136,10 +175,12 @@ jobs:
             packaging/linux/dist/SHA256SUMS-linux.txt
           if-no-files-found: error
 
-      - name: Publish or update GitHub Pre-Release with Linux packages
+      - name: Create Draft GitHub Pre-Release with Linux packages (Immutable-Releases safe)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.release_tag }}
+          MSI_SHA256: ${{ inputs.msi_sha256 }}
+          APK_SHA256: ${{ inputs.apk_sha256 }}
         run: |
           set -euo pipefail
           TAG=""
@@ -149,36 +190,67 @@ jobs:
             TAG="${INPUT_TAG}"
           fi
           if [[ -z "$TAG" ]]; then
-            echo "Not triggered by tag or release_tag input; skipping GitHub Release upload."
+            echo "Not triggered by tag or release_tag input; skipping GitHub Release creation."
             exit 0
           fi
 
+          APPIMAGE_FILE="$(basename "$(ls -1 packaging/linux/dist/*.AppImage | head -n 1)")"
+          FLATPAK_FILE="$(basename "$(ls -1 packaging/linux/dist/*.flatpak | head -n 1)")"
+          APPIMAGE_SHA="$(sha256sum "packaging/linux/dist/$APPIMAGE_FILE" | awk '{print $1}')"
+          FLATPAK_SHA="$(sha256sum "packaging/linux/dist/$FLATPAK_FILE" | awk '{print $1}')"
+
           TITLE="7ZLAF Studio 0.0.6.1-beta1-cpp | Native C11/C++23 + Qt 6 Desktop & GPL-Free Android Player"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
-          cat > "$NOTES_FILE" <<'EOF'
-          ## 7ZLAF Studio `0.0.6.1-beta1-cpp` (Pre-Release)
+          cat > "$NOTES_FILE" <<EOF
+          ## 7ZLAF Studio \`0.0.6.1-beta1-cpp\` (Pre-Release)
 
-          First native **C11/C++23 + Qt 6 Widgets** pre-release of **7ZLAF Studio** (`0.0.6.1-beta1-cpp`, MSI `ProductVersion` `0.6.9`) alongside the FFmpeg-free **7ZLAF Player for Android** (`0.0.0.2-a`).
+          First native **C11/C++23 + Qt 6 Widgets** pre-release of **7ZLAF Studio** (\`0.0.6.1-beta1-cpp\`, MSI \`ProductVersion\` \`0.6.9\`) alongside the FFmpeg-free **7ZLAF Player for Android** (\`0.0.0.2-a\`).
 
           ### Highlights
-          - **100% Native C11/C++23 Desktop Engine (`lib7zlaf`):** Replaces the Python / PyInstaller / PySide6 / NumPy / SciPy / OpenBLAS / GPL Mutagen / PortAudio / Tcl-Tk stack with an in-process C11/C++23 engine statically linking `0BSD` `liblzma` and `MIT` `lfreist/hwinfo` (`2.0.0`), paired with the 1:1 Qt 6 Widgets desktop UI (`LGPL-3.0` dynamic).
-          - **V6 Multi-Core Lossless Codec & Benchmarks:** `v6_standard`, `v6_potato`, `v6_high`, `v6_experimental` (All Threads), and `classic` modes with mandatory independent SHA-256 PCM round-trip verification (`7zlaf-cli verify --tamper`), bit-exact `7ZART` v1/v2/v3 cover-art restoration, and published FLAC `-5`/`-8`/`-12` benchmark comparisons.
-          - **Whole-Disc CTDB Verify & `GF(2^16)` Reed-Solomon Repair + Hardware Optical C2:** Native C++23 CUETools Database verification and `GF(2^16)` (`0x1100B`) syndrome repair, Win32 SPTD & Linux `SG_IO` hardware C2 error-pointer reads, motorized tray load, and strict-TLS MusicBrainz / Cover Art Archive / iTunes lookup.
-          - **Bit-Perfect Hardware Audio & Desktop Integration:** Lock-free SPSC WASAPI Exclusive/Shared (Windows 11, with native taskbar thumbnail transport buttons & WinRT SMTC media keys) and Linux PipeWire/PulseAudio + Direct ALSA (`hw:CARD=...,DEV=...`, native Wayland only).
-          - **Full WiX v5 MSI Wizard & Linux First-Run Setup:** Per-user Windows x64 MSI (`0.6.9`, preserving `UpgradeCode` and saved settings), self-contained `org.kde.Platform//6.8` Linux x86_64 Flatpak, portable Linux x86_64 Wayland AppImage, and fresh-install Linux setup dialog.
-          - **GPL-Free Android Player (`7ZLAF-Player-V0.0.0.2-a.apk`):** Pure Kotlin/Jetpack Compose + `0BSD` XZ for Java + Android platform `MediaExtractor`/`MediaCodec` and `UncompressedAudioReader` with full in-app licence text viewer.
+          - **100% Native C11/C++23 Desktop Engine (\`lib7zlaf\`):** Replaces the Python / PyInstaller / PySide6 / NumPy / SciPy / OpenBLAS / GPL Mutagen / PortAudio / Tcl-Tk desktop runtime with an in-process C11/C++23 engine statically linking \`0BSD\` \`liblzma\` and \`MIT\` \`lfreist/hwinfo\` (\`2.0.0\`), paired with the 1:1 Qt 6 Widgets desktop UI (\`LGPL-3.0\` dynamic).
+          - **V6 Multi-Core Lossless Codec & Benchmarks:** \`v6_standard\`, \`v6_potato\`, \`v6_high\`, \`v6_experimental\` (All Threads), and \`classic\` modes with mandatory independent SHA-256 PCM round-trip verification (\`7zlaf-cli verify --tamper\`), bit-exact \`7ZART\` v1/v2/v3 cover-art restoration, and published FLAC \`-5\`/\`-8\`/\`-12\` comparisons.
+          - **Whole-Disc CTDB Verify & \`GF(2^16)\` Reed-Solomon Repair + Hardware Optical C2:** Native C++23 CUETools Database verification and \`GF(2^16)\` (\`0x1100B\`) syndrome repair, Win32 SPTD & Linux \`SG_IO\` hardware C2 error-pointer reads, motorized tray load, and strict-TLS MusicBrainz / Cover Art Archive / iTunes lookup.
+          - **Bit-Perfect Hardware Audio & Desktop Integration:** Lock-free SPSC WASAPI Exclusive/Shared (Windows 11, with native taskbar thumbnail transport buttons & WinRT SMTC media keys) and Linux PipeWire/PulseAudio + Direct ALSA (\`hw:CARD=...,DEV=...\`, native Wayland only).
+          - **Full WiX v5 MSI Wizard & Linux First-Run Setup:** Per-user Windows x64 MSI (\`0.6.9\`, preserving \`UpgradeCode\` and saved settings), self-contained \`org.kde.Platform//6.8\` Linux x86_64 Flatpak, portable Linux x86_64 Wayland AppImage, and fresh-install Linux setup dialog.
+          - **GPL-Free Android Player (\`7ZLAF-Player-V0.0.0.2-a.apk\`):** Pure Kotlin/Jetpack Compose + \`0BSD\` XZ for Java + Android platform \`MediaExtractor\`/\`MediaCodec\` and \`UncompressedAudioReader\` with full in-app licence text viewer.
+
+          ### Third-Party Licence Summary
+          - **Desktop (\`.msi\`, \`.AppImage\`, \`.flatpak\`):** Qt 6 Widgets/Gui/Core/Svg/Network/Wayland (\`LGPL-3.0\` dynamic), XZ Utils \`liblzma\` (\`0BSD\`), \`lfreist/hwinfo\` 2.0.0 (\`MIT\`), and PCI IDs database (\`BSD-3-Clause OR GPL-2.0+\`, elected under \`BSD-3-Clause\`). Full licence texts are viewable inside **About 7ZLAF Studio → View full licence texts** and packaged under \`licenses/\`.
+          - **Android (\`.apk\`):** AndroidX / Jetpack Compose / Media3 / Kotlin Coroutines (\`Apache-2.0\`) and XZ for Java 1.12 (\`0BSD\`). Full licence texts are viewable inside **About → Open-Source Licences**.
+
+          ### Package Checksums (SHA-256)
+          | Package | Platform | SHA-256 |
+          |---|---|---|
           EOF
 
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" \
+          if [[ -n "${MSI_SHA256:-}" ]]; then
+            printf '| `7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi` | Windows 10/11 x64 | `%s` |\n' "${MSI_SHA256,,}" >> "$NOTES_FILE"
+          fi
+          printf '| `%s` | Linux x86_64 (Wayland AppImage) | `%s` |\n' "$APPIMAGE_FILE" "$APPIMAGE_SHA" >> "$NOTES_FILE"
+          printf '| `%s` | Linux x86_64 (Flatpak `org.kde.Platform//6.8`) | `%s` |\n' "$FLATPAK_FILE" "$FLATPAK_SHA" >> "$NOTES_FILE"
+          if [[ -n "${APK_SHA256:-}" ]]; then
+            printf '| `7ZLAF-Player-V0.0.0.2-a.apk` | Android 8.0+ (`minSdk 26`) | `%s` |\n' "${APK_SHA256,,}" >> "$NOTES_FILE"
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --prerelease \
               --title "$TITLE" \
               --notes-file "$NOTES_FILE"
+            gh release upload "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              "packaging/linux/dist/$APPIMAGE_FILE" \
+              "packaging/linux/dist/$FLATPAK_FILE" \
+              packaging/linux/dist/SHA256SUMS.txt \
+              --clobber
+          else
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --prerelease \
+              --title "$TITLE" \
+              --notes-file "$NOTES_FILE" \
+              "packaging/linux/dist/$APPIMAGE_FILE" \
+              "packaging/linux/dist/$FLATPAK_FILE" \
+              packaging/linux/dist/SHA256SUMS.txt
           fi
-
-          gh release upload "$TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            packaging/linux/dist/*.AppImage \
-            packaging/linux/dist/*.flatpak \
-            --clobber
