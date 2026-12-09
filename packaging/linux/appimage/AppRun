@@ -52,5 +52,9 @@ if [ -d "$APP_DIR/usr/plugins" ]; then
 fi
 
 unset DISPLAY
-export QT_QPA_PLATFORM=wayland
+if [ "${1:-}" = "--self-test" ]; then
+    export QT_QPA_PLATFORM=offscreen
+else
+    export QT_QPA_PLATFORM=wayland
+fi
 exec "$APP_DIR/usr/bin/7zlaf-studio" "$@"

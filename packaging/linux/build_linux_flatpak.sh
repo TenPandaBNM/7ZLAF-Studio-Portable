@@ -48,7 +48,14 @@ FLATPAK_BUILD="$BUILD_ROOT/flatpak-build"
 STATE_DIR="$BUILD_ROOT/flatpak-state"
 mkdir -p "$BUILD_ROOT"
 cd "$ROOT"
-flatpak-builder --force-clean --default-branch="$BRANCH" --state-dir="$STATE_DIR" --repo="$REPO" "$FLATPAK_BUILD" "$ROOT/linux-flatpak.yaml"
+FB_ARGS=(--force-clean --default-branch="$BRANCH" --state-dir="$STATE_DIR" --repo="$REPO")
+if [[ "${ZLAF_FLATPAK_USER:-0}" == "1" ]]; then
+  FB_ARGS+=(--user)
+fi
+if [[ "${ZLAF_FLATPAK_DISABLE_ROFILES:-0}" == "1" ]] || ! command -v rofiles-fuse >/dev/null 2>&1; then
+  FB_ARGS+=(--disable-rofiles-fuse)
+fi
+flatpak-builder "${FB_ARGS[@]}" "$FLATPAK_BUILD" "$ROOT/linux-flatpak.yaml"
 
 OUTPUT="${ZLAF_FLATPAK_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.6.1-beta1-cpp-x86_64.flatpak}"
 mkdir -p "$(dirname "$OUTPUT")"

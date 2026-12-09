@@ -37,6 +37,9 @@ modules:
           install -Dm644 data/pci.ids /app/share/licenses/com.github.TenPandaBNM.ZLAFStudio/pci.ids-source.txt
         elif [ -f ../data/pci.ids ]; then
           install -Dm644 ../data/pci.ids /app/share/licenses/com.github.TenPandaBNM.ZLAFStudio/pci.ids-source.txt
+        else
+          echo "Missing upstream data/pci.ids in lfreist-hwinfo build tree" >&2
+          exit 1
         fi
     sources:
       - type: git
@@ -63,6 +66,7 @@ modules:
         [ -f /app/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop ] || install -Dm644 "$src_root/packaging/linux/flatpak/com.github.TenPandaBNM.ZLAFStudio.desktop" /app/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop
         [ -f /app/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml ] || install -Dm644 "$src_root/packaging/linux/flatpak/com.github.TenPandaBNM.ZLAFStudio.xml" /app/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml
         [ -f /app/share/icons/hicolor/512x512/apps/com.github.TenPandaBNM.ZLAFStudio.png ] || install -Dm644 "$src_root/assets/7zlaf-studio-icon.png" /app/share/icons/hicolor/512x512/apps/com.github.TenPandaBNM.ZLAFStudio.png
+        [ -f /app/share/icons/hicolor/512x512/mimetypes/com.github.TenPandaBNM.ZLAFStudio.png ] || install -Dm644 "$src_root/assets/7zlaf-studio-icon.png" /app/share/icons/hicolor/512x512/mimetypes/com.github.TenPandaBNM.ZLAFStudio.png
         [ -f "$lic_dest/NOTICE.txt" ] || install -Dm644 "$src_root/NOTICE" "$lic_dest/NOTICE.txt"
         for lic in liblzma-COPYING.0BSD.txt LGPL-3.0.txt GPL-3.0.txt Qt6-LGPL-NOTICE.txt lfreist-hwinfo-MIT.txt; do
           [ -f "$lic_dest/$lic" ] || install -Dm644 "$src_root/third_party/licenses/$lic" "$lic_dest/$lic"
@@ -83,3 +87,13 @@ modules:
     sources:
       - type: dir
         path: ../..
+        skip:
+          - .git
+          - build
+          - dist
+          - third_party/hwinfo/prebuilt
+          - packaging/linux/build
+          - packaging/linux/dist
+          - packaging/windows/build
+          - packaging/windows/dist
+          - android

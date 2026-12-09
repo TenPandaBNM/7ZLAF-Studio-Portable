@@ -35,5 +35,9 @@ if [ "${1:-}" != "--self-test" ]; then
 fi
 
 unset DISPLAY
-export QT_QPA_PLATFORM=wayland
+if [ "${1:-}" = "--self-test" ]; then
+    export QT_QPA_PLATFORM=offscreen
+else
+    export QT_QPA_PLATFORM=wayland
+fi
 exec "/app/bin/7zlaf-studio" "$@"

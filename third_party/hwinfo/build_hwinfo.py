@@ -32,7 +32,18 @@ def main():
             if line.startswith("CMAKE_HOME_DIRECTORY:INTERNAL=") and Path(line.split("=", 1)[1]).resolve() != source:
                 shutil.rmtree(build_dir)
                 break
-    subprocess.run([cmake, "-S", str(source), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"], check=True)
+    subprocess.run(
+        [
+            cmake,
+            "-S",
+            str(source),
+            "-B",
+            str(build_dir),
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DCMAKE_INSTALL_LIBDIR=lib",
+        ],
+        check=True,
+    )
     subprocess.run([cmake, "--build", str(build_dir), "--config", "Release", "--parallel", "4"], check=True)
     subprocess.run([cmake, "--install", str(build_dir), "--config", "Release", "--prefix", str(args.output_dir.resolve())], check=True)
     name = "zlaf-hwinfo.exe" if sys.platform == "win32" else "zlaf-hwinfo"

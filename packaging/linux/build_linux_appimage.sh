@@ -92,13 +92,20 @@ install -Dm644 "$HWINFO_MIT_LIC" "$APPDIR/usr/share/licenses/7zlaf-studio/lfreis
 install -Dm644 "$PCI_IDS_LIC" "$APPDIR/usr/share/licenses/7zlaf-studio/PCI-IDS-LICENSE.txt"
 install -Dm644 "$PCI_IDS_SRC" "$APPDIR/usr/share/licenses/7zlaf-studio/pci.ids-source.txt"
 
-# Ensure no X11/XWayland or GPL-only QtVirtualKeyboard modules are bundled if optional Qt runtime staging was provided
+# Ensure no X11/XWayland or GPL-only QtVirtualKeyboard/jbig modules are bundled if optional Qt runtime staging was provided
 if [[ -n "${ZLAF_QT_RUNTIME_DIR:-}" && -d "${ZLAF_QT_RUNTIME_DIR}" ]]; then
   mkdir -p "$APPDIR/usr/lib" "$APPDIR/usr/plugins"
-  cp -a "$ZLAF_QT_RUNTIME_DIR"/lib/libQt6*.so* "$APPDIR/usr/lib/" 2>/dev/null || true
+  cp -a "$ZLAF_QT_RUNTIME_DIR"/lib/*.so* "$APPDIR/usr/lib/" 2>/dev/null || true
   cp -a "$ZLAF_QT_RUNTIME_DIR"/plugins/* "$APPDIR/usr/plugins/" 2>/dev/null || true
-  rm -f "$APPDIR"/usr/lib/*VirtualKeyboard* "$APPDIR"/usr/plugins/platforms/libqxcb.so
-  rm -rf "$APPDIR"/usr/plugins/platforminputcontexts/*qtvirtualkeyboard*
+  rm -f \
+    "$APPDIR"/usr/lib/*VirtualKeyboard* \
+    "$APPDIR"/usr/lib/*XcbQpa* \
+    "$APPDIR"/usr/lib/libjbig* \
+    "$APPDIR"/usr/plugins/platforms/libqxcb.so \
+    "$APPDIR"/usr/plugins/imageformats/libqtiff.so
+  rm -rf \
+    "$APPDIR"/usr/plugins/platforminputcontexts/*qtvirtualkeyboard* \
+    "$APPDIR"/usr/plugins/xcbglintegrations
   for spdx_dir in "$ZLAF_QT_RUNTIME_DIR/sbom" "$ZLAF_QT_RUNTIME_DIR/licenses" "$ZLAF_QT_RUNTIME_DIR"; do
     if [[ -d "$spdx_dir" ]]; then
       for spdx_file in "$spdx_dir"/qt*-*.spdx; do
