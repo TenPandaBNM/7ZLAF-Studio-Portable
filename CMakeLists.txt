@@ -306,8 +306,13 @@ elseif(UNIX AND NOT APPLE AND NOT ANDROID)
         DESTINATION "${CMAKE_INSTALL_DATADIR}/mime/packages"
     )
     install(FILES
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/7zlaf-studio-icon.png"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/7zlaf-studio-icon-512.png"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/512x512/apps"
+        RENAME com.github.TenPandaBNM.ZLAFStudio.png
+    )
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/7zlaf-studio-icon-512.png"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/512x512/mimetypes"
         RENAME com.github.TenPandaBNM.ZLAFStudio.png
     )
     install(FILES

@@ -14,7 +14,7 @@ for tool in flatpak flatpak-builder; do
   fi
 done
 
-ICON_PNG="$REPO_ROOT/assets/7zlaf-studio-icon.png"
+ICON_PNG="$REPO_ROOT/assets/7zlaf-studio-icon-512.png"
 CHANGELOG_HTML="$REPO_ROOT/assets/full-changelog.html"
 DEFAULT_ART_PNG="$REPO_ROOT/assets/default-album-art.png"
 if [[ ! -f "$ICON_PNG" || ! -f "$CHANGELOG_HTML" || ! -f "$DEFAULT_ART_PNG" ]]; then
