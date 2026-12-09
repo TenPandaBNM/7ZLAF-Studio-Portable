@@ -17,33 +17,34 @@ The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studi
   - `src/audio_decode_any.cpp`: Native RIFF WAV (8/16/24/32-bit PCM) and OS codec decoding (Windows Media Foundation `IMFSourceReader` for FLAC, MP3, M4A/AAC, Ogg, Opus, WMA, AIFF) with automatic sibling folder cover-art (`cover.jpg`/`folder.jpg`) fallback.
   - `src/audio_backend.cpp` & `src/audio_ring.cpp`: Lock-free single-producer/single-consumer (SPSC) ring-buffer audio engine driving Windows WASAPI (shared & strict bit-perfect exclusive) and Linux ALSA (`libasound.so.2` direct `hw:CARD=...,DEV=...` bit-perfect & shared), bypassing all software DSP in exclusive and direct CD DSP-bypass modes.
   - `src/spectrum.cpp`: Dependency-free Cooley-Tukey radix-2 + Bluestein chirp-Z FFT spectrum analyzer producing 15 logarithmic stereo-preserving bands (20 Hz – 20 kHz, Hann window, -72 to 0 dBFS).
-  - `src/cd_optical.cpp`: Native Win32 (`IOCTL_CDROM_READ_TOC_EX`, `IOCTL_CDROM_RAW_READ`, `IOCTL_SCSI_PASS_THROUGH_DIRECT` `READ CD` `0xBE`, `IOCTL_STORAGE_LOAD_MEDIA` / `EJECT_MEDIA`) and Linux (`CDROMREADTOCHDR`/`ENTRY`, `CDROMREADAUDIO`, `SG_IO`, `CDROMEJECT`/`CDROMCLOSETRAY`) optical drive engine, Enhanced-CD session clamping, MusicBrainz SHA-1 DiscID calculator, and multi-pass C2 pointer byte stitcher.
+  - `src/cd_optical.cpp` & `src/ctdb_verify.cpp`: Native Win32 (`IOCTL_CDROM_READ_TOC_EX`, `IOCTL_CDROM_RAW_READ`, `IOCTL_SCSI_PASS_THROUGH_DIRECT` `READ CD` `0xBE`, `IOCTL_STORAGE_LOAD_MEDIA` / `EJECT_MEDIA`) and Linux (`CDROMREADTOCHDR`/`ENTRY`, `CDROMREADAUDIO`, `SG_IO`, `CDROMEJECT`/`CDROMCLOSETRAY`) optical drive engine, Enhanced-CD session clamping, MusicBrainz SHA-1 DiscID calculator, multi-pass C2 pointer byte stitcher, and native CUETools DB (`db.cuetools.net`) whole-disc CRC32 verification + `GF(2^16)` Reed-Solomon parity repair.
   - `src/online_lookup.cpp`: Strict TLS-verified HTTPS client (Windows WinHTTP + Schannel; Linux `libcurl` with `CURLOPT_SSL_VERIFYPEER=1` and `VERIFYHOST=2`, refusing cleartext `http://` fallback) with `User-Agent: 7ZLAF-Studio/0.0.6.1-beta1-cpp`.
   - `src/system_hwinfo.cpp` & `src/budget.cpp`: In-process `MIT` `lfreist/hwinfo` (2.0.0) + OS DXGI/sysfs hardware inventory and CPU/affinity/RAM-clamped V6 worker budget resolver.
   - `src/encoder_benchmark.cpp`: Deterministic local 1–10 `.7ZLAF` encoder benchmark (60% throughput vs `1.25 MiB/s`, 40% compression ratio vs `1.38x`, zero network uploads).
-  - `apps/studio/`: Complete C++23 Qt 6 Widgets desktop application (`zlaf_qt_styles.hpp`, `zlaf_qt_widgets.*`, `zlaf_qt_media.*`, `zlaf_qt_pages.*`, `zlaf_qt_window.*`, `zlaf_qt_studio.cpp`, `zlaf_qt_resources.qrc`, plus Windows `.rc`/`.manifest` in `apps/studio/win32/`).
+  - `apps/studio/`: Complete C++23 Qt 6 Widgets desktop application (`zlaf_qt_styles.hpp`, `zlaf_qt_widgets.*`, `zlaf_qt_media.*`, `zlaf_qt_pages.*`, `zlaf_qt_window.*`, `zlaf_qt_win_media.*`, `zlaf_qt_studio.cpp`, `zlaf_qt_resources.qrc`, plus Windows `.rc`/`.manifest` and Win32 fallback in `apps/studio/win32/`).
   - `apps/cli/zlaf_cli.cpp`: Standalone `7zlaf-cli` binary.
 - **`assets/` — Canonical Application Assets**
   - `7zlaf-studio.ico`, `7zlaf-studio-icon.png`, `7zlaf-studio.svg`, `default-album-art.png`, and `full-changelog.html` (embedded into `7ZLAF-Studio` via Qt `AUTORCC`).
 - **`third_party/` — Pinned Native C/C++ Builders & License Notices**
   - `third_party/hwinfo/`: CMake builder for pinned `MIT` `lfreist/hwinfo` 2.0.0 + `PCI-IDS-LICENSE.txt`.
-  - `third_party/licenses/liblzma-COPYING.0BSD.txt`: `0BSD` license notice for Tuck `liblzma` (`v5.8.1`, fetched at configure time via CMake `FetchContent`).
+  - `third_party/licenses/`: Tracked third-party license texts including `liblzma-COPYING.0BSD.txt` (`0BSD` license notice for Tukaani `liblzma` `v5.8.1`), `lfreist-hwinfo-MIT.txt`, `LGPL-3.0.txt`, `GPL-3.0.txt`, and `Qt6-LGPL-NOTICE.txt`.
 - **`scripts/` — Build & Maintenance Tooling**
   - `scripts/build.py`: Cross-platform CMake + Ninja + `hwinfo` + `windeployqt` builder and CTest runner.
   - `scripts/sync_changelog.py`: Offline `assets/full-changelog.html` generator.
-  - `scripts/native_lib_audit.py`: Native binary & dependency license auditor.
+  - `scripts/audit_artifacts.py`: Repeatable PE/ELF binary, Gradle dependency, and Android APK license/provenance auditor.
+  - `scripts/compare_flac.py`: Reproducible `.7ZLAF` vs FLAC size, throughput, and round-trip SHA-256 benchmark runner.
 - **`tests/` — C++23 Unit Tests, Cross-Language Parity & Hardware Harnesses**
   - `tests/cpp/test_lib7zlaf.cpp`: Primary C++23 `lib7zlaf` CTest verification suite.
-  - `tests/parity/`: `native_core.py` `ctypes` binding + `test_native_c_major.py`, `test_sync_changelog.py`, and `test_installer.py`.
+  - `tests/parity/`: `native_core.py` `ctypes` binding + `test_native_c_major.py`, `test_audit_artifacts.py`, `test_sync_changelog.py`, and `test_installer.py`.
   - `tests/playback_harness/`: Standalone hardware/real-file playback verification harness.
 - **`packaging/` — Platform Installers**
   - `packaging/windows/`: WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`) outputting `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi` (numeric MSI `ProductVersion` `0.6.9`).
-  - `packaging/linux/`: Native-Wayland Flatpak & AppImage scripts (`build_linux_flatpak.sh`, `build_linux_appimage.sh`, `linux-flatpak.yaml`).
+  - `packaging/linux/`: Native-Wayland Flatpak (compiled inside `org.kde.Sdk//6.8`) & AppImage scripts (`build_linux_flatpak.sh`, `build_linux_appimage.sh`, `linux-flatpak.yaml`).
 - **`android/` — Android Player (`0.0.0.2-a`, Kotlin + Jetpack Compose)**
-  - Self-contained Gradle project with standard `android/gradle/libs.versions.toml`, pure-Kotlin `.7ZLAF` v1–v5 & `7ZART` decoders, and LGPL FFmpegKit standard audio decoding (`arm64-v8a` / `x86_64`).
+  - Self-contained Gradle project with standard `android/gradle/libs.versions.toml`, pure-Kotlin `.7ZLAF` v1–v5 & `7ZART` decoders, pure-Kotlin `UncompressedAudioReader` (WAV/AIFF/CAF), and Android OS `MediaExtractor`/`MediaCodec` standard audio decoding (`0BSD` `org.tukaani:xz` + `Apache-2.0` AndroidX/Media3/Kotlin; zero FFmpegKit or copyleft native libraries).
 - **`docs/` & `legacy/`**
-  - `docs/`: `HOW_IT_WORKS.md`, `INSTALLERS.md`, `AI_DISCLOSURE.md`, `AI_RULES.md`, `screenshots/`, `design-preview/`, `licensing/`, and `audits/`.
-  - `legacy/`: Isolated historical Python prototypes (`python_qt_preview/`, `python_classic/`) and historical portable archives (`linux_portable/`, `archives/`).
+  - `docs/`: `HOW_IT_WORKS.md`, `PCM_BEFORE_LZMA2.md`, `INSTALLERS.md`, `AI_DISCLOSURE.md`, `AI_RULES.md`, `benchmarks/`, `screenshots/`, `design-preview/`, `licensing/`, and `audits/`.
+  - `legacy/`: Isolated historical Python prototypes (`python_qt_preview/`, `python_classic/`).
 
 ---
 
@@ -64,9 +65,9 @@ The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studi
 
 ### Prediction & Verification Pipeline
 *(Plain-language walkthrough: [PCM_BEFORE_LZMA2.md](PCM_BEFORE_LZMA2.md). Reproducible round-trip check and FLAC comparison: [benchmarks/](benchmarks/README.md).)*
-1. **Variable Block Splitting:** Subdivides transients from `16384` down to `2048` frames (`8192/4096` in `Fast`).
-2. **Joint Stereo Decorrelation + Regularized Covariance LPC (up to Order 64):** Evaluates `L + (R|L)`, `R + (L|R)`, and exact lifting `Mid + (Side|Mid)` ($S = L - R$, $M = R + \lfloor S/2 \rfloor$) with L2-regularized Cholesky Covariance LPC and up to 25 cross-channel taps ($t-12 \dots t+12$).
-3. **2-Stage Cascaded Adaptive Sign-LMS Post-Filter:** Evaluates 7 integer Sign-LMS filter modes (16, 32, 64, and cascaded 16+64 taps) per channel-block.
+1. **Variable Block Splitting:** Subdivides transients from `16384` down to `2048` frames in `Aggressive`/`Insane` (`8192 -> 4096 -> 2048` in V6 modes and `Fast`).
+2. **Joint Stereo Decorrelation + Regularized Covariance LPC (up to Order 64):** Evaluates `L + (R|L)`, `R + (L|R)`, and exact lifting `Mid + (Side|Mid)` ($S = L - R$, $M = R + \lfloor S/2 \rfloor$) with L2-regularized Cholesky Covariance LPC (up to order 64 in `Insane`, 48 in `Aggressive`, 36 in `Fast`/V6) and up to 21 cross-channel taps ($t-10 \dots t+10$ in `Insane`, 17 in `Aggressive`, 13 in `Fast`/V6).
+3. **2-Stage Cascaded Adaptive Sign-LMS Post-Filter:** Evaluates 5 encoder-evaluated integer Sign-LMS modes (16-tap, 64-tap, and 16->64 cascades; plus 2 legacy decoder modes) per channel-block.
 4. **Parallel LZMA2 Entropy Race & Mandatory SHA-256 Gate:** Races Rice/Byte-Plane candidates via `0BSD` `liblzma`, then independently decodes the finished `.7ZLAF` v5 container back to PCM and verifies an exact SHA-256 match against the input PCM before publishing.
 
 ### V6 Hardware-Bounded Worker Modes
@@ -94,7 +95,7 @@ Worker budgets query in-process `lfreist/hwinfo` logical CPUs (with OS fallback)
 
 ## 4. Audio Engine, 10-Band Equalizer, Spectrum & Bit-Perfect Output
 
-- **Lock-Free SPSC Playback (`audio_engine.cpp` & `zlaf_qt_media.cpp`):** A dedicated feeder thread decodes audio (or streams Red Book CD sectors without error concealment) into a lock-free ring buffer consumed by WASAPI (Windows) or ALSA (Linux).
+- **Lock-Free SPSC Playback (`audio_backend.cpp`, `audio_ring.cpp` & `zlaf_qt_media.cpp`):** A dedicated feeder thread decodes audio (or streams Red Book CD sectors without error concealment) into a lock-free ring buffer consumed by WASAPI (Windows) or ALSA/PulseAudio (Linux).
 - **10-Band Equalizer:** Cascaded RBJ peaking biquad filters (`31 Hz` – `16 kHz`, `-12` to `+12 dB`) active only on shared desktop output.
 - **Strict Bit-Perfect Hardware Output:**
   - **Windows WASAPI Exclusive** and **Linux Direct ALSA (`hw:CARD=...,DEV=...`)** negotiate exact source sample rate, channel count, and integer PCM container without resampling, automatically bypassing software volume and the 10-band EQ.
@@ -123,7 +124,7 @@ Worker budgets query in-process `lfreist/hwinfo` logical CPUs (with OS fallback)
 | Component | License | Linkage in `7ZLAF-Studio` (`0.0.6.1-beta1-cpp`) |
 |---|---|---|
 | `lib7zlaf` (`7zlaf_core` + `gui_qt`) | First-party project code | In-process C11/C++23 (`7zlaf_core.dll` / `7zlaf_static`) |
-| Tuck `liblzma` (`v5.8.1`, `third_party/licenses/liblzma-COPYING.0BSD.txt`) | `0BSD` (Zero-Clause BSD) | Statically compiled into `7zlaf_core` |
+| Tukaani `liblzma` (`v5.8.1`, `third_party/licenses/liblzma-COPYING.0BSD.txt`) | `0BSD` (Zero-Clause BSD) | Statically compiled into `7zlaf_core` |
 | `lfreist/hwinfo` 2.0.0 + PCI IDs | `MIT` + `BSD-3-Clause` | Statically linked into `7zlaf_core` |
 | Qt 6.8 (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg`) | `LGPL-3.0-only` / `LGPL-3.0-or-later` | Dynamically linked shared libraries (excludes GPL-only `Qt6VirtualKeyboard`) |
 | Windows / Linux OS APIs (WASAPI, Media Foundation, WinHTTP, DXGI, ALSA) | System runtime | Dynamic OS system interfaces |

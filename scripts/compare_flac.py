@@ -110,7 +110,7 @@ def main() -> None:
                     run_text([cli, "verify", str(wav), "--backend", backend_id, "--tamper", "--json"]).strip().splitlines()[-1]
                 )
                 z_path = tmp / f"{tag}.7zlaf"
-                z_enc_t = median_time([cli, "encode", str(wav), str(z_path), "--backend", backend_id, "-f"], max(1, args.runs - 1))
+                z_enc_t = median_time([cli, "encode", str(wav), str(z_path), "--backend", backend_id, "-f"], args.runs)
                 z_sz = z_path.stat().st_size
                 z_out_p = tmp / f"{tag}_out.wav"
                 z_dec_t = median_time([cli, "decode", str(z_path), str(z_out_p)], args.runs)
@@ -218,14 +218,15 @@ def main() -> None:
             f"**{fmt_pct(tot['za'] / tot['pcm'])}** | **{delta8_tot:+.1f}%** | **{delta12_tot:+.1f}%** |"
         )
     lines.append("")
-    lines.append("Negative `.7ZLAF vs FLAC` means `.7ZLAF` is smaller. `FLAC -8` is the maximum standard FLAC Subset preset (LPC order <= 12 at <= 48 kHz); `FLAC -12` is `ffmpeg`'s non-Subset maximum preset (`--lax`-equivalent LPC order up to 32 with Cholesky + full order search and exact Rice parameters). `V6 Std` (`V6 - Standard (8 Threads mode)`) and `V6 All` (`V6 - Experimental (ALL THE THREADS)`) emit identical container streams and differ only in worker thread budget.")
+    lines.append("Negative `.7ZLAF vs FLAC` means `.7ZLAF` is smaller. `FLAC -8` is the maximum standard FLAC Subset preset (LPC order <= 12 at <= 48 kHz); `FLAC -12` is `ffmpeg`'s non-Subset maximum preset (`--lax`-equivalent LPC order up to 32 with Cholesky + full order search and exact Rice parameters). `V6 Std` (`V6 - Standard (8 Threads mode)`) and `V6 All` (`V6 - Experimental (ALL THE THREADS)`) emit identical compressed audio streams (differing only by 9 bytes in provenance metadata) and differ only in worker thread budget.")
     lines.append("")
     lines.append("## Speed (x real time; higher is faster)")
     lines.append("")
-    lines.append("End-to-end = whole process including start-up and writing the output file, measured identically for `7zlaf-cli` and `ffmpeg`. "
+    lines.append("End-to-end = whole process including start-up and writing the output file, measured identically for `7zlaf-cli` and `ffmpeg` "
+                 "(note: `7zlaf-cli encode` includes mandatory post-encode in-memory decode + SHA-256 round-trip verification before publishing). "
                  "In-process = `7zlaf-cli verify` timing of the library call only.")
     lines.append("")
-    lines.append("| File | Decode FLAC -8 | Decode FLAC -12 | Decode .7ZLAF (e2e) | Decode .7ZLAF (lib) | Encode FLAC -8 | Encode FLAC -12 | Encode .7ZLAF V6 Std (e2e / lib) | Encode .7ZLAF V6 All Threads (e2e / lib) |")
+    lines.append("| File | Decode FLAC -8 | Decode FLAC -12 | Decode .7ZLAF (V6 All, e2e) | Decode .7ZLAF (V6 All, lib) | Encode FLAC -8 | Encode FLAC -12 | Encode .7ZLAF V6 Std (e2e / lib) | Encode .7ZLAF V6 All Threads (e2e / lib) |")
     lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
     for r in rows:
         d = r["duration_sec"]
@@ -262,7 +263,8 @@ def main() -> None:
     else:
         lines.append("- Results come from the corpus named above only; one track or small set is a realistic data point, not a universal average across every genre and recording style.")
         lines.append("- Non-audio container metadata (such as embedded cover art or provenance manifests in the source WAV) is excluded from both `.7ZLAF` and FLAC encodes (`ffmpeg -vn -map_metadata -1`) so only pure audio stream compression is measured.")
-    lines.append("- Timings are medians of repeated runs on one machine and will differ on yours. `.7ZLAF` encoding uses 8 worker threads in `V6 - Standard` and all 16 logical threads in `V6 - Experimental (ALL THE THREADS)`; FLAC encoding in ffmpeg is single-threaded.")
+    logical_cpus = os.cpu_count() or 1
+    lines.append(f"- Timings are medians of repeated runs on one machine and will differ on yours. `.7ZLAF` encoding uses up to 8 worker threads in `V6 - Standard` and all {logical_cpus} logical threads in `V6 - Experimental (ALL THE THREADS)`; FLAC encoding in ffmpeg is single-threaded.")
     lines.append("- Both codecs are lossless: every decoded file is compared with the source PCM by SHA-256.")
     (args.out / "FLAC_COMPARISON.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"Wrote {args.out / 'FLAC_COMPARISON.md'}")

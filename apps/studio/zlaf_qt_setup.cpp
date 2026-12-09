@@ -456,7 +456,7 @@ void LinuxFirstRunSetupDialog::install_user_xdg_integration(const QString &xdg_d
             "Terminal=false\n"
             "Categories=AudioVideo;Audio;Player;Recorder;\n"
             "MimeType=application/x-7zlaf;audio/x-7zlaf;audio/flac;audio/wav;audio/mpeg;audio/ogg;\n"
-            "StartupWMClass=io.github.zlaf7.Studio\n"
+            "StartupWMClass=com.github.TenPandaBNM.ZLAFStudio\n"
         ).arg(exec_target);
         df.write(desktop_body.toUtf8());
         df.close();

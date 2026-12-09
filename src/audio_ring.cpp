@@ -2,7 +2,25 @@
 #include "zlaf/zlaf_core.h"
 
 #include <cstring>
+#include <limits>
 #include <new>
+
+namespace {
+
+inline bool checked_mul_size(size_t a, size_t b, size_t &out) noexcept {
+    if (a == 0 || b == 0) {
+        out = 0;
+        return true;
+    }
+    if (a > std::numeric_limits<size_t>::max() / b) {
+        out = 0;
+        return false;
+    }
+    out = a * b;
+    return true;
+}
+
+} // namespace
 
 struct zlaf_audio_ring_s {
     zlaf::SpscByteRing ring;
@@ -16,6 +34,9 @@ ZLAF_API int zlaf_audio_ring_create(size_t capacity_bytes, zlaf_audio_ring_t **o
         return ZLAF_ERR_INVALID_ARG;
     }
     *out_ring = nullptr;
+    if (capacity_bytes > (std::numeric_limits<size_t>::max() >> 1)) {
+        return ZLAF_ERR_OOM;
+    }
     auto *obj = new (std::nothrow) zlaf_audio_ring_s(capacity_bytes);
     if (obj == nullptr) {
         return ZLAF_ERR_OOM;
@@ -85,9 +106,16 @@ ZLAF_API int zlaf_stage_bitperfect_pcm(
         return ZLAF_ERR_UNSUPPORTED;
     }
 
-    const size_t needed = in_frames * static_cast<size_t>(out_channels) * static_cast<size_t>(out_container_bytes);
     if (in_frames == 0) {
         return ZLAF_OK;
+    }
+    const size_t in_frame_stride = static_cast<size_t>(in_channels) * static_cast<size_t>(in_sample_width);
+    const size_t out_frame_stride = static_cast<size_t>(out_channels) * static_cast<size_t>(out_container_bytes);
+    size_t in_needed = 0;
+    size_t needed = 0;
+    if (!checked_mul_size(in_frames, in_frame_stride, in_needed) ||
+        !checked_mul_size(in_frames, out_frame_stride, needed)) {
+        return ZLAF_ERR_INVALID_ARG;
     }
     if (in_pcm == nullptr || out_pcm == nullptr || out_cap_bytes < needed) {
         return ZLAF_ERR_INVALID_ARG;
@@ -106,9 +134,6 @@ ZLAF_API int zlaf_stage_bitperfect_pcm(
     if (out_channels > in_channels) {
         std::memset(out_pcm, 0, needed);
     }
-
-    const size_t in_frame_stride = static_cast<size_t>(in_channels) * static_cast<size_t>(in_sample_width);
-    const size_t out_frame_stride = static_cast<size_t>(out_channels) * static_cast<size_t>(out_container_bytes);
 
     for (size_t f = 0; f < in_frames; ++f) {
         const uint8_t *src_row = in_pcm + f * in_frame_stride;

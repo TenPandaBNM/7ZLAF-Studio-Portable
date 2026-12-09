@@ -190,7 +190,8 @@ internal object UncompressedAudioReader {
             var audioFormat = 0
             var channels = 0
             var sampleRate = 0
-            var bitsPerSample = 0
+            var containerBitsPerSample = 0
+            var validBitsPerSample = 0
             var isFloat = false
             var dataOffset = -1L
             var dataSize = 0L
@@ -210,13 +211,20 @@ internal object UncompressedAudioReader {
                         audioFormat = readU16LeRaf(raf)
                         channels = readU16LeRaf(raf)
                         sampleRate = readU32LeRaf(raf).toInt()
-                        raf.skipBytes(6) // byteRate (4) + blockAlign (2)
-                        bitsPerSample = readU16LeRaf(raf)
+                        raf.skipBytes(4) // byteRate
+                        val blockAlign = readU16LeRaf(raf)
+                        val fmtBitsPerSample = readU16LeRaf(raf)
+                        containerBitsPerSample = if (blockAlign > 0 && channels > 0) {
+                            (blockAlign / channels) * 8
+                        } else {
+                            fmtBitsPerSample
+                        }
+                        validBitsPerSample = fmtBitsPerSample
                         if (audioFormat == 0xfffe && chunkSize >= 40L) {
                             val cbSize = readU16LeRaf(raf)
                             if (cbSize >= 22) {
                                 val validBits = readU16LeRaf(raf)
-                                if (validBits > 0) bitsPerSample = validBits
+                                if (validBits > 0) validBitsPerSample = validBits
                                 raf.skipBytes(4) // channelMask
                                 val subFmt = readU16LeRaf(raf)
                                 val guidTail = ByteArray(14)
@@ -258,16 +266,29 @@ internal object UncompressedAudioReader {
 
             if (dataOffset < 0 || sampleRate <= 0) throw IOException("Invalid WAV file: missing fmt or data chunk")
             if (channels !in 1..2) throw IOException("Only mono and stereo audio are supported")
-            val srcBytesPerSample = when {
-                isFloat && bitsPerSample == 32 -> 4
-                !isFloat && bitsPerSample == 8 -> 1
-                !isFloat && bitsPerSample == 16 -> 2
-                !isFloat && bitsPerSample == 24 -> 3
-                !isFloat && bitsPerSample == 32 -> 4
-                else -> throw IOException("Unsupported WAV bit depth: $bitsPerSample")
+            val containerBytesPerSample = when {
+                isFloat && containerBitsPerSample == 32 -> 4
+                !isFloat && containerBitsPerSample == 8 -> 1
+                !isFloat && containerBitsPerSample == 16 -> 2
+                !isFloat && containerBitsPerSample == 24 -> 3
+                !isFloat && containerBitsPerSample == 32 -> 4
+                else -> throw IOException("Unsupported WAV container bit depth: $containerBitsPerSample")
             }
-            val dstSampleWidth = srcBytesPerSample
-            val srcFrameSize = channels * srcBytesPerSample
+            if (validBitsPerSample <= 0 || validBitsPerSample > containerBitsPerSample) {
+                throw IOException("Invalid WAV valid bits per sample ($validBitsPerSample in $containerBitsPerSample-bit container)")
+            }
+            val dstSampleWidth = if (isFloat) {
+                4
+            } else {
+                when (validBitsPerSample) {
+                    in 1..8 -> 1
+                    in 9..16 -> 2
+                    in 17..24 -> 3
+                    in 25..32 -> 4
+                    else -> throw IOException("Unsupported WAV bit depth: $validBitsPerSample")
+                }
+            }
+            val srcFrameSize = channels * containerBytesPerSample
             val validBytes = dataSize - (dataSize % srcFrameSize)
             if (validBytes <= 0L) throw IOException("Decoded WAV audio is empty")
             val framesLong = validBytes / srcFrameSize
@@ -277,24 +298,80 @@ internal object UncompressedAudioReader {
             outputFile.outputStream().buffered().use { out ->
                 val chunkFrames = 8192
                 val inBuf = ByteArray(srcFrameSize * chunkFrames)
+                val exactRawPassThrough = !isFloat &&
+                    containerBytesPerSample == dstSampleWidth &&
+                    validBitsPerSample == dstSampleWidth * 8
+                val msbMask = if (validBitsPerSample >= 32) -1 else (-1 shl (32 - validBitsPerSample))
+                val outBuf = if (exactRawPassThrough) {
+                    ByteArray(0)
+                } else {
+                    ByteArray(channels * dstSampleWidth * chunkFrames)
+                }
                 var remaining = validBytes
                 while (remaining > 0L) {
                     checkCancelled()
                     val toRead = minOf(remaining, inBuf.size.toLong()).toInt()
                     raf.readFully(inBuf, 0, toRead)
-                    if (!isFloat) {
+                    if (exactRawPassThrough) {
                         out.write(inBuf, 0, toRead)
-                    } else {
-                        val outBuf = ByteArray(toRead)
+                    } else if (isFloat) {
                         val bbIn = ByteBuffer.wrap(inBuf, 0, toRead).order(ByteOrder.LITTLE_ENDIAN)
-                        val bbOut = ByteBuffer.wrap(outBuf).order(ByteOrder.LITTLE_ENDIAN)
+                        val bbOut = ByteBuffer.wrap(outBuf, 0, toRead).order(ByteOrder.LITTLE_ENDIAN)
                         repeat(toRead / 4) {
                             val f = bbIn.float.coerceIn(-1.0f, 1.0f)
                             val s32 = (f.toDouble() * 2147483647.0).roundToLong()
                                 .coerceIn(-2147483648L, 2147483647L).toInt()
                             bbOut.putInt(s32)
                         }
-                        out.write(outBuf)
+                        out.write(outBuf, 0, toRead)
+                    } else {
+                        val samplesInChunk = toRead / containerBytesPerSample
+                        var r = 0
+                        var w = 0
+                        repeat(samplesInChunk) {
+                            val msb32 = when (containerBytesPerSample) {
+                                1 -> ((inBuf[r++].toInt() and 0xff) - 128) shl 24
+                                2 -> {
+                                    val b0 = inBuf[r++].toInt() and 0xff
+                                    val b1 = inBuf[r++].toInt() and 0xff
+                                    (b0 or (b1 shl 8)) shl 16
+                                }
+                                3 -> {
+                                    val b0 = inBuf[r++].toInt() and 0xff
+                                    val b1 = inBuf[r++].toInt() and 0xff
+                                    val b2 = inBuf[r++].toInt() and 0xff
+                                    (b0 shl 8) or (b1 shl 16) or (b2 shl 24)
+                                }
+                                else -> {
+                                    val b0 = inBuf[r++].toInt() and 0xff
+                                    val b1 = inBuf[r++].toInt() and 0xff
+                                    val b2 = inBuf[r++].toInt() and 0xff
+                                    val b3 = inBuf[r++].toInt() and 0xff
+                                    b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
+                                }
+                            } and msbMask
+                            when (dstSampleWidth) {
+                                1 -> outBuf[w++] = (((msb32 shr 24) + 128) and 0xff).toByte()
+                                2 -> {
+                                    val s16 = msb32 shr 16
+                                    outBuf[w++] = s16.toByte()
+                                    outBuf[w++] = (s16 ushr 8).toByte()
+                                }
+                                3 -> {
+                                    val s24 = msb32 shr 8
+                                    outBuf[w++] = s24.toByte()
+                                    outBuf[w++] = (s24 ushr 8).toByte()
+                                    outBuf[w++] = (s24 ushr 16).toByte()
+                                }
+                                else -> {
+                                    outBuf[w++] = msb32.toByte()
+                                    outBuf[w++] = (msb32 ushr 8).toByte()
+                                    outBuf[w++] = (msb32 ushr 16).toByte()
+                                    outBuf[w++] = (msb32 ushr 24).toByte()
+                                }
+                            }
+                        }
+                        out.write(outBuf, 0, w)
                     }
                     remaining -= toRead
                 }

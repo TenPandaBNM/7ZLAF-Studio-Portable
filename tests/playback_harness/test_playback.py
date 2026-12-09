@@ -1,6 +1,6 @@
 """Headless playback regression harness for both platform source copies.
 
-Run from the repository root with: python -m unittest discover -s tests -p test_playback.py
+Run from the repository root with: python -m unittest discover -s tests/playback_harness -p "test_*.py" -v
 Requires NumPy; no GUI, audio device, or encoder is used.
 """
 
@@ -20,10 +20,10 @@ import wave
 import numpy as np
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SOURCES = {
-    "Windows": ROOT / "windows" / "src" / "7zlaf_player.py",
-    "Linux": ROOT / "linux" / "7ZLAF_Studio_Portable" / "7zlaf_player.py",
+    "Windows": ROOT / "legacy" / "python_classic" / "windows" / "src" / "7zlaf_player.py",
+    "Linux": ROOT / "legacy" / "python_classic" / "linux" / "7zlaf_player.py",
 }
 
 

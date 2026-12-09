@@ -313,6 +313,14 @@ ZLAF_API int zlaf_decode_any_audio_file(
             set_err(err_out, err_cap, std::string(".7ZLAF decode failed: ") + zlaf_status_message(rc));
             return rc;
         }
+        // Normalize raw .7ZLAF 1-byte unsigned [0..255] PCM to signed int8_t [-128..127] matching WAV & MediaFoundation
+        if (out_decoded->info.sample_width == 1 && out_decoded->pcm_data != nullptr) {
+            for (size_t i = 0; i < out_decoded->pcm_len; ++i) {
+                out_decoded->pcm_data[i] = static_cast<uint8_t>(static_cast<int>(out_decoded->pcm_data[i]) - 128);
+            }
+            const std::string sha = zlaf::Sha256::hex_of(out_decoded->pcm_data, out_decoded->pcm_len);
+            copy_cstr(out_decoded->pcm_sha256, sizeof(out_decoded->pcm_sha256), sha.c_str());
+        }
         attach_folder_cover_if_missing(fpath, out_decoded->info);
         return ZLAF_OK;
     }

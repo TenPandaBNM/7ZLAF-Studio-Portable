@@ -4,6 +4,7 @@ import argparse
 import ast
 from html import escape
 from pathlib import Path
+import re
 import subprocess
 
 
@@ -85,6 +86,30 @@ def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args]).decode("utf-8")
 
 
+WINDOWS_PLAYER_CANDIDATES = (
+    "legacy/python_classic/windows/src/7zlaf_player.py",
+    "windows/src/7zlaf_player.py",
+)
+LINUX_PLAYER_CANDIDATES = (
+    "legacy/python_classic/linux/7zlaf_player.py",
+    "linux/7ZLAF_Studio_Portable/7zlaf_player.py",
+    "linux/7zlaf_player.py",
+)
+
+
+def git_show_first(commit, candidates):
+    for rel_path in candidates:
+        spec = f"{commit}:{rel_path}"
+        probe = subprocess.run(
+            ["git", "-C", str(ROOT), "cat-file", "-e", spec],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if probe.returncode == 0:
+            return git("show", spec)
+    raise FileNotFoundError(f"None of {tuple(candidates)!r} exist in git revision {commit}")
+
+
 def extract_history(source):
     assignments = [
         node for node in ast.walk(ast.parse(source))
@@ -133,15 +158,27 @@ def render_page(commit, date, histories, preview_history=PREVIEW_HISTORY):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ref", default="origin/master", help="Fetched master revision to snapshot (default: origin/master)")
+    parser.add_argument("--check", action="store_true", help="Verify assets/full-changelog.html matches --ref without modifying disk")
     args = parser.parse_args()
     commit = git("rev-parse", "--verify", f"{args.ref}^{{commit}}").strip()
     date = git("show", "-s", "--format=%cI", commit).strip()
-    windows = extract_history(git("show", f"{commit}:legacy/python_classic/windows/src/7zlaf_player.py"))
-    linux = extract_history(git("show", f"{commit}:legacy/python_classic/linux/7zlaf_player.py"))
+    windows = extract_history(git_show_first(commit, WINDOWS_PLAYER_CANDIDATES))
+    linux = extract_history(git_show_first(commit, LINUX_PLAYER_CANDIDATES))
     histories = [("Windows and Linux release history", windows)] if windows == linux else [("Windows release history", windows), ("Linux release history", linux)]
+    rendered = render_page(commit, date, histories)
     output = ROOT / "assets" / "full-changelog.html"
+    if args.check:
+        if not output.is_file():
+            raise SystemExit(f"{output.name} is missing")
+        source_line_re = re.compile(r"<p>Master build source: [0-9a-f]{7,40}<br>Commit date: [^<]+</p>")
+        existing_norm = source_line_re.sub("<p>Master build source: SNAPSHOT</p>", output.read_text(encoding="utf-8").replace("\r\n", "\n"))
+        rendered_norm = source_line_re.sub("<p>Master build source: SNAPSHOT</p>", rendered)
+        if existing_norm != rendered_norm:
+            raise SystemExit(f"{output.name} release notes are out of sync with {args.ref} ({commit}); re-run scripts/sync_changelog.py")
+        print(f"Verified {output.name} release history matches {args.ref} ({commit}): {len(windows)} Windows / {len(linux)} Linux releases")
+        return
     with output.open("w", encoding="utf-8", newline="\n") as page:
-        page.write(render_page(commit, date, histories))
+        page.write(rendered)
     print(f"Updated {output.name} from master {commit}: {len(windows)} Windows / {len(linux)} Linux releases")
 
 

@@ -16,11 +16,13 @@
 
 Keep `7ZLAF-Studio.exe`, `7zlaf_core.dll`, and the deployed Qt 6 DLL/plugin folders together when running portably.
 
+> **Runtime Prerequisite:** `7ZLAF-Studio.exe` (`/MD`) and the dynamically linked Qt 6 shared libraries require the **Microsoft Visual C++ 2015–2022 Redistributable (x64)** (`MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`) on clean Windows installations where the VC++ runtime is not already installed.
+
 ---
 
 ## MSI Build and Folders (`0.0.6.1-beta1-cpp`, numeric `ProductVersion` `0.6.9`)
 
-Build `build\7ZLAF-Studio.exe` first with `python scripts\build.py --test`. `packaging\windows\build_msi.ps1` stages a clean release directory (`packaging\windows\build\msi-stage`) containing only `7ZLAF-Studio.exe`, `7zlaf_core.dll`, `7zlaf-cli.exe`, deployed LGPLv3 Qt 6 runtime files (excluding GPL-only `Qt6VirtualKeyboard` and DirectX shader compilers `dxcompiler.dll`/`dxil.dll`), `full-changelog.html`, `default-album-art.png`, and complete third-party license notices and Qt 6 SPDX manifests (`NOTICE.txt`, `LGPL-3.0.txt`, `GPL-3.0.txt`, `Qt6-LGPL-NOTICE.txt`, `qtbase-*.spdx`, `qtimageformats-*.spdx`, `qtsvg-*.spdx`, `qttranslations-*.spdx`, `liblzma-COPYING.0BSD.txt`, `lfreist-hwinfo-MIT.txt`, `PCI-IDS-LICENSE.txt`, `pci.ids-source.txt`).
+Build `build\7ZLAF-Studio.exe` first with `python scripts\build.py --test`. `packaging\windows\build_msi.ps1` stages a clean release directory (`packaging\windows\build\msi-stage`) containing only `7ZLAF-Studio.exe`, `7zlaf_core.dll`, `7zlaf-cli.exe`, deployed LGPLv3 Qt 6 runtime files (excluding GPL-only `Qt6VirtualKeyboard` and DirectX shader compilers `dxcompiler.dll`/`dxil.dll`), `full-changelog.html`, `default-album-art.png`, and complete third-party license notices and Qt 6 SPDX manifests (`NOTICE.txt`, `LGPL-3.0.txt`, `GPL-3.0.txt`, `Qt6-LGPL-NOTICE.txt`, `qtbase-*.spdx`, `qtimageformats-*.spdx`, `qtsvg-*.spdx`, plus `qttranslations-*.spdx` if Qt translations are deployed, `liblzma-COPYING.0BSD.txt`, `lfreist-hwinfo-MIT.txt`, `PCI-IDS-LICENSE.txt`, `pci.ids-source.txt`).
 
 With WiX CLI 5.0.2 installed, run from `packaging\windows`:
 ```powershell

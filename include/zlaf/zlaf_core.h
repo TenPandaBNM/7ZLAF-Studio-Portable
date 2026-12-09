@@ -93,9 +93,19 @@ typedef struct {
     char     artwork_source[64];
 } zlaf_probe_info_t;
 
+/*
+ * 8-Bit PCM Signedness Contract (sample_width == 1):
+ * - Raw .7ZLAF / RIFF WAV codec functions (zlaf_encode_pcm_to_v5_buffer,
+ *   zlaf_decode_to_pcm_buffer, zlaf_decode_file_to_pcm) use unsigned uint8_t
+ *   [0..255] (RIFF WAV convention, midpoint silence = 128).
+ * - Universal decode, DSP, and playback functions (zlaf_decode_any_audio_file,
+ *   zlaf_compute_spectrum_pcm_levels, zlaf_stage_bitperfect_pcm,
+ *   zlaf_audio_stream_write_pcm) use signed int8_t [-128..127] (silence = 0).
+ * - Sample widths 2, 3, and 4 always use signed little-endian two's-complement integers.
+ */
 typedef struct {
     zlaf_probe_info_t info;
-    uint8_t          *pcm_data; /* Interleaved LE integer PCM; freed via zlaf_free_decoded_audio */
+    uint8_t          *pcm_data; /* Interleaved LE integer PCM (see 8-bit signedness contract above); freed via zlaf_free_decoded_audio */
     size_t            pcm_len;
     char              pcm_sha256[65];
 } zlaf_decoded_audio_t;
@@ -194,6 +204,7 @@ ZLAF_API int zlaf_probe_file(
     zlaf_probe_info_t *out_info
 );
 
+/* Raw .7ZLAF decode (sample_width == 1 outputs unsigned [0..255] RIFF WAV convention) */
 ZLAF_API int zlaf_decode_to_pcm_buffer(
     const uint8_t *data,
     size_t len,
@@ -202,6 +213,7 @@ ZLAF_API int zlaf_decode_to_pcm_buffer(
     zlaf_decoded_audio_t *out_decoded
 );
 
+/* Raw .7ZLAF file decode (sample_width == 1 outputs unsigned [0..255] RIFF WAV convention) */
 ZLAF_API int zlaf_decode_file_to_pcm(
     const char *utf8_path,
     int32_t n_threads,
@@ -216,7 +228,8 @@ ZLAF_API int zlaf_decode_file_to_wav(
     volatile int *cancel_flag
 );
 
-/* .7ZLAF v5 / V6 Multi-Threaded Lossless Native Encoder (with mandatory SHA-256 verification) */
+/* .7ZLAF v5 / V6 Multi-Threaded Lossless Native Encoder (with mandatory SHA-256 verification).
+ * Note: For sample_width == 1, pcm_data expects unsigned [0..255] (RIFF WAV convention). */
 ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
     const uint8_t *pcm_data,
     size_t pcm_len,
@@ -345,6 +358,7 @@ ZLAF_API int zlaf_compute_spectrum_levels(
     int32_t out_levels[ZLAF_SPECTRUM_BANDS]
 );
 
+/* Integer PCM spectrum analyzer (for sample_width == 1, pcm_data expects signed int8_t [-128..127]) */
 ZLAF_API int zlaf_compute_spectrum_pcm_levels(
     const uint8_t *pcm_data,
     size_t pcm_len,
@@ -366,6 +380,7 @@ ZLAF_API size_t zlaf_audio_ring_available_write(const zlaf_audio_ring_t *ring);
 ZLAF_API size_t zlaf_audio_ring_write(zlaf_audio_ring_t *ring, const uint8_t *data, size_t len);
 ZLAF_API size_t zlaf_audio_ring_read(zlaf_audio_ring_t *ring, uint8_t *out_data, size_t max_len);
 
+/* Lossless bit-perfect integer framing (for in_sample_width == 1, in_pcm expects signed int8_t [-128..127]) */
 ZLAF_API int zlaf_stage_bitperfect_pcm(
     const uint8_t *in_pcm,
     size_t in_frames,
@@ -445,6 +460,7 @@ ZLAF_API int zlaf_audio_stream_open(
     size_t err_cap
 );
 
+/* Write interleaved integer PCM frames (for sample_width == 1, pcm_data expects signed int8_t [-128..127]) */
 ZLAF_API int zlaf_audio_stream_write_pcm(
     zlaf_audio_stream_t *stream,
     const uint8_t *pcm_data,
@@ -623,6 +639,56 @@ ZLAF_API int zlaf_cd_rip_track(
     size_t err_cap
 );
 
+/* 5. Native CUETools DB (CTDB) Whole-Disc CRC32 Verification & GF(2^16) Reed-Solomon Repair */
+typedef struct {
+    int32_t verified;          /* 1 if disc + all per-track CRC32s verified (directly or post-RS-repair), 0 otherwise */
+    int32_t repaired;          /* 1 if GF(2^16) RS repair modified and verified staged WAVs, 0 otherwise */
+    int32_t detected_offset;   /* Detected CTDB sample offset relative to ripped WAVs */
+    int32_t fixed_samples;     /* Number of 16-bit words repaired when repaired == 1 */
+    int32_t confidence;        /* Matching entry confidence */
+    int32_t total_confidence;  /* Sum of confidence across matching TOC entries */
+    char    disc_crc[16];      /* 8-char uppercase hex disc CRC32 + NUL */
+    char    status[256];       /* Human-readable CTDB summary, e.g. "CTDB Verified (12/12, offset +6)" */
+    char    detail[256];       /* Repair or failure detail message */
+} zlaf_ctdb_result_t;
+
+/* Returns ZLAF_OK when out_result->verified == 1 (direct or post-RS-repair),
+ * ZLAF_ERR_VERIFY_FAILED when unverified/unrecoverable (with out_result populated),
+ * or ZLAF_ERR_* on invalid arguments, I/O failure, or cancellation. */
+ZLAF_API int zlaf_ctdb_verify_and_repair_disc(
+    const char *ctdb_toc,
+    const char *const *staged_wav_paths,
+    const char *const *repaired_wav_paths, /* optional; NULL updates staged_wav_paths atomically in-place on repair */
+    size_t track_count,
+    const int32_t *track_start_lbas,       /* optional array[track_count]; may be NULL */
+    const int32_t *bad_lbas,               /* optional C2/read-error disc LBAs; may be NULL */
+    size_t bad_lba_count,
+    int32_t read_offset_samples,
+    int32_t fuzzy,
+    zlaf_progress_cb progress_cb,
+    void *progress_user,
+    volatile int *cancel_flag,
+    zlaf_ctdb_result_t *out_result
+);
+
+ZLAF_API int zlaf_ctdb_verify_and_repair_offline(
+    const char *ctdb_xml,
+    size_t ctdb_xml_len,
+    const uint8_t *parity_bytes,
+    size_t parity_len,
+    const char *const *staged_wav_paths,
+    const char *const *repaired_wav_paths,
+    size_t track_count,
+    const int32_t *track_start_lbas,
+    const int32_t *bad_lbas,
+    size_t bad_lba_count,
+    int32_t read_offset_samples,
+    zlaf_progress_cb progress_cb,
+    void *progress_user,
+    volatile int *cancel_flag,
+    zlaf_ctdb_result_t *out_result
+);
+
 /* =========================================================================
  * Phase 3: Native C++23 In-Process Hardware Inventory (lfreist/hwinfo),
  *          Universal Audio Decoder, Scored V6 Encoder Benchmark, and
@@ -637,7 +703,9 @@ ZLAF_API int zlaf_collect_system_info(
     size_t report_cap
 );
 
-/* 2. Universal Audio File Decoder & Any-Format -> .7ZLAF V6 Converter */
+/* 2. Universal Audio File Decoder & Any-Format -> .7ZLAF V6 Converter
+ * Note: For sample_width == 1, out_decoded->pcm_data is normalized to signed int8_t [-128..127]
+ * across all container formats (.7zlaf, .wav, and OS codecs). */
 ZLAF_API int zlaf_decode_any_audio_file(
     const char *utf8_path,
     int32_t n_threads,

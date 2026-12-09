@@ -32,11 +32,31 @@ $lzmaLicSrc = Join-Path $tpLicDir 'liblzma-COPYING.0BSD.txt'
 $lgplLicSrc = Join-Path $tpLicDir 'LGPL-3.0.txt'
 $gplLicSrc = Join-Path $tpLicDir 'GPL-3.0.txt'
 $qtNoticeSrc = Join-Path $tpLicDir 'Qt6-LGPL-NOTICE.txt'
-$hwinfoLicDir = Join-Path $repoRoot 'third_party\hwinfo\prebuilt\licenses'
+$hwinfoMitSrc = Join-Path $tpLicDir 'lfreist-hwinfo-MIT.txt'
+$pciIdsLicSrc = Join-Path $repoRoot 'third_party\hwinfo\PCI-IDS-LICENSE.txt'
+$pciIdsSourceSrc = $null
+foreach ($pciCand in @(
+	(Join-Path $repoRoot 'third_party\hwinfo\prebuilt\licenses\pci.ids-source.txt'),
+	(Join-Path $AppDir 'licenses\pci.ids-source.txt'),
+	(Join-Path $AppDir '_hwinfo_stage\_deps\hwinfo-src\data\pci.ids')
+)) {
+	if (Test-Path -LiteralPath $pciCand -PathType Leaf) {
+		$pciIdsSourceSrc = $pciCand
+		break
+	}
+}
+if (-not $pciIdsSourceSrc) {
+	$hwBuilder = Join-Path $repoRoot 'third_party\hwinfo\build_hwinfo.py'
+	$pyExe = Join-Path $repoRoot '.windows-build-venv\Scripts\python.exe'
+	if (-not (Test-Path -LiteralPath $pyExe -PathType Leaf)) { $pyExe = 'python' }
+	& $pyExe $hwBuilder --build-dir (Join-Path $AppDir '_hwinfo_stage') --output-dir (Join-Path $repoRoot 'third_party\hwinfo\prebuilt')
+	if ($LASTEXITCODE -ne 0) {
+		throw 'Failed to generate pci.ids-source.txt via third_party\hwinfo\build_hwinfo.py.'
+	}
+	$pciIdsSourceSrc = Join-Path $repoRoot 'third_party\hwinfo\prebuilt\licenses\pci.ids-source.txt'
+}
 foreach ($req in @($changelogSrc, $defaultArtSrc, $noticeSrc, $lzmaLicSrc, $lgplLicSrc, $gplLicSrc, $qtNoticeSrc,
-                   (Join-Path $hwinfoLicDir 'lfreist-hwinfo-MIT.txt'),
-                   (Join-Path $hwinfoLicDir 'PCI-IDS-LICENSE.txt'),
-                   (Join-Path $hwinfoLicDir 'pci.ids-source.txt'))) {
+                   $hwinfoMitSrc, $pciIdsLicSrc, $pciIdsSourceSrc)) {
 	if (-not (Test-Path -LiteralPath $req -PathType Leaf)) {
 		throw "Required packaging resource or license notice missing: $req"
 	}
@@ -103,9 +123,9 @@ Copy-Item -LiteralPath $lzmaLicSrc -Destination (Join-Path $licOut 'liblzma-COPY
 Copy-Item -LiteralPath $lgplLicSrc -Destination (Join-Path $licOut 'LGPL-3.0.txt')
 Copy-Item -LiteralPath $gplLicSrc -Destination (Join-Path $licOut 'GPL-3.0.txt')
 Copy-Item -LiteralPath $qtNoticeSrc -Destination (Join-Path $licOut 'Qt6-LGPL-NOTICE.txt')
-foreach ($licName in @('lfreist-hwinfo-MIT.txt', 'PCI-IDS-LICENSE.txt', 'pci.ids-source.txt')) {
-	Copy-Item -LiteralPath (Join-Path $hwinfoLicDir $licName) -Destination (Join-Path $licOut $licName)
-}
+Copy-Item -LiteralPath $hwinfoMitSrc -Destination (Join-Path $licOut 'lfreist-hwinfo-MIT.txt')
+Copy-Item -LiteralPath $pciIdsLicSrc -Destination (Join-Path $licOut 'PCI-IDS-LICENSE.txt')
+Copy-Item -LiteralPath $pciIdsSourceSrc -Destination (Join-Path $licOut 'pci.ids-source.txt')
 
 $sbomDir = $null
 $buildLicDir = Join-Path $AppDir 'licenses'
@@ -138,7 +158,11 @@ if (-not $sbomDir) {
 if (-not $sbomDir) {
 	throw 'Qt 6 SPDX SBOM attribution directory (qtbase-*.spdx) not found. Ensure Qt 6 SDK sbom files or build\licenses are present.'
 }
-foreach ($spdxMod in @('qtbase-', 'qtimageformats-', 'qtsvg-', 'qttranslations-')) {
+$spdxModules = @('qtbase-', 'qtimageformats-', 'qtsvg-')
+if (Test-Path -LiteralPath (Join-Path $stageDir 'translations') -PathType Container) {
+	$spdxModules += 'qttranslations-'
+}
+foreach ($spdxMod in $spdxModules) {
 	$matched = @(Get-ChildItem -LiteralPath $sbomDir -Filter "$spdxMod*.spdx" -File | Where-Object { $_.Name -notlike '*.source.spdx' })
 	if ($matched.Count -eq 0) {
 		throw "Missing Qt 6 SPDX attribution file matching $spdxMod*.spdx in $sbomDir"

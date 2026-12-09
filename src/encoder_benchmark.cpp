@@ -226,7 +226,8 @@ ZLAF_API int zlaf_run_encoder_benchmark(
         num_frames = exc_frames;
         zlaf_free_decoded_audio(&dec);
 
-        const std::string fname = zlaf::path_from_utf8(optional_utf8_source_path).filename().string();
+        const auto u8_name = zlaf::path_from_utf8(optional_utf8_source_path).filename().u8string();
+        const std::string fname(reinterpret_cast<const char *>(u8_name.data()), u8_name.size());
         copy_cstr(out_result->input_source_label, sizeof(out_result->input_source_label), fname.c_str());
     } else {
         if (progress_cb) progress_cb("Synthesizing deterministic 14.0 s stereo benchmark signal...", progress_user_data);

@@ -2,7 +2,7 @@ package com.github.tenpandabnm.zlafplayer.decoder
 
 private val audioExtensions = setOf(
     "7zlaf", "wav", "flac", "mp3", "m4a", "aac", "ogg",
-    "opus", "aiff", "aif", "wv", "ape", "wma", "caf",
+    "opus", "aiff", "aif", "caf",
 )
 private val sevenZlafMagic = "7ZLAF".toByteArray(Charsets.US_ASCII)
 

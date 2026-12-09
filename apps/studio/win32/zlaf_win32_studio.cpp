@@ -19,7 +19,7 @@
 #include <wincodec.h>
 
 #include "zlaf/zlaf_core.h"
-#include "../src/sha256.hpp"
+#include "sha256.hpp"
 
 #include <algorithm>
 #include <array>
@@ -173,7 +173,8 @@ enum ControlId : int {
     TIMER_UI_TICK = 1,
     TIMER_HOTPLUG_SCAN = 2,
     WM_APP_JOB_DONE = WM_APP + 10,
-    WM_APP_TRACK_EOF = WM_APP + 11
+    WM_APP_TRACK_EOF = WM_APP + 11,
+    WM_APP_STREAM_ERR = WM_APP + 12
 };
 
 std::wstring u8_to_w(std::string_view s) {
@@ -583,8 +584,12 @@ void load_default_artwork() {
     std::filesystem::path exe_dir = std::filesystem::path(exe_buf).parent_path();
     const std::filesystem::path candidates[] = {
         exe_dir / "default-album-art.png",
-        exe_dir.parent_path().parent_path() / "UI-Overhaul preview" / "default-album-art.png",
-        exe_dir.parent_path().parent_path() / "dependencies" / "assets" / "7zlaf-studio-icon.png"
+        exe_dir / "assets" / "default-album-art.png",
+        exe_dir / "assets" / "7zlaf-studio-icon.png",
+        exe_dir.parent_path() / "assets" / "default-album-art.png",
+        exe_dir.parent_path() / "assets" / "7zlaf-studio-icon.png",
+        exe_dir.parent_path().parent_path() / "assets" / "default-album-art.png",
+        exe_dir.parent_path().parent_path() / "assets" / "7zlaf-studio-icon.png"
     };
     std::vector<uint8_t> bytes;
     for (const auto& c : candidates) {
@@ -780,12 +785,19 @@ bool play_queue_index(int idx) {
             }
 
             size_t written = 0;
+            int wrc = ZLAF_OK;
             {
                 std::lock_guard<std::mutex> lk(g_app.audio_mtx);
                 if (g_app.audio_stream) {
                     const size_t chunk = std::min<size_t>(8192 * frame_bytes, total_bytes - byte_off);
-                    zlaf_audio_stream_write_pcm(g_app.audio_stream, g_app.active_pcm.data() + byte_off, chunk, &written);
+                    wrc = zlaf_audio_stream_write_pcm(g_app.audio_stream, g_app.active_pcm.data() + byte_off, chunk, &written);
                 }
+            }
+            if (wrc != ZLAF_OK && wrc != ZLAF_ERR_CANCELLED) {
+                g_app.feeder_stop.store(true, std::memory_order_release);
+                g_app.is_playing.store(false, std::memory_order_release);
+                PostMessageW(g_app.hwnd_main, WM_APP_STREAM_ERR, 0, 0);
+                break;
             }
             if (written > 0) {
                 g_app.active_cursor_frame.fetch_add(written / frame_bytes, std::memory_order_acq_rel);
@@ -1805,6 +1817,27 @@ void set_job_busy_ui(bool busy) {
     if (g_app.ba_btn_start) EnableWindow(g_app.ba_btn_start, busy ? FALSE : TRUE);
     if (g_app.ba_btn_cancel) EnableWindow(g_app.ba_btn_cancel, busy ? TRUE : FALSE);
     if (g_app.bm_btn_run) EnableWindow(g_app.bm_btn_run, busy ? FALSE : TRUE);
+    if (g_app.bm_btn_save) EnableWindow(g_app.bm_btn_save, busy ? FALSE : TRUE);
+}
+
+std::wstring build_about_disclosure_text() {
+    std::wstring text(kAboutDisclosure);
+    const char *lic_raw = zlaf_license_notice();
+    if (lic_raw && lic_raw[0]) {
+        std::string crlf;
+        for (const char *p = lic_raw; *p != '\0'; ++p) {
+            if (*p == '\n') crlf += "\r\n";
+            else if (*p != '\r') crlf.push_back(*p);
+        }
+        text += L"\r\n\r\nOpen-Source Licences:\r\n";
+        text += u8_to_w(crlf);
+    }
+    return text;
+}
+
+void show_about_dialog(HWND hwnd) {
+    const std::wstring text = build_about_disclosure_text();
+    MessageBoxW(hwnd, text.c_str(), L"About 7ZLAF Studio (C11/C++23 Edition)", MB_ICONINFORMATION | MB_OK);
 }
 
 void queue_inserted_cd_stopped() {
@@ -1894,7 +1927,7 @@ void handle_command(HWND hwnd, int id, int code) {
             break;
         }
         case ID_BTN_ABOUT:
-            MessageBoxW(hwnd, kAboutDisclosure, L"About 7ZLAF Studio (C11/C++23 Edition)", MB_ICONINFORMATION | MB_OK);
+            show_about_dialog(hwnd);
             break;
 
         // Transport
@@ -2328,7 +2361,9 @@ void handle_command(HWND hwnd, int id, int code) {
             const std::wstring d = browse_folder(hwnd, L"Select Batch Input Audio Folder");
             if (!d.empty()) {
                 SetWindowTextW(g_app.ba_in, d.c_str());
-                if (get_wnd_text(g_app.ba_out).empty()) SetWindowTextW(g_app.ba_out, d.c_str());
+                if (get_wnd_text(g_app.ba_out).empty()) {
+                    SetWindowTextW(g_app.ba_out, (d + L" - 7ZLAF").c_str());
+                }
             }
             break;
         }
@@ -2343,6 +2378,22 @@ void handle_command(HWND hwnd, int id, int code) {
             const std::filesystem::path out_d(get_wnd_text(g_app.ba_out));
             if (in_d.empty() || out_d.empty()) {
                 MessageBoxW(hwnd, L"Select batch input and output folders.", L"Batch Converter", MB_ICONINFORMATION | MB_OK);
+                break;
+            }
+            std::error_code eq_ec;
+            const std::filesystem::path in_norm = std::filesystem::weakly_canonical(in_d, eq_ec);
+            const std::filesystem::path out_norm = std::filesystem::weakly_canonical(out_d, eq_ec);
+            const bool same_folder = (!in_norm.empty() && !out_norm.empty() &&
+                                      _wcsicmp(in_norm.c_str(), out_norm.c_str()) == 0) ||
+                                     (std::filesystem::exists(out_d, eq_ec) &&
+                                      std::filesystem::equivalent(in_d, out_d, eq_ec));
+            if (same_folder) {
+                MessageBoxW(
+                    hwnd,
+                    L"Choose an output folder distinct from the input folder so source audio folders are kept separate and existing outputs are never overwritten.",
+                    L"Batch Converter",
+                    MB_ICONWARNING | MB_OK
+                );
                 break;
             }
             const std::string backend = selected_backend_id(g_app.ba_backend);
@@ -2363,25 +2414,34 @@ void handle_command(HWND hwnd, int id, int code) {
                 std::sort(files.begin(), files.end());
                 std::wostringstream log;
                 int ok_n = 0;
+                int skip_n = 0;
                 for (const auto& f : files) {
                     if (g_app.job_cancel_flag) { log << L"[CANCELLED]\r\n"; break; }
                     std::filesystem::path dst = out_d / (f.stem().wstring() + L".7ZLAF");
+                    if (std::filesystem::exists(dst, ec)) {
+                        ++skip_n;
+                        log << L"[SKIP] " << dst.filename().wstring() << L" (existing output preserved)\r\n";
+                        continue;
+                    }
                     zlaf_encode_options_t opts{};
                     opts.backend = backend.c_str();
                     opts.classic_profile = "Fast";
                     opts.cancel_flag = &g_app.job_cancel_flag;
                     zlaf_encode_stats_t st{};
                     char err[256]{};
-                    const int rc = zlaf_convert_any_audio_to_v5_file(w_to_u8(f.wstring()).c_str(), w_to_u8(dst.wstring()).c_str(), 1, &opts, &st, err, sizeof(err));
+                    const int rc = zlaf_convert_any_audio_to_v5_file(w_to_u8(f.wstring()).c_str(), w_to_u8(dst.wstring()).c_str(), 0, &opts, &st, err, sizeof(err));
                     if (rc == ZLAF_OK) {
                         ++ok_n;
                         log << L"[OK] " << f.filename().wstring() << L" -> " << dst.filename().wstring()
                             << L" (savings " << static_cast<int>(st.savings_pct) << L"%, SHA-256 verified)\r\n";
+                    } else if (rc == ZLAF_ERR_FILE_EXISTS) {
+                        ++skip_n;
+                        log << L"[SKIP] " << dst.filename().wstring() << L" (existing output preserved)\r\n";
                     } else {
                         log << L"[ERR] " << f.filename().wstring() << L": " << u8_to_w(err[0] ? err : zlaf_status_message(rc)) << L"\r\n";
                     }
                 }
-                log << L"\r\nBatch finished: " << ok_n << L" / " << files.size() << L" file(s) verified.";
+                log << L"\r\nBatch finished: " << ok_n << L" converted, " << skip_n << L" skipped / " << files.size() << L" total file(s).";
                 {
                     std::lock_guard<std::mutex> lk(g_app.job_msg_mtx);
                     g_app.job_result_msg = log.str();
@@ -2416,8 +2476,11 @@ void handle_command(HWND hwnd, int id, int code) {
                 );
                 std::wstring out_txt;
                 if (rc == ZLAF_OK && res.passed) {
-                    g_app.last_benchmark = res;
-                    g_app.has_last_benchmark = true;
+                    {
+                        std::lock_guard<std::mutex> lk(g_app.job_msg_mtx);
+                        g_app.last_benchmark = res;
+                        g_app.has_last_benchmark = true;
+                    }
                     // Normalize LF -> CRLF for Win32 multiline EDIT display
                     std::string raw(res.raw_log);
                     std::string crlf;
@@ -2439,13 +2502,22 @@ void handle_command(HWND hwnd, int id, int code) {
             break;
         }
         case ID_BM_SAVE_REPORT: {
-            if (!g_app.has_last_benchmark) {
+            if (g_app.job_busy.load(std::memory_order_acquire)) break;
+            std::string txt;
+            bool has_bm = false;
+            {
+                std::lock_guard<std::mutex> lk(g_app.job_msg_mtx);
+                has_bm = g_app.has_last_benchmark;
+                if (has_bm) {
+                    txt = g_app.last_benchmark.raw_log;
+                }
+            }
+            if (!has_bm) {
                 MessageBoxW(hwnd, L"Run the benchmark first before saving a local report.", L"Benchmark Report", MB_ICONINFORMATION | MB_OK);
                 break;
             }
             const std::wstring f = browse_save_file(hwnd, L"Text Report (*.txt)\0*.txt\0", L"txt", L"Save Local Benchmark Report (No Uploads)");
             if (!f.empty()) {
-                const std::string txt(g_app.last_benchmark.raw_log);
                 int werr = 0;
                 zlaf::write_file_bytes_atomic(std::filesystem::path(f), reinterpret_cast<const uint8_t*>(txt.data()), txt.size(), true, werr);
                 set_status_text(L"Saved local benchmark report: " + f);
@@ -2644,6 +2716,18 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
 
+        case WM_APP_STREAM_ERR: {
+            stop_playback();
+            set_status_text(L"Hardware audio stream reported a device error; playback stopped without fallback.");
+            MessageBoxW(
+                hwnd,
+                L"Hardware audio stream reported a device error; playback stopped without silent fallback.",
+                L"Audio Output Error",
+                MB_ICONWARNING | MB_OK
+            );
+            return 0;
+        }
+
         case WM_APP_JOB_DONE: {
             if (g_app.job_thread.joinable()) g_app.job_thread.join();
             set_job_busy_ui(false);
@@ -2702,6 +2786,11 @@ int run_automated_self_test() {
     char hw_report[2048]{};
     if (zlaf_collect_system_info(hw_report, sizeof(hw_report)) != ZLAF_OK || std::strlen(hw_report) < 32) {
         return 3;
+    }
+
+    const std::wstring about_txt = build_about_disclosure_text();
+    if (about_txt.find(L"0BSD") == std::wstring::npos || about_txt.find(L"MIT") == std::wstring::npos) {
+        return 6;
     }
 
     // Synthesize 4096 stereo 16-bit frames (1 kHz sine), compute 15-band spectrum levels, and render stage

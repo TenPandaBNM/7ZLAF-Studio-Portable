@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BUILD="$ROOT/linux/build/playback-harness"
+HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HARNESS_DIR/../.." && pwd)"
+BUILD="$ROOT/build/playback-harness"
 PYTHON="${PYTHON:-python3}"
 CMAKE="${CMAKE:-cmake}"
+CC_BIN="${CC:-cc}"
 APPIMAGETOOL="${APPIMAGETOOL:-appimagetool}"
 ARCH="${ARCH:-$(uname -m)}"
-SOURCE="$ROOT/linux/7ZLAF_Studio_Portable/7zlaf_player.py"
+SOURCE="$ROOT/legacy/python_classic/linux/7zlaf_player.py"
+FAST_SRC="$ROOT/legacy/python_classic/codec/_7zlaf_fast.c"
 HWBUILD="$BUILD/hwinfo"
 APPDIR="$BUILD/7ZLAF-Playback-Harness.AppDir"
 
@@ -18,50 +21,80 @@ command -v "$APPIMAGETOOL" >/dev/null || { echo 'appimagetool is required (or se
   exit 1
 }
 
-PORTAUDIO=""
-if [[ "$ARCH" == "x86_64" && -f "$ROOT/dependencies/linux-portable/libs/libportaudio.so.2" ]]; then
-  PORTAUDIO="$ROOT/dependencies/linux-portable/libs/libportaudio.so.2"
-else
-  PORTAUDIO="$("$PYTHON" -c 'import ctypes.util, os; from PyInstaller.depend.utils import _resolveCtypesImports; n = ctypes.util.find_library("portaudio"); r = _resolveCtypesImports([os.path.basename(n)]) if n else []; print(r[0][1] if r else "")')"
-fi
+PORTAUDIO="$("$PYTHON" -c '
+import ctypes.util, os, pathlib
+try:
+    from PyInstaller.depend.utils import _resolveCtypesImports
+except Exception:
+    _resolveCtypesImports = None
+n = ctypes.util.find_library("portaudio")
+resolved = ""
+if n and _resolveCtypesImports is not None:
+    r = _resolveCtypesImports([os.path.basename(n)])
+    if r:
+        resolved = r[0][1]
+if not resolved:
+    for cand in (
+        "/usr/lib/x86_64-linux-gnu/libportaudio.so.2",
+        "/usr/lib/aarch64-linux-gnu/libportaudio.so.2",
+        "/usr/lib64/libportaudio.so.2",
+        "/usr/lib/libportaudio.so.2",
+    ):
+        if pathlib.Path(cand).is_file():
+            resolved = cand
+            break
+print(resolved)
+')"
 test -n "$PORTAUDIO" && test -f "$PORTAUDIO" || {
   echo 'PortAudio shared library (libportaudio.so.2) is required; install libportaudio2.' >&2
   exit 1
 }
 
-if [[ -f "$HWBUILD/CMakeCache.txt" ]] && ! grep -qF "CMAKE_HOME_DIRECTORY:INTERNAL=$ROOT/dependencies/native/hwinfo" "$HWBUILD/CMakeCache.txt"; then
+if [[ -f "$HWBUILD/CMakeCache.txt" ]] && ! grep -qF "CMAKE_HOME_DIRECTORY:INTERNAL=$ROOT/third_party/hwinfo" "$HWBUILD/CMakeCache.txt"; then
   rm -rf "$HWBUILD"
 fi
-"$CMAKE" -S "$ROOT/dependencies/native/hwinfo" -B "$HWBUILD" -DCMAKE_BUILD_TYPE=Release -DZLAF_HWINFO_BUILD_EXAMPLES=ON
+"$CMAKE" -S "$ROOT/third_party/hwinfo" -B "$HWBUILD" -DCMAKE_BUILD_TYPE=Release -DZLAF_HWINFO_BUILD_EXAMPLES=ON
 "$CMAKE" --build "$HWBUILD" --config Release --target system_info
 HELPER="$HWBUILD/system_info"
-LICENSE="$HWBUILD/_deps/hwinfo-src/LICENSE"
+LICENSE="$ROOT/third_party/licenses/lfreist-hwinfo-MIT.txt"
+if [[ ! -f "$LICENSE" ]]; then
+  LICENSE="$HWBUILD/_deps/hwinfo-src/LICENSE"
+fi
 test -f "$HELPER" && test -f "$LICENSE" || { echo 'hwinfo helper or MIT license missing.' >&2; exit 1; }
 
 ARGS=(--noconfirm --clean --onedir --name playback-harness
-  --paths "$(dirname "$SOURCE")" --hidden-import 7zlaf_player --hidden-import linux_audio --hidden-import PySide6.QtWidgets
-  --add-data "$SOURCE:linux/7ZLAF_Studio_Portable"
+  --paths "$(dirname "$SOURCE")" --paths "$HARNESS_DIR"
+  --hidden-import 7zlaf_player --hidden-import linux_audio --hidden-import PySide6.QtWidgets
+  --add-data "$SOURCE:legacy/python_classic/linux"
   --add-data "$LICENSE:hwinfo" --add-binary "$HELPER:hwinfo"
   --add-binary "$PORTAUDIO:libs"
   --distpath "$BUILD/dist" --workpath "$BUILD/work" --specpath "$BUILD")
-FAST="$ROOT/dependencies/linux-portable/_7zlaf_fast.so"
-if [[ "$ARCH" == "x86_64" ]]; then
-  test -f "$FAST" || { echo 'Native x86_64 decoder _7zlaf_fast.so is required.' >&2; exit 1; }
-  ARGS+=(--add-binary "$FAST:.")
-else
-  echo "WARNING: no prebuilt native decoder for $ARCH; playback will use the Python fallback." >&2
+
+FAST="${ZLAF_FAST_SO:-$BUILD/native-codec/_7zlaf_fast.so}"
+if [[ ! -f "$FAST" && -f "$FAST_SRC" ]]; then
+  command -v "$CC_BIN" >/dev/null || { echo "C compiler ($CC_BIN) is required to build _7zlaf_fast.so." >&2; exit 1; }
+  mkdir -p "$(dirname "$FAST")"
+  "$CC_BIN" -std=c11 -O3 -fPIC -shared -pthread "$FAST_SRC" -o "$FAST"
 fi
-"$PYTHON" -m PyInstaller "${ARGS[@]}" "$ROOT/tests/playback_app.py"
+if [[ -f "$FAST" ]]; then
+  ARGS+=(--add-binary "$FAST:.")
+elif [[ "$ARCH" == "x86_64" ]]; then
+  echo 'Native x86_64 decoder _7zlaf_fast.so could not be built or located.' >&2
+  exit 1
+else
+  echo "WARNING: no native decoder built for $ARCH; playback will use the Python fallback." >&2
+fi
+"$PYTHON" -m PyInstaller "${ARGS[@]}" "$HARNESS_DIR/playback_app.py"
 
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 cp -a "$BUILD/dist/playback-harness/." "$APPDIR/usr/bin/"
 chmod 755 "$APPDIR/usr/bin/_internal/hwinfo/system_info"
-tr -d '\r' < "$ROOT/tests/playback_appimage_run.sh" > "$APPDIR/AppRun"
+tr -d '\r' < "$HARNESS_DIR/playback_appimage_run.sh" > "$APPDIR/AppRun"
 chmod 755 "$APPDIR/AppRun"
-tr -d '\r' < "$ROOT/tests/playback-harness.desktop" > "$APPDIR/7zlaf-playback-harness.desktop"
+tr -d '\r' < "$HARNESS_DIR/playback-harness.desktop" > "$APPDIR/7zlaf-playback-harness.desktop"
 chmod 644 "$APPDIR/7zlaf-playback-harness.desktop"
-"$PYTHON" - "$ROOT/dependencies/assets/7zlaf-studio.ico" "$APPDIR/7zlaf-playback-harness.png" <<'PY'
+"$PYTHON" - "$ROOT/assets/7zlaf-studio.ico" "$APPDIR/7zlaf-playback-harness.png" <<'PY'
 import pathlib, struct, sys
 ico = pathlib.Path(sys.argv[1]).read_bytes()
 count = struct.unpack_from("<H", ico, 4)[0]

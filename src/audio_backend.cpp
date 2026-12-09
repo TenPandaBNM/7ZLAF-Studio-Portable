@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -398,42 +399,46 @@ struct AlsaApi {
     int (*hw_get_channels)(const void *, unsigned int *){nullptr};
     int (*hw_get_format)(const void *, int *){nullptr};
 
+    std::once_flag load_once;
+    bool loaded{false};
+
     bool load() {
-        if (handle != nullptr) {
-            return true;
-        }
-        handle = dlopen("libasound.so.2", RTLD_LAZY | RTLD_LOCAL);
-        if (handle == nullptr) {
-            return false;
-        }
-        auto sym = [this](const char *name) { return dlsym(handle, name); };
-        pcm_open = reinterpret_cast<decltype(pcm_open)>(sym("snd_pcm_open"));
-        pcm_close = reinterpret_cast<decltype(pcm_close)>(sym("snd_pcm_close"));
-        pcm_prepare = reinterpret_cast<decltype(pcm_prepare)>(sym("snd_pcm_prepare"));
-        pcm_drop = reinterpret_cast<decltype(pcm_drop)>(sym("snd_pcm_drop"));
-        pcm_pause = reinterpret_cast<decltype(pcm_pause)>(sym("snd_pcm_pause"));
-        pcm_writei = reinterpret_cast<decltype(pcm_writei)>(sym("snd_pcm_writei"));
-        pcm_recover = reinterpret_cast<decltype(pcm_recover)>(sym("snd_pcm_recover"));
-        strerror_fn = reinterpret_cast<decltype(strerror_fn)>(sym("snd_strerror"));
+        std::call_once(load_once, [this]() {
+            handle = dlopen("libasound.so.2", RTLD_LAZY | RTLD_LOCAL);
+            if (handle == nullptr) {
+                loaded = false;
+                return;
+            }
+            auto sym = [this](const char *name) { return dlsym(handle, name); };
+            pcm_open = reinterpret_cast<decltype(pcm_open)>(sym("snd_pcm_open"));
+            pcm_close = reinterpret_cast<decltype(pcm_close)>(sym("snd_pcm_close"));
+            pcm_prepare = reinterpret_cast<decltype(pcm_prepare)>(sym("snd_pcm_prepare"));
+            pcm_drop = reinterpret_cast<decltype(pcm_drop)>(sym("snd_pcm_drop"));
+            pcm_pause = reinterpret_cast<decltype(pcm_pause)>(sym("snd_pcm_pause"));
+            pcm_writei = reinterpret_cast<decltype(pcm_writei)>(sym("snd_pcm_writei"));
+            pcm_recover = reinterpret_cast<decltype(pcm_recover)>(sym("snd_pcm_recover"));
+            strerror_fn = reinterpret_cast<decltype(strerror_fn)>(sym("snd_strerror"));
 
-        hw_malloc = reinterpret_cast<decltype(hw_malloc)>(sym("snd_pcm_hw_params_malloc"));
-        hw_free = reinterpret_cast<decltype(hw_free)>(sym("snd_pcm_hw_params_free"));
-        hw_any = reinterpret_cast<decltype(hw_any)>(sym("snd_pcm_hw_params_any"));
-        hw_set_rate_resample = reinterpret_cast<decltype(hw_set_rate_resample)>(sym("snd_pcm_hw_params_set_rate_resample"));
-        hw_set_access = reinterpret_cast<decltype(hw_set_access)>(sym("snd_pcm_hw_params_set_access"));
-        hw_set_format = reinterpret_cast<decltype(hw_set_format)>(sym("snd_pcm_hw_params_set_format"));
-        hw_set_channels = reinterpret_cast<decltype(hw_set_channels)>(sym("snd_pcm_hw_params_set_channels"));
-        hw_set_rate_near = reinterpret_cast<decltype(hw_set_rate_near)>(sym("snd_pcm_hw_params_set_rate_near"));
-        hw_set_buffer_time_near = reinterpret_cast<decltype(hw_set_buffer_time_near)>(sym("snd_pcm_hw_params_set_buffer_time_near"));
-        hw_apply = reinterpret_cast<decltype(hw_apply)>(sym("snd_pcm_hw_params"));
-        hw_get_rate = reinterpret_cast<decltype(hw_get_rate)>(sym("snd_pcm_hw_params_get_rate"));
-        hw_get_channels = reinterpret_cast<decltype(hw_get_channels)>(sym("snd_pcm_hw_params_get_channels"));
-        hw_get_format = reinterpret_cast<decltype(hw_get_format)>(sym("snd_pcm_hw_params_get_format"));
+            hw_malloc = reinterpret_cast<decltype(hw_malloc)>(sym("snd_pcm_hw_params_malloc"));
+            hw_free = reinterpret_cast<decltype(hw_free)>(sym("snd_pcm_hw_params_free"));
+            hw_any = reinterpret_cast<decltype(hw_any)>(sym("snd_pcm_hw_params_any"));
+            hw_set_rate_resample = reinterpret_cast<decltype(hw_set_rate_resample)>(sym("snd_pcm_hw_params_set_rate_resample"));
+            hw_set_access = reinterpret_cast<decltype(hw_set_access)>(sym("snd_pcm_hw_params_set_access"));
+            hw_set_format = reinterpret_cast<decltype(hw_set_format)>(sym("snd_pcm_hw_params_set_format"));
+            hw_set_channels = reinterpret_cast<decltype(hw_set_channels)>(sym("snd_pcm_hw_params_set_channels"));
+            hw_set_rate_near = reinterpret_cast<decltype(hw_set_rate_near)>(sym("snd_pcm_hw_params_set_rate_near"));
+            hw_set_buffer_time_near = reinterpret_cast<decltype(hw_set_buffer_time_near)>(sym("snd_pcm_hw_params_set_buffer_time_near"));
+            hw_apply = reinterpret_cast<decltype(hw_apply)>(sym("snd_pcm_hw_params"));
+            hw_get_rate = reinterpret_cast<decltype(hw_get_rate)>(sym("snd_pcm_hw_params_get_rate"));
+            hw_get_channels = reinterpret_cast<decltype(hw_get_channels)>(sym("snd_pcm_hw_params_get_channels"));
+            hw_get_format = reinterpret_cast<decltype(hw_get_format)>(sym("snd_pcm_hw_params_get_format"));
 
-        return pcm_open && pcm_close && pcm_prepare && pcm_writei && hw_malloc && hw_free &&
-               hw_any && hw_set_rate_resample && hw_set_access && hw_set_format &&
-               hw_set_channels && hw_set_rate_near && hw_apply && hw_get_rate &&
-               hw_get_channels && hw_get_format;
+            loaded = pcm_open && pcm_close && pcm_prepare && pcm_writei && hw_malloc && hw_free &&
+                     hw_any && hw_set_rate_resample && hw_set_access && hw_set_format &&
+                     hw_set_channels && hw_set_rate_near && hw_apply && hw_get_rate &&
+                     hw_get_channels && hw_get_format;
+        });
+        return loaded;
     }
 };
 
@@ -456,20 +461,24 @@ struct PulseApi {
     int (*simple_flush)(void *, int *){nullptr};
     const char *(*strerror_fn)(int){nullptr};
 
+    std::once_flag load_once;
+    bool loaded{false};
+
     bool load() {
-        if (handle != nullptr) {
-            return true;
-        }
-        handle = dlopen("libpulse-simple.so.0", RTLD_LAZY | RTLD_LOCAL);
-        if (handle == nullptr) {
-            return false;
-        }
-        simple_new = reinterpret_cast<decltype(simple_new)>(dlsym(handle, "pa_simple_new"));
-        simple_free = reinterpret_cast<decltype(simple_free)>(dlsym(handle, "pa_simple_free"));
-        simple_write = reinterpret_cast<decltype(simple_write)>(dlsym(handle, "pa_simple_write"));
-        simple_flush = reinterpret_cast<decltype(simple_flush)>(dlsym(handle, "pa_simple_flush"));
-        strerror_fn = reinterpret_cast<decltype(strerror_fn)>(dlsym(handle, "pa_strerror"));
-        return simple_new && simple_free && simple_write && simple_flush;
+        std::call_once(load_once, [this]() {
+            handle = dlopen("libpulse-simple.so.0", RTLD_LAZY | RTLD_LOCAL);
+            if (handle == nullptr) {
+                loaded = false;
+                return;
+            }
+            simple_new = reinterpret_cast<decltype(simple_new)>(dlsym(handle, "pa_simple_new"));
+            simple_free = reinterpret_cast<decltype(simple_free)>(dlsym(handle, "pa_simple_free"));
+            simple_write = reinterpret_cast<decltype(simple_write)>(dlsym(handle, "pa_simple_write"));
+            simple_flush = reinterpret_cast<decltype(simple_flush)>(dlsym(handle, "pa_simple_flush"));
+            strerror_fn = reinterpret_cast<decltype(strerror_fn)>(dlsym(handle, "pa_strerror"));
+            loaded = simple_new && simple_free && simple_write && simple_flush;
+        });
+        return loaded;
     }
 };
 
@@ -602,10 +611,43 @@ struct zlaf_audio_stream_s {
 
     std::atomic<bool> stop_requested{false};
     std::atomic<bool> paused{false};
-    std::atomic<bool> flush_requested{false};
+    std::atomic<bool> worker_running{false};
+    std::mutex flush_mtx;
+    std::condition_variable flush_cv;
+    std::atomic<uint64_t> flush_req_seq{0};
+    std::atomic<uint64_t> flush_ack_seq{0};
     std::atomic<float> linear_gain{1.0f};
     std::atomic<uint64_t> frames_rendered{0};
     std::atomic<uint64_t> underrun_count{0};
+
+    // Invoked exclusively on the render consumer thread so read_pos_ never races with producer writes.
+    template <typename ResetFn>
+    void service_pending_flush(ResetFn &&on_reset) noexcept {
+        const uint64_t req = flush_req_seq.load(std::memory_order_acquire);
+        if (req <= flush_ack_seq.load(std::memory_order_relaxed)) {
+            return;
+        }
+        ring.clear();
+        on_reset();
+        {
+            std::lock_guard<std::mutex> lk(flush_mtx);
+            flush_ack_seq.store(req, std::memory_order_release);
+        }
+        flush_cv.notify_all();
+    }
+
+    void on_worker_exit() noexcept {
+        {
+            std::lock_guard<std::mutex> lk(flush_mtx);
+            worker_running.store(false, std::memory_order_release);
+            const uint64_t req = flush_req_seq.load(std::memory_order_acquire);
+            if (flush_ack_seq.load(std::memory_order_relaxed) < req) {
+                ring.clear();
+                flush_ack_seq.store(req, std::memory_order_release);
+            }
+        }
+        flush_cv.notify_all();
+    }
 
     mutable std::mutex meta_mutex;
     std::string active_hw_id;
@@ -1104,23 +1146,33 @@ ZLAF_API int zlaf_audio_stream_open(
             return;
         }
 
+        stream->worker_running.store(true, std::memory_order_release);
         init_state.store(1, std::memory_order_release);
 
         const size_t frame_bytes = static_cast<size_t>(stream->stream_channels) * static_cast<size_t>(stream->stream_container_bytes);
         bool running_hw = true;
+        int excl_timeouts = 0;
+        int getbuf_failures = 0;
 
         while (!stream->stop_requested.load(std::memory_order_acquire)) {
-            if (stream->flush_requested.exchange(false, std::memory_order_acq_rel)) {
-                stream->ring.clear();
-            }
+            stream->service_pending_flush([&]() {
+                if (!running_hw) {
+                    client->Reset();
+                }
+            });
 
             const bool want_pause = stream->paused.load(std::memory_order_acquire);
             if (want_pause && running_hw) {
                 client->Stop();
                 running_hw = false;
             } else if (!want_pause && !running_hw) {
-                client->Start();
+                if (FAILED(client->Start())) {
+                    std::lock_guard<std::mutex> lk(stream->meta_mutex);
+                    stream->last_error = "WASAPI audio endpoint failed to resume playback.";
+                    break;
+                }
                 running_hw = true;
+                excl_timeouts = 0;
             }
             if (want_pause) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -1131,8 +1183,21 @@ ZLAF_API int zlaf_audio_stream_open(
             if (stream->exclusive) {
                 const DWORD wait_rc = WaitForSingleObject(event_handle, 50);
                 if (wait_rc != WAIT_OBJECT_0) {
+                    if (wait_rc == WAIT_FAILED) {
+                        std::lock_guard<std::mutex> lk(stream->meta_mutex);
+                        stream->last_error = "WASAPI exclusive event wait failed during playback.";
+                        break;
+                    }
+                    UINT32 pad_chk = 0;
+                    const HRESULT hr_chk = client->GetCurrentPadding(&pad_chk);
+                    if (FAILED(hr_chk) || ++excl_timeouts >= 40) {
+                        std::lock_guard<std::mutex> lk(stream->meta_mutex);
+                        stream->last_error = "WASAPI exclusive audio endpoint stopped responding or disconnected.";
+                        break;
+                    }
                     continue;
                 }
+                excl_timeouts = 0;
                 frames_to_write = buffer_frames;
             } else {
                 UINT32 padding = 0;
@@ -1151,14 +1216,20 @@ ZLAF_API int zlaf_audio_stream_open(
             BYTE *dst = nullptr;
             hr_w = render->GetBuffer(frames_to_write, &dst);
             if (FAILED(hr_w) || dst == nullptr) {
-                if (hr_w == AUDCLNT_E_DEVICE_INVALIDATED) {
+                if (hr_w == AUDCLNT_E_DEVICE_INVALIDATED ||
+                    hr_w == AUDCLNT_E_RESOURCES_INVALIDATED ||
+                    hr_w == AUDCLNT_E_SERVICE_NOT_RUNNING ||
+                    hr_w == AUDCLNT_E_ENDPOINT_CREATE_FAILED ||
+                    hr_w == AUDCLNT_E_CPUUSAGE_EXCEEDED ||
+                    ++getbuf_failures >= 16) {
                     std::lock_guard<std::mutex> lk(stream->meta_mutex);
-                    stream->last_error = "Audio output device disconnected during playback.";
+                    stream->last_error = "Audio output device disconnected or invalidated during playback.";
                     break;
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
                 continue;
             }
+            getbuf_failures = 0;
 
             const size_t want_bytes = static_cast<size_t>(frames_to_write) * frame_bytes;
             const size_t got_bytes = stream->ring.read(dst, want_bytes);
@@ -1199,6 +1270,7 @@ ZLAF_API int zlaf_audio_stream_open(
         en->Release();
         if (event_handle) CloseHandle(event_handle);
         if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
+        stream->on_worker_exit();
     });
 
     while (init_state.load(std::memory_order_acquire) == 0) {
@@ -1321,6 +1393,7 @@ ZLAF_API int zlaf_audio_stream_open(
         stream->backend_label = "Direct ALSA hw: (bit-perfect)";
         stream->alsa_pcm = pcm;
         stream->alsa_format = chosen_fmt;
+        stream->worker_running.store(true, std::memory_order_release);
 
         stream->worker = std::jthread([stream]() {
             auto& a = alsa_api();
@@ -1328,9 +1401,10 @@ ZLAF_API int zlaf_audio_stream_open(
             const size_t chunk_frames = 512;
             std::vector<uint8_t> buf(chunk_frames * frame_bytes, 0);
             while (!stream->stop_requested.load(std::memory_order_acquire)) {
-                if (stream->flush_requested.exchange(false, std::memory_order_acq_rel)) {
-                    stream->ring.clear();
-                }
+                stream->service_pending_flush([&]() {
+                    if (a.pcm_drop) a.pcm_drop(stream->alsa_pcm);
+                    a.pcm_prepare(stream->alsa_pcm);
+                });
                 if (stream->paused.load(std::memory_order_acquire)) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     continue;
@@ -1344,10 +1418,13 @@ ZLAF_API int zlaf_audio_stream_open(
                 long wr = a.pcm_writei(stream->alsa_pcm, buf.data(), static_cast<unsigned long>(frames));
                 if (wr < 0) {
                     stream->underrun_count.fetch_add(1, std::memory_order_relaxed);
-                    if (a.pcm_recover) {
-                        a.pcm_recover(stream->alsa_pcm, static_cast<int>(wr), 1);
-                    } else {
-                        a.pcm_prepare(stream->alsa_pcm);
+                    const int rec = a.pcm_recover
+                        ? a.pcm_recover(stream->alsa_pcm, static_cast<int>(wr), 1)
+                        : a.pcm_prepare(stream->alsa_pcm);
+                    if (rec < 0) {
+                        std::lock_guard<std::mutex> lk(stream->meta_mutex);
+                        stream->last_error = "ALSA hardware device disconnected or unrecoverable write error.";
+                        break;
                     }
                 } else {
                     stream->frames_rendered.fetch_add(static_cast<uint64_t>(wr), std::memory_order_relaxed);
@@ -1356,6 +1433,7 @@ ZLAF_API int zlaf_audio_stream_open(
             if (a.pcm_drop) a.pcm_drop(stream->alsa_pcm);
             a.pcm_close(stream->alsa_pcm);
             stream->alsa_pcm = nullptr;
+            stream->on_worker_exit();
         });
 
         *out_stream = stream;
@@ -1399,17 +1477,17 @@ ZLAF_API int zlaf_audio_stream_open(
         stream->active_name = "PipeWire / PulseAudio Shared";
         stream->backend_label = "PulseAudio/PipeWire Shared (not bit-perfect)";
         stream->pulse_simple = pa;
+        stream->worker_running.store(true, std::memory_order_release);
 
         stream->worker = std::jthread([stream]() {
             auto& p = pulse_api();
             const size_t frame_bytes = static_cast<size_t>(stream->stream_channels) * 4;
             std::vector<uint8_t> buf(512 * frame_bytes, 0);
             while (!stream->stop_requested.load(std::memory_order_acquire)) {
-                if (stream->flush_requested.exchange(false, std::memory_order_acq_rel)) {
-                    stream->ring.clear();
+                stream->service_pending_flush([&]() {
                     int pe = 0;
                     p.simple_flush(stream->pulse_simple, &pe);
-                }
+                });
                 if (stream->paused.load(std::memory_order_acquire)) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     continue;
@@ -1431,10 +1509,19 @@ ZLAF_API int zlaf_audio_stream_open(
                 int pe = 0;
                 if (p.simple_write(stream->pulse_simple, buf.data(), frames * frame_bytes, &pe) >= 0) {
                     stream->frames_rendered.fetch_add(frames, std::memory_order_relaxed);
+                } else {
+                    std::string em = "PulseAudio/PipeWire playback stream write failed";
+                    if (p.strerror_fn) em += std::string(": ") + p.strerror_fn(pe);
+                    {
+                        std::lock_guard<std::mutex> lk(stream->meta_mutex);
+                        stream->last_error = std::move(em);
+                    }
+                    break;
                 }
             }
             p.simple_free(stream->pulse_simple);
             stream->pulse_simple = nullptr;
+            stream->on_worker_exit();
         });
 
         *out_stream = stream;
@@ -1458,6 +1545,18 @@ ZLAF_API int zlaf_audio_stream_write_pcm(
     }
     if (stream == nullptr || (pcm_len > 0 && pcm_data == nullptr)) {
         return ZLAF_ERR_INVALID_ARG;
+    }
+    if (stream->stop_requested.load(std::memory_order_acquire)) {
+        return ZLAF_ERR_CANCELLED;
+    }
+    if (!stream->worker_running.load(std::memory_order_acquire)) {
+        return ZLAF_ERR_IO;
+    }
+    {
+        std::lock_guard<std::mutex> lk(stream->meta_mutex);
+        if (!stream->last_error.empty()) {
+            return ZLAF_ERR_IO;
+        }
     }
     const size_t in_frame_bytes = static_cast<size_t>(stream->src_channels) * static_cast<size_t>(stream->src_sample_width);
     const size_t out_frame_bytes = static_cast<size_t>(stream->stream_channels) * static_cast<size_t>(stream->stream_container_bytes);
@@ -1542,8 +1641,23 @@ ZLAF_API int zlaf_audio_stream_flush(zlaf_audio_stream_t *stream) {
     if (stream == nullptr) {
         return ZLAF_ERR_INVALID_ARG;
     }
-    stream->ring.clear();
-    stream->flush_requested.store(true, std::memory_order_release);
+    std::unique_lock<std::mutex> lk(stream->flush_mtx);
+    if (!stream->worker_running.load(std::memory_order_acquire) ||
+        stream->stop_requested.load(std::memory_order_acquire)) {
+        if (!stream->worker_running.load(std::memory_order_acquire)) {
+            stream->ring.clear();
+        }
+        return ZLAF_OK;
+    }
+    const uint64_t req = stream->flush_req_seq.fetch_add(1, std::memory_order_acq_rel) + 1;
+    stream->flush_cv.wait_for(lk, std::chrono::milliseconds(500), [stream, req]() {
+        return stream->flush_ack_seq.load(std::memory_order_acquire) >= req ||
+               !stream->worker_running.load(std::memory_order_acquire) ||
+               stream->stop_requested.load(std::memory_order_acquire);
+    });
+    if (!stream->worker_running.load(std::memory_order_acquire)) {
+        stream->ring.clear();
+    }
     return ZLAF_OK;
 }
 
@@ -1576,6 +1690,7 @@ ZLAF_API void zlaf_audio_stream_close(zlaf_audio_stream_t *stream) {
         return;
     }
     stream->stop_requested.store(true, std::memory_order_release);
+    stream->flush_cv.notify_all();
     if (stream->worker.joinable()) {
         stream->worker.join();
     }

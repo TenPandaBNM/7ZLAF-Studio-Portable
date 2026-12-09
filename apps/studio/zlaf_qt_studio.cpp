@@ -200,6 +200,63 @@ int run_self_test(zlaf::qt::PreviewWindow &win) {
             std::fprintf(stderr, "SELF-TEST FAILED: simulated upgrade QSettings was not preserved silently\n");
             return 1;
         }
+
+        /* Exercise Windows MSI installer initial defaults seeding & non-overwrite of existing user preferences */
+        QSettings msi_fresh_cfg(setup_tmp.filePath(QStringLiteral("msi_fresh.ini")), QSettings::IniFormat);
+        const QString msi_out = QDir::cleanPath(setup_tmp.filePath(QStringLiteral("msi_rips")));
+        QMap<QString, QString> msi_vals;
+        msi_vals.insert(QStringLiteral("OutputDirectory"), msi_out);
+        msi_vals.insert(QStringLiteral("DefaultColorTheme"), QStringLiteral("dark"));
+        msi_vals.insert(QStringLiteral("DefaultEncoderMode"), QString::fromLatin1(ZLAF_BACKEND_V6_POTATO));
+        msi_vals.insert(QStringLiteral("DefaultCdAutoLoad"), QStringLiteral("0"));
+        msi_vals.insert(QStringLiteral("DefaultOnlineArt"), QStringLiteral("0"));
+        zlaf::qt::apply_windows_installer_initial_defaults(msi_fresh_cfg, msi_vals);
+        if (msi_fresh_cfg.value(QStringLiteral("setup/default_output_dir")).toString() != msi_out ||
+            msi_fresh_cfg.value(QStringLiteral("appearance/theme")).toString() != QStringLiteral("dark") ||
+            msi_fresh_cfg.value(QStringLiteral("conversion/encoder_backend")).toString() != QString::fromLatin1(ZLAF_BACKEND_V6_POTATO) ||
+            msi_fresh_cfg.value(QStringLiteral("placeholders/cd_auto_load_var"), true).toBool() != false ||
+            msi_fresh_cfg.value(QStringLiteral("cd/auto_online_metadata"), true).toBool() != false) {
+            std::fprintf(stderr, "SELF-TEST FAILED: apply_windows_installer_initial_defaults did not seed unset QSettings keys\n");
+            return 1;
+        }
+
+        QSettings msi_existing_cfg(setup_tmp.filePath(QStringLiteral("msi_existing.ini")), QSettings::IniFormat);
+        const QString user_out = QDir::cleanPath(setup_tmp.filePath(QStringLiteral("user_rips")));
+        msi_existing_cfg.setValue(QStringLiteral("setup/default_output_dir"), user_out);
+        msi_existing_cfg.setValue(QStringLiteral("appearance/theme"), QStringLiteral("light"));
+        msi_existing_cfg.setValue(QStringLiteral("conversion/encoder_backend"), QString::fromLatin1(ZLAF_BACKEND_V6_HIGH));
+        msi_existing_cfg.setValue(QStringLiteral("placeholders/cd_auto_load_var"), true);
+        msi_existing_cfg.setValue(QStringLiteral("cd/auto_online_metadata"), true);
+        zlaf::qt::apply_windows_installer_initial_defaults(msi_existing_cfg, msi_vals);
+        if (msi_existing_cfg.value(QStringLiteral("setup/default_output_dir")).toString() != user_out ||
+            msi_existing_cfg.value(QStringLiteral("appearance/theme")).toString() != QStringLiteral("light") ||
+            msi_existing_cfg.value(QStringLiteral("conversion/encoder_backend")).toString() != QString::fromLatin1(ZLAF_BACKEND_V6_HIGH) ||
+            msi_existing_cfg.value(QStringLiteral("placeholders/cd_auto_load_var"), false).toBool() != true ||
+            msi_existing_cfg.value(QStringLiteral("cd/auto_online_metadata"), false).toBool() != true) {
+            std::fprintf(stderr, "SELF-TEST FAILED: apply_windows_installer_initial_defaults overwrote pre-existing user preferences\n");
+            return 1;
+        }
+    }
+
+    /* Exercise batch override_tags toggle gating on Batch Converter page */
+    if (auto *batch_page = win.batch_conversion_page()) {
+        if (auto *ov_chk = win.placeholder_toggle(QStringLiteral("batch_override_tags_var"))) {
+            const bool was_checked = ov_chk->isChecked();
+            ov_chk->setChecked(false);
+            QApplication::processEvents();
+            if (batch_page->artist_edit()->isEnabled() || batch_page->album_edit()->isEnabled() || batch_page->year_edit()->isEnabled()) {
+                std::fprintf(stderr, "SELF-TEST FAILED: batch override fields remained enabled when batch_override_tags_var was unchecked\n");
+                return 1;
+            }
+            ov_chk->setChecked(true);
+            QApplication::processEvents();
+            if (!batch_page->artist_edit()->isEnabled() || !batch_page->album_edit()->isEnabled() || !batch_page->year_edit()->isEnabled()) {
+                std::fprintf(stderr, "SELF-TEST FAILED: batch override fields did not enable when batch_override_tags_var was checked\n");
+                return 1;
+            }
+            ov_chk->setChecked(was_checked);
+            QApplication::processEvents();
+        }
     }
 
     win.close();
@@ -350,8 +407,8 @@ int main(int argc, char *argv[]) {
     }
 
     QApplication app(argc, argv);
-#if defined(__linux__) && !defined(__ANDROID__)
-    app.setDesktopFileName(QStringLiteral("io.github.zlaf7.Studio"));
+#if !defined(_WIN32)
+    app.setDesktopFileName(QStringLiteral("com.github.TenPandaBNM.ZLAFStudio"));
 #endif
 
     if (self_test || !dump_dir.isEmpty()) {

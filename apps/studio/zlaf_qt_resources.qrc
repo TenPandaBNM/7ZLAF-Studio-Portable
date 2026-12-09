@@ -11,7 +11,7 @@
     <file alias="LGPL-3.0.txt">../../third_party/licenses/LGPL-3.0.txt</file>
     <file alias="GPL-3.0.txt">../../third_party/licenses/GPL-3.0.txt</file>
     <file alias="Qt6-LGPL-NOTICE.txt">../../third_party/licenses/Qt6-LGPL-NOTICE.txt</file>
-    <file alias="lfreist-hwinfo-MIT.txt">../../third_party/hwinfo/prebuilt/licenses/lfreist-hwinfo-MIT.txt</file>
+    <file alias="lfreist-hwinfo-MIT.txt">../../third_party/licenses/lfreist-hwinfo-MIT.txt</file>
     <file alias="PCI-IDS-LICENSE.txt">../../third_party/hwinfo/PCI-IDS-LICENSE.txt</file>
   </qresource>
 </RCC>

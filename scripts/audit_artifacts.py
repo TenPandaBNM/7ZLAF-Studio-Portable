@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import argparse
 import csv
 import hashlib
 from pathlib import Path
 import re
 import struct
+import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -55,18 +57,28 @@ KNOWN_COPYLEFT_NAMES = {
     "libqt6virtualkeyboard.so",
 }
 
+KNOWN_COPYLEFT_NAME_RE = re.compile(
+    r"(?:ffmpeg|avcodec|avdevice|avfilter|avformat|avutil|swresample|swscale|fdk[-_]?aac|x264|x265|virtualkeyboard|mutagen)",
+    re.IGNORECASE,
+)
+
 QT_LGPL_DLL_PREFIXES = ("qt6", "qwindows", "qmodernwindowsstyle", "qsvg", "qgif", "qicns", "qico", "qjpeg", "qtga", "qtiff", "qwbmp", "qwebp", "qtuiotouch", "qnetworklistmanager", "qcertonly", "qschannel")
+
+
+def is_known_copyleft_binary_name(name: str) -> bool:
+    base = Path(name.lower()).name
+    return base in KNOWN_COPYLEFT_NAMES or bool(KNOWN_COPYLEFT_NAME_RE.search(base))
 
 
 def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def scan_string_hits(data: bytes, filename_lower: str) -> tuple[list[str], list[str]]:
+def scan_string_hits(data: bytes, filename_lower: str, *, is_binary: bool = True) -> tuple[list[str], list[str]]:
     hits: list[str] = []
     evidence: list[str] = []
     base = Path(filename_lower).name
-    if base in KNOWN_COPYLEFT_NAMES:
+    if is_binary and is_known_copyleft_binary_name(base):
         hits.append("known_copyleft_name")
         evidence.append(f"[known_copyleft_name] matched '{base}'")
 
@@ -236,7 +248,7 @@ def scan_apk_entries(apk_path: Path, rel_prefix: str) -> list[dict[str, str]]:
             if not (is_so or is_dex or is_lic):
                 continue
             data = zf.read(name)
-            hits, evidence = scan_string_hits(data, low)
+            hits, evidence = scan_string_hits(data, low, is_binary=(is_so or is_dex))
             if is_dex and not hits:
                 # Match original audit behavior: only include DEX files if they contain copyleft/license string hits
                 continue
@@ -248,9 +260,15 @@ def scan_apk_entries(apk_path: Path, rel_prefix: str) -> list[dict[str, str]]:
                     soname = Path(name).name
             elif is_lic:
                 arch = ""
-            flagged = [d for d in deps if d.lower() in KNOWN_COPYLEFT_NAMES]
-            copyleft_hits = [h for h in hits if h in ("nonfree_flag", "fdk_aac_flag", "build_copyleft_flag", "lgpl_mention", "gpl_mention", "known_copyleft_name")]
-            if copyleft_hits or flagged:
+            flagged = [d for d in deps if is_known_copyleft_binary_name(d)]
+            taint_name = (is_so or is_dex) and (
+                is_known_copyleft_binary_name(low) or (bool(soname) and is_known_copyleft_binary_name(soname))
+            )
+            copyleft_hits = [
+                h for h in hits
+                if h in ("nonfree_flag", "fdk_aac_flag", "build_copyleft_flag", "lgpl_mention", "gpl_mention", "known_copyleft_name")
+            ]
+            if copyleft_hits or flagged or taint_name:
                 status = "needs-review"
             elif is_lic and hits:
                 status = "verified-permissive-notice"
@@ -363,27 +381,42 @@ def scan_android_gradle() -> list[dict[str, str]]:
     return rows
 
 
-def scan_windows_msi_stage() -> list[dict[str, str]]:
-    stage_dir = ROOT / "packaging" / "windows" / "build" / "msi-stage"
+def scan_windows_msi_stage(stage_dir: Path | None = None, root_dir: Path | None = None) -> list[dict[str, str]]:
+    if stage_dir is None:
+        stage_dir = ROOT / "packaging" / "windows" / "build" / "msi-stage"
+    if root_dir is None:
+        root_dir = ROOT
     rows: list[dict[str, str]] = []
     if not stage_dir.is_dir():
         return rows
     for path in sorted(stage_dir.rglob("*")):
         if not path.is_file():
             continue
-        rel = path.relative_to(ROOT).as_posix()
+        try:
+            rel = path.relative_to(root_dir).as_posix()
+        except ValueError:
+            rel = path.relative_to(stage_dir).as_posix()
         low = path.name.lower()
         is_pe = low.endswith((".exe", ".dll"))
         is_lic = path.parent.name.lower() == "licenses" or low.endswith((".spdx", ".txt"))
         if not (is_pe or is_lic):
             continue
         data = path.read_bytes()
-        hits, evidence = scan_string_hits(data, low)
+        hits, evidence = scan_string_hits(data, low, is_binary=is_pe)
         arch, deps = parse_pe_info(data) if is_pe else ("", [])
-        flagged = [d for d in deps if d.lower() in KNOWN_COPYLEFT_NAMES]
+        flagged = [d for d in deps if is_known_copyleft_binary_name(d)]
+        taint_hits = [
+            h for h in hits
+            if h in ("known_copyleft_name", "nonfree_flag", "fdk_aac_flag", "build_copyleft_flag")
+        ]
 
         stem = path.stem.lower()
-        if low in ("7zlaf-studio.exe", "7zlaf-cli.exe", "7zlaf_core.dll"):
+        # Evaluate copyleft/nonfree binary taint BEFORE first-party or Qt6 LGPL prefix rules
+        if is_pe and (flagged or taint_hits or is_known_copyleft_binary_name(low)):
+            status = "needs-review"
+        elif is_lic and any(h in ("nonfree_flag", "fdk_aac_flag", "build_copyleft_flag") for h in hits):
+            status = "needs-review"
+        elif low in ("7zlaf-studio.exe", "7zlaf-cli.exe", "7zlaf_core.dll"):
             status = "verified-first-party-0bsd-mit-static"
             evidence.append("First-party C11/C++23 binary; static 0BSD liblzma + MIT lfreist/hwinfo (notices in licenses/)")
         elif is_pe and stem.startswith(QT_LGPL_DLL_PREFIXES):
@@ -391,8 +424,6 @@ def scan_windows_msi_stage() -> list[dict[str, str]]:
             evidence.append("Qt 6.8.3 dynamic shared library/plugin under LGPL-3.0 (LGPL-3.0.txt, GPL-3.0.txt, Qt6-LGPL-NOTICE.txt & SPDX staged)")
         elif is_lic:
             status = "bundled-license-or-spdx-notice"
-        elif flagged:
-            status = "needs-review"
         else:
             status = "needs-review"
 
@@ -423,16 +454,56 @@ def write_csv(path: Path, columns: list[str], rows: list[dict[str, str]]) -> Non
         writer.writerows(rows)
 
 
-def main() -> None:
-    apk_path = ROOT / "android" / "dist" / "7ZLAF-Player-V0.0.0.2-a.apk"
-    apk_rows_short = scan_apk_entries(apk_path, "7ZLAF-Player-V0.0.0.2-a.apk")
-    apk_rows_rel = scan_apk_entries(apk_path, "android/dist/7ZLAF-Player-V0.0.0.2-a.apk")
-    gradle_rows = scan_android_gradle()
-    msi_rows = scan_windows_msi_stage()
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--msi-stage",
+        type=Path,
+        default=ROOT / "packaging" / "windows" / "build" / "msi-stage",
+        help="Path to staged Windows MSI payload directory",
+    )
+    parser.add_argument(
+        "--apk",
+        type=Path,
+        default=ROOT / "android" / "dist" / "7ZLAF-Player-V0.0.0.2-a.apk",
+        help="Path to built Android APK artifact",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=AUDITS_DIR,
+        help="Directory where audit CSV reports are written",
+    )
+    parser.add_argument(
+        "--allow-missing",
+        action="store_true",
+        help="Do not fail when msi-stage or Android APK artifacts are absent",
+    )
+    args = parser.parse_args(argv)
 
-    write_csv(AUDITS_DIR / "apk_audit.csv", AUDIT_COLUMNS, apk_rows_short)
-    write_csv(AUDITS_DIR / "android_audit.csv", AUDIT_COLUMNS, gradle_rows + apk_rows_rel)
-    write_csv(AUDITS_DIR / "native_lib_audit.csv", AUDIT_COLUMNS, gradle_rows + apk_rows_rel + msi_rows)
+    missing: list[str] = []
+    if not args.msi_stage.is_dir():
+        missing.append(f"Windows MSI stage directory is missing: {args.msi_stage}")
+    if not args.apk.is_file():
+        missing.append(f"Android APK artifact is missing: {args.apk}")
+    if missing and not args.allow_missing:
+        for msg in missing:
+            print(f"ERROR: {msg}", file=sys.stderr)
+        raise SystemExit(1)
+
+    apk_path = args.apk
+    try:
+        apk_rel_prefix = apk_path.resolve().relative_to(ROOT.resolve()).as_posix()
+    except ValueError:
+        apk_rel_prefix = apk_path.name
+    apk_rows_short = scan_apk_entries(apk_path, apk_path.name)
+    apk_rows_rel = scan_apk_entries(apk_path, apk_rel_prefix)
+    gradle_rows = scan_android_gradle()
+    msi_rows = scan_windows_msi_stage(args.msi_stage)
+
+    write_csv(args.out_dir / "apk_audit.csv", AUDIT_COLUMNS, apk_rows_short)
+    write_csv(args.out_dir / "android_audit.csv", AUDIT_COLUMNS, gradle_rows + apk_rows_rel)
+    write_csv(args.out_dir / "native_lib_audit.csv", AUDIT_COLUMNS, gradle_rows + apk_rows_rel + msi_rows)
 
     print(
         f"Audit complete: apk_audit={len(apk_rows_short)} rows, "
@@ -443,6 +514,8 @@ def main() -> None:
     print(f"Unresolved 'needs-review' rows across active desktop + Android artifacts: {len(needs_review)}")
     for item in needs_review:
         print(f"  - {item}")
+    if needs_review:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -10,12 +10,15 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPixmap>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -1404,6 +1407,7 @@ void DiscPage::rip() {
     const QString profile_name = resolve_effective_encoder_profile(backend_id, profile_->currentText());
     const int read_offset = read_offset_spin_->value();
     const bool want_c2 = use_c2_ && use_c2_->isChecked();
+    const bool want_ctdb = use_ctdb_ && use_ctdb_->isChecked();
     const bool want_log = save_log_ && save_log_->isChecked();
     const bool want_eject = auto_eject_ && auto_eject_->isChecked();
     const bool want_autoload = autoload_ && autoload_->isChecked();
@@ -1413,6 +1417,14 @@ void DiscPage::rip() {
     const QString album = album_entry_->text().trimmed();
     const QString year = year_entry_->text().trimmed();
 
+    if (want_ctdb && selected.size() != toc_snap.tracks.size()) {
+        emit media_->job_failed(QStringLiteral(
+            "CTDB whole-disc verification requires all audio tracks on the disc to be selected; "
+            "select all tracks or disable 'CTDB whole-disc verify and Reed-Solomon repair' in Settings > CD ripper."
+        ));
+        return;
+    }
+
     auto created_files = std::make_shared<QStringList>();
     auto summary_out = std::make_shared<QString>();
     auto ejected_out = std::make_shared<bool>(false);
@@ -1420,12 +1432,26 @@ void DiscPage::rip() {
     media_->run_job(
         QStringLiteral("Task"),
         [=](CancellationToken &cancel, const std::function<void(const QString &)> &progress, QString &err_out) {
+            if (want_ctdb && selected.size() != toc_snap.tracks.size()) {
+                err_out = QStringLiteral(
+                    "CTDB whole-disc verification requires all audio tracks on the disc to be selected; "
+                    "select all tracks or disable 'CTDB whole-disc verify and Reed-Solomon repair' in Settings > CD ripper."
+                );
+                return;
+            }
+
             QString busy;
             if (!try_claim_optical_drive(toc_snap.device, QStringLiteral("CD rip"), &busy)) {
                 err_out = QStringLiteral("Optical drive %1 is busy (%2).").arg(toc_snap.device, busy);
                 return;
             }
-            auto rel_guard = [&]() { release_optical_drive(toc_snap.device, QStringLiteral("CD rip")); };
+            bool drive_released = false;
+            auto rel_guard = [&]() {
+                if (!drive_released) {
+                    release_optical_drive(toc_snap.device, QStringLiteral("CD rip"));
+                    drive_released = true;
+                }
+            };
 
             QDir dir(out_dir);
             if (!dir.exists() && !dir.mkpath(QStringLiteral("."))) {
@@ -1434,9 +1460,17 @@ void DiscPage::rip() {
                 return;
             }
 
-            /* Pre-check non-overwrite for all target files */
+            /* Pre-check non-overwrite and duplicate target filenames for all selected tracks */
+            QSet<QString> planned_targets;
             for (const auto &[tr, ttl] : selected) {
                 const QString dst = dir.filePath(cd_rip_track_filename(tr.track_number, is_7z, ttl));
+                const QString dst_key = dst.toCaseFolded();
+                if (planned_targets.contains(dst_key)) {
+                    rel_guard();
+                    err_out = QStringLiteral("Track titles produce duplicate output filename: %1").arg(QFileInfo(dst).fileName());
+                    return;
+                }
+                planned_targets.insert(dst_key);
                 if (QFileInfo::exists(dst)) {
                     rel_guard();
                     err_out = QStringLiteral("Output already exists (refusing to overwrite): %1").arg(QDir::toNativeSeparators(dst));
@@ -1462,56 +1496,33 @@ void DiscPage::rip() {
                 }
             }
 
+            QTemporaryDir stage_dir(dir.filePath(QStringLiteral(".zlaf_cd_stage_XXXXXX")));
+            if (!stage_dir.isValid()) {
+                rel_guard();
+                err_out = QStringLiteral("Cannot create temporary staging folder inside: %1").arg(QDir::toNativeSeparators(out_dir));
+                return;
+            }
+            const QDir stage_qdir(stage_dir.path());
+
             QStringList log_lines;
             log_lines << QStringLiteral("7ZLAF Studio Native C++23 CD Rip Log — %1").arg(QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
-            log_lines << QStringLiteral("Drive: %1 | DiscID: %2 | Mode: %3 | C2: %4 | Offset: %5 samples")
-                             .arg(toc_snap.device, toc_snap.musicbrainz_disc_id, is_fast ? QStringLiteral("Fast/Burst") : QStringLiteral("Secure"),
-                                  want_c2 ? QStringLiteral("Yes") : QStringLiteral("No"))
+            log_lines << QStringLiteral("Drive: %1 | DiscID: %2 | Mode: %3 | C2: %4 | CTDB: %5 | Offset: %6 samples")
+                             .arg(toc_snap.device,
+                                  toc_snap.musicbrainz_disc_id,
+                                  is_fast ? QStringLiteral("Fast/Burst") : QStringLiteral("Secure"),
+                                  want_c2 ? QStringLiteral("Yes") : QStringLiteral("No"),
+                                  want_ctdb ? QStringLiteral("Yes") : QStringLiteral("No"))
                              .arg(read_offset);
 
-            for (size_t idx = 0; idx < selected.size(); ++idx) {
-                if (cancel.is_cancelled()) break;
-                const auto &[tr, ttl] = selected[idx];
+            auto publish_staged_track = [&](const CdTrackEntry &tr,
+                                            const QString &ttl,
+                                            const QString &src_wav_path,
+                                            const zlaf_cd_rip_result_t &rstats) -> bool {
                 const QString final_title = ttl.isEmpty()
                                                 ? QStringLiteral("Track %1").arg(tr.track_number, 2, 10, QLatin1Char('0'))
                                                 : ttl;
                 const QString dst_path = dir.filePath(cd_rip_track_filename(tr.track_number, is_7z, ttl));
-                const QString tmp_wav = dir.filePath(QStringLiteral(".zlaf_stage_track_%1.wav").arg(tr.track_number, 2, 10, QLatin1Char('0')));
-                QFile::remove(tmp_wav);
-
-                progress(QStringLiteral("Ripping track %1/%2 (%3)...").arg(idx + 1).arg(selected.size()).arg(final_title));
-
-                zlaf_cd_rip_options_t ropts{};
-                ropts.read_mode = is_fast ? ZLAF_CD_READ_FAST : ZLAF_CD_READ_SECURE;
-                ropts.use_c2 = want_c2 ? 1 : 0;
-                ropts.read_offset_samples = read_offset;
-                ropts.allow_concealment = 0;
-                ropts.output_format = ZLAF_CD_OUT_WAV;
-                ropts.overwrite = 1;
-                ropts.cancel_flag = &cancel.c_flag;
-
-                zlaf_cd_rip_result_t rstats{};
-                char rerr[512]{};
-                const QByteArray wav_u8 = tmp_wav.toUtf8();
-                const int rc = zlaf_cd_rip_track(
-                    dev_u8.constData(),
-                    tr.start_lba,
-                    tr.start_lba + tr.sectors,
-                    toc_snap.audio_leadout_lba,
-                    wav_u8.constData(),
-                    &ropts,
-                    &rstats,
-                    rerr,
-                    sizeof(rerr)
-                );
-                if (rc != ZLAF_OK) {
-                    QFile::remove(tmp_wav);
-                    rel_guard();
-                    if (!cancel.is_cancelled()) {
-                        err_out = rerr[0] ? QString::fromUtf8(rerr) : QStringLiteral("CD rip failed on track %1.").arg(tr.track_number);
-                    }
-                    return;
-                }
+                const QByteArray wav_u8 = src_wav_path.toUtf8();
 
                 QMap<QString, QString> tmap;
                 tmap[QStringLiteral("title")] = final_title;
@@ -1538,15 +1549,14 @@ void DiscPage::rip() {
                     eopts.cancel_flag = &cancel.c_flag;
                     zlaf_encode_stats_t estats{};
                     const int erc = zlaf_encode_wav_to_v5_file(wav_u8.constData(), dst_u8.constData(), 0, &eopts, &estats);
-                    QFile::remove(tmp_wav);
+                    QFile::remove(src_wav_path);
                     if (erc != ZLAF_OK) {
-                        rel_guard();
                         if (!cancel.is_cancelled()) {
                             err_out = QStringLiteral(".7ZLAF encode failed on track %1 (%2).")
                                           .arg(tr.track_number)
                                           .arg(QString::fromUtf8(zlaf_status_message(erc)));
                         }
-                        return;
+                        return false;
                     }
                 } else {
                     zlaf_media_tags_t mt{};
@@ -1557,12 +1567,18 @@ void DiscPage::rip() {
                     std::strncpy(mt.track_number, QByteArray::number(tr.track_number).constData(), sizeof(mt.track_number) - 1);
                     mt.artwork_data = art_bytes.isEmpty() ? nullptr : const_cast<uint8_t *>(reinterpret_cast<const uint8_t *>(art_bytes.constData()));
                     mt.artwork_len = static_cast<size_t>(art_bytes.size());
-                    zlaf_write_media_tags(wav_u8.constData(), &mt, 1, art_bytes.isEmpty() ? 0 : 1, 0);
-                    if (!QFile::rename(tmp_wav, dst_path)) {
-                        QFile::remove(tmp_wav);
-                        rel_guard();
+                    const int tag_rc = zlaf_write_media_tags(wav_u8.constData(), &mt, 1, art_bytes.isEmpty() ? 0 : 1, 0);
+                    if (tag_rc != ZLAF_OK) {
+                        QFile::remove(src_wav_path);
+                        err_out = QStringLiteral("Failed writing WAV metadata/artwork on track %1 (%2).")
+                                      .arg(tr.track_number)
+                                      .arg(QString::fromUtf8(zlaf_status_message(tag_rc)));
+                        return false;
+                    }
+                    if (!QFile::rename(src_wav_path, dst_path)) {
+                        QFile::remove(src_wav_path);
                         err_out = QStringLiteral("Could not publish WAV output: %1").arg(dst_path);
-                        return;
+                        return false;
                     }
                 }
 
@@ -1574,6 +1590,230 @@ void DiscPage::rip() {
                                  .arg(rstats.crc32, 8, 16, QLatin1Char('0'))
                                  .arg(rstats.retries)
                                  .arg(rstats.c2_stitched_sectors);
+                return true;
+            };
+
+            QString ctdb_summary_clause;
+
+            if (want_ctdb) {
+                QStringList toc_parts;
+                std::vector<int32_t> track_start_lbas;
+                track_start_lbas.reserve(toc_snap.tracks.size());
+                for (const auto &t : toc_snap.tracks) {
+                    toc_parts << QString::number(t.start_lba);
+                    track_start_lbas.push_back(t.start_lba);
+                }
+                toc_parts << QString::number(toc_snap.audio_leadout_lba);
+                const QString ctdb_toc = !toc_snap.ctdb_toc.trimmed().isEmpty()
+                                             ? toc_snap.ctdb_toc.trimmed()
+                                             : toc_parts.join(QLatin1Char(':'));
+                if (ctdb_toc.isEmpty()) {
+                    rel_guard();
+                    err_out = QStringLiteral("Disc TOC is missing CTDB layout offsets; rescan the audio CD or disable CTDB verification.");
+                    return;
+                }
+
+                std::vector<QString> staged_wavs(selected.size());
+                std::vector<QString> repaired_wavs(selected.size());
+                std::vector<zlaf_cd_rip_result_t> rip_results(selected.size());
+                bool any_unrecovered = false;
+
+                for (size_t idx = 0; idx < selected.size(); ++idx) {
+                    if (cancel.is_cancelled()) {
+                        rel_guard();
+                        return;
+                    }
+                    const auto &[tr, ttl] = selected[idx];
+                    const QString final_title = ttl.isEmpty()
+                                                    ? QStringLiteral("Track %1").arg(tr.track_number, 2, 10, QLatin1Char('0'))
+                                                    : ttl;
+                    staged_wavs[idx] = stage_qdir.filePath(QStringLiteral("stage_track_%1.wav").arg(tr.track_number, 2, 10, QLatin1Char('0')));
+                    repaired_wavs[idx] = stage_qdir.filePath(QStringLiteral("repaired_track_%1.wav").arg(tr.track_number, 2, 10, QLatin1Char('0')));
+
+                    progress(QStringLiteral("Staging track %1/%2 (%3) for CTDB whole-disc verification...")
+                                 .arg(idx + 1)
+                                 .arg(selected.size())
+                                 .arg(final_title));
+
+                    zlaf_cd_rip_options_t ropts{};
+                    ropts.read_mode = is_fast ? ZLAF_CD_READ_FAST : ZLAF_CD_READ_SECURE;
+                    ropts.use_c2 = want_c2 ? 1 : 0;
+                    ropts.read_offset_samples = read_offset;
+                    /* Allow staging damaged sectors strictly inside QTemporaryDir so CTDB GF(2^16) RS can attempt exact repair */
+                    ropts.allow_concealment = 1;
+                    ropts.output_format = ZLAF_CD_OUT_WAV;
+                    ropts.overwrite = 1;
+                    ropts.cancel_flag = &cancel.c_flag;
+
+                    char rerr[512]{};
+                    const QByteArray wav_u8 = staged_wavs[idx].toUtf8();
+                    const int rc = zlaf_cd_rip_track(
+                        dev_u8.constData(),
+                        tr.start_lba,
+                        tr.start_lba + tr.sectors,
+                        toc_snap.audio_leadout_lba,
+                        wav_u8.constData(),
+                        &ropts,
+                        &rip_results[idx],
+                        rerr,
+                        sizeof(rerr)
+                    );
+                    if (rc != ZLAF_OK) {
+                        rel_guard();
+                        if (!cancel.is_cancelled()) {
+                            err_out = rerr[0] ? QString::fromUtf8(rerr) : QStringLiteral("CD rip failed on track %1.").arg(tr.track_number);
+                        }
+                        return;
+                    }
+                    if (rip_results[idx].concealed_sectors > 0 || rip_results[idx].c2_unresolved_sectors > 0) {
+                        any_unrecovered = true;
+                    }
+                }
+
+                if (cancel.is_cancelled()) {
+                    rel_guard();
+                    return;
+                }
+
+                std::vector<QByteArray> staged_u8(selected.size());
+                std::vector<QByteArray> repaired_u8(selected.size());
+                std::vector<const char *> staged_ptrs(selected.size());
+                std::vector<const char *> repaired_ptrs(selected.size());
+                for (size_t idx = 0; idx < selected.size(); ++idx) {
+                    staged_u8[idx] = staged_wavs[idx].toUtf8();
+                    repaired_u8[idx] = repaired_wavs[idx].toUtf8();
+                    staged_ptrs[idx] = staged_u8[idx].constData();
+                    repaired_ptrs[idx] = repaired_u8[idx].constData();
+                }
+
+                auto ctdb_prog = [](const char *msg, void *ud) {
+                    auto *fn = static_cast<const std::function<void(const QString &)> *>(ud);
+                    if (fn && msg && msg[0]) (*fn)(QString::fromUtf8(msg));
+                };
+
+                progress(QStringLiteral("Querying CUETools Database (db.cuetools.net) for whole-disc verification..."));
+                const QByteArray ctdb_toc_u8 = ctdb_toc.toUtf8();
+                zlaf_ctdb_result_t ctdb_res{};
+                const int ctdb_rc = zlaf_ctdb_verify_and_repair_disc(
+                    ctdb_toc_u8.constData(),
+                    staged_ptrs.data(),
+                    repaired_ptrs.data(),
+                    selected.size(),
+                    track_start_lbas.data(),
+                    nullptr,
+                    0,
+                    read_offset,
+                    1 /* fuzzy */,
+                    ctdb_prog,
+                    const_cast<void *>(static_cast<const void *>(&progress)),
+                    &cancel.c_flag,
+                    &ctdb_res
+                );
+
+                if (cancel.is_cancelled() || ctdb_rc == ZLAF_ERR_CANCELLED) {
+                    rel_guard();
+                    return;
+                }
+
+                const QString ctdb_status = ctdb_res.status[0]
+                                                ? QString::fromUtf8(ctdb_res.status).trimmed()
+                                                : QStringLiteral("CTDB unverified");
+                const QString ctdb_detail = QString::fromUtf8(ctdb_res.detail).trimmed();
+
+                if (ctdb_rc != ZLAF_OK || !ctdb_res.verified || (any_unrecovered && !ctdb_res.repaired)) {
+                    rel_guard();
+                    QString reason;
+                    if (ctdb_rc == ZLAF_OK && ctdb_res.verified && any_unrecovered && !ctdb_res.repaired) {
+                        reason = QStringLiteral(
+                            "Unrecovered sector errors occurred outside CTDB CRC coverage without Reed-Solomon parity repair"
+                        );
+                    } else if (!ctdb_detail.isEmpty() && ctdb_detail != ctdb_status) {
+                        reason = QStringLiteral("%1 (%2)").arg(ctdb_status, ctdb_detail);
+                    } else if (ctdb_res.status[0]) {
+                        reason = ctdb_status;
+                    } else {
+                        reason = QString::fromUtf8(zlaf_status_message(ctdb_rc));
+                    }
+                    err_out = QStringLiteral(
+                        "CTDB whole-disc verification failed: %1. Staged files were removed and no unverified tracks were published. "
+                        "Disable 'CTDB whole-disc verify and Reed-Solomon repair' in Settings > CD ripper if you want to save unverified rips."
+                    ).arg(reason);
+                    return;
+                }
+
+                const QString ctdb_log_line = (ctdb_res.repaired && !ctdb_detail.isEmpty())
+                                                  ? QStringLiteral("CTDB: %1 (offset %2 samples) — %3")
+                                                        .arg(ctdb_status)
+                                                        .arg(ctdb_res.detected_offset)
+                                                        .arg(ctdb_detail)
+                                                  : QStringLiteral("CTDB: %1 (offset %2 samples)")
+                                                        .arg(ctdb_status)
+                                                        .arg(ctdb_res.detected_offset);
+                log_lines << ctdb_log_line;
+                ctdb_summary_clause = QStringLiteral(" [%1]").arg(ctdb_log_line);
+
+                for (size_t idx = 0; idx < selected.size(); ++idx) {
+                    if (cancel.is_cancelled()) {
+                        rel_guard();
+                        return;
+                    }
+                    const QString publish_wav = (ctdb_res.repaired && QFileInfo::exists(repaired_wavs[idx]))
+                                                    ? repaired_wavs[idx]
+                                                    : staged_wavs[idx];
+                    if (!publish_staged_track(selected[idx].first, selected[idx].second, publish_wav, rip_results[idx])) {
+                        rel_guard();
+                        return;
+                    }
+                }
+            } else {
+                for (size_t idx = 0; idx < selected.size(); ++idx) {
+                    if (cancel.is_cancelled()) break;
+                    const auto &[tr, ttl] = selected[idx];
+                    const QString final_title = ttl.isEmpty()
+                                                    ? QStringLiteral("Track %1").arg(tr.track_number, 2, 10, QLatin1Char('0'))
+                                                    : ttl;
+                    const QString tmp_wav = stage_qdir.filePath(QStringLiteral("stage_track_%1.wav").arg(tr.track_number, 2, 10, QLatin1Char('0')));
+                    QFile::remove(tmp_wav);
+
+                    progress(QStringLiteral("Ripping track %1/%2 (%3)...").arg(idx + 1).arg(selected.size()).arg(final_title));
+
+                    zlaf_cd_rip_options_t ropts{};
+                    ropts.read_mode = is_fast ? ZLAF_CD_READ_FAST : ZLAF_CD_READ_SECURE;
+                    ropts.use_c2 = want_c2 ? 1 : 0;
+                    ropts.read_offset_samples = read_offset;
+                    ropts.allow_concealment = 0;
+                    ropts.output_format = ZLAF_CD_OUT_WAV;
+                    ropts.overwrite = 1;
+                    ropts.cancel_flag = &cancel.c_flag;
+
+                    zlaf_cd_rip_result_t rstats{};
+                    char rerr[512]{};
+                    const QByteArray wav_u8 = tmp_wav.toUtf8();
+                    const int rc = zlaf_cd_rip_track(
+                        dev_u8.constData(),
+                        tr.start_lba,
+                        tr.start_lba + tr.sectors,
+                        toc_snap.audio_leadout_lba,
+                        wav_u8.constData(),
+                        &ropts,
+                        &rstats,
+                        rerr,
+                        sizeof(rerr)
+                    );
+                    if (rc != ZLAF_OK) {
+                        QFile::remove(tmp_wav);
+                        rel_guard();
+                        if (!cancel.is_cancelled()) {
+                            err_out = rerr[0] ? QString::fromUtf8(rerr) : QStringLiteral("CD rip failed on track %1.").arg(tr.track_number);
+                        }
+                        return;
+                    }
+
+                    if (!publish_staged_track(tr, ttl, tmp_wav, rstats)) {
+                        rel_guard();
+                        return;
+                    }
+                }
             }
 
             if (want_log && !cancel.is_cancelled()) {
@@ -1593,9 +1833,10 @@ void DiscPage::rip() {
             rel_guard();
 
             const auto spec = get_encoder_backend_spec(backend_id);
-            *summary_out = is_7z
-                               ? QStringLiteral("Ripped %1 track(s) to .7ZLAF (%2, %3).").arg(created_files->size()).arg(profile_name, spec.short_label)
-                               : QStringLiteral("Ripped %1 track(s) to WAV.").arg(created_files->size());
+            *summary_out = (is_7z
+                                ? QStringLiteral("Ripped %1 track(s) to .7ZLAF (%2, %3).").arg(created_files->size()).arg(profile_name, spec.short_label)
+                                : QStringLiteral("Ripped %1 track(s) to WAV.").arg(created_files->size())) +
+                           ctdb_summary_clause;
         },
         [this, toc_snap, want_autoload, created_files, summary_out, ejected_out]() {
             if (want_autoload && add_files_to_queue_ && !created_files->isEmpty()) {
@@ -1662,6 +1903,16 @@ ConversionPage::ConversionPage(
     form->addRow(batch_ ? QStringLiteral("Album override") : QStringLiteral("Album override (optional)"), album_edit_);
     year_edit_ = new QLineEdit();
     form->addRow(batch_ ? QStringLiteral("Year override") : QStringLiteral("Year override (optional)"), year_edit_);
+
+    if (batch_) {
+        const bool ov_en = override_tags_ && override_tags_->isChecked();
+        artist_edit_->setEnabled(ov_en);
+        album_edit_->setEnabled(ov_en);
+        year_edit_->setEnabled(ov_en);
+        if (override_tags_) {
+            connect(override_tags_, &QCheckBox::toggled, this, [this](bool) { update_buttons(); });
+        }
+    }
 
     artwork_edit_ = add_path_field(form, QStringLiteral("Album artwork (optional)"), [this]() { browse_artwork(); });
     layout->addLayout(form);
@@ -1764,6 +2015,17 @@ void ConversionPage::update_buttons() {
     const bool prof_en = !busy && spec.supports_profile_selection;
     profile_->setEnabled(prof_en);
     profile_label_->setEnabled(prof_en);
+    if (batch_) {
+        const bool ov_en = !busy && override_tags_ && override_tags_->isChecked();
+        artist_edit_->setEnabled(ov_en);
+        album_edit_->setEnabled(ov_en);
+        year_edit_->setEnabled(ov_en);
+    } else {
+        if (title_edit_) title_edit_->setEnabled(!busy);
+        artist_edit_->setEnabled(!busy);
+        album_edit_->setEnabled(!busy);
+        year_edit_->setEnabled(!busy);
+    }
     start_button_->setEnabled(!busy);
     lookup_button_->setEnabled(!busy);
     manual_search_toggle_->setEnabled(!busy);
@@ -1864,6 +2126,9 @@ void ConversionPage::lookup_missing_online() {
         [this, holder]() {
             if (holder->empty()) return;
             const auto &m = holder->front();
+            if (batch_ && override_tags_ && (!m.artist.isEmpty() || !m.album.isEmpty() || !m.year.isEmpty())) {
+                override_tags_->setChecked(true);
+            }
             if (artist_edit_->text().trimmed().isEmpty() && !m.artist.isEmpty()) artist_edit_->setText(m.artist);
             if (album_edit_->text().trimmed().isEmpty() && !m.album.isEmpty()) album_edit_->setText(m.album);
             if (year_edit_->text().trimmed().isEmpty() && !m.year.isEmpty()) year_edit_->setText(m.year);
@@ -1879,10 +2144,17 @@ void ConversionPage::lookup_missing_online() {
 }
 
 void ConversionPage::apply_manual_metadata(const OnlineMetadataCandidate &cand, const QByteArray &artwork) {
-    if (!batch_ && title_edit_ && !cand.title.isEmpty()) title_edit_->setText(cand.title);
-    if (!cand.artist.isEmpty()) artist_edit_->setText(cand.artist);
-    if (!cand.album.isEmpty()) album_edit_->setText(cand.album);
-    if (!cand.year.isEmpty()) year_edit_->setText(cand.year);
+    if (batch_) {
+        if (override_tags_) override_tags_->setChecked(true);
+        artist_edit_->setText(cand.artist);
+        album_edit_->setText(cand.album);
+        year_edit_->setText(cand.year);
+    } else {
+        if (title_edit_ && !cand.title.isEmpty()) title_edit_->setText(cand.title);
+        if (!cand.artist.isEmpty()) artist_edit_->setText(cand.artist);
+        if (!cand.album.isEmpty()) album_edit_->setText(cand.album);
+        if (!cand.year.isEmpty()) year_edit_->setText(cand.year);
+    }
     if (!artwork.isEmpty()) {
         manual_artwork_bytes_ = artwork;
         artwork_edit_->clear();
@@ -1902,10 +2174,8 @@ void ConversionPage::start_encode() {
     const QString backend_id = selected_encoder_backend();
     const QString eff_profile = resolve_effective_encoder_profile(backend_id, profile_->currentText());
     const bool want_art = !embed_art_ || embed_art_->isChecked();
-    const bool want_override = !batch_ || !override_tags_ || override_tags_->isChecked() ||
-                               !artist_edit_->text().trimmed().isEmpty() ||
-                               !album_edit_->text().trimmed().isEmpty() ||
-                               !year_edit_->text().trimmed().isEmpty();
+    const bool want_override = !batch_ || (override_tags_ && override_tags_->isChecked());
+    const bool want_online_missing = batch_ && online_missing_ && online_missing_->isChecked();
     const bool rec = batch_ && recursive_ && recursive_->isChecked();
     const bool want_autoload = batch_ && autoload_ && autoload_->isChecked();
 
@@ -1913,6 +2183,11 @@ void ConversionPage::start_encode() {
     const QString ov_artist = artist_edit_->text().trimmed();
     const QString ov_album = album_edit_->text().trimmed();
     const QString ov_year = year_edit_->text().trimmed();
+
+    if (batch_ && want_override && ov_artist.isEmpty() && ov_album.isEmpty() && ov_year.isEmpty()) {
+        emit media_->job_failed(QStringLiteral("Enter at least one batch tag override or disable the override setting."));
+        return;
+    }
 
     QByteArray chosen_art = manual_artwork_bytes_;
     if (!artwork_edit_->text().trimmed().isEmpty()) {
@@ -2026,18 +2301,36 @@ void ConversionPage::start_encode() {
 
             QDir base_dir(src_abs);
             QDir out_root(dst_abs);
+            QSet<QString> seen_outputs;
+            for (const QString &in_file : files) {
+                const QFileInfo rel_fi(base_dir.relativeFilePath(in_file));
+                const QString rel_dir = rel_fi.path();
+                const QString out_sub = (rel_dir == QStringLiteral(".")) ? dst_abs : out_root.filePath(rel_dir);
+                const QString out_file = QDir::cleanPath(QDir(out_sub).filePath(rel_fi.completeBaseName() + QStringLiteral(".7ZLAF")));
+                const QString norm_out = out_file.toCaseFolded();
+                if (seen_outputs.contains(norm_out)) {
+                    err_out = QStringLiteral("Source filenames would produce duplicate output names. Rename them before converting.");
+                    return;
+                }
+                seen_outputs.insert(norm_out);
+            }
+
             int skipped = 0;
             const QByteArray bid_u8 = backend_id.toUtf8();
             const QByteArray prof_u8 = eff_profile.toUtf8();
 
+            auto norm_fold = [](const QString &s) -> QString {
+                return s.simplified().toCaseFolded();
+            };
+
             for (int i = 0; i < files.size(); ++i) {
                 if (cancel.is_cancelled()) return;
                 const QString in_file = files[i];
+                const QString file_name = QFileInfo(in_file).fileName();
                 const QString rel = base_dir.relativeFilePath(in_file);
                 const QFileInfo rel_fi(rel);
                 const QString rel_dir = rel_fi.path();
                 const QString out_sub = (rel_dir == QStringLiteral(".")) ? dst_abs : out_root.filePath(rel_dir);
-                QDir().mkpath(out_sub);
                 const QString out_file = QDir(out_sub).filePath(rel_fi.completeBaseName() + QStringLiteral(".7ZLAF"));
 
                 if (QFileInfo::exists(out_file)) {
@@ -2046,16 +2339,120 @@ void ConversionPage::start_encode() {
                     continue;
                 }
 
-                progress(QStringLiteral("File %1/%2: %3").arg(i + 1).arg(files.size()).arg(QFileInfo(in_file).fileName()));
+                progress(QStringLiteral("File %1/%2: %3").arg(i + 1).arg(files.size()).arg(file_name));
+                const QByteArray in_u8 = QFileInfo(in_file).absoluteFilePath().toUtf8();
                 TrackMetadataInfo tinfo = inspect_audio_tags_and_art(in_file);
+
+                /* Check actual embedded title tag separately from filename-stem fallback for online_missing */
+                QString embedded_title;
+                {
+                    zlaf_media_tags_t raw_mt{};
+                    if (zlaf_read_media_tags(in_u8.constData(), &raw_mt) == ZLAF_OK) {
+                        if (raw_mt.title[0]) {
+                            embedded_title = QString::fromUtf8(raw_mt.title).trimmed();
+                        }
+                        zlaf_free_media_tags(&raw_mt);
+                    }
+                }
+
                 if (want_override) {
                     if (!ov_artist.isEmpty()) tinfo.tags[QStringLiteral("artist")] = ov_artist;
                     if (!ov_album.isEmpty()) tinfo.tags[QStringLiteral("album")] = ov_album;
                     if (!ov_year.isEmpty()) tinfo.tags[QStringLiteral("year")] = ov_year;
                 }
-                const QByteArray art = want_art ? (!chosen_art.isEmpty() ? chosen_art : tinfo.art_bytes) : QByteArray();
+                QByteArray art = want_art ? (!chosen_art.isEmpty() ? chosen_art : tinfo.art_bytes) : QByteArray();
+
+                if (want_online_missing) {
+                    const bool miss_artist = tinfo.tags.value(QStringLiteral("artist")).trimmed().isEmpty();
+                    const bool miss_album = tinfo.tags.value(QStringLiteral("album")).trimmed().isEmpty();
+                    const bool miss_year = tinfo.tags.value(QStringLiteral("year")).trimmed().isEmpty();
+                    const bool need_art = want_art && art.isEmpty();
+
+                    if (miss_artist || miss_album || miss_year || need_art) {
+                        const QString req_title = embedded_title;
+                        const QString req_artist = tinfo.tags.value(QStringLiteral("artist")).trimmed();
+                        if (req_title.isEmpty() || req_artist.isEmpty()) {
+                            err_out = QStringLiteral(
+                                "Online lookup for %1 requires both an existing title and artist; add tags or disable automatic lookup."
+                            ).arg(file_name);
+                            return;
+                        }
+                        if (cancel.is_cancelled()) return;
+
+                        progress(QStringLiteral("Searching iTunes for %1 - %2...").arg(req_artist, req_title));
+                        const auto hits = search_online_metadata(
+                            req_artist + QLatin1Char(' ') + req_title,
+                            QStringLiteral("single"),
+                            QStringLiteral("itunes"),
+                            nullptr,
+                            cancel,
+                            progress
+                        );
+                        if (cancel.is_cancelled()) return;
+
+                        const QString want_t = norm_fold(req_title);
+                        const QString want_a = norm_fold(req_artist);
+                        const QString have_alb = norm_fold(tinfo.tags.value(QStringLiteral("album")));
+
+                        std::vector<OnlineMetadataCandidate> matches;
+                        QSet<QString> distinct_album_years;
+                        for (const auto &hit : hits) {
+                            if (norm_fold(hit.title) == want_t &&
+                                norm_fold(hit.artist) == want_a &&
+                                (have_alb.isEmpty() || norm_fold(hit.album) == have_alb)) {
+                                matches.push_back(hit);
+                                distinct_album_years.insert(norm_fold(hit.album) + QLatin1Char('\x1F') + hit.year.trimmed());
+                            }
+                        }
+
+                        if (matches.empty()) {
+                            err_out = QStringLiteral("No exact online match for %1; no output was published for this track.").arg(file_name);
+                            return;
+                        }
+                        if (distinct_album_years.size() != 1) {
+                            err_out = QStringLiteral("Online matches for %1 have ambiguous albums or years; no output was published for this track.").arg(file_name);
+                            return;
+                        }
+
+                        const auto &match = matches.front();
+                        if (miss_artist && !match.artist.trimmed().isEmpty()) {
+                            tinfo.tags[QStringLiteral("artist")] = match.artist.trimmed();
+                        }
+                        if (miss_album && !match.album.trimmed().isEmpty()) {
+                            tinfo.tags[QStringLiteral("album")] = match.album.trimmed();
+                        }
+                        if (miss_year && !match.year.trimmed().isEmpty()) {
+                            tinfo.tags[QStringLiteral("year")] = match.year.trimmed();
+                        }
+
+                        if (need_art && !match.art_urls.isEmpty()) {
+                            progress(QStringLiteral("Downloading artwork for %1...").arg(file_name));
+                            art = download_first_available_artwork(match.art_urls, cancel);
+                            if (cancel.is_cancelled()) return;
+                            if (art.isEmpty()) {
+                                err_out = QStringLiteral("Artwork download failed for %1; no output was published for this track.").arg(file_name);
+                                return;
+                            }
+                            if (QImage::fromData(art).isNull()) {
+                                err_out = QStringLiteral("Downloaded artwork for %1 is invalid; no output was published for this track.").arg(file_name);
+                                return;
+                            }
+                        }
+
+                        if (tinfo.tags.value(QStringLiteral("artist")).trimmed().isEmpty() ||
+                            tinfo.tags.value(QStringLiteral("album")).trimmed().isEmpty() ||
+                            tinfo.tags.value(QStringLiteral("year")).trimmed().isEmpty() ||
+                            (need_art && art.isEmpty())) {
+                            err_out = QStringLiteral(
+                                "Online match for %1 did not provide all requested missing tags or artwork; no output was published for this track."
+                            ).arg(file_name);
+                            return;
+                        }
+                    }
+                }
+
+                QDir().mkpath(out_sub);
                 const QByteArray tjson = build_tags_json(tinfo.tags);
-                const QByteArray in_u8 = in_file.toUtf8();
                 const QByteArray out_u8 = out_file.toUtf8();
 
                 zlaf_encode_options_t opts{};
@@ -2073,7 +2470,7 @@ void ConversionPage::start_encode() {
                 const int rc = zlaf_convert_any_audio_to_v5_file(in_u8.constData(), out_u8.constData(), 0, &opts, &stats, cerr, sizeof(cerr));
                 if (rc != ZLAF_OK) {
                     if (!cancel.is_cancelled()) {
-                        err_out = QStringLiteral("%1: %2").arg(QFileInfo(in_file).fileName(), cerr[0] ? QString::fromUtf8(cerr) : QString::fromUtf8(zlaf_status_message(rc)));
+                        err_out = QStringLiteral("%1: %2").arg(file_name, cerr[0] ? QString::fromUtf8(cerr) : QString::fromUtf8(zlaf_status_message(rc)));
                     }
                     return;
                 }
@@ -2294,8 +2691,7 @@ void MetadataPage::save_copy() {
                     return;
                 }
                 art_bytes = af.readAll();
-                QPixmap verify_px;
-                if (!verify_px.loadFromData(art_bytes)) {
+                if (QImage::fromData(art_bytes).isNull()) {
                     err_out = QStringLiteral("Replacement artwork is not a valid decodable image.");
                     return;
                 }

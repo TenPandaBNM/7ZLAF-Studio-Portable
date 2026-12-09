@@ -222,6 +222,9 @@ public:
     );
 
     QComboBox *profile_combo() const { return profile_; }
+    QLineEdit *artist_edit() const { return artist_edit_; }
+    QLineEdit *album_edit() const { return album_edit_; }
+    QLineEdit *year_edit() const { return year_edit_; }
     void refresh_encoder_notice();
     void update_buttons();
 

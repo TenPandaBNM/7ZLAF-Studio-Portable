@@ -456,12 +456,31 @@ class StandardAudioDecoder(private val context: Context) {
                 if (dstSampleWidth == 1) {
                     out.write(raw)
                 } else {
-                    val conv = ByteArray(byteLen * 2)
+                    val conv = ByteArray(byteLen * dstSampleWidth)
                     var p = 0
                     for (b in raw) {
-                        val s16 = ((b.toInt() and 0xff) - 128) shl 8
-                        conv[p++] = s16.toByte()
-                        conv[p++] = (s16 ushr 8).toByte()
+                        val s8 = (b.toInt() and 0xff) - 128
+                        when (dstSampleWidth) {
+                            2 -> {
+                                val s16 = s8 shl 8
+                                conv[p++] = s16.toByte()
+                                conv[p++] = (s16 ushr 8).toByte()
+                            }
+                            3 -> {
+                                val s24 = s8 shl 16
+                                conv[p++] = s24.toByte()
+                                conv[p++] = (s24 ushr 8).toByte()
+                                conv[p++] = (s24 ushr 16).toByte()
+                            }
+                            4 -> {
+                                val s32 = s8 shl 24
+                                conv[p++] = s32.toByte()
+                                conv[p++] = (s32 ushr 8).toByte()
+                                conv[p++] = (s32 ushr 16).toByte()
+                                conv[p++] = (s32 ushr 24).toByte()
+                            }
+                            else -> throw IOException("Unsupported target sample width: $dstSampleWidth")
+                        }
                     }
                     out.write(conv)
                 }

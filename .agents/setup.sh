@@ -20,6 +20,12 @@ APT_PACKAGES=(
   openjdk-17-jdk-headless
   gcc-14
   g++-14
+  cmake
+  ninja-build
+  qt6-base-dev
+  qt6-wayland
+  qt6-svg-dev
+  libcurl4
   libportaudio2
   portaudio19-dev
   libasound2-dev
@@ -92,7 +98,7 @@ _VENDOR_PKGS = frozenset({
     "moderngl", "_moderngl", "glcontext", "mutagen", "pycparser",
 })
 
-_VENDOR_SUFFIXES = ("/dependencies/linux-portable/vendor", "/7ZLAF_Studio_Portable/vendor")
+_VENDOR_SUFFIXES = ("/legacy/python_classic/linux/vendor", "/7ZLAF_Studio_Portable/vendor")
 
 class _SkipIncompatiblePortableVendorFinder(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path, target=None):
@@ -133,7 +139,8 @@ def _install_hooks():
                         (
                             c for c in (
                                 os.path.join(so_dir, "_7zlaf_fast.c"),
-                                os.path.join(so_dir, "..", "native", "codec", "_7zlaf_fast.c"),
+                                os.path.join(so_dir, "..", "codec", "_7zlaf_fast.c"),
+                                os.path.join(so_dir, "..", "..", "legacy", "python_classic", "codec", "_7zlaf_fast.c"),
                             )
                             if os.path.isfile(c)
                         ),

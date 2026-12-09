@@ -36,6 +36,8 @@ public:
         return buf_.size();
     }
 
+    // Must ONLY be called by the consumer thread while a consumer is active
+    // (or when no concurrent consumer thread is running), because clear() mutates read_pos_.
     void clear() noexcept {
         const size_t w = write_pos_.load(std::memory_order_acquire);
         read_pos_.store(w, std::memory_order_release);

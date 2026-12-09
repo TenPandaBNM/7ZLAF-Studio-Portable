@@ -35,6 +35,7 @@
         <Control Id="Description" Type="Text" X="20" Y="55" Width="330" Height="35" Text="Choose where 7ZLAF Studio saves CD rips and lossless .7ZLAF conversions by default. No existing folders or media files are modified or deleted." />
         <Control Id="Folder" Type="PathEdit" X="20" Y="100" Width="320" Height="18" Property="OUTPUTDIRPROPERTY" Indirect="yes" />
         <Control Id="Change" Type="PushButton" X="20" Y="125" Width="56" Height="17" Text="Browse..." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
         <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="&amp;Back" />
         <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="&amp;Next" />
         <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
@@ -51,7 +52,7 @@
         <Control Id="AssocCheck" Type="CheckBox" X="20" Y="118" Width="330" Height="17" Property="ASSOCIATE7ZLAF" CheckBoxValue="1" Text="Associate .7ZLAF lossless audio files with 7ZLAF Studio" />
         <Control Id="ExplorerMenuCheck" Type="CheckBox" X="20" Y="140" Width="330" Height="17" Property="EXPLORERCONTEXTMENU" CheckBoxValue="1" Text="Add &quot;Open folder in 7ZLAF Studio&quot; to File Explorer folder menu" />
         <Control Id="InstallCliCheck" Type="CheckBox" X="20" Y="162" Width="330" Height="17" Property="INSTALLCLI" CheckBoxValue="1" Text="Install 7zlaf-cli.exe native command-line encoder and decoder" />
-        <Control Id="AddCliPathCheck" Type="CheckBox" X="34" Y="184" Width="316" Height="17" Property="ADDCLIPATH" CheckBoxValue="1" Text="Add install folder to user PATH environment variable (for 7zlaf-cli)" />
+        <Control Id="AddCliPathCheck" Type="CheckBox" X="34" Y="184" Width="316" Height="17" Property="ADDCLIPATH" CheckBoxValue="1" DisableCondition="INSTALLCLI &lt;&gt; &quot;1&quot;" EnableCondition="INSTALLCLI = &quot;1&quot;" Text="Add install folder to user PATH environment variable (for 7zlaf-cli)" />
         <Control Id="CliPathNote" Type="Text" X="34" Y="205" Width="316" Height="24" Text="User PATH integration applies when 7zlaf-cli.exe is installed and is removed cleanly on uninstall." />
         <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
         <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="&amp;Back" />

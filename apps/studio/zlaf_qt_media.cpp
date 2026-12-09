@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaObject>
+#include <QPointer>
 #include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QThread>
@@ -211,18 +212,27 @@ QString default_output_folder(QSettings *settings) {
     return default_music_folder();
 }
 
-void apply_windows_installer_initial_defaults(QSettings &settings) {
-#ifdef _WIN32
+void apply_windows_installer_initial_defaults(
+    QSettings &settings,
+    const QMap<QString, QString> &installer_values
+) {
     bool changed = false;
+    if (!settings.contains(QStringLiteral("setup/default_output_dir"))) {
+        const QString out_dir = installer_values.value(QStringLiteral("OutputDirectory")).trimmed();
+        if (is_valid_absolute_output_path(out_dir)) {
+            settings.setValue(QStringLiteral("setup/default_output_dir"), QDir::cleanPath(out_dir));
+            changed = true;
+        }
+    }
     if (!settings.contains(QStringLiteral("appearance/theme"))) {
-        const QString theme = read_windows_installer_reg_string(L"DefaultColorTheme").toLower();
+        const QString theme = installer_values.value(QStringLiteral("DefaultColorTheme")).trimmed().toLower();
         if (theme == QStringLiteral("system") || theme == QStringLiteral("dark") || theme == QStringLiteral("light")) {
             settings.setValue(QStringLiteral("appearance/theme"), theme);
             changed = true;
         }
     }
     if (!settings.contains(QStringLiteral("conversion/encoder_backend"))) {
-        const QString enc = read_windows_installer_reg_string(L"DefaultEncoderMode");
+        const QString enc = installer_values.value(QStringLiteral("DefaultEncoderMode")).trimmed();
         if (!enc.isEmpty()) {
             bool invalid = false;
             const QString norm = normalize_encoder_backend_id(enc, &invalid);
@@ -233,14 +243,14 @@ void apply_windows_installer_initial_defaults(QSettings &settings) {
         }
     }
     if (!settings.contains(QStringLiteral("placeholders/cd_auto_load_var"))) {
-        const QString cd_auto = read_windows_installer_reg_string(L"DefaultCdAutoLoad");
+        const QString cd_auto = installer_values.value(QStringLiteral("DefaultCdAutoLoad")).trimmed();
         if (cd_auto == QStringLiteral("0") || cd_auto == QStringLiteral("1")) {
             settings.setValue(QStringLiteral("placeholders/cd_auto_load_var"), cd_auto == QStringLiteral("1"));
             changed = true;
         }
     }
     if (!settings.contains(QStringLiteral("cd/auto_online_metadata"))) {
-        const QString online_art = read_windows_installer_reg_string(L"DefaultOnlineArt");
+        const QString online_art = installer_values.value(QStringLiteral("DefaultOnlineArt")).trimmed();
         if (online_art == QStringLiteral("0") || online_art == QStringLiteral("1")) {
             settings.setValue(QStringLiteral("cd/auto_online_metadata"), online_art == QStringLiteral("1"));
             changed = true;
@@ -248,6 +258,25 @@ void apply_windows_installer_initial_defaults(QSettings &settings) {
     }
     if (changed) {
         settings.sync();
+    }
+}
+
+void apply_windows_installer_initial_defaults(QSettings &settings) {
+#ifdef _WIN32
+    QMap<QString, QString> vals;
+    const auto put_if_set = [&vals](const QString &key, const wchar_t *reg_name) {
+        const QString v = read_windows_installer_reg_string(reg_name);
+        if (!v.isEmpty()) {
+            vals.insert(key, v);
+        }
+    };
+    put_if_set(QStringLiteral("OutputDirectory"), L"OutputDirectory");
+    put_if_set(QStringLiteral("DefaultColorTheme"), L"DefaultColorTheme");
+    put_if_set(QStringLiteral("DefaultEncoderMode"), L"DefaultEncoderMode");
+    put_if_set(QStringLiteral("DefaultCdAutoLoad"), L"DefaultCdAutoLoad");
+    put_if_set(QStringLiteral("DefaultOnlineArt"), L"DefaultOnlineArt");
+    if (!vals.isEmpty()) {
+        apply_windows_installer_initial_defaults(settings, vals);
     }
 #else
     (void)settings;
@@ -886,6 +915,19 @@ TrackMetadataInfo inspect_audio_tags_and_art(const QString &path) {
     return info;
 }
 
+struct MediaController::PrimedCdStream {
+    QString claimed_device;
+    std::vector<uint8_t> prime_pcm;
+    int32_t prime_sectors = 0;
+    bool use_c2 = false;
+
+    ~PrimedCdStream() {
+        if (!claimed_device.isEmpty()) {
+            release_optical_drive(claimed_device, QStringLiteral("direct CD playback"));
+        }
+    }
+};
+
 MediaController::MediaController(AudioQueue *queue, QObject *parent)
     : QObject(parent), queue_(queue) {
     eq_gains_db_.fill(0);
@@ -895,7 +937,17 @@ MediaController::MediaController(AudioQueue *queue, QObject *parent)
 }
 
 MediaController::~MediaController() {
-    shutdown();
+    if (!shutdown()) {
+        const QList<QThread *> remaining = active_threads_.values();
+        active_threads_.clear();
+        thread_tokens_.clear();
+        for (QThread *th : remaining) {
+            if (th) {
+                th->disconnect();
+                th->wait();
+            }
+        }
+    }
 }
 
 bool MediaController::has_job(const QString &name) const {
@@ -903,7 +955,7 @@ bool MediaController::has_job(const QString &name) const {
 }
 
 bool MediaController::has_any_jobs() const {
-    return !jobs_.isEmpty();
+    return !jobs_.isEmpty() || !active_threads_.isEmpty();
 }
 
 void MediaController::run_job(
@@ -944,18 +996,26 @@ void MediaController::run_job(
             }
         }
     });
+    th->setParent(this);
 
+    active_threads_.insert(th);
+    thread_tokens_.insert(th, token);
     jobs_.insert(name, ActiveJob{token, th});
     emit changed();
 
-    connect(th, &QThread::finished, this, [this, name, th, token, err_holder, cancelled_holder, on_success = std::move(on_success)]() {
+    QPointer<QThread> th_guard(th);
+    connect(th, &QThread::finished, this, [this, name, th_key = th, th_guard, token, err_holder, cancelled_holder, on_success = std::move(on_success)]() {
+        active_threads_.remove(th_key);
+        thread_tokens_.remove(th_key);
         auto it = jobs_.find(name);
-        if (it != jobs_.end() && it->thread == th) {
+        if (it != jobs_.end() && it->thread == th_key) {
             jobs_.erase(it);
         }
-        th->deleteLater();
+        if (th_guard) {
+            th_guard->deleteLater();
+        }
         emit changed();
-        if (closing_) return;
+        if (closing_ || !th_guard) return;
         if (*cancelled_holder || token->is_cancelled()) {
             if (name != QStringLiteral("DiscMonitor") && name != QStringLiteral("AutoCdLookup")) {
                 emit status(QStringLiteral("Operation cancelled. Previously completed output files are retained."));
@@ -984,6 +1044,9 @@ void MediaController::cancel_job(const QString &name) {
 void MediaController::cancel_jobs() {
     for (auto it = jobs_.begin(); it != jobs_.end(); ++it) {
         if (it->token) it->token->cancel();
+    }
+    for (auto it = thread_tokens_.begin(); it != thread_tokens_.end(); ++it) {
+        if (it.value()) it.value()->cancel();
     }
 }
 
@@ -1021,19 +1084,143 @@ void MediaController::play_index(int index) {
     current_index_ = index;
 
     if (item.is_cd_track) {
-        TrackMetadataInfo cd_meta;
-        QString err;
-        if (!start_direct_cd_stream(item, cd_meta, err)) {
-            emit job_failed(err);
-            emit changed();
-            return;
-        }
-        has_current_ = true;
-        current_item_ = item;
-        current_meta_ = cd_meta;
-        emit track_loaded(current_item_, current_meta_);
-        emit status(QStringLiteral("Playing %1").arg(current_item_.display_name()));
-        emit changed();
+        const bool use_c2 = cd_use_c2();
+        auto primed = std::make_shared<PrimedCdStream>();
+        primed->use_c2 = use_c2;
+
+        run_job(
+            QStringLiteral("DecodeTrack"),
+            [item, use_c2, primed](CancellationToken &cancel, const std::function<void(const QString &)> &progress, QString &err_out) {
+                QString busy_by;
+                if (!try_claim_optical_drive(item.cd_device, QStringLiteral("direct CD playback"), &busy_by)) {
+                    err_out = QStringLiteral("Optical drive %1 is busy (%2). Stop or finish that operation first.")
+                                  .arg(item.cd_device, busy_by);
+                    return;
+                }
+                primed->claimed_device = item.cd_device;
+                auto fail_release = [&](const QString &msg) {
+                    if (!primed->claimed_device.isEmpty()) {
+                        release_optical_drive(primed->claimed_device, QStringLiteral("direct CD playback"));
+                        primed->claimed_device.clear();
+                    }
+                    err_out = msg;
+                };
+
+                if (cancel.is_cancelled()) {
+                    fail_release(QString());
+                    return;
+                }
+                progress(QStringLiteral("Preparing audio CD %1...").arg(item.display_name()));
+
+                const QByteArray dev_u8 = item.cd_device.toUtf8();
+                int32_t drive_st = 0;
+                char derr[512]{};
+                if (zlaf_cd_drive_status(dev_u8.constData(), &drive_st, derr, sizeof(derr)) != ZLAF_OK ||
+                    drive_st != ZLAF_CD_STATUS_DISC_READY) {
+                    fail_release(QStringLiteral("No ready audio CD in %1.").arg(item.cd_device));
+                    return;
+                }
+                if (cancel.is_cancelled()) {
+                    fail_release(QString());
+                    return;
+                }
+
+                zlaf_cd_toc_t live_toc{};
+                if (zlaf_cd_read_toc(dev_u8.constData(), &live_toc, derr, sizeof(derr)) != ZLAF_OK) {
+                    fail_release(derr[0] ? QString::fromUtf8(derr) : QStringLiteral("Failed reading audio CD TOC."));
+                    return;
+                }
+
+                CdDiscToc check_toc;
+                check_toc.device = item.cd_device;
+                check_toc.audio_leadout_lba = live_toc.audio_leadout_lba;
+                for (int i = 0; i < live_toc.track_count; ++i) {
+                    if (live_toc.tracks[i].is_data) continue;
+                    check_toc.tracks.push_back(CdTrackEntry{
+                        live_toc.tracks[i].track_number,
+                        live_toc.tracks[i].start_lba,
+                        live_toc.tracks[i].sectors,
+                        live_toc.tracks[i].duration_sec,
+                        {}
+                    });
+                }
+                if (!item.disc_signature.isEmpty() && check_toc.signature() != item.disc_signature) {
+                    fail_release(QStringLiteral("The audio CD changed since scanning; rescan the disc before playing."));
+                    return;
+                }
+                if (cancel.is_cancelled()) {
+                    fail_release(QString());
+                    return;
+                }
+
+                if (use_c2) {
+                    zlaf_cd_c2_probe_t c2p{};
+                    if (zlaf_cd_probe_c2(dev_u8.constData(), item.start_lba, &c2p) != ZLAF_OK || !c2p.supported) {
+                        fail_release(QStringLiteral(
+                            "Direct CD C2 reads unavailable: %1. No silent fallback or error concealment was used; "
+                            "disable 'C2 error pointers' in Settings > Playback > CD playback if your drive or USB bridge rejects C2 reads."
+                        ).arg(QString::fromUtf8(c2p.detail[0] ? c2p.detail : "drive rejected the probe")));
+                        return;
+                    }
+                }
+                if (cancel.is_cancelled()) {
+                    fail_release(QString());
+                    return;
+                }
+
+                /* Prime first 16 sectors off the GUI thread so drive spin-up never freezes the UI */
+                const int32_t prime_cnt = std::min<int32_t>(16, std::max<int32_t>(1, item.sectors));
+                std::vector<uint8_t> prime_pcm(static_cast<size_t>(prime_cnt) * ZLAF_CD_SECTOR_BYTES);
+                std::vector<uint8_t> prime_c2(static_cast<size_t>(prime_cnt) * ZLAF_CD_C2_BYTES, 0);
+                int rrc = zlaf_cd_read_sectors_raw(
+                    dev_u8.constData(),
+                    item.start_lba,
+                    prime_cnt,
+                    use_c2 ? 1 : 0,
+                    prime_pcm.data(),
+                    use_c2 ? prime_c2.data() : nullptr,
+                    derr,
+                    sizeof(derr)
+                );
+                if (rrc == ZLAF_OK && use_c2) {
+                    for (uint8_t b : prime_c2) {
+                        if (b != 0) {
+                            rrc = ZLAF_ERR_IO;
+                            std::snprintf(derr, sizeof(derr), "C2 error pointer flagged on initial CD sector read");
+                            break;
+                        }
+                    }
+                }
+                if (rrc != ZLAF_OK) {
+                    fail_release(QStringLiteral("Unrecoverable CD read error at LBA %1 (%2); direct CD playback stopped without error concealment.")
+                                     .arg(item.start_lba)
+                                     .arg(QString::fromUtf8(derr)));
+                    return;
+                }
+                if (cancel.is_cancelled()) {
+                    fail_release(QString());
+                    return;
+                }
+                primed->prime_pcm = std::move(prime_pcm);
+                primed->prime_sectors = prime_cnt;
+            },
+            [this, item, index, primed]() {
+                TrackMetadataInfo cd_meta;
+                QString err;
+                if (!start_primed_cd_stream(item, *primed, cd_meta, err)) {
+                    emit job_failed(err);
+                    emit changed();
+                    return;
+                }
+                has_current_ = true;
+                current_index_ = index;
+                current_item_ = item;
+                current_meta_ = cd_meta;
+                emit track_loaded(current_item_, current_meta_);
+                emit status(QStringLiteral("Playing %1").arg(current_item_.display_name()));
+                emit changed();
+            }
+        );
         return;
     }
 
@@ -1095,13 +1282,25 @@ void MediaController::play_index(int index) {
 bool MediaController::start_pcm_stream(const QueueItem &item, const TrackMetadataInfo &meta, std::vector<uint8_t> &&pcm) {
     stop_playback_stream();
 
+    QString dev_key_snap;
+    bool excl_snap = false;
+    bool cd_bypass_snap = true;
+    double vol_snap = 0.70;
+    {
+        std::lock_guard<std::mutex> lk(dsp_mutex_);
+        dev_key_snap = device_key_;
+        excl_snap = exclusive_;
+        cd_bypass_snap = cd_dsp_bypass_;
+        vol_snap = volume_;
+    }
+
     zlaf_audio_stream_config_t cfg{};
-    const QByteArray hw_u8 = device_key_.trimmed().toUtf8();
+    const QByteArray hw_u8 = dev_key_snap.trimmed().toUtf8();
     cfg.device_hw_id = hw_u8.isEmpty() ? nullptr : hw_u8.constData();
     cfg.sample_rate = meta.sample_rate;
     cfg.channels = meta.channels;
     cfg.sample_width = meta.sample_width;
-    cfg.exclusive_bitperfect = exclusive_ ? 1 : 0;
+    cfg.exclusive_bitperfect = excl_snap ? 1 : 0;
     cfg.buffer_ms = 240;
 
     zlaf_audio_stream_state_t st_info{};
@@ -1127,8 +1326,8 @@ bool MediaController::start_pcm_stream(const QueueItem &item, const TrackMetadat
                                   .arg(st_info.stream_sample_rate)
                                   .arg(active_dev, QString::fromUtf8(st_info.backend_label));
     }
-    const bool bypass_dsp = exclusive_ || (item.is_cd_track && cd_dsp_bypass_);
-    zlaf_audio_stream_set_volume(audio_stream_, bypass_dsp ? 1.0f : static_cast<float>(volume_));
+    const bool bypass_dsp = excl_snap || (item.is_cd_track && cd_bypass_snap);
+    zlaf_audio_stream_set_volume(audio_stream_, bypass_dsp ? 1.0f : static_cast<float>(vol_snap));
 
     {
         std::lock_guard<std::mutex> lk(pcm_mutex_);
@@ -1182,7 +1381,12 @@ bool MediaController::start_pcm_stream(const QueueItem &item, const TrackMetadat
             }
 
             if (cursor >= total_frames) {
-                if (loop_mode_ == QStringLiteral("one") && total_frames > 0) {
+                bool loop_one = false;
+                {
+                    std::lock_guard<std::mutex> lk(dsp_mutex_);
+                    loop_one = (loop_mode_ == QStringLiteral("one"));
+                }
+                if (loop_one && total_frames > 0) {
                     cursor = 0;
                     played_frames_.store(0, std::memory_order_relaxed);
                     for (auto &f : filters) f.reset_state();
@@ -1193,11 +1397,19 @@ bool MediaController::start_pcm_stream(const QueueItem &item, const TrackMetadat
             }
 
             const size_t chunk_frames = static_cast<size_t>(std::min<uint64_t>(2048, total_frames - cursor));
-            const bool bypass = exclusive_ || (is_cd && cd_dsp_bypass_);
-            bool use_eq = !bypass && eq_enabled_;
+            bool bypass = false;
+            bool eq_en = false;
+            std::array<int, 10> gains_snap{};
+            {
+                std::lock_guard<std::mutex> lk(dsp_mutex_);
+                bypass = exclusive_ || (is_cd && cd_dsp_bypass_);
+                eq_en = eq_enabled_;
+                gains_snap = eq_gains_db_;
+            }
+            bool use_eq = !bypass && eq_en;
             if (use_eq) {
                 bool any_nz = false;
-                for (int g : eq_gains_db_) {
+                for (int g : gains_snap) {
                     if (g != 0) { any_nz = true; break; }
                 }
                 use_eq = any_nz;
@@ -1209,8 +1421,8 @@ bool MediaController::start_pcm_stream(const QueueItem &item, const TrackMetadat
                 if (cursor * frame_bytes + chunk_frames * frame_bytes > active_pcm_.size()) break;
                 src_ptr = active_pcm_.data() + cursor * frame_bytes;
                 if (use_eq) {
-                    if (eq_gains_db_ != last_gains) {
-                        last_gains = eq_gains_db_;
+                    if (gains_snap != last_gains) {
+                        last_gains = gains_snap;
                         for (size_t b = 0; b < 10; ++b) {
                             filters[b].configure_peaking(sr, kEqFreqs[b], 1.41, static_cast<double>(last_gains[b]));
                         }
@@ -1243,8 +1455,12 @@ bool MediaController::start_pcm_stream(const QueueItem &item, const TrackMetadat
                     &wb
                 );
                 if (wrc != ZLAF_OK && wrc != ZLAF_ERR_CANCELLED) {
+                    zlaf_audio_stream_state_t st{};
+                    const bool has_detail = (zlaf_audio_stream_get_state(audio_stream_, &st) == ZLAF_OK && st.last_error[0] != '\0');
                     std::lock_guard<std::mutex> lk(pcm_mutex_);
-                    stream_fatal_error_ = "Hardware audio stream reported a device error; playback stopped without fallback.";
+                    stream_fatal_error_ = has_detail
+                        ? (std::string(st.last_error) + " Playback stopped without silent device fallback.")
+                        : "Hardware audio stream reported a device error; playback stopped without fallback.";
                     stream_abort_.store(true);
                     break;
                 }
@@ -1267,111 +1483,41 @@ bool MediaController::start_pcm_stream(const QueueItem &item, const TrackMetadat
     return true;
 }
 
-bool MediaController::start_direct_cd_stream(const QueueItem &item, TrackMetadataInfo &meta_out, QString &err_out) {
-    QString busy_by;
-    if (!try_claim_optical_drive(item.cd_device, QStringLiteral("direct CD playback"), &busy_by)) {
-        err_out = QStringLiteral("Optical drive %1 is busy (%2). Stop or finish that operation first.")
-                      .arg(item.cd_device, busy_by);
-        return false;
-    }
+bool MediaController::start_primed_cd_stream(const QueueItem &item, PrimedCdStream &primed, TrackMetadataInfo &meta_out, QString &err_out) {
+    stop_playback_stream();
 
-    const QByteArray dev_u8 = item.cd_device.toUtf8();
-    int32_t drive_st = 0;
-    char derr[512]{};
-    if (zlaf_cd_drive_status(dev_u8.constData(), &drive_st, derr, sizeof(derr)) != ZLAF_OK ||
-        drive_st != ZLAF_CD_STATUS_DISC_READY) {
-        release_optical_drive(item.cd_device, QStringLiteral("direct CD playback"));
-        err_out = QStringLiteral("No ready audio CD in %1.").arg(item.cd_device);
-        return false;
-    }
-
-    zlaf_cd_toc_t live_toc{};
-    if (zlaf_cd_read_toc(dev_u8.constData(), &live_toc, derr, sizeof(derr)) != ZLAF_OK) {
-        release_optical_drive(item.cd_device, QStringLiteral("direct CD playback"));
-        err_out = derr[0] ? QString::fromUtf8(derr) : QStringLiteral("Failed reading audio CD TOC.");
-        return false;
-    }
-
-    CdDiscToc check_toc;
-    check_toc.device = item.cd_device;
-    check_toc.audio_leadout_lba = live_toc.audio_leadout_lba;
-    for (int i = 0; i < live_toc.track_count; ++i) {
-        if (live_toc.tracks[i].is_data) continue;
-        check_toc.tracks.push_back(CdTrackEntry{
-            live_toc.tracks[i].track_number,
-            live_toc.tracks[i].start_lba,
-            live_toc.tracks[i].sectors,
-            live_toc.tracks[i].duration_sec,
-            {}
-        });
-    }
-    if (!item.disc_signature.isEmpty() && check_toc.signature() != item.disc_signature) {
-        release_optical_drive(item.cd_device, QStringLiteral("direct CD playback"));
-        err_out = QStringLiteral("The audio CD changed since scanning; rescan the disc before playing.");
-        return false;
-    }
-
-    zlaf_cd_c2_probe_t c2p{};
-    if (cd_use_c2_) {
-        if (zlaf_cd_probe_c2(dev_u8.constData(), item.start_lba, &c2p) != ZLAF_OK || !c2p.supported) {
-            release_optical_drive(item.cd_device, QStringLiteral("direct CD playback"));
-            err_out = QStringLiteral(
-                "Direct CD C2 reads unavailable: %1. No silent fallback or error concealment was used; "
-                "disable 'C2 error pointers' in Settings > Playback > CD playback if your drive or USB bridge rejects C2 reads."
-            ).arg(QString::fromUtf8(c2p.detail[0] ? c2p.detail : "drive rejected the probe"));
-            return false;
-        }
-    }
-
-    /* Prime first 16 sectors synchronously so any read error fails before starting stream */
-    const int32_t prime_cnt = std::min<int32_t>(16, std::max<int32_t>(1, item.sectors));
-    std::vector<uint8_t> prime_pcm(static_cast<size_t>(prime_cnt) * ZLAF_CD_SECTOR_BYTES);
-    std::vector<uint8_t> prime_c2(static_cast<size_t>(prime_cnt) * ZLAF_CD_C2_BYTES, 0);
-    int rrc = zlaf_cd_read_sectors_raw(
-        dev_u8.constData(),
-        item.start_lba,
-        prime_cnt,
-        cd_use_c2_ ? 1 : 0,
-        prime_pcm.data(),
-        cd_use_c2_ ? prime_c2.data() : nullptr,
-        derr,
-        sizeof(derr)
-    );
-    if (rrc == ZLAF_OK && cd_use_c2_) {
-        for (uint8_t b : prime_c2) {
-            if (b != 0) {
-                rrc = ZLAF_ERR_IO;
-                std::snprintf(derr, sizeof(derr), "C2 error pointer flagged on initial CD sector read");
-                break;
-            }
-        }
-    }
-    if (rrc != ZLAF_OK) {
-        release_optical_drive(item.cd_device, QStringLiteral("direct CD playback"));
-        err_out = QStringLiteral("Unrecoverable CD read error at LBA %1 (%2); direct CD playback stopped without error concealment.")
-                      .arg(item.start_lba)
-                      .arg(QString::fromUtf8(derr));
-        return false;
+    QString dev_key_snap;
+    bool excl_snap = false;
+    bool cd_bypass_snap = true;
+    double vol_snap = 0.70;
+    {
+        std::lock_guard<std::mutex> lk(dsp_mutex_);
+        dev_key_snap = device_key_;
+        excl_snap = exclusive_;
+        cd_bypass_snap = cd_dsp_bypass_;
+        vol_snap = volume_;
     }
 
     zlaf_audio_stream_config_t cfg{};
-    const QByteArray hw_u8 = device_key_.trimmed().toUtf8();
+    const QByteArray hw_u8 = dev_key_snap.trimmed().toUtf8();
     cfg.device_hw_id = hw_u8.isEmpty() ? nullptr : hw_u8.constData();
     cfg.sample_rate = 44100;
     cfg.channels = 2;
     cfg.sample_width = 2;
-    cfg.exclusive_bitperfect = exclusive_ ? 1 : 0;
+    cfg.exclusive_bitperfect = excl_snap ? 1 : 0;
     cfg.buffer_ms = 320;
 
     zlaf_audio_stream_state_t st_info{};
     char aerr[512]{};
     if (zlaf_audio_stream_open(&cfg, &audio_stream_, &st_info, aerr, sizeof(aerr)) != ZLAF_OK || !audio_stream_) {
-        release_optical_drive(item.cd_device, QStringLiteral("direct CD playback"));
         err_out = aerr[0] ? QString::fromUtf8(aerr) : QStringLiteral("Failed opening audio endpoint for CD playback.");
         return false;
     }
 
-    claimed_cd_device_ = item.cd_device;
+    /* Transfer optical drive claim ownership from PrimedCdStream RAII holder to MediaController */
+    claimed_cd_device_ = primed.claimed_device;
+    primed.claimed_device.clear();
+
     const QString active_dev = st_info.active_device_name[0] ? QString::fromUtf8(st_info.active_device_name) : QStringLiteral("System default output");
     if (st_info.active_bitperfect) {
         last_output_status_ = QStringLiteral("Exclusive (bit-perfect): 44100 Hz / 16-bit -> %1 (%2)")
@@ -1380,14 +1526,15 @@ bool MediaController::start_direct_cd_stream(const QueueItem &item, TrackMetadat
         last_output_status_ = QStringLiteral("Shared: 44100 Hz -> %1 (%2; OS mixer active; not bit-perfect)")
                                   .arg(active_dev, QString::fromUtf8(st_info.backend_label));
     }
-    const bool bypass_dsp = exclusive_ || cd_dsp_bypass_;
-    zlaf_audio_stream_set_volume(audio_stream_, bypass_dsp ? 1.0f : static_cast<float>(volume_));
+    const bool bypass_dsp = excl_snap || cd_bypass_snap;
+    zlaf_audio_stream_set_volume(audio_stream_, bypass_dsp ? 1.0f : static_cast<float>(vol_snap));
 
+    const bool use_c2 = primed.use_c2;
     meta_out.sample_rate = 44100;
     meta_out.channels = 2;
     meta_out.sample_width = 2;
     meta_out.duration_sec = static_cast<double>(item.sectors) / 75.0;
-    meta_out.mode_label = cd_use_c2_ ? QStringLiteral("Audio CD (16-bit C2)") : QStringLiteral("Audio CD (16-bit)");
+    meta_out.mode_label = use_c2 ? QStringLiteral("Audio CD (16-bit C2)") : QStringLiteral("Audio CD (16-bit)");
     meta_out.tags[QStringLiteral("title")] = item.title.isEmpty()
                                                  ? QStringLiteral("Track %1").arg(item.track_number, 2, 10, QLatin1Char('0'))
                                                  : item.title;
@@ -1396,9 +1543,11 @@ bool MediaController::start_direct_cd_stream(const QueueItem &item, TrackMetadat
     meta_out.tags[QStringLiteral("year")] = item.year;
     meta_out.art_bytes = item.art_bytes;
 
+    std::vector<uint8_t> initial_pcm = std::move(primed.prime_pcm);
+    const int32_t initial_sectors = primed.prime_sectors;
     {
         std::lock_guard<std::mutex> lk(pcm_mutex_);
-        active_pcm_ = prime_pcm;
+        active_pcm_ = initial_pcm;
         stream_fatal_error_.clear();
     }
 
@@ -1409,23 +1558,34 @@ bool MediaController::start_direct_cd_stream(const QueueItem &item, TrackMetadat
     playing_.store(true);
     paused_.store(false);
 
+    const QByteArray dev_u8 = item.cd_device.toUtf8();
     const int32_t start_lba = item.start_lba;
     const int32_t total_sectors = item.sectors;
-    const bool use_c2 = cd_use_c2_;
 
-    feeder_thread_ = std::jthread([this, dev_u8, start_lba, total_sectors, use_c2]() {
+    feeder_thread_ = std::jthread([this, dev_u8, start_lba, total_sectors, use_c2, initial_pcm = std::move(initial_pcm), initial_sectors]() mutable {
         constexpr uint64_t kFramesPerSector = 588;
         const uint64_t total_frames = static_cast<uint64_t>(total_sectors) * kFramesPerSector;
         uint64_t cursor_frame = 0;
+        bool has_primed_chunk = !initial_pcm.empty() && initial_sectors > 0;
         std::vector<uint8_t> sec_buf(16 * ZLAF_CD_SECTOR_BYTES);
+        std::vector<uint8_t> dsp_buf(16 * ZLAF_CD_SECTOR_BYTES);
         std::vector<uint8_t> c2_buf(16 * ZLAF_CD_C2_BYTES);
+
+        static constexpr std::array<double, 10> kEqFreqs = {
+            31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0
+        };
+        std::array<BiquadFilter, 10> filters;
+        std::array<int, 10> last_gains{};
+        last_gains.fill(999);
 
         while (!stream_abort_.load(std::memory_order_relaxed)) {
             const int64_t seek_req = seek_target_frame_.exchange(-1);
             if (seek_req >= 0) {
+                has_primed_chunk = false;
                 cursor_frame = std::min<uint64_t>(static_cast<uint64_t>(seek_req), total_frames);
                 cursor_frame = (cursor_frame / kFramesPerSector) * kFramesPerSector;
                 played_frames_.store(cursor_frame, std::memory_order_relaxed);
+                for (auto &f : filters) f.reset_state();
             }
             if (paused_.load(std::memory_order_relaxed)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(15));
@@ -1433,39 +1593,57 @@ bool MediaController::start_direct_cd_stream(const QueueItem &item, TrackMetadat
             }
             const int32_t rel_sec = static_cast<int32_t>(cursor_frame / kFramesPerSector);
             if (rel_sec >= total_sectors) {
-                if (loop_mode_ == QStringLiteral("one") && total_sectors > 0) {
+                bool loop_one = false;
+                {
+                    std::lock_guard<std::mutex> lk(dsp_mutex_);
+                    loop_one = (loop_mode_ == QStringLiteral("one"));
+                }
+                if (loop_one && total_sectors > 0) {
                     cursor_frame = 0;
                     played_frames_.store(0, std::memory_order_relaxed);
+                    for (auto &f : filters) f.reset_state();
                     continue;
                 }
                 stream_eof_.store(true);
                 break;
             }
-            const int32_t take_sec = std::min<int32_t>(16, total_sectors - rel_sec);
-            char rerr[512]{};
-            std::fill(c2_buf.begin(), c2_buf.begin() + static_cast<size_t>(take_sec) * ZLAF_CD_C2_BYTES, 0);
-            int rc = zlaf_cd_read_sectors_raw(
-                dev_u8.constData(),
-                start_lba + rel_sec,
-                take_sec,
-                use_c2 ? 1 : 0,
-                sec_buf.data(),
-                use_c2 ? c2_buf.data() : nullptr,
-                rerr,
-                sizeof(rerr)
-            );
-            if (rc == ZLAF_OK && use_c2) {
-                for (size_t bi = 0; bi < static_cast<size_t>(take_sec) * ZLAF_CD_C2_BYTES; ++bi) {
-                    if (c2_buf[bi] != 0) { rc = ZLAF_ERR_IO; break; }
+
+            int32_t take_sec = 0;
+            if (has_primed_chunk && rel_sec == 0) {
+                take_sec = std::min<int32_t>(initial_sectors, total_sectors);
+                const size_t copy_bytes = static_cast<size_t>(take_sec) * ZLAF_CD_SECTOR_BYTES;
+                if (sec_buf.size() < copy_bytes) sec_buf.resize(copy_bytes);
+                std::memcpy(sec_buf.data(), initial_pcm.data(), copy_bytes);
+                has_primed_chunk = false;
+                initial_pcm.clear();
+            } else {
+                has_primed_chunk = false;
+                take_sec = std::min<int32_t>(16, total_sectors - rel_sec);
+                char rerr[512]{};
+                std::fill(c2_buf.begin(), c2_buf.begin() + static_cast<size_t>(take_sec) * ZLAF_CD_C2_BYTES, 0);
+                int rc = zlaf_cd_read_sectors_raw(
+                    dev_u8.constData(),
+                    start_lba + rel_sec,
+                    take_sec,
+                    use_c2 ? 1 : 0,
+                    sec_buf.data(),
+                    use_c2 ? c2_buf.data() : nullptr,
+                    rerr,
+                    sizeof(rerr)
+                );
+                if (rc == ZLAF_OK && use_c2) {
+                    for (size_t bi = 0; bi < static_cast<size_t>(take_sec) * ZLAF_CD_C2_BYTES; ++bi) {
+                        if (c2_buf[bi] != 0) { rc = ZLAF_ERR_IO; break; }
+                    }
                 }
-            }
-            if (rc != ZLAF_OK) {
-                std::lock_guard<std::mutex> lk(pcm_mutex_);
-                stream_fatal_error_ = std::string("Unrecoverable CD sector read error at LBA ") +
-                                      std::to_string(start_lba + rel_sec) +
-                                      "; direct CD playback stopped without concealment.";
-                stream_abort_.store(true);
-                break;
+                if (rc != ZLAF_OK) {
+                    std::lock_guard<std::mutex> lk(pcm_mutex_);
+                    stream_fatal_error_ = std::string("Unrecoverable CD sector read error at LBA ") +
+                                          std::to_string(start_lba + rel_sec) +
+                                          "; direct CD playback stopped without concealment.";
+                    stream_abort_.store(true);
+                    break;
+                }
             }
 
             const size_t chunk_bytes = static_cast<size_t>(take_sec) * ZLAF_CD_SECTOR_BYTES;
@@ -1474,10 +1652,67 @@ bool MediaController::start_direct_cd_stream(const QueueItem &item, TrackMetadat
                 active_pcm_.assign(sec_buf.data(), sec_buf.data() + chunk_bytes);
             }
 
+            bool bypass = true;
+            bool eq_en = false;
+            std::array<int, 10> gains_snap{};
+            {
+                std::lock_guard<std::mutex> lk(dsp_mutex_);
+                bypass = exclusive_ || cd_dsp_bypass_;
+                eq_en = eq_enabled_;
+                gains_snap = eq_gains_db_;
+            }
+            bool use_eq = !bypass && eq_en;
+            if (use_eq) {
+                bool any_nz = false;
+                for (int g : gains_snap) {
+                    if (g != 0) { any_nz = true; break; }
+                }
+                use_eq = any_nz;
+            }
+            const uint8_t *write_ptr = sec_buf.data();
+            if (use_eq) {
+                if (gains_snap != last_gains) {
+                    last_gains = gains_snap;
+                    for (size_t b = 0; b < 10; ++b) {
+                        filters[b].configure_peaking(44100.0, kEqFreqs[b], 1.41, static_cast<double>(last_gains[b]));
+                    }
+                }
+                const size_t chunk_frames = chunk_bytes / 4;
+                if (dsp_buf.size() < chunk_bytes) dsp_buf.resize(chunk_bytes);
+                for (size_t f = 0; f < chunk_frames; ++f) {
+                    for (uint16_t c = 0; c < 2; ++c) {
+                        const size_t off = (f * 2 + c) * 2;
+                        double v = read_pcm_norm(sec_buf.data() + off, 2);
+                        for (size_t b = 0; b < 10; ++b) {
+                            if (last_gains[b] != 0) {
+                                v = filters[b].process(c, v);
+                            }
+                        }
+                        write_pcm_norm(dsp_buf.data() + off, 2, v);
+                    }
+                }
+                write_ptr = dsp_buf.data();
+            }
+
             size_t written_bytes = 0;
             while (written_bytes < chunk_bytes && !stream_abort_.load(std::memory_order_relaxed) && !paused_.load(std::memory_order_relaxed)) {
                 size_t wb = 0;
-                zlaf_audio_stream_write_pcm(audio_stream_, sec_buf.data() + written_bytes, chunk_bytes - written_bytes, &wb);
+                const int wrc = zlaf_audio_stream_write_pcm(
+                    audio_stream_,
+                    write_ptr + written_bytes,
+                    chunk_bytes - written_bytes,
+                    &wb
+                );
+                if (wrc != ZLAF_OK && wrc != ZLAF_ERR_CANCELLED) {
+                    zlaf_audio_stream_state_t st{};
+                    const bool has_detail = (zlaf_audio_stream_get_state(audio_stream_, &st) == ZLAF_OK && st.last_error[0] != '\0');
+                    std::lock_guard<std::mutex> lk(pcm_mutex_);
+                    stream_fatal_error_ = has_detail
+                        ? (std::string(st.last_error) + " Direct CD playback stopped without silent device fallback.")
+                        : "Hardware audio stream reported a device error; direct CD playback stopped without fallback.";
+                    stream_abort_.store(true);
+                    break;
+                }
                 if (wb == 0) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(8));
                     continue;
@@ -1532,7 +1767,14 @@ void MediaController::stop() {
 int MediaController::choose_next_index(int delta, bool auto_advance) const {
     if (!queue_ || queue_->items.empty()) return -1;
     const int n = static_cast<int>(queue_->items.size());
-    if (shuffle_ && n > 1) {
+    bool shuf = false;
+    QString lmode;
+    {
+        std::lock_guard<std::mutex> lk(dsp_mutex_);
+        shuf = shuffle_;
+        lmode = loop_mode_;
+    }
+    if (shuf && n > 1) {
         int pick = current_index_;
         for (int tries = 0; tries < 8 && pick == current_index_; ++tries) {
             pick = QRandomGenerator::global()->bounded(n);
@@ -1541,8 +1783,8 @@ int MediaController::choose_next_index(int delta, bool auto_advance) const {
     }
     int next = (current_index_ < 0) ? 0 : (current_index_ + delta);
     if (next >= 0 && next < n) return next;
-    if (loop_mode_ == QStringLiteral("all") || !auto_advance) {
-        if (loop_mode_ == QStringLiteral("all")) {
+    if (lmode == QStringLiteral("all") || !auto_advance) {
+        if (lmode == QStringLiteral("all")) {
             return ((next % n) + n) % n;
         }
     }
@@ -1565,37 +1807,58 @@ void MediaController::seek_seconds(int seconds) {
 }
 
 void MediaController::set_volume_percent(int pct) {
-    volume_ = std::clamp(pct, 0, 100) / 100.0;
+    double vol_snap = 0.70;
+    bool bypass = false;
+    {
+        std::lock_guard<std::mutex> lk(dsp_mutex_);
+        volume_ = std::clamp(pct, 0, 100) / 100.0;
+        vol_snap = volume_;
+        bypass = exclusive_ || (current_item_.is_cd_track && cd_dsp_bypass_);
+    }
     if (audio_stream_) {
-        const bool bypass = exclusive_ || (current_item_.is_cd_track && cd_dsp_bypass_);
-        zlaf_audio_stream_set_volume(audio_stream_, bypass ? 1.0f : static_cast<float>(volume_));
+        zlaf_audio_stream_set_volume(audio_stream_, bypass ? 1.0f : static_cast<float>(vol_snap));
     }
     emit changed();
 }
 
 void MediaController::toggle_shuffle() {
-    shuffle_ = !shuffle_;
-    emit status(shuffle_ ? QStringLiteral("Shuffle enabled.") : QStringLiteral("Shuffle disabled."));
+    bool shuf = false;
+    {
+        std::lock_guard<std::mutex> lk(dsp_mutex_);
+        shuffle_ = !shuffle_;
+        shuf = shuffle_;
+    }
+    emit status(shuf ? QStringLiteral("Shuffle enabled.") : QStringLiteral("Shuffle disabled."));
     emit changed();
 }
 
 void MediaController::cycle_loop_mode() {
-    if (loop_mode_ == QStringLiteral("off")) loop_mode_ = QStringLiteral("all");
-    else if (loop_mode_ == QStringLiteral("all")) loop_mode_ = QStringLiteral("one");
-    else loop_mode_ = QStringLiteral("off");
-    emit status(QStringLiteral("Loop mode: %1").arg(loop_mode_));
+    QString lmode;
+    {
+        std::lock_guard<std::mutex> lk(dsp_mutex_);
+        if (loop_mode_ == QStringLiteral("off")) loop_mode_ = QStringLiteral("all");
+        else if (loop_mode_ == QStringLiteral("all")) loop_mode_ = QStringLiteral("one");
+        else loop_mode_ = QStringLiteral("off");
+        lmode = loop_mode_;
+    }
+    emit status(QStringLiteral("Loop mode: %1").arg(lmode));
     emit changed();
 }
 
 void MediaController::set_output_Routing(const QString &device_key, const QString &device_label, bool exclusive) {
-    const bool changed_route = (device_key_ != device_key) || (exclusive_ != exclusive);
-    device_key_ = device_key;
-    device_label_ = device_label;
-    exclusive_ = exclusive;
+    bool changed_route = false;
+    QString disp;
+    {
+        std::lock_guard<std::mutex> lk(dsp_mutex_);
+        changed_route = (device_key_ != device_key) || (exclusive_ != exclusive);
+        device_key_ = device_key;
+        device_label_ = device_label;
+        exclusive_ = exclusive;
+        disp = device_label_.trimmed().isEmpty() ? QStringLiteral("System default output") : device_label_;
+    }
 
-    const QString disp = device_label_.trimmed().isEmpty() ? QStringLiteral("System default output") : device_label_;
     if (!audio_stream_) {
-        if (exclusive_) {
+        if (exclusive) {
             last_output_status_ = QStringLiteral("Configured exclusive bit-perfect -> %1 (opens on playback; no shared fallback)").arg(disp);
         } else {
             last_output_status_ = QStringLiteral("Shared: %1 (OS mixer active; not bit-perfect)").arg(disp);
@@ -1609,25 +1872,36 @@ void MediaController::set_output_Routing(const QString &device_key, const QStrin
 }
 
 void MediaController::set_equalizer(bool enabled, const std::array<int, 10> &gains_db) {
+    std::lock_guard<std::mutex> lk(dsp_mutex_);
     eq_enabled_ = enabled;
     eq_gains_db_ = gains_db;
 }
 
 void MediaController::set_cd_playback_options(bool use_c2, bool dsp_bypass) {
-    cd_use_c2_ = use_c2;
-    cd_dsp_bypass_ = dsp_bypass;
+    bool bypass = false;
+    double vol_snap = 0.70;
+    {
+        std::lock_guard<std::mutex> lk(dsp_mutex_);
+        cd_use_c2_ = use_c2;
+        cd_dsp_bypass_ = dsp_bypass;
+        bypass = exclusive_ || cd_dsp_bypass_;
+        vol_snap = volume_;
+    }
     if (audio_stream_ && current_item_.is_cd_track) {
-        const bool bypass = exclusive_ || cd_dsp_bypass_;
-        zlaf_audio_stream_set_volume(audio_stream_, bypass ? 1.0f : static_cast<float>(volume_));
+        zlaf_audio_stream_set_volume(audio_stream_, bypass ? 1.0f : static_cast<float>(vol_snap));
     }
     emit changed();
 }
 
 bool MediaController::uses_cd_device(const QString &device) const {
     if (device.isEmpty()) return false;
+    const QString norm = normalize_optical_device_id(device);
+    if (!claimed_cd_device_.isEmpty() && normalize_optical_device_id(claimed_cd_device_) == norm) {
+        return true;
+    }
     return audio_stream_ != nullptr &&
            current_item_.is_cd_track &&
-           normalize_optical_device_id(current_item_.cd_device) == normalize_optical_device_id(device);
+           normalize_optical_device_id(current_item_.cd_device) == norm;
 }
 
 void MediaController::release_cd_device(const QString &device) {
@@ -1662,6 +1936,12 @@ void MediaController::on_tick() {
         if (!stream_fatal_error_.empty()) {
             fatal = std::move(stream_fatal_error_);
             stream_fatal_error_.clear();
+        }
+    }
+    if (fatal.empty() && audio_stream_ != nullptr) {
+        zlaf_audio_stream_state_t st{};
+        if (zlaf_audio_stream_get_state(audio_stream_, &st) == ZLAF_OK && st.last_error[0] != '\0') {
+            fatal = std::string(st.last_error) + " Playback stopped without silent device fallback.";
         }
     }
     if (!fatal.empty()) {
@@ -1723,16 +2003,26 @@ bool MediaController::shutdown() {
     closing_ = true;
     stop_playback_stream();
     cancel_jobs();
-    const auto active = jobs_.values();
     jobs_.clear();
-    for (const auto &aj : active) {
-        if (aj.thread) {
-            aj.thread->disconnect();
-            aj.thread->wait();
-            delete aj.thread;
+
+    bool all_stopped = true;
+    const QList<QThread *> active = active_threads_.values();
+    for (QThread *th : active) {
+        if (!th) {
+            active_threads_.remove(th);
+            thread_tokens_.remove(th);
+            continue;
         }
+        if (th->isRunning() && !th->wait(5000)) {
+            all_stopped = false;
+            continue;
+        }
+        th->disconnect();
+        active_threads_.remove(th);
+        thread_tokens_.remove(th);
+        th->deleteLater();
     }
-    return true;
+    return all_stopped;
 }
 
 AudioDeviceMonitor::AudioDeviceMonitor(QSettings *settings, QObject *parent)
@@ -1756,7 +2046,12 @@ AudioDeviceMonitor::AudioDeviceMonitor(QSettings *settings, QObject *parent)
 }
 
 AudioDeviceMonitor::~AudioDeviceMonitor() {
-    stop();
+    if (!stop() && worker_) {
+        QThread *w = worker_;
+        worker_ = nullptr;
+        w->disconnect();
+        w->wait();
+    }
 }
 
 void AudioDeviceMonitor::start() {
@@ -1771,12 +2066,14 @@ void AudioDeviceMonitor::rescan_now() {
     QThread *th = QThread::create([holder]() {
         *holder = enumerate_audio_endpoints();
     });
+    th->setParent(this);
     worker_ = th;
-    connect(th, &QThread::finished, this, [this, th, holder]() {
-        if (worker_ == th) worker_ = nullptr;
-        th->deleteLater();
-        if (stopping_) {
-            emit stopped();
+    QPointer<QThread> th_guard(th);
+    connect(th, &QThread::finished, this, [this, th_key = th, th_guard, holder]() {
+        if (worker_ == th_key) worker_ = nullptr;
+        if (th_guard) th_guard->deleteLater();
+        if (stopping_ || !th_guard) {
+            if (stopping_) emit stopped();
             return;
         }
 
@@ -1813,11 +2110,13 @@ bool AudioDeviceMonitor::stop() {
     stopping_ = true;
     timer_->stop();
     if (worker_) {
+        if (worker_->isRunning() && !worker_->wait(5000)) {
+            return false;
+        }
         QThread *w = worker_;
         worker_ = nullptr;
         w->disconnect();
-        w->wait();
-        delete w;
+        w->deleteLater();
     }
     return true;
 }

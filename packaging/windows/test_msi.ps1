@@ -1,4 +1,4 @@
-param([Parameter(Mandatory = $true)][string]$MsiPath)
+param([string]$MsiPath = (Join-Path $PSScriptRoot 'dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi'))
 $ErrorActionPreference = 'Stop'
 $installer = New-Object -ComObject WindowsInstaller.Installer
 $msi = [System.IO.Path]::GetFullPath($MsiPath)
@@ -122,6 +122,13 @@ Check ($events -contains 'StudioDefaultsDlg|Next|NewDialog|VerifyReadyDlg') 'Mis
 Check ($events -contains 'VerifyReadyDlg|Back|NewDialog|StudioDefaultsDlg') 'Missing VerifyReadyDlg back navigation to StudioDefaultsDlg'
 Check ($events -contains 'ExitDialog|Finish|DoAction|LaunchApplication') 'Missing ExitDialog LaunchApplication custom action trigger'
 
+$controls = @(Rows 'SELECT `Dialog_`, `Control`, `Type` FROM `Control`' 3 | ForEach-Object { $_ -join '|' })
+Check ($controls -contains 'OutputDirDlg|BottomLine|Line') 'Missing BottomLine separator on OutputDirDlg'
+
+$controlConditions = @(Rows 'SELECT `Dialog_`, `Control_`, `Action`, `Condition` FROM `ControlCondition`' 4 | ForEach-Object { $_ -join '|' })
+Check ($controlConditions -contains 'InstallOptionsDlg|AddCliPathCheck|disable|INSTALLCLI <> "1"') 'Missing disable condition on AddCliPathCheck when INSTALLCLI <> "1"'
+Check ($controlConditions -contains 'InstallOptionsDlg|AddCliPathCheck|enable|INSTALLCLI = "1"') 'Missing enable condition on AddCliPathCheck when INSTALLCLI = "1"'
+
 $combos = @(Rows 'SELECT `Property`, `Value` FROM `ComboBox`' 2 | ForEach-Object { $_ -join '|' })
 foreach ($comboEntry in @(
 	'DEFAULTCOLORTHEME|system', 'DEFAULTCOLORTHEME|dark', 'DEFAULTCOLORTHEME|light',
@@ -172,7 +179,11 @@ foreach ($name in @(
 )) {
 	Check ([bool]($files -match ('(^|\|)' + [regex]::Escape($name) + '$'))) "Missing required native runtime or attribution file: $name"
 }
-foreach ($spdxPrefix in @('qtbase-', 'qtimageformats-', 'qtsvg-', 'qttranslations-')) {
+$requiredSpdx = @('qtbase-', 'qtimageformats-', 'qtsvg-')
+if (($directories -contains 'translations') -or [bool]($files -match '\.qm$')) {
+	$requiredSpdx += 'qttranslations-'
+}
+foreach ($spdxPrefix in $requiredSpdx) {
 	Check ([bool]($files -match ('(^|\|)' + [regex]::Escape($spdxPrefix) + '[^|]+\.spdx$'))) "Missing required Qt 6 SPDX attribution manifest: $spdxPrefix*.spdx"
 }
 
@@ -203,7 +214,9 @@ foreach ($table in @('InstallUISequence', 'InstallExecuteSequence')) {
 	}
 }
 
-$defaultInstall = Join-Path $env:LOCALAPPDATA 'Programs\7ZLAF Studio'
+$localAppData = [Environment]::GetFolderPath('LocalApplicationData')
+if (-not $localAppData) { $localAppData = $env:LOCALAPPDATA }
+$defaultInstall = Join-Path $localAppData 'Programs\7ZLAF Studio'
 $defaultOutput = Join-Path $env:USERPROFILE 'Music'
 Simulate '' '' '' '' '' $defaultInstall $defaultOutput
 Simulate '' '' '' '' 'D:\Redirected Music' $defaultInstall 'D:\Redirected Music'

@@ -2,12 +2,16 @@
 
 #include "sha256.hpp"
 #include "wav_io.hpp"
+#include "xz_codec.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -778,6 +782,762 @@ void test_7zart_v2_v3_folder_artwork_and_mode_labels() {
     zlaf_free_buffer(base_v5);
 }
 
+std::vector<uint8_t> xz_compress_test_blob(const std::vector<uint8_t> &raw) {
+    std::vector<uint8_t> out;
+    zlaf::xz_compress_bounded(raw.data(), raw.size(), 1, 64, 0, 1024 * 1024, 3, 0, 2, 0, out);
+    return out;
+}
+
+void append_sized_blob(std::vector<uint8_t> &dst, const std::vector<uint8_t> &blob) {
+    wr_u32_le(dst, static_cast<uint32_t>(blob.size()));
+    dst.insert(dst.end(), blob.begin(), blob.end());
+}
+
+void test_legacy_v1_v4_and_hardening_guards() {
+    /* 1. Legacy v1 valid roundtrip + malformed huge-frames / truncated checks */
+    {
+        auto pcm = make_test_pcm(64, 2, 2, 44100);
+        auto xz_pcm = xz_compress_test_blob(pcm);
+        std::vector<uint8_t> v1 = {'7', 'Z', 'L', 'A', 'F', 0x01};
+        wr_u16_le(v1, 2);
+        wr_u16_le(v1, 2);
+        wr_u32_le(v1, 44100);
+        wr_u64_le(v1, 64);
+        v1.push_back(0);
+        v1.insert(v1.end(), xz_pcm.begin(), xz_pcm.end());
+
+        zlaf_decoded_audio_t dec{};
+        CHECK(zlaf_decode_to_pcm_buffer(v1.data(), v1.size(), 1, nullptr, &dec) == ZLAF_OK, "decode valid legacy v1");
+        CHECK(dec.pcm_len == pcm.size() && std::memcmp(dec.pcm_data, pcm.data(), pcm.size()) == 0, "v1 PCM exact");
+        zlaf_free_decoded_audio(&dec);
+
+        /* Huge frames overflowing size_t -> ZLAF_ERR_CORRUPT */
+        std::vector<uint8_t> bad_v1 = v1;
+        const uint64_t huge_frames = (1ULL << 62) + 7ULL;
+        std::memcpy(bad_v1.data() + 14, &huge_frames, 8);
+        CHECK(zlaf_decode_to_pcm_buffer(bad_v1.data(), bad_v1.size(), 1, nullptr, &dec) == ZLAF_ERR_CORRUPT, "v1 huge frames rejected");
+
+        /* Truncated decompressed PCM vs frames -> ZLAF_ERR_CORRUPT */
+        bad_v1 = v1;
+        const uint64_t too_many = 512ULL;
+        std::memcpy(bad_v1.data() + 14, &too_many, 8);
+        CHECK(zlaf_decode_to_pcm_buffer(bad_v1.data(), bad_v1.size(), 1, nullptr, &dec) == ZLAF_ERR_CORRUPT, "v1 short payload rejected");
+    }
+
+    /* 2. Legacy v2 valid decode + orders > blen, shifts >= 64, plane_cnt > 8, huge frames checks */
+    {
+        auto build_v2 = [](uint64_t frames, uint16_t block_sz, uint16_t plane_cnt, uint8_t order0, uint8_t shift0) {
+            std::vector<uint8_t> v2 = {'7', 'Z', 'L', 'A', 'F', 0x02};
+            wr_u16_le(v2, 2);
+            wr_u16_le(v2, 2);
+            wr_u32_le(v2, 44100);
+            wr_u64_le(v2, frames);
+            wr_u16_le(v2, block_sz);
+            wr_u16_le(v2, plane_cnt);
+            wr_u16_le(v2, 0); /* reserved bytes 26..27 */
+
+            std::vector<uint8_t> mraw = {
+                0,                  /* smodes[0] */
+                order0, 0,          /* orders[0..1] */
+                shift0, 0           /* shifts[0..1] */
+            };
+            for (uint8_t k = 0; k < order0; ++k) {
+                wr_u16_le(mraw, 0);
+            }
+            append_sized_blob(v2, xz_compress_test_blob(mraw));
+
+            const size_t samples = static_cast<size_t>(std::min<uint64_t>(frames, 64)) * 2;
+            std::vector<uint8_t> plane0(samples, 0x04); /* zigzag(2) = 4 */
+            std::vector<uint8_t> plane1(samples, 0x00);
+            for (uint16_t p = 0; p < std::min<uint16_t>(plane_cnt, 2); ++p) {
+                append_sized_blob(v2, xz_compress_test_blob(p == 0 ? plane0 : plane1));
+            }
+            return v2;
+        };
+
+        zlaf_decoded_audio_t dec{};
+        auto ok_v2 = build_v2(16, 16, 2, 2, 4);
+        CHECK(zlaf_decode_to_pcm_buffer(ok_v2.data(), ok_v2.size(), 1, nullptr, &dec) == ZLAF_OK, "decode valid legacy v2");
+        CHECK(dec.pcm_len == 16 * 2 * 2, "v2 PCM length exact");
+        zlaf_free_decoded_audio(&dec);
+
+        auto bad_v2_ord = build_v2(16, 16, 2, 17 /* order > blen */, 4);
+        CHECK(zlaf_decode_to_pcm_buffer(bad_v2_ord.data(), bad_v2_ord.size(), 1, nullptr, &dec) == ZLAF_ERR_CORRUPT, "v2 order > blen rejected");
+
+        auto bad_v2_sh = build_v2(16, 16, 2, 2, 64 /* shift >= 64 */);
+        CHECK(zlaf_decode_to_pcm_buffer(bad_v2_sh.data(), bad_v2_sh.size(), 1, nullptr, &dec) == ZLAF_ERR_CORRUPT, "v2 shift >= 64 rejected");
+
+        auto bad_v2_pl = build_v2(16, 16, 9 /* plane_cnt > 8 */, 0, 0);
+        CHECK(zlaf_decode_to_pcm_buffer(bad_v2_pl.data(), bad_v2_pl.size(), 1, nullptr, &dec) == ZLAF_ERR_CORRUPT, "v2 plane_cnt > 8 rejected");
+
+        auto bad_v2_huge = build_v2((1ULL << 62) + 3ULL, 16, 2, 0, 0);
+        CHECK(zlaf_decode_to_pcm_buffer(bad_v2_huge.data(), bad_v2_huge.size(), 1, nullptr, &dec) == ZLAF_ERR_CORRUPT, "v2 huge frames rejected");
+    }
+
+    /* 3. Legacy v3 & v4 valid decode + malformed od > blen, sum(blens) != frames, blen == 0, shift >= 64, lms_taps > 64, huge frames */
+    {
+        auto build_v3 = [](uint64_t hdr_frames, uint16_t blen0, uint8_t od0, uint8_t sh0) {
+            std::vector<uint8_t> v3 = {'7', 'Z', 'L', 'A', 'F', 0x03};
+            wr_u16_le(v3, 2);
+            wr_u16_le(v3, 2);
+            wr_u32_le(v3, 44100);
+            wr_u64_le(v3, hdr_frames);
+            wr_u32_le(v3, 1); /* n_blks */
+            wr_u16_le(v3, 8); /* psz */
+            v3.push_back(0);  /* flags: uncompressed rem */
+            v3.push_back(0);  /* pad byte 29 */
+
+            std::vector<uint8_t> meta;
+            wr_u16_le(meta, blen0);
+            meta.push_back(0);   /* smode */
+            wr_u16_le(meta, 0);  /* sscale */
+            meta.push_back(od0); /* od[0] */
+            meta.push_back(0);   /* od[1] */
+            meta.push_back(sh0); /* cflags[0] = shift */
+            meta.push_back(0);   /* cflags[1] */
+            for (uint8_t k = 0; k < od0; ++k) wr_u16_le(meta, 0); /* scfs */
+
+            const size_t sample_cap = static_cast<size_t>(std::max<uint16_t>(blen0, 16)) * 2;
+            std::vector<uint8_t> k_raw(8, 0);
+            std::vector<uint8_t> warm_raw(static_cast<size_t>(od0) * 4, 0);
+            std::vector<uint8_t> q_raw(sample_cap, 2); /* zigzag(-1) = 1, zigzag(1) = 2 */
+            std::vector<uint8_t> esc_raw;
+            std::vector<uint8_t> rem_raw;
+
+            append_sized_blob(v3, xz_compress_test_blob(meta));
+            append_sized_blob(v3, xz_compress_test_blob(k_raw));
+            append_sized_blob(v3, xz_compress_test_blob(warm_raw));
+            append_sized_blob(v3, xz_compress_test_blob(q_raw));
+            append_sized_blob(v3, esc_raw);
+            append_sized_blob(v3, rem_raw);
+            return v3;
+        };
+
+        zlaf_decoded_audio_t dec{};
+        auto ok_v3 = build_v3(8, 8, 2, 4);
+        CHECK(zlaf_decode_to_pcm_buffer(ok_v3.data(), ok_v3.size(), 1, nullptr, &dec) == ZLAF_OK, "decode valid legacy v3");
+        CHECK(dec.pcm_len == 8 * 2 * 2, "v3 PCM length exact");
+        zlaf_free_decoded_audio(&dec);
+
+        auto bad_v3_od = build_v3(8, 8, 12 /* od > blen */, 4);
+        CHECK(zlaf_decode_to_pcm_buffer(bad_v3_od.data(), bad_v3_od.size(), 1, nullptr, &dec) == ZLAF_ERR_CORRUPT, "v3 od > blen rejected without underflow");
+
+        auto bad_v3_sum = build_v3(8, 16 /* sum(blens) != frames */, 2, 4);
+        CHECK(zlaf_decode_to_pcm_buffer(bad_v3_sum.data(), bad_v3_sum.size(), 1, nullptr, &dec) == ZLAF_ERR_CORRUPT, "v3 sum(blens) != frames rejected");
+
+        auto bad_v3_zero = build_v3(0, 0 /* blens[0] == 0 */, 0, 0);
+        CHECK(zlaf_decode_to_pcm_buffer(bad_v3_zero.data(), bad_v3_zero.size(), 1, nullptr, &dec) == ZLAF_ERR_CORRUPT, "v3 blens[0] == 0 rejected");
+
+        auto bad_v3_shift = build_v3(8, 8, 2, 64 /* shift >= 64 */);
+        CHECK(zlaf_decode_to_pcm_buffer(bad_v3_shift.data(), bad_v3_shift.size(), 1, nullptr, &dec) == ZLAF_ERR_CORRUPT, "v3 shift >= 64 rejected");
+
+        auto bad_v3_huge = build_v3((1ULL << 62) + 9ULL, 8, 2, 4);
+        CHECK(zlaf_decode_to_pcm_buffer(bad_v3_huge.data(), bad_v3_huge.size(), 1, nullptr, &dec) == ZLAF_ERR_CORRUPT, "v3 huge frames rejected");
+
+        /* Legacy v4 valid byte-plane decode + lms_taps > 64 & flags > 8 checks */
+        auto build_v4 = [](uint64_t hdr_frames, uint16_t blen0, uint8_t od0, uint8_t lms_taps, uint8_t plane_flags) {
+            std::vector<uint8_t> v4 = {'7', 'Z', 'L', 'A', 'F', 0x04};
+            wr_u16_le(v4, 2);
+            wr_u16_le(v4, 2);
+            wr_u32_le(v4, 44100);
+            wr_u64_le(v4, hdr_frames);
+            wr_u32_le(v4, 1);         /* n_blks */
+            wr_u16_le(v4, 8);         /* psz */
+            v4.push_back(0);          /* emode = 0 (byte planes) */
+            v4.push_back(0);          /* crad */
+            v4.push_back(lms_taps);   /* lms_taps */
+            v4.push_back(plane_flags);/* flags = plane count when emode == 0 */
+
+            std::vector<uint8_t> meta;
+            wr_u16_le(meta, blen0);
+            meta.push_back(0);
+            meta.push_back(od0);
+            meta.push_back(0);
+            meta.push_back((1u << 5u) | 4u); /* lmode = 1, shift = 4 */
+            meta.push_back(0);
+            for (uint8_t k = 0; k < od0; ++k) wr_u16_le(meta, 0);
+
+            std::vector<uint8_t> warm_raw(static_cast<size_t>(od0) * 4, 0);
+            std::vector<uint8_t> b3_planes;
+            std::vector<uint8_t> plane_zero(32, 0);
+            for (uint8_t p = 0; p < std::min<uint8_t>(plane_flags, 2); ++p) {
+                append_sized_blob(b3_planes, xz_compress_test_blob(plane_zero));
+            }
+
+            append_sized_blob(v4, xz_compress_test_blob(meta));
+            append_sized_blob(v4, {});
+            append_sized_blob(v4, xz_compress_test_blob(warm_raw));
+            append_sized_blob(v4, b3_planes);
+            append_sized_blob(v4, {});
+            append_sized_blob(v4, {});
+            return v4;
+        };
+
+        auto ok_v4 = build_v4(8, 8, 1, 16, 1);
+        CHECK(zlaf_decode_to_pcm_buffer(ok_v4.data(), ok_v4.size(), 1, nullptr, &dec) == ZLAF_OK, "decode valid legacy v4");
+        CHECK(dec.pcm_len == 8 * 2 * 2, "v4 PCM length exact");
+        zlaf_free_decoded_audio(&dec);
+
+        auto bad_v4_lms = build_v4(8, 8, 1, 96 /* lms_taps > 64 */, 1);
+        CHECK(zlaf_decode_to_pcm_buffer(bad_v4_lms.data(), bad_v4_lms.size(), 1, nullptr, &dec) == ZLAF_ERR_CORRUPT, "v4 lms_taps > 64 rejected");
+
+        auto bad_v4_planes = build_v4(8, 8, 1, 16, 9 /* > 8 byte planes */);
+        CHECK(zlaf_decode_to_pcm_buffer(bad_v4_planes.data(), bad_v4_planes.size(), 1, nullptr, &dec) == ZLAF_ERR_CORRUPT, "v4 > 8 planes rejected");
+
+        auto bad_v4_od = build_v4(8, 8, 10 /* od > blen */, 16, 1);
+        CHECK(zlaf_decode_to_pcm_buffer(bad_v4_od.data(), bad_v4_od.size(), 1, nullptr, &dec) == ZLAF_ERR_CORRUPT, "v4 od > blen rejected");
+    }
+
+    /* 4. Corrupt optional cover art in v5 MUST NOT abort lossless PCM decode (M4) */
+    {
+        auto pcm = make_test_pcm(2048, 2, 2, 44100);
+        const std::string want_sha = zlaf::Sha256::hex_of(pcm.data(), pcm.size());
+        zlaf_encode_options_t eopts{};
+        eopts.backend = ZLAF_BACKEND_V6_POTATO;
+        eopts.tags_json = R"({"title":"Resilient Audio"})";
+        uint8_t *enc = nullptr;
+        size_t enc_len = 0;
+        CHECK(zlaf_encode_pcm_to_v5_buffer(pcm.data(), pcm.size(), 2, 2, 44100, &eopts, &enc, &enc_len, nullptr) == ZLAF_OK, "encode v5 for corrupt-artwork test");
+
+        uint32_t tlen = 0, alen = 0;
+        std::memcpy(&tlen, enc + 32, 4);
+        std::memcpy(&alen, enc + 36, 4);
+        static const uint8_t kCorrupt7zart[] = {'7', 'Z', 'A', 'R', 'T', 0x01, 0xDE, 0xAD, 0xBE, 0xEF, 0x00};
+        std::vector<uint8_t> spliced(enc, enc + 40);
+        const uint32_t new_alen = static_cast<uint32_t>(sizeof(kCorrupt7zart));
+        std::memcpy(spliced.data() + 36, &new_alen, 4);
+        spliced.insert(spliced.end(), enc + 40, enc + 40 + tlen);
+        spliced.insert(spliced.end(), kCorrupt7zart, kCorrupt7zart + sizeof(kCorrupt7zart));
+        spliced.insert(spliced.end(), enc + 40 + tlen + alen, enc + enc_len);
+        zlaf_free_buffer(enc);
+
+        zlaf_probe_info_t pinfo{};
+        CHECK(zlaf_probe_buffer(spliced.data(), spliced.size(), 1, &pinfo) == ZLAF_ERR_CORRUPT, "explicit artwork probe flags corrupt 7ZART");
+        CHECK(zlaf_probe_buffer(spliced.data(), spliced.size(), 0, &pinfo) == ZLAF_OK, "header-only probe succeeds on corrupt 7ZART");
+        zlaf_free_probe_info(&pinfo);
+
+        zlaf_decoded_audio_t dec{};
+        CHECK(zlaf_decode_to_pcm_buffer(spliced.data(), spliced.size(), 2, nullptr, &dec) == ZLAF_OK, "PCM decode succeeds despite corrupt optional artwork");
+        CHECK(dec.pcm_len == pcm.size() && std::memcmp(dec.pcm_data, pcm.data(), pcm.size()) == 0, "PCM bit-exact despite corrupt optional artwork");
+        CHECK(want_sha == dec.pcm_sha256 && dec.info.artwork_len == 0, "SHA-256 matches and corrupt artwork omitted");
+        zlaf_free_decoded_audio(&dec);
+    }
+
+    /* 5. Overflow guard in zlaf_stage_bitperfect_pcm & malformed ID3v2 extended header bounds guard */
+    {
+        uint8_t dummy_in[4]{}, dummy_out[8]{};
+        size_t wr = 0;
+        const size_t huge_frames = (std::numeric_limits<size_t>::max() / 4u) + 16u;
+        CHECK(zlaf_stage_bitperfect_pcm(dummy_in, huge_frames, 2, 2, 2, 4, 24, dummy_out, sizeof(dummy_out), &wr) == ZLAF_ERR_INVALID_ARG,
+              "stage_bitperfect_pcm rejects size_t multiplication overflow");
+
+        auto bad_mp3 = std::filesystem::temp_directory_path() / "zlaf_malformed_id3_ext.mp3";
+        /* ID3v2.3 with extended header flag 0x40 and overflowing 0xFFFFFFFE ext_sz */
+        std::vector<uint8_t> mp3 = {
+            'I', 'D', '3', 0x03, 0x00, 0x40,
+            0x00, 0x00, 0x00, 0x10, /* synchsafe tag size = 16 */
+            0xFF, 0xFF, 0xFF, 0xFE, /* ext_sz + 4 would wrap 32-bit uint32_t to 2! */
+            'T', 'I', 'T', '2', 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x03, 'B', 'A', 'D',
+            0xFF, 0xFB, 0x90, 0x64
+        };
+        int werr = 0;
+        zlaf::write_file_bytes_atomic(bad_mp3, mp3.data(), mp3.size(), true, werr);
+        zlaf_media_tags_t tags{};
+        CHECK(zlaf_read_media_tags(bad_mp3.string().c_str(), &tags) == ZLAF_OK, "malformed ID3v2.3 extended header handled safely");
+        CHECK(tags.title[0] == '\0', "wrapped ID3v2.3 extended header did not parse bogus frame");
+        zlaf_free_media_tags(&tags);
+        std::error_code ec;
+        std::filesystem::remove(bad_mp3, ec);
+    }
+}
+
+void test_8bit_pcm_signedness_and_utf8_benchmark() {
+    auto dir = std::filesystem::temp_directory_path() / "zlaf_8bit_signedness_tests";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+
+    /* make_test_pcm(..., sw=1) emits unsigned [0..255] RIFF WAV convention via write_one_pcm_sample */
+    const auto unsigned_pcm = make_test_pcm(22050, 2, 1, 22050);
+    const std::string unsigned_sha = zlaf::Sha256::hex_of(unsigned_pcm.data(), unsigned_pcm.size());
+
+    std::vector<uint8_t> signed_pcm(unsigned_pcm.size());
+    for (size_t i = 0; i < unsigned_pcm.size(); ++i) {
+        signed_pcm[i] = static_cast<uint8_t>(static_cast<int>(unsigned_pcm[i]) - 128);
+    }
+    const std::string signed_sha = zlaf::Sha256::hex_of(signed_pcm.data(), signed_pcm.size());
+
+    const auto wav_p = dir / "tone8.wav";
+    const auto z7_p = dir / "tone8.7zlaf";
+    const auto conv_from_z7_p = dir / "tone8_reconv.7zlaf";
+    const std::string utf8_fname = reinterpret_cast<const char *>(u8"테스트_8bit_음원.7zlaf");
+    const auto utf8_z7_p = dir / zlaf::path_from_utf8(utf8_fname.c_str());
+
+    CHECK(zlaf::write_riff_wav_pcm(wav_p, 2, 1, 22050, unsigned_pcm.data(), unsigned_pcm.size()) == ZLAF_OK, "write 8-bit WAV");
+
+    zlaf_encode_options_t eopts{};
+    eopts.backend = ZLAF_BACKEND_V6_POTATO;
+    CHECK(zlaf_encode_wav_to_v5_file(wav_p.string().c_str(), z7_p.string().c_str(), 1, &eopts, nullptr) == ZLAF_OK, "encode 8-bit WAV -> .7zlaf");
+
+    /* 1. zlaf_decode_any_audio_file MUST return identical signed int8_t PCM for both .wav and .7zlaf */
+    zlaf_decoded_audio_t dec_wav{}, dec_z7{};
+    char err[256]{};
+    CHECK(zlaf_decode_any_audio_file(wav_p.string().c_str(), 1, nullptr, &dec_wav, err, sizeof(err)) == ZLAF_OK, "decode_any 8-bit WAV");
+    CHECK(zlaf_decode_any_audio_file(z7_p.string().c_str(), 1, nullptr, &dec_z7, err, sizeof(err)) == ZLAF_OK, "decode_any 8-bit .7zlaf");
+    CHECK(dec_wav.pcm_len == signed_pcm.size() && dec_z7.pcm_len == signed_pcm.size(), "decode_any 8-bit lengths match");
+    CHECK(std::memcmp(dec_wav.pcm_data, signed_pcm.data(), signed_pcm.size()) == 0, "decode_any WAV outputs signed int8_t");
+    CHECK(std::memcmp(dec_z7.pcm_data, signed_pcm.data(), signed_pcm.size()) == 0, "decode_any .7zlaf outputs signed int8_t");
+    CHECK(signed_sha == dec_wav.pcm_sha256 && signed_sha == dec_z7.pcm_sha256, "decode_any 8-bit SHA-256 matches across WAV and .7zlaf");
+    zlaf_free_decoded_audio(&dec_wav);
+    zlaf_free_decoded_audio(&dec_z7);
+
+    /* 2. zlaf_convert_any_audio_to_v5_file from 8-bit .7zlaf MUST NOT double-shift +128 */
+    zlaf_encode_stats_t cstats{};
+    CHECK(zlaf_convert_any_audio_to_v5_file(z7_p.string().c_str(), conv_from_z7_p.string().c_str(), 1, &eopts, &cstats, err, sizeof(err)) == ZLAF_OK,
+          "convert 8-bit .7zlaf -> .7zlaf");
+    zlaf_decoded_audio_t raw_reconv{};
+    CHECK(zlaf_decode_file_to_pcm(conv_from_z7_p.string().c_str(), 1, nullptr, &raw_reconv) == ZLAF_OK, "raw decode reconverted 8-bit .7zlaf");
+    CHECK(raw_reconv.pcm_len == unsigned_pcm.size() &&
+          std::memcmp(raw_reconv.pcm_data, unsigned_pcm.data(), unsigned_pcm.size()) == 0 &&
+          unsigned_sha == raw_reconv.pcm_sha256,
+          "8-bit .7zlaf conversion round-trip preserved exact unsigned PCM without +128 double-shift");
+    zlaf_free_decoded_audio(&raw_reconv);
+
+    /* 3. zlaf_run_encoder_benchmark on 8-bit .7zlaf with non-ASCII UTF-8 filename */
+    std::filesystem::copy_file(z7_p, utf8_z7_p, std::filesystem::copy_options::overwrite_existing, ec);
+    const auto u8_full = utf8_z7_p.u8string();
+    const std::string utf8_path_str(reinterpret_cast<const char *>(u8_full.data()), u8_full.size());
+    zlaf_benchmark_result_t bres{};
+    CHECK(zlaf_run_encoder_benchmark(utf8_path_str.c_str(), ZLAF_BACKEND_V6_POTATO, "Fast", 10.0, nullptr, nullptr, nullptr, &bres) == ZLAF_OK,
+          "benchmark 8-bit .7zlaf with non-ASCII UTF-8 path");
+    CHECK(bres.passed == 1 && bres.lossless_verified == 1 && unsigned_sha == bres.pcm_sha256,
+          "8-bit benchmark lossless SHA-256 matches original unsigned PCM");
+    CHECK(std::strcmp(bres.input_source_label, utf8_fname.c_str()) == 0, "benchmark preserves non-ASCII UTF-8 filename label");
+
+    std::filesystem::remove_all(dir, ec);
+}
+
+void test_v5_metadata_update_artwork_contracts() {
+    auto pcm = make_test_pcm(4096, 2, 2, 44100);
+    auto art = make_synthetic_png();
+
+    zlaf_encode_options_t opts{};
+    opts.backend = ZLAF_BACKEND_V6_STANDARD;
+    opts.tags_json = R"({"title":"Original Title","artist":"Original Artist"})";
+    opts.artwork_data = art.data();
+    opts.artwork_len = art.size();
+
+    uint8_t *orig = nullptr;
+    size_t orig_len = 0;
+    CHECK(zlaf_encode_pcm_to_v5_buffer(pcm.data(), pcm.size(), 2, 2, 44100, &opts, &orig, &orig_len, nullptr) == ZLAF_OK, "encode v5 with art");
+
+    /* 1. Tag-only update (new_artwork == nullptr, remove_artwork == 0) MUST preserve art_mime, art_codec, art_orig_bytes */
+    uint8_t *tag_edited = nullptr;
+    size_t tag_edited_len = 0;
+    CHECK(zlaf_update_v5_metadata_buffer(
+              orig, orig_len,
+              R"({"title":"Updated Title","artist":"Updated Artist"})",
+              nullptr, 0, 0,
+              &tag_edited, &tag_edited_len) == ZLAF_OK,
+          "tag-only v5 metadata update");
+
+    zlaf_probe_info_t info1{};
+    CHECK(zlaf_probe_buffer(tag_edited, tag_edited_len, 1, &info1) == ZLAF_OK, "probe after tag-only update");
+    CHECK(info1.artwork_len == art.size() && std::memcmp(info1.artwork_data, art.data(), art.size()) == 0, "artwork bytes retained");
+    zlaf::TagMap tm1;
+    CHECK(info1.tags_json != nullptr && zlaf::parse_flat_json_object(info1.tags_json, tm1), "parse updated tags_json");
+    CHECK(tm1["title"] == "Updated Title", "updated title present");
+    CHECK(tm1["art_mime"] == "image/png", "art_mime preserved across tag-only edit");
+    CHECK(!tm1["art_codec"].empty(), "art_codec preserved across tag-only edit");
+    CHECK(tm1["art_orig_bytes"] == std::to_string(art.size()), "art_orig_bytes preserved across tag-only edit");
+    zlaf_free_probe_info(&info1);
+
+    /* 2. Passing non-NULL new_artwork with new_artwork_len == 0 and remove_artwork == 0 MUST remove artwork */
+    const uint8_t empty_sentinel = 0;
+    uint8_t *art_removed = nullptr;
+    size_t art_removed_len = 0;
+    CHECK(zlaf_update_v5_metadata_buffer(
+              tag_edited, tag_edited_len,
+              nullptr,
+              &empty_sentinel, 0, 0,
+              &art_removed, &art_removed_len) == ZLAF_OK,
+          "remove artwork via non-NULL len==0 contract");
+
+    zlaf_probe_info_t info2{};
+    CHECK(zlaf_probe_buffer(art_removed, art_removed_len, 1, &info2) == ZLAF_OK, "probe after len==0 artwork removal");
+    CHECK(info2.artwork_len == 0 && info2.artwork_data == nullptr, "artwork removed when new_artwork != NULL && len == 0");
+    zlaf::TagMap tm2;
+    CHECK(info2.tags_json != nullptr && zlaf::parse_flat_json_object(info2.tags_json, tm2), "parse tags after len==0 removal");
+    CHECK(tm2.find("art_mime") == tm2.end() && tm2.find("art_codec") == tm2.end() && tm2.find("art_orig_bytes") == tm2.end(),
+          "art_* metadata keys removed alongside artwork");
+    CHECK(tm2["title"] == "Updated Title", "existing text tags preserved when new_tags_json == NULL");
+    zlaf_free_probe_info(&info2);
+
+    zlaf_free_buffer(art_removed);
+    zlaf_free_buffer(tag_edited);
+    zlaf_free_buffer(orig);
+}
+
+void test_concurrent_audio_stream_flush_handshake() {
+    CHECK(zlaf_audio_stream_flush(nullptr) == ZLAF_ERR_INVALID_ARG, "flush(nullptr) returns ZLAF_ERR_INVALID_ARG");
+
+    /* Exercise concurrent producer write + worker-acknowledged flush if a default audio output device is active */
+    zlaf_audio_stream_config_t cfg{};
+    cfg.device_hw_id = nullptr;
+    cfg.sample_rate = 44100;
+    cfg.channels = 2;
+    cfg.sample_width = 2;
+    cfg.exclusive_bitperfect = 0;
+    cfg.buffer_ms = 60;
+
+    zlaf_audio_stream_t *stream = nullptr;
+    char err[256]{};
+    if (zlaf_audio_stream_open(&cfg, &stream, nullptr, err, sizeof(err)) == ZLAF_OK && stream != nullptr) {
+        zlaf_audio_stream_set_volume(stream, 0.0f); /* silent during unit test */
+        std::vector<uint8_t> silence_chunk(4410 * 4, 0);
+        for (int iter = 0; iter < 16; ++iter) {
+            size_t wr = 0;
+            CHECK(zlaf_audio_stream_write_pcm(stream, silence_chunk.data(), silence_chunk.size(), &wr) == ZLAF_OK, "stream write before flush");
+            CHECK(zlaf_audio_stream_flush(stream) == ZLAF_OK, "race-free stream flush handshake");
+        }
+        /* Post-flush write must never be wiped by a stale asynchronous flush flag */
+        CHECK(zlaf_audio_stream_set_paused(stream, 1) == ZLAF_OK, "pause stream");
+        CHECK(zlaf_audio_stream_flush(stream) == ZLAF_OK, "flush while paused");
+        const size_t full_avail = zlaf_audio_stream_available_write(stream);
+        size_t wr_after = 0;
+        CHECK(zlaf_audio_stream_write_pcm(stream, silence_chunk.data(), 4096, &wr_after) == ZLAF_OK && wr_after == 4096,
+              "write after flush succeeds");
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        const size_t post_avail = zlaf_audio_stream_available_write(stream);
+        CHECK(post_avail < full_avail, "post-flush queued audio remained intact in ring buffer");
+        zlaf_audio_stream_close(stream);
+    }
+}
+
+uint32_t test_ieee_crc32(const uint8_t *data, size_t len) {
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+        c ^= data[i];
+        for (int b = 0; b < 8; ++b) {
+            c = (c & 1u) ? (0xEDB88320u ^ (c >> 1u)) : (c >> 1u);
+        }
+    }
+    return c ^ 0xFFFFFFFFu;
+}
+
+std::string test_base64_encode(const uint8_t *data, size_t len) {
+    static constexpr char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    size_t i = 0;
+    while (i + 3 <= len) {
+        uint32_t v = (static_cast<uint32_t>(data[i]) << 16u) |
+                     (static_cast<uint32_t>(data[i + 1]) << 8u) |
+                     static_cast<uint32_t>(data[i + 2]);
+        out.push_back(kB64[(v >> 18u) & 0x3Fu]);
+        out.push_back(kB64[(v >> 12u) & 0x3Fu]);
+        out.push_back(kB64[(v >> 6u) & 0x3Fu]);
+        out.push_back(kB64[v & 0x3Fu]);
+        i += 3;
+    }
+    if (i < len) {
+        uint32_t v = static_cast<uint32_t>(data[i]) << 16u;
+        if (i + 1 < len) v |= static_cast<uint32_t>(data[i + 1]) << 8u;
+        out.push_back(kB64[(v >> 18u) & 0x3Fu]);
+        out.push_back(kB64[(v >> 12u) & 0x3Fu]);
+        out.push_back((i + 1 < len) ? kB64[(v >> 6u) & 0x3Fu] : '=');
+        out.push_back('=');
+    }
+    return out;
+}
+
+void test_ctdb_verify_and_gf16_rs_repair_offline() {
+    /*
+     * Build a deterministic 2-track Red Book 44.1 kHz 16-bit stereo CD image:
+     *   Track 1: 6 sectors (LBAs 0..5,   3528 stereo frames = 14112 bytes)
+     *   Track 2: 6 sectors (LBAs 6..11,  3528 stereo frames = 14112 bytes)
+     *   Total:   12 sectors (7056 stereo frames = 28224 bytes)
+     *   CTDB stride = 588 stereo frames (1 sector = 1176 GF(2^16) lanes = 2352 bytes), npar = 6:
+     *     lead-in trim  = 588 frames (2352 bytes, sector 0)
+     *     lead-out trim = 588 frames (2352 bytes, sector 11)
+     *     RS body       = 10 strides (sectors 1..10, bytes [2352..25872))
+     */
+    constexpr int32_t kStride = 588;
+    constexpr int32_t kNpar = 6;
+    constexpr size_t kLanes = static_cast<size_t>(kStride) * 2u; /* 1176 */
+    constexpr size_t kSectorBytes = 2352;
+    constexpr size_t kTrackBytes = 6 * kSectorBytes; /* 14112 */
+    constexpr size_t kTotalBytes = 12 * kSectorBytes; /* 28224 */
+    constexpr size_t kLeadBytes = kSectorBytes;
+    constexpr size_t kTailBytes = kSectorBytes;
+    constexpr int32_t kNumStrides = 10;
+
+    std::vector<uint8_t> master_disc(kTotalBytes);
+    uint32_t rng = 0xC7DB2026u;
+    for (size_t i = 0; i < kTotalBytes; i += 2) {
+        rng = rng * 1664525u + 1013904223u;
+        const uint16_t sample = static_cast<uint16_t>((rng >> 15u) ^ (i * 37u));
+        master_disc[i] = static_cast<uint8_t>(sample & 0xFFu);
+        master_disc[i + 1] = static_cast<uint8_t>((sample >> 8u) & 0xFFu);
+    }
+
+    const uint32_t master_dcrc = test_ieee_crc32(master_disc.data() + kLeadBytes, kTotalBytes - kLeadBytes - kTailBytes);
+    const uint32_t master_t1_crc = test_ieee_crc32(master_disc.data() + kLeadBytes, kTrackBytes - kLeadBytes);
+    const uint32_t master_t2_crc = test_ieee_crc32(master_disc.data() + kTrackBytes, kTrackBytes - kTailBytes);
+
+    /* Compute canonical GF(2^16) (POLY = 0x1100B) descending-root syndromes for the 10 interior strides */
+    std::vector<uint16_t> gf_exp(131072, 0);
+    std::vector<int32_t> gf_log(65536, 0);
+    {
+        uint32_t x = 1;
+        for (int32_t i = 0; i < 65535; ++i) {
+            gf_exp[static_cast<size_t>(i)] = static_cast<uint16_t>(x);
+            gf_exp[static_cast<size_t>(i + 65535)] = static_cast<uint16_t>(x);
+            gf_log[x] = i;
+            x <<= 1u;
+            if (x & 0x10000u) x ^= 0x1100Bu;
+        }
+    }
+
+    std::vector<uint8_t> parity_bytes(static_cast<size_t>(kNpar) * kLanes * 2u, 0);
+    std::vector<uint8_t> syn0_le(static_cast<size_t>(kNpar) * 2u, 0);
+    for (int32_t k = 0; k < kNpar; ++k) {
+        for (size_t lane = 0; lane < kLanes; ++lane) {
+            uint16_t acc = 0;
+            for (int32_t s = 0; s < kNumStrides; ++s) {
+                const size_t bp = kLeadBytes + (static_cast<size_t>(s) * kLanes + lane) * 2u;
+                const uint16_t w = static_cast<uint16_t>(master_disc[bp]) |
+                                   (static_cast<uint16_t>(master_disc[bp + 1]) << 8u);
+                if (k > 0 && acc != 0) {
+                    acc = gf_exp[static_cast<size_t>(gf_log[acc] + k)];
+                }
+                acc ^= w;
+            }
+            const size_t out_off = (static_cast<size_t>(k) * kLanes + lane) * 2u;
+            parity_bytes[out_off] = static_cast<uint8_t>(acc & 0xFFu);
+            parity_bytes[out_off + 1] = static_cast<uint8_t>((acc >> 8u) & 0xFFu);
+            if (lane == 0) {
+                syn0_le[static_cast<size_t>(k) * 2u] = static_cast<uint8_t>(acc & 0xFFu);
+                syn0_le[static_cast<size_t>(k) * 2u + 1] = static_cast<uint8_t>((acc >> 8u) & 0xFFu);
+            }
+        }
+    }
+
+    const std::string syn_b64 = test_base64_encode(syn0_le.data(), syn0_le.size());
+    char xml_buf[1024];
+    std::snprintf(
+        xml_buf, sizeof(xml_buf),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<ctdb xmlns=\"http://db.cuetools.net/ns/mmd-1.0#\">\n"
+        "  <entry id=\"4242\" crc32=\"%08X\" confidence=\"18\" npar=\"%d\" stride=\"%d\" "
+        "syndrome=\"%s\" trackcrcs=\"%08X %08X\" toc=\"0:6:12\" hasparity=\"/parity/4242\" />\n"
+        "</ctdb>\n",
+        master_dcrc, kNpar, kStride, syn_b64.c_str(), master_t1_crc, master_t2_crc
+    );
+    const std::string ctdb_xml = xml_buf;
+
+    /* Helper: create a ripped disc image whose CTDB offset relative to master_disc is ctdb_offset_samples
+     * (i.e. master_disc[pos] == ripped_disc[pos + ctdb_offset_samples * 4] for interior samples). */
+    auto make_shifted_rip = [&](int32_t ctdb_offset_samples) {
+        std::vector<uint8_t> rip(kTotalBytes, 0);
+        const int64_t off_b = static_cast<int64_t>(ctdb_offset_samples) * 4;
+        for (int64_t m_pos = 0; m_pos < static_cast<int64_t>(kTotalBytes); ++m_pos) {
+            const int64_t r_pos = m_pos + off_b;
+            if (r_pos >= 0 && r_pos < static_cast<int64_t>(kTotalBytes)) {
+                rip[static_cast<size_t>(r_pos)] = master_disc[static_cast<size_t>(m_pos)];
+            }
+        }
+        return rip;
+    };
+
+    auto dir = std::filesystem::temp_directory_path() / "zlaf_ctdb_rs_unit_tests";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+
+    const auto t1_wav = dir / "track01.wav";
+    const auto t2_wav = dir / "track02.wav";
+    const auto t1_rep = dir / "track01_repaired.wav";
+    const auto t2_rep = dir / "track02_repaired.wav";
+    const std::string t1_s = t1_wav.string();
+    const std::string t2_s = t2_wav.string();
+    const std::string t1_rs = t1_rep.string();
+    const std::string t2_rs = t2_rep.string();
+    const char *staged_paths[2] = {t1_s.c_str(), t2_s.c_str()};
+    const char *repaired_paths[2] = {t1_rs.c_str(), t2_rs.c_str()};
+    const int32_t start_lbas[2] = {0, 6};
+
+    auto write_disc_to_staged = [&](const std::vector<uint8_t> &buf) {
+        CHECK(zlaf::write_riff_wav_pcm(t1_wav, 2, 2, 44100, buf.data(), kTrackBytes) == ZLAF_OK, "write staged track 1");
+        CHECK(zlaf::write_riff_wav_pcm(t2_wav, 2, 2, 44100, buf.data() + kTrackBytes, kTrackBytes) == ZLAF_OK, "write staged track 2");
+    };
+
+    /* 1. Exact whole-disc + per-track CRC32 verification with non-zero drive offsets (+6 and -12 samples) */
+    for (int32_t test_off : {6, -12}) {
+        auto clean_rip = make_shifted_rip(test_off);
+        write_disc_to_staged(clean_rip);
+
+        zlaf_ctdb_result_t res{};
+        const int rc = zlaf_ctdb_verify_and_repair_offline(
+            ctdb_xml.data(), ctdb_xml.size(),
+            nullptr, 0,
+            staged_paths, nullptr, 2, start_lbas,
+            nullptr, 0, 0,
+            nullptr, nullptr, nullptr, &res
+        );
+        CHECK(rc == ZLAF_OK, "CTDB exact verification with non-zero sample offset");
+        CHECK(res.verified == 1 && res.repaired == 0 && res.fixed_samples == 0, "verified == 1, repaired == 0");
+        CHECK(res.detected_offset == test_off, "detected exact drive sample offset");
+        CHECK(res.confidence == 18 && res.total_confidence == 18, "confidence reported accurately");
+        char want_crc[16];
+        std::snprintf(want_crc, sizeof(want_crc), "%08X", master_dcrc);
+        CHECK(std::strcmp(res.disc_crc, want_crc) == 0, "verified disc_crc hex matches master");
+    }
+
+    /* 2. Blind Berlekamp-Massey + Chien search multi-sample RS repair across BOTH tracks at +6 sample offset
+     *    (corrupting 3 strides <= npar/2 = 3, including lane 0 so 0 tracks match CRC and FindOffset uses lane-0 syndrome!) */
+    {
+        const auto clean_plus6 = make_shifted_rip(6);
+        auto damaged = clean_plus6;
+        const int64_t off_b = 6 * 4;
+        /* Corrupt stride 1 (Track 1), stride 4 (Track 1), and stride 7 (Track 2) across lane 0 and several interior lanes */
+        for (int32_t st : {1, 4, 7}) {
+            for (size_t lane : {static_cast<size_t>(0), static_cast<size_t>(17), static_cast<size_t>(511), static_cast<size_t>(1175)}) {
+                const size_t rip_pos = static_cast<size_t>(static_cast<int64_t>(kLeadBytes + (static_cast<size_t>(st) * kLanes + lane) * 2u) + off_b);
+                damaged[rip_pos] ^= 0xA5u;
+                damaged[rip_pos + 1] ^= 0x5Au;
+            }
+        }
+        write_disc_to_staged(damaged);
+
+        zlaf_ctdb_result_t res{};
+        const int rc = zlaf_ctdb_verify_and_repair_offline(
+            ctdb_xml.data(), ctdb_xml.size(),
+            parity_bytes.data(), parity_bytes.size(),
+            staged_paths, nullptr /* in-place atomic update */, 2, start_lbas,
+            nullptr, 0 /* no C2 bad_lbas: pure blind Berlekamp-Massey + Chien search */, 0,
+            nullptr, nullptr, nullptr, &res
+        );
+        CHECK(rc == ZLAF_OK && res.verified == 1 && res.repaired == 1, "blind BM + Chien search RS repair succeeded and passed CRC32 proof gate");
+        CHECK(res.detected_offset == 6, "lane-0 syndrome FindOffset detected +6 offset even when 0/2 tracks matched");
+        CHECK(res.fixed_samples == 12, "repaired exact 12 corrupted 16-bit words (3 strides x 4 lanes)");
+
+        zlaf::WavPcmData r1, r2;
+        CHECK(zlaf::read_riff_wav_pcm(t1_wav, r1) == ZLAF_OK && zlaf::read_riff_wav_pcm(t2_wav, r2) == ZLAF_OK, "read back in-place repaired WAVs");
+        CHECK(r1.pcm.size() == kTrackBytes && std::memcmp(r1.pcm.data(), clean_plus6.data(), kTrackBytes) == 0, "Track 1 restored bit-for-bit");
+        CHECK(r2.pcm.size() == kTrackBytes && std::memcmp(r2.pcm.data(), clean_plus6.data() + kTrackBytes, kTrackBytes) == 0, "Track 2 restored bit-for-bit");
+    }
+
+    /* 3. C2-erasure Vandermonde RS repair of 5 damaged sectors (> npar/2 = 3, <= npar = 6) writing to separate repaired_wav_paths */
+    {
+        const auto clean_zero = make_shifted_rip(0);
+        auto damaged = clean_zero;
+        const int32_t c2_bad_lbas[5] = {2, 3, 5, 7, 9}; /* 5 interior sectors > blind capacity 3! */
+        for (int32_t lba : c2_bad_lbas) {
+            const size_t sec_base = static_cast<size_t>(lba) * kSectorBytes;
+            for (size_t b = 0; b < 64; ++b) {
+                damaged[sec_base + b] ^= static_cast<uint8_t>(0x3Cu + b);
+            }
+        }
+        write_disc_to_staged(damaged);
+
+        /* First confirm blind repair WITHOUT bad_lbas fails closed (5 > npar/2 = 3) without modifying staged WAVs */
+        zlaf_ctdb_result_t blind_res{};
+        CHECK(zlaf_ctdb_verify_and_repair_offline(
+                  ctdb_xml.data(), ctdb_xml.size(),
+                  parity_bytes.data(), parity_bytes.size(),
+                  staged_paths, nullptr, 2, start_lbas,
+                  nullptr, 0, 0,
+                  nullptr, nullptr, nullptr, &blind_res) == ZLAF_ERR_VERIFY_FAILED &&
+              blind_res.verified == 0 && blind_res.repaired == 0,
+              "5 damaged strides without C2 erasures exceeds blind BM capacity (npar/2 = 3) and fails closed");
+
+        /* Now supply C2 bad_lbas: Vandermonde erasure solver recovers all 5 sectors (5 <= npar = 6) */
+        zlaf_ctdb_result_t c2_res{};
+        CHECK(zlaf_ctdb_verify_and_repair_offline(
+                  ctdb_xml.data(), ctdb_xml.size(),
+                  parity_bytes.data(), parity_bytes.size(),
+                  staged_paths, repaired_paths, 2, start_lbas,
+                  c2_bad_lbas, 5, 0,
+                  nullptr, nullptr, nullptr, &c2_res) == ZLAF_OK &&
+              c2_res.verified == 1 && c2_res.repaired == 1 && c2_res.fixed_samples == 160,
+              "C2-erasure Vandermonde solver repaired 5 sectors (160 words) and passed CRC32 proof gate");
+
+        zlaf::WavPcmData rep1, rep2, stg1;
+        CHECK(zlaf::read_riff_wav_pcm(t1_rep, rep1) == ZLAF_OK && zlaf::read_riff_wav_pcm(t2_rep, rep2) == ZLAF_OK, "read repaired output WAVs");
+        CHECK(std::memcmp(rep1.pcm.data(), clean_zero.data(), kTrackBytes) == 0 &&
+              std::memcmp(rep2.pcm.data(), clean_zero.data() + kTrackBytes, kTrackBytes) == 0,
+              "repaired_wav_paths match original master PCM bit-for-bit");
+        CHECK(zlaf::read_riff_wav_pcm(t1_wav, stg1) == ZLAF_OK &&
+              std::memcmp(stg1.pcm.data(), damaged.data(), kTrackBytes) == 0,
+              "staged_wav_paths left untouched when repaired_wav_paths supplied");
+    }
+
+    /* 4. Rejection & rollback on outer lead-in error (LBA 0) AND on post-repair per-track CRC32 proof gate mismatch */
+    {
+        auto leadin_damaged = make_shifted_rip(0);
+        leadin_damaged[100] ^= 0xFFu; /* LBA 0 is inside outer lead-in trim, outside RS parity coverage */
+        write_disc_to_staged(leadin_damaged);
+
+        const int32_t leadin_lba[1] = {0};
+        zlaf_ctdb_result_t res_lead{};
+        CHECK(zlaf_ctdb_verify_and_repair_offline(
+                  ctdb_xml.data(), ctdb_xml.size(),
+                  parity_bytes.data(), parity_bytes.size(),
+                  staged_paths, nullptr, 2, start_lbas,
+                  leadin_lba, 1, 0,
+                  nullptr, nullptr, nullptr, &res_lead) == ZLAF_ERR_VERIFY_FAILED &&
+              res_lead.verified == 0 && res_lead.repaired == 0,
+              "outer lead-in bad LBA rejected cleanly");
+
+        /* Post-repair per-track CRC32 proof gate rejection & rollback */
+        auto interior_damaged = make_shifted_rip(0);
+        interior_damaged[kLeadBytes + 20] ^= 0x77u; /* 1 sample corrupted in stride 0 */
+        write_disc_to_staged(interior_damaged);
+
+        char bad_track_crc_xml[1024];
+        std::snprintf(
+            bad_track_crc_xml, sizeof(bad_track_crc_xml),
+            "<?xml version=\"1.0\"?><ctdb><entry id=\"99\" crc32=\"%08X\" confidence=\"5\" npar=\"%d\" stride=\"%d\" "
+            "syndrome=\"%s\" trackcrcs=\"%08X %08X\" /></ctdb>",
+            master_dcrc, kNpar, kStride, syn_b64.c_str(), master_t1_crc ^ 1u /* mismatched track 1 CRC! */, master_t2_crc
+        );
+        zlaf_ctdb_result_t res_gate{};
+        CHECK(zlaf_ctdb_verify_and_repair_offline(
+                  bad_track_crc_xml, std::strlen(bad_track_crc_xml),
+                  parity_bytes.data(), parity_bytes.size(),
+                  staged_paths, nullptr, 2, start_lbas,
+                  nullptr, 0, 0,
+                  nullptr, nullptr, nullptr, &res_gate) == ZLAF_ERR_VERIFY_FAILED &&
+              res_gate.verified == 0 && res_gate.repaired == 0,
+              "post-repair per-track CRC32 proof gate rejected mismatch and rolled back");
+
+        zlaf::WavPcmData unchanged1;
+        CHECK(zlaf::read_riff_wav_pcm(t1_wav, unchanged1) == ZLAF_OK &&
+              std::memcmp(unchanged1.pcm.data(), interior_damaged.data(), kTrackBytes) == 0,
+              "staged WAV on disk completely unmodified after proof-gate rollback");
+
+        /* DTD / XXE XML rejection & invalid TOC guard */
+        const char *xxe_xml = "<?xml version=\"1.0\"?><!DOCTYPE ctdb [<!ENTITY xxe \"bad\">]><ctdb/>";
+        zlaf_ctdb_result_t res_xxe{};
+        CHECK(zlaf_ctdb_verify_and_repair_offline(
+                  xxe_xml, std::strlen(xxe_xml),
+                  nullptr, 0,
+                  staged_paths, nullptr, 2, start_lbas,
+                  nullptr, 0, 0,
+                  nullptr, nullptr, nullptr, &res_xxe) == ZLAF_ERR_CORRUPT &&
+              res_xxe.verified == 0,
+              "CTDB XML parser rejects <!DOCTYPE / <!ENTITY declarations");
+
+        zlaf_ctdb_result_t res_bad_toc{};
+        CHECK(zlaf_ctdb_verify_and_repair_disc(
+                  "0:12000;DROP", staged_paths, nullptr, 2, start_lbas,
+                  nullptr, 0, 0, 1, nullptr, nullptr, nullptr, &res_bad_toc) == ZLAF_ERR_INVALID_ARG,
+              "CTDB rejects malformed TOC string before network call");
+    }
+
+    std::filesystem::remove_all(dir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -796,6 +1556,11 @@ int main() {
     test_cd_discid_enhanced_toc_c2_stitch_and_consensus();
     test_phase3_hwinfo_benchmark_and_tls_guards();
     test_7zart_v2_v3_folder_artwork_and_mode_labels();
+    test_legacy_v1_v4_and_hardening_guards();
+    test_8bit_pcm_signedness_and_utf8_benchmark();
+    test_v5_metadata_update_artwork_contracts();
+    test_concurrent_audio_stream_flush_handshake();
+    test_ctdb_verify_and_gf16_rs_repair_offline();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "FAILED with %d failure(s).\n", g_failures);

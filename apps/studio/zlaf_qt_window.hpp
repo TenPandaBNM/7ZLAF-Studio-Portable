@@ -26,6 +26,8 @@
 
 namespace zlaf::qt {
 
+class WindowsMediaIntegration;
+
 class PreviewWindow : public QMainWindow, public AppearanceOwner {
     Q_OBJECT
 public:
@@ -54,6 +56,8 @@ public:
     void open_full_screen();
     MediaController *media_controller() const { return media_; }
     AudioQueue *audio_queue() { return &audio_queue_; }
+    ConversionPage *batch_conversion_page() const { return batch_conversion_; }
+    QCheckBox *placeholder_toggle(const QString &key) const { return placeholder_toggles_.value(key, nullptr); }
 
 protected:
     void showEvent(QShowEvent *event) override;
@@ -144,6 +148,9 @@ private:
     MediaController *media_ = nullptr;
     AudioDeviceMonitor *audio_device_monitor_ = nullptr;
     QThread *system_info_worker_ = nullptr;
+#ifdef _WIN32
+    WindowsMediaIntegration *win_media_ = nullptr;
+#endif
 
     bool wayland_opacity_ = false;
     bool opacity_supported_ = true;

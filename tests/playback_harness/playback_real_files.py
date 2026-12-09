@@ -1,6 +1,6 @@
 """Decode and render user-supplied .7ZLAF files without writing to them.
 
-Example: python tests/playback_real_files.py --source windows --rip-log PATH_TO_LOG PATH_TO_ALBUM
+Example: python tests/playback_harness/playback_real_files.py --source windows --rip-log PATH_TO_LOG PATH_TO_ALBUM
 NumPy and sounddevice are required. No physical audio output or GUI is opened.
 """
 
@@ -14,10 +14,10 @@ import zlib
 from pathlib import Path
 
 
-ROOT = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
+ROOT = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[2]
 SOURCES = {
-    "windows": ROOT / "windows" / "src" / "7zlaf_player.py",
-    "linux": ROOT / "linux" / "7ZLAF_Studio_Portable" / "7zlaf_player.py",
+    "windows": ROOT / "legacy" / "python_classic" / "windows" / "src" / "7zlaf_player.py",
+    "linux": ROOT / "legacy" / "python_classic" / "linux" / "7zlaf_player.py",
 }
 
 
@@ -28,10 +28,6 @@ def load_player(source):
     if not getattr(sys, "frozen", False) and sys.platform.startswith("linux"):
         source_dir = os.path.dirname(os.path.abspath(source_path))
         vendor = os.path.join(source_dir, "vendor")
-        if not os.path.isdir(vendor) and os.path.basename(source_dir) == "7ZLAF_Studio_Portable":
-            relocated = os.path.normpath(os.path.join(source_dir, os.pardir, os.pardir, "dependencies", "linux-portable", "vendor"))
-            if os.path.isdir(relocated):
-                vendor = relocated
         numpy_core = Path(vendor) / "numpy" / "_core"
         cache_tag = getattr(sys.implementation, "cache_tag", "")
         if numpy_core.is_dir() and cache_tag and not any(numpy_core.glob(f"*{cache_tag}*.so")):

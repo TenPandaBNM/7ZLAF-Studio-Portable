@@ -6,13 +6,29 @@ import java.util.zip.Deflater
 
 object PngEncoder {
     fun encode(w: Int, h: Int, channels: Int, planes: Array<ByteArray>, subtractGreen: Boolean): ByteArray {
-        val scanlines = ByteArray((w * channels + 1) * h)
+        require(w > 0 && h > 0) { "Invalid PNG dimensions: ${w}x${h}" }
+        val colorType = when (channels) {
+            1 -> 0
+            2 -> 4
+            3 -> 2
+            4 -> 6
+            else -> throw IllegalArgumentException("Unsupported PNG channel count: $channels")
+        }
+        require(planes.size == channels) { "Expected $channels plane(s), got ${planes.size}" }
+        val planePixels = w * h
+        for (c in 0 until channels) {
+            require(planes[c].size >= planePixels) { "Plane $c length (${planes[c].size}) is smaller than ${w}x${h}" }
+        }
+        val rowPixelBytes = w * channels
+        val scanlines = ByteArray((rowPixelBytes + 1) * h)
+        val useSubtractGreen = subtractGreen && channels >= 3
         var p = 0
         for (y in 0 until h) {
+            val rowStart = p
             scanlines[p++] = 0
             for (x in 0 until w) {
                 val i = y * w + x
-                if (subtractGreen) {
+                if (useSubtractGreen) {
                     val g = planes[0][i].toInt() and 0xff
                     val r = ((planes[1][i].toInt() and 0xff) + g) and 0xff
                     val b = ((planes[2][i].toInt() and 0xff) + g) and 0xff
@@ -24,13 +40,17 @@ object PngEncoder {
                     for (c in 0 until channels) scanlines[p++] = planes[c][i]
                 }
             }
+            check((p - rowStart - 1) == rowPixelBytes) {
+                "PNG scanline $y byte length (${p - rowStart - 1}) did not match width * channels ($rowPixelBytes)"
+            }
         }
+        check(p == scanlines.size) { "PNG scanlines buffer length mismatch ($p != ${scanlines.size})" }
         val output = ByteArrayOutputStream()
         output.write(byteArrayOf(137.toByte(),80.toByte(),78.toByte(),71.toByte(),13.toByte(),10.toByte(),26.toByte(),10.toByte()))
         chunk(output, "IHDR".toByteArray(), byteArrayOf(
             (w ushr 24).toByte(), (w ushr 16).toByte(), (w ushr 8).toByte(), w.toByte(),
             (h ushr 24).toByte(), (h ushr 16).toByte(), (h ushr 8).toByte(), h.toByte(),
-            8.toByte(), (if (channels == 4) 6 else 2).toByte(), 0.toByte(), 0.toByte(), 0.toByte()
+            8.toByte(), colorType.toByte(), 0.toByte(), 0.toByte(), 0.toByte()
         ))
         val deflated = Deflater(1).let { d -> d.setInput(scanlines); d.finish(); d.compress() }
         chunk(output, "IDAT".toByteArray(), deflated)

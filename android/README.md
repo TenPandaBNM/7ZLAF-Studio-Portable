@@ -2,7 +2,7 @@
 
 Open this directory in Android Studio with JDK 17. The project uses the Android
 Gradle Plugin, Gradle wrapper, Kotlin Compose plugin, and SDK levels specified
-in `../dependencies/android/libs.versions.toml`.
+in `gradle/libs.versions.toml`.
 
 ```bash
 ./gradlew :app:copyNamedDebugApk
@@ -21,12 +21,12 @@ supports system-themed icons when the launcher and its settings enable them;
 this is controlled separately from the in-app switch.
 
 The Android app package is `com.github.tenpandabnm.zlafplayer`.
-It opens `.7ZLAF`, WAV, FLAC, MP3, M4A, AAC, Ogg, Opus, AIFF, WavPack,
-Monkey's Audio, WMA and CAF files and folder document trees through the Storage
-Access Framework. Standard audio decoding uses
-[FFmpegKit](https://github.com/ffmpegkit-maintained/ffmpeg) (LGPL 3.0),
-whose published native libraries support arm64-v8a and x86_64. On 32-bit
-devices, standard audio decoding is unavailable; `.7ZLAF` remains supported.
+It opens `.7ZLAF`, WAV, FLAC, MP3, M4A, AAC, Ogg, Opus, AIFF and CAF files and
+folder document trees through the Storage Access Framework. `.7ZLAF` decoding
+uses the first-party decoder with `org.tukaani:xz` (0BSD), uncompressed
+WAV/AIFF/CAF streams use `UncompressedAudioReader`, and compressed standard
+formats use Android platform `MediaExtractor` and `MediaCodec` (zero FFmpeg /
+copyleft runtime dependencies).
 Playback supports mono and stereo and is supplied by an `AudioTrack` stream.
 When a folder is selected, embedded artwork takes precedence; otherwise a
 matching image or folder cover in the same directory is used.

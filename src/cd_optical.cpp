@@ -1018,7 +1018,13 @@ ZLAF_API int zlaf_cd_read_toc(
     union CdromAddr { uint8_t msf[3]; int lba; };
     struct CdromTocEntry {
         uint8_t track;
-        uint8_t adr_ctrl;
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+        uint8_t ctrl : 4;
+        uint8_t adr  : 4;
+#else
+        uint8_t adr  : 4;
+        uint8_t ctrl : 4;
+#endif
         uint8_t format;
         CdromAddr addr;
         uint8_t datamode;
@@ -1041,7 +1047,7 @@ ZLAF_API int zlaf_cd_read_toc(
         zlaf_cd_track_t& tr = out_toc->tracks[count++];
         tr.track_number = t;
         tr.start_lba = ent.addr.lba;
-        tr.is_data = ((ent.adr_ctrl >> 4) & 0x04u) || (ent.adr_ctrl & 0x04u) ? 1 : 0;
+        tr.is_data = (ent.ctrl & 0x04u) ? 1 : 0;
     }
     CdromTocEntry lead{};
     lead.track = 0xAAu; // CDROM_LEADOUT

@@ -11,7 +11,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <map>
+#include <new>
 #include <string>
 #include <utility>
 #include <vector>
@@ -66,6 +68,38 @@ void copy_cstr_trunc(char *dst, size_t cap, std::string_view src) {
     size_t n = std::min(cap - 1, src.size());
     if (n > 0) std::memcpy(dst, src.data(), n);
     dst[n] = '\0';
+}
+
+inline bool checked_mul_size(uint64_t a, uint64_t b, size_t &out) noexcept {
+    if (a == 0 || b == 0) {
+        out = 0;
+        return true;
+    }
+    const uint64_t max_sz = static_cast<uint64_t>(std::numeric_limits<size_t>::max());
+    if (a > max_sz || b > max_sz || a > max_sz / b) {
+        out = 0;
+        return false;
+    }
+    out = static_cast<size_t>(a * b);
+    return true;
+}
+
+inline bool checked_mul3_size(uint64_t a, uint64_t b, uint64_t c, size_t &out) noexcept {
+    size_t ab = 0;
+    if (!checked_mul_size(a, b, ab)) {
+        out = 0;
+        return false;
+    }
+    return checked_mul_size(static_cast<uint64_t>(ab), c, out);
+}
+
+inline bool checked_add_size(size_t a, size_t b, size_t &out) noexcept {
+    if (a > std::numeric_limits<size_t>::max() - b) {
+        out = 0;
+        return false;
+    }
+    out = a + b;
+    return true;
 }
 
 uint32_t crc32_png(const uint8_t *data, size_t len) {
@@ -403,7 +437,7 @@ int decompress_7zart(
                                 int cw = (sof.w * c.hs + sof.max_h - 1) / sof.max_h;
                                 int ch_dim = (sof.h * c.vs + sof.max_v - 1) / sof.max_v;
                                 size_t nzb = static_cast<size_t>((cw + 7) / 8) * static_cast<size_t>((ch_dim + 7) / 8) * 64u;
-                                nz_maps.emplace_back(nzb, 0);
+                                nz_maps.emplace_back(nzb, uint8_t{0});
                             }
                         } else if (marker == 0xC4u && pl) {
                             size_t hp = 0;
@@ -726,15 +760,16 @@ int decode_v1(
     uint32_t sr = rd_u32(data + 10);
     uint64_t frames = rd_u64(data + 14);
     if (ch == 0 || sw < 1 || sw > 4 || sr == 0) return ZLAF_ERR_CORRUPT;
+    size_t want = 0;
+    if (!checked_mul3_size(frames, ch, sw, want)) return ZLAF_ERR_CORRUPT;
 
     std::vector<uint8_t> pcm;
     int rc = zlaf::xz_decompress(data + 23, len - 23, pcm, cancel_flag);
     if (rc != ZLAF_OK) return rc;
-    size_t want = static_cast<size_t>(frames) * ch * sw;
     if (pcm.size() < want) return ZLAF_ERR_CORRUPT;
 
-    out->pcm_data = static_cast<uint8_t *>(std::malloc(want));
-    if (!out->pcm_data && want > 0) return ZLAF_ERR_OOM;
+    out->pcm_data = static_cast<uint8_t *>(std::malloc(std::max<size_t>(1, want)));
+    if (!out->pcm_data) return ZLAF_ERR_OOM;
     if (want > 0) std::memcpy(out->pcm_data, pcm.data(), want);
     out->pcm_len = want;
     return ZLAF_OK;
@@ -753,7 +788,26 @@ int decode_v2(
     uint64_t frames = rd_u64(data + 14);
     uint16_t block_sz = rd_u16(data + 22);
     uint16_t plane_cnt = rd_u16(data + 24);
-    if (ch == 0 || sw < 1 || sw > 4 || sr == 0 || block_sz == 0) return ZLAF_ERR_CORRUPT;
+    if (ch == 0 || sw < 1 || sw > 4 || sr == 0 || block_sz == 0 || plane_cnt > 8) return ZLAF_ERR_CORRUPT;
+
+    size_t total_samples = 0, pcm_bytes = 0, zz_alloc_bytes = 0;
+    if (!checked_mul_size(frames, ch, total_samples) ||
+        !checked_mul_size(total_samples, sw, pcm_bytes) ||
+        !checked_mul_size(total_samples, sizeof(uint64_t), zz_alloc_bytes)) {
+        return ZLAF_ERR_CORRUPT;
+    }
+
+    uint64_t full_blocks_u64 = frames / block_sz;
+    uint64_t tail_u64 = frames % block_sz;
+    if (tail_u64 > 0 && full_blocks_u64 == std::numeric_limits<uint64_t>::max()) return ZLAF_ERR_CORRUPT;
+    uint64_t blk_cnt_u64 = full_blocks_u64 + (tail_u64 > 0 ? 1ULL : 0ULL);
+    size_t blk_cnt = 0, tch = 0, two_tch = 0, meta_hdr_min = 0;
+    if (!checked_mul_size(blk_cnt_u64, 1, blk_cnt) ||
+        !checked_mul_size(blk_cnt_u64, ch, tch) ||
+        !checked_mul_size(tch, 2, two_tch) ||
+        !checked_add_size(blk_cnt, two_tch, meta_hdr_min)) {
+        return ZLAF_ERR_CORRUPT;
+    }
 
     size_t pos = 28;
     if (pos + 4 > len) return ZLAF_ERR_CORRUPT;
@@ -764,21 +818,34 @@ int decode_v2(
     if (rc != ZLAF_OK) return rc;
     pos += mlen;
 
-    size_t full_blocks = static_cast<size_t>(frames / block_sz);
-    size_t tail = static_cast<size_t>(frames % block_sz);
-    size_t blk_cnt = full_blocks + (tail > 0 ? 1 : 0);
-    size_t tch = blk_cnt * ch;
-    if (mraw.size() < blk_cnt + 2 * tch) return ZLAF_ERR_CORRUPT;
+    if (mraw.size() < meta_hdr_min) return ZLAF_ERR_CORRUPT;
 
+    const size_t full_blocks = static_cast<size_t>(full_blocks_u64);
+    const size_t tail = static_cast<size_t>(tail_u64);
     const uint8_t *smodes = mraw.data();
     const uint8_t *orders = mraw.data() + blk_cnt;
     const uint8_t *shifts = orders + tch;
     size_t coeff_total = 0;
-    for (size_t i = 0; i < tch; ++i) coeff_total += orders[i];
-    if (mraw.size() < blk_cnt + 2 * tch + coeff_total * 2) return ZLAF_ERR_CORRUPT;
+    for (size_t b = 0; b < blk_cnt; ++b) {
+        const size_t blen = (b < full_blocks) ? static_cast<size_t>(block_sz) : tail;
+        for (uint16_t c = 0; c < ch; ++c) {
+            const size_t idx = b * ch + c;
+            if (orders[idx] > blen || shifts[idx] >= 64) {
+                return ZLAF_ERR_CORRUPT;
+            }
+            if (!checked_add_size(coeff_total, orders[idx], coeff_total)) {
+                return ZLAF_ERR_CORRUPT;
+            }
+        }
+    }
+    size_t coeff_bytes_len = 0, meta_full_min = 0;
+    if (!checked_mul_size(coeff_total, 2, coeff_bytes_len) ||
+        !checked_add_size(meta_hdr_min, coeff_bytes_len, meta_full_min) ||
+        mraw.size() < meta_full_min) {
+        return ZLAF_ERR_CORRUPT;
+    }
     const uint8_t *coeff_bytes = shifts + tch;
 
-    size_t total_samples = static_cast<size_t>(frames) * ch;
     std::vector<uint64_t> zz(total_samples, 0);
     for (uint16_t p = 0; p < plane_cnt; ++p) {
         if (pos + 4 > len) return ZLAF_ERR_CORRUPT;
@@ -794,7 +861,6 @@ int decode_v2(
         }
     }
 
-    size_t pcm_bytes = total_samples * sw;
     out->pcm_data = static_cast<uint8_t *>(std::malloc(std::max<size_t>(1, pcm_bytes)));
     if (!out->pcm_data) return ZLAF_ERR_OOM;
     out->pcm_len = pcm_bytes;
@@ -872,6 +938,15 @@ int decode_v3_v4(
     uint8_t lms_taps = (version == 4) ? data[30] : 0;
     uint8_t flags = (version == 4) ? data[31] : data[28];
     if (ch == 0 || sw < 1 || sw > 4 || sr == 0 || n_blks == 0 || psz == 0) return ZLAF_ERR_CORRUPT;
+    if (emode > 3 || lms_taps > 64 || (version == 4 && emode == 0 && flags > 8)) return ZLAF_ERR_CORRUPT;
+
+    size_t total_samples = 0, pcm_bytes = 0, res_alloc_bytes = 0, tch = 0;
+    if (!checked_mul_size(frames, ch, total_samples) ||
+        !checked_mul_size(total_samples, sw, pcm_bytes) ||
+        !checked_mul_size(total_samples, sizeof(int64_t), res_alloc_bytes) ||
+        !checked_mul_size(n_blks, ch, tch)) {
+        return ZLAF_ERR_CORRUPT;
+    }
 
     size_t pos = hdr_sz;
     const uint8_t *blob_ptrs[6]{};
@@ -896,19 +971,31 @@ int decode_v3_v4(
     }
 
     const auto &meta = dec[0];
-    size_t tch = static_cast<size_t>(n_blks) * ch;
-    size_t sscale_bytes = (version == 3) ? (static_cast<size_t>(n_blks) * 2) : 0;
-    if (meta.size() < static_cast<size_t>(n_blks) * 3 + sscale_bytes + tch * 2) return ZLAF_ERR_CORRUPT;
+    size_t n_blks_3 = 0, sscale_bytes = 0, tch_2 = 0, meta_fixed = 0;
+    if (!checked_mul_size(n_blks, 3, n_blks_3) ||
+        !checked_mul_size(tch, 2, tch_2) ||
+        (version == 3 && !checked_mul_size(n_blks, 2, sscale_bytes)) ||
+        !checked_add_size(n_blks_3, sscale_bytes, meta_fixed) ||
+        !checked_add_size(meta_fixed, tch_2, meta_fixed) ||
+        meta.size() < meta_fixed) {
+        return ZLAF_ERR_CORRUPT;
+    }
 
     size_t mp = 0;
     std::vector<uint16_t> blens(n_blks);
-    for (uint32_t b = 0; b < n_blks; ++b) blens[b] = rd_u16(meta.data() + mp + b * 2);
+    uint64_t sum_blens = 0;
+    for (uint32_t b = 0; b < n_blks; ++b) {
+        blens[b] = rd_u16(meta.data() + mp + static_cast<size_t>(b) * 2);
+        if (blens[b] == 0) return ZLAF_ERR_CORRUPT;
+        sum_blens += blens[b];
+    }
+    if (sum_blens != frames) return ZLAF_ERR_CORRUPT;
     mp += static_cast<size_t>(n_blks) * 2;
     std::vector<uint8_t> smodes(meta.data() + mp, meta.data() + mp + n_blks);
     mp += n_blks;
     std::vector<int16_t> sscales(n_blks, 0);
     if (version == 3) {
-        for (uint32_t b = 0; b < n_blks; ++b) sscales[b] = rd_i16(meta.data() + mp + b * 2);
+        for (uint32_t b = 0; b < n_blks; ++b) sscales[b] = rd_i16(meta.data() + mp + static_cast<size_t>(b) * 2);
         mp += static_cast<size_t>(n_blks) * 2;
     }
     std::vector<uint8_t> od(meta.data() + mp, meta.data() + mp + tch);
@@ -917,11 +1004,12 @@ int decode_v3_v4(
     mp += tch;
 
     size_t tself = 0;
-    for (uint8_t o : od) tself += o;
     int ctaps = (crad > 0) ? (2 * crad + 1) : 0;
     std::vector<uint8_t> sh(tch), hc(tch), lmodes(tch);
     size_t hc_sum = 0;
     for (size_t i = 0; i < tch; ++i) {
+        if (od[i] > blens[i / ch]) return ZLAF_ERR_CORRUPT;
+        tself += od[i];
         if (version == 4) {
             sh[i] = cflags[i] & 0x0Fu;
             hc[i] = (cflags[i] >> 4u) & 1u;
@@ -932,15 +1020,24 @@ int decode_v3_v4(
             hc[i] = 0;
             lmodes[i] = 0;
         }
+        if (sh[i] >= 64) return ZLAF_ERR_CORRUPT;
     }
-    if (meta.size() < mp + tself * 2 + hc_sum * ctaps * 2) return ZLAF_ERR_CORRUPT;
+    size_t tself_bytes = 0, ccfs_cnt = 0, ccfs_bytes = 0, meta_need = 0;
+    if (!checked_mul_size(tself, 2, tself_bytes) ||
+        !checked_mul_size(hc_sum, static_cast<uint64_t>(ctaps), ccfs_cnt) ||
+        !checked_mul_size(ccfs_cnt, 2, ccfs_bytes) ||
+        !checked_add_size(mp, tself_bytes, meta_need) ||
+        !checked_add_size(meta_need, ccfs_bytes, meta_need) ||
+        meta.size() < meta_need) {
+        return ZLAF_ERR_CORRUPT;
+    }
     std::vector<int16_t> scfs(tself);
     for (size_t i = 0; i < tself; ++i) scfs[i] = rd_i16(meta.data() + mp + i * 2);
-    mp += tself * 2;
-    std::vector<int16_t> ccfs(hc_sum * ctaps);
+    mp += tself_bytes;
+    std::vector<int16_t> ccfs(ccfs_cnt);
     for (size_t i = 0; i < ccfs.size(); ++i) ccfs[i] = rd_i16(meta.data() + mp + i * 2);
 
-    size_t total_res = static_cast<size_t>(frames) * ch - tself;
+    size_t total_res = total_samples - tself;
     std::vector<int64_t> ares(total_res, 0);
     if (version == 4 && emode == 0) {
         std::vector<uint64_t> zz(total_res, 0);
@@ -987,7 +1084,8 @@ int decode_v3_v4(
     }
 
     size_t warm_elem = (sw <= 3) ? 4 : 8;
-    if (dec[2].size() < tself * warm_elem) return ZLAF_ERR_CORRUPT;
+    size_t warm_need = 0;
+    if (!checked_mul_size(tself, warm_elem, warm_need) || dec[2].size() < warm_need) return ZLAF_ERR_CORRUPT;
     std::vector<int64_t> awarm(tself);
     for (size_t i = 0; i < tself; ++i) {
         awarm[i] = (sw <= 3) ? static_cast<int64_t>(rd_i32(dec[2].data() + i * 4))
@@ -1015,7 +1113,6 @@ int decode_v3_v4(
         }
     }
 
-    size_t pcm_bytes = static_cast<size_t>(frames) * ch * sw;
     out->pcm_data = static_cast<uint8_t *>(std::malloc(std::max<size_t>(1, pcm_bytes)));
     if (!out->pcm_data) return ZLAF_ERR_OOM;
     out->pcm_len = pcm_bytes;
@@ -1125,9 +1222,18 @@ int decode_v5(
     uint32_t tlen = rd_u32(data + 32);
     uint32_t alen = rd_u32(data + 36);
     if (ch == 0 || sw < 1 || sw > 4 || sr == 0 || n_blks == 0 || psz == 0) return ZLAF_ERR_CORRUPT;
+    if (emode > 3 || (emode == 0 && fbyte > 8)) return ZLAF_ERR_CORRUPT;
+
+    size_t total_samples = 0, pcm_bytes = 0, res_alloc_bytes = 0, tch = 0;
+    if (!checked_mul_size(frames, ch, total_samples) ||
+        !checked_mul_size(total_samples, sw, pcm_bytes) ||
+        !checked_mul_size(total_samples, sizeof(int64_t), res_alloc_bytes) ||
+        !checked_mul_size(n_blks, ch, tch)) {
+        return ZLAF_ERR_CORRUPT;
+    }
 
     size_t pos = 40;
-    if (pos + static_cast<size_t>(tlen) + static_cast<size_t>(alen) + 24 > len) {
+    if (40ULL + static_cast<uint64_t>(tlen) + static_cast<uint64_t>(alen) + 24ULL > len) {
         return ZLAF_ERR_CORRUPT;
     }
     pos += static_cast<size_t>(tlen) + static_cast<size_t>(alen);
@@ -1159,14 +1265,20 @@ int decode_v5(
     if (blob_err.load() != ZLAF_OK) return blob_err.load();
 
     const auto &meta = dec[0];
-    size_t tch = static_cast<size_t>(n_blks) * ch;
-    if (meta.size() < static_cast<size_t>(n_blks) * 3 + tch * 2) return ZLAF_ERR_CORRUPT;
+    size_t n_blks_3 = 0, tch_2 = 0, meta_fixed = 0;
+    if (!checked_mul_size(n_blks, 3, n_blks_3) ||
+        !checked_mul_size(tch, 2, tch_2) ||
+        !checked_add_size(n_blks_3, tch_2, meta_fixed) ||
+        meta.size() < meta_fixed) {
+        return ZLAF_ERR_CORRUPT;
+    }
 
     size_t mp = 0;
     std::vector<uint16_t> blens(n_blks);
     uint64_t sum_blens = 0;
     for (uint32_t b = 0; b < n_blks; ++b) {
-        blens[b] = rd_u16(meta.data() + mp + b * 2);
+        blens[b] = rd_u16(meta.data() + mp + static_cast<size_t>(b) * 2);
+        if (blens[b] == 0) return ZLAF_ERR_CORRUPT;
         sum_blens += blens[b];
     }
     if (sum_blens != frames) return ZLAF_ERR_CORRUPT;
@@ -1190,16 +1302,24 @@ int decode_v5(
         hc_sum += hc[i];
     }
     int ctaps = (crad > 0) ? (2 * crad + 1) : 0;
-    if (meta.size() < mp + tself * 2 + hc_sum * ctaps * 2) return ZLAF_ERR_CORRUPT;
+    size_t tself_bytes = 0, ccfs_cnt = 0, ccfs_bytes = 0, meta_need = 0;
+    if (!checked_mul_size(tself, 2, tself_bytes) ||
+        !checked_mul_size(hc_sum, static_cast<uint64_t>(ctaps), ccfs_cnt) ||
+        !checked_mul_size(ccfs_cnt, 2, ccfs_bytes) ||
+        !checked_add_size(mp, tself_bytes, meta_need) ||
+        !checked_add_size(meta_need, ccfs_bytes, meta_need) ||
+        meta.size() < meta_need) {
+        return ZLAF_ERR_CORRUPT;
+    }
 
     std::vector<int16_t> scfs(tself);
     for (size_t i = 0; i < tself; ++i) scfs[i] = rd_i16(meta.data() + mp + i * 2);
-    mp += tself * 2;
+    mp += tself_bytes;
 
-    std::vector<int16_t> ccfs(hc_sum * ctaps);
+    std::vector<int16_t> ccfs(ccfs_cnt);
     for (size_t i = 0; i < ccfs.size(); ++i) ccfs[i] = rd_i16(meta.data() + mp + i * 2);
 
-    size_t total_res = static_cast<size_t>(frames) * ch - tself;
+    size_t total_res = total_samples - tself;
     std::vector<int64_t> ares(total_res, 0);
 
     if (emode == 0) {
@@ -1248,14 +1368,14 @@ int decode_v5(
     }
 
     size_t warm_elem = (sw <= 3) ? 4 : 8;
-    if (dec[2].size() < tself * warm_elem) return ZLAF_ERR_CORRUPT;
+    size_t warm_need = 0;
+    if (!checked_mul_size(tself, warm_elem, warm_need) || dec[2].size() < warm_need) return ZLAF_ERR_CORRUPT;
     std::vector<int64_t> awarm(tself);
     for (size_t i = 0; i < tself; ++i) {
         awarm[i] = (sw <= 3) ? static_cast<int64_t>(rd_i32(dec[2].data() + i * 4))
                              : rd_i64(dec[2].data() + i * 8);
     }
 
-    size_t pcm_bytes = static_cast<size_t>(frames) * ch * sw;
     out->pcm_data = static_cast<uint8_t *>(std::malloc(std::max<size_t>(1, pcm_bytes)));
     if (!out->pcm_data) return ZLAF_ERR_OOM;
     out->pcm_len = pcm_bytes;
@@ -1773,16 +1893,57 @@ ZLAF_API int zlaf_decode_to_pcm_buffer(
     std::memset(out_decoded, 0, sizeof(*out_decoded));
     if (cancel_flag && *cancel_flag) return ZLAF_ERR_CANCELLED;
 
-    int rc = zlaf_probe_buffer(data, len, 1, &out_decoded->info);
+    int rc = zlaf_probe_buffer(data, len, 0, &out_decoded->info);
     if (rc != ZLAF_OK) return rc;
 
-    switch (out_decoded->info.version) {
-        case 1: rc = decode_v1(data, len, cancel_flag, out_decoded); break;
-        case 2: rc = decode_v2(data, len, cancel_flag, out_decoded); break;
-        case 3: rc = decode_v3_v4(3, data, len, cancel_flag, out_decoded); break;
-        case 4: rc = decode_v3_v4(4, data, len, cancel_flag, out_decoded); break;
-        case 5: rc = decode_v5(data, len, n_threads, cancel_flag, out_decoded); break;
-        default: rc = ZLAF_ERR_UNSUPPORTED; break;
+    /* Best-effort optional cover-art extraction: corrupt cover art must never abort lossless PCM audio decoding. */
+    if (out_decoded->info.version == 5 && len >= 40) {
+        const uint32_t tlen = rd_u32(data + 32);
+        const uint32_t alen = rd_u32(data + 36);
+        if (alen > 0 && 40ULL + tlen + alen <= len) {
+            try {
+                std::vector<uint8_t> art;
+                const int art_rc = decompress_7zart(data + 40 + tlen, alen, art, cancel_flag);
+                if (art_rc == ZLAF_ERR_CANCELLED) {
+                    zlaf_free_decoded_audio(out_decoded);
+                    return ZLAF_ERR_CANCELLED;
+                }
+                if (art_rc == ZLAF_OK && !art.empty()) {
+                    out_decoded->info.artwork_data = static_cast<uint8_t *>(std::malloc(art.size()));
+                    if (out_decoded->info.artwork_data) {
+                        std::memcpy(out_decoded->info.artwork_data, art.data(), art.size());
+                        out_decoded->info.artwork_len = art.size();
+                        auto mime = zlaf::detect_image_mime(art.data(), art.size());
+                        copy_cstr_trunc(out_decoded->info.artwork_mime, sizeof(out_decoded->info.artwork_mime), mime);
+                        std::string art_codec_tag;
+                        if (out_decoded->info.tags_json && out_decoded->info.tags_json_len > 0) {
+                            zlaf::TagMap tmap;
+                            if (zlaf::parse_flat_json_object(std::string_view(out_decoded->info.tags_json, out_decoded->info.tags_json_len), tmap)) {
+                                auto ac_it = tmap.find("art_codec");
+                                if (ac_it != tmap.end()) art_codec_tag = ac_it->second;
+                            }
+                        }
+                        std::string asrc = art_codec_tag.empty() ? "Embedded .7ZLAF" : ("Embedded (" + art_codec_tag + ")");
+                        copy_cstr_trunc(out_decoded->info.artwork_source, sizeof(out_decoded->info.artwork_source), asrc);
+                    }
+                }
+            } catch (const std::bad_alloc &) {
+                /* Ignore optional artwork OOM and proceed with PCM decode */
+            }
+        }
+    }
+
+    try {
+        switch (out_decoded->info.version) {
+            case 1: rc = decode_v1(data, len, cancel_flag, out_decoded); break;
+            case 2: rc = decode_v2(data, len, cancel_flag, out_decoded); break;
+            case 3: rc = decode_v3_v4(3, data, len, cancel_flag, out_decoded); break;
+            case 4: rc = decode_v3_v4(4, data, len, cancel_flag, out_decoded); break;
+            case 5: rc = decode_v5(data, len, n_threads, cancel_flag, out_decoded); break;
+            default: rc = ZLAF_ERR_UNSUPPORTED; break;
+        }
+    } catch (const std::bad_alloc &) {
+        rc = ZLAF_ERR_OOM;
     }
     if (rc != ZLAF_OK) {
         zlaf_free_decoded_audio(out_decoded);
@@ -1854,19 +2015,32 @@ ZLAF_API int zlaf_update_v5_metadata_buffer(
         if (!zlaf::parse_flat_json_object(old_sv, existing_tags)) return ZLAF_ERR_CORRUPT;
     }
 
+    const bool do_remove_art = (remove_artwork != 0) || (new_artwork != nullptr && new_artwork_len == 0);
+    const bool has_new_art = !do_remove_art && (new_artwork != nullptr && new_artwork_len > 0);
+
     zlaf::TagMap merged_tags = existing_tags;
     if (new_tags_json) {
         zlaf::TagMap updated;
         if (!zlaf::parse_flat_json_object(new_tags_json, updated)) return ZLAF_ERR_INVALID_ARG;
         merged_tags = zlaf::preserve_existing_v6_provenance_tags(existing_tags, updated);
+        if (!do_remove_art && !has_new_art && old_alen > 0) {
+            for (const char *art_key : {"art_mime", "art_codec", "art_orig_bytes"}) {
+                if (merged_tags.find(art_key) == merged_tags.end()) {
+                    auto it = existing_tags.find(art_key);
+                    if (it != existing_tags.end()) {
+                        merged_tags[art_key] = it->second;
+                    }
+                }
+            }
+        }
     }
 
     std::vector<uint8_t> stored_art;
-    if (remove_artwork) {
+    if (do_remove_art) {
         merged_tags.erase("art_mime");
         merged_tags.erase("art_codec");
         merged_tags.erase("art_orig_bytes");
-    } else if (new_artwork && new_artwork_len > 0) {
+    } else if (has_new_art) {
         std::vector<uint8_t> raw_art;
         int rc = decompress_7zart(new_artwork, new_artwork_len, raw_art);
         if (rc != ZLAF_OK) return rc;

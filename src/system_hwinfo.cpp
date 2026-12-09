@@ -153,11 +153,22 @@ std::string detect_isa_capability_summary() {
     unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
     if (__get_cpuid(1, &eax, &ebx, &ecx, &edx)) {
         sse2 = (edx & (1u << 26)) != 0;
-        avx = (ecx & (1u << 28)) != 0;
-    }
-    if (__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)) {
-        avx2 = avx && ((ebx & (1u << 5)) != 0);
-        avx512f = avx && ((ebx & (1u << 16)) != 0);
+        const bool osxsave = (ecx & (1u << 27)) != 0;
+        const bool avx_bit = (ecx & (1u << 28)) != 0;
+        if (osxsave && avx_bit) {
+            uint32_t xcr0_lo = 0, xcr0_hi = 0;
+            __asm__ __volatile__(".byte 0x0f, 0x01, 0xd0" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0));
+            const uint64_t xcr0 = (static_cast<uint64_t>(xcr0_hi) << 32) | xcr0_lo;
+            avx = ((xcr0 & 0x6ULL) == 0x6ULL);
+            if (__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)) {
+                if (avx) {
+                    avx2 = (ebx & (1u << 5)) != 0;
+                }
+                if ((xcr0 & 0xE6ULL) == 0xE6ULL) {
+                    avx512f = (ebx & (1u << 16)) != 0;
+                }
+            }
+        }
     }
   #endif
     char buf[256];
@@ -243,7 +254,13 @@ ZLAF_API int zlaf_collect_system_info(
     oss << detect_isa_capability_summary() << "\n";
 
 #ifdef ZLAF_HAS_HWINFO
+  #ifdef _WIN32
     oss << "Hardware source: In-process lfreist/hwinfo 2.0.0 (MIT) + Native OS DXGI GPU inventory\n\n";
+  #elif defined(__linux__) && !defined(__ANDROID__)
+    oss << "Hardware source: In-process lfreist/hwinfo 2.0.0 (MIT) + Native OS sysfs/DRM inventory\n\n";
+  #else
+    oss << "Hardware source: In-process lfreist/hwinfo 2.0.0 (MIT) + Native OS hardware inventory\n\n";
+  #endif
     if (auto cpus = hwinfo::cpus()) {
         for (const auto& cpu : *cpus) {
             oss << "CPU: " << sanitize_single_line(cpu.model)

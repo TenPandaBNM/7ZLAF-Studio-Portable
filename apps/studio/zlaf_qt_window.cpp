@@ -1,5 +1,8 @@
 #include "zlaf_qt_window.hpp"
 #include "zlaf_qt_styles.hpp"
+#ifdef _WIN32
+#include "zlaf_qt_win_media.hpp"
+#endif
 
 #include <QApplication>
 #include <QClipboard>
@@ -10,11 +13,13 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QResizeEvent>
 #include <QScreen>
 #include <QScrollArea>
+#include <QSet>
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QStatusBar>
@@ -313,6 +318,11 @@ PreviewWindow::~PreviewWindow() {
         media_->disconnect();
         media_->shutdown();
     }
+#ifdef _WIN32
+    if (win_media_) {
+        win_media_->close();
+    }
+#endif
     if (system_info_worker_) {
         QThread *w = system_info_worker_;
         system_info_worker_ = nullptr;
@@ -1702,6 +1712,11 @@ void PreviewWindow::select_page_index(int index) {
 void PreviewWindow::showEvent(QShowEvent *event) {
     QMainWindow::showEvent(event);
     apply_native_appearance();
+#ifdef _WIN32
+    if (!win_media_ && QGuiApplication::platformName() == QStringLiteral("windows")) {
+        win_media_ = new WindowsMediaIntegration(this, media_);
+    }
+#endif
 }
 
 void PreviewWindow::resizeEvent(QResizeEvent *event) {
@@ -1721,15 +1736,31 @@ void PreviewWindow::update_player_layout() {
 }
 
 void PreviewWindow::closeEvent(QCloseEvent *event) {
-    if (audio_device_monitor_) {
-        audio_device_monitor_->stop();
+    if (audio_device_monitor_ && !audio_device_monitor_->stop()) {
+        report_media_status(QStringLiteral("Audio-device scan is stopping. Please close again when the scan finishes."));
+        event->ignore();
+        return;
     }
-    if (media_) {
-        media_->shutdown();
+    if (media_ && !media_->shutdown()) {
+        report_media_status(QStringLiteral("Stopping media workers. Please close again when the operation has finished."));
+        event->ignore();
+        return;
     }
     if (system_info_worker_ && system_info_worker_->isRunning()) {
-        system_info_worker_->wait(1500);
+        system_info_worker_->requestInterruption();
+        if (!system_info_worker_->wait(2000)) {
+            if (system_info_status_) {
+                system_info_status_->setText(QStringLiteral("Hardware detection is stopping. Please close the window again shortly."));
+            }
+            event->ignore();
+            return;
+        }
     }
+#ifdef _WIN32
+    if (win_media_) {
+        win_media_->close();
+    }
+#endif
     if (mini_player_) mini_player_->close();
     if (full_screen_player_) full_screen_player_->close();
     QMainWindow::closeEvent(event);
@@ -1808,11 +1839,25 @@ void PreviewWindow::remove_queue_tracks() {
         rows.push_back(idx.row());
     }
     audio_queue_.remove_rows(std::move(rows));
+    QSet<QString> live_identities;
+    for (const auto &it : audio_queue_.items) {
+        if (!it.is_cd_track) {
+            live_identities.insert(it.identity());
+        }
+    }
+    for (auto it = track_metadata_.begin(); it != track_metadata_.end();) {
+        if (!live_identities.contains(it.key())) {
+            it = track_metadata_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     update_queue_view();
 }
 
 void PreviewWindow::clear_queue() {
     audio_queue_.clear();
+    track_metadata_.clear();
     update_queue_view();
 }
 

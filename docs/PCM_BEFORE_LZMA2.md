@@ -21,10 +21,10 @@ On real music (*A Minor Odyssey*), plain `xz -9e` shrinks raw 16-bit stereo PCM 
 
 ```mermaid
 flowchart LR
-    A["PCM samples"] --> B["Split into blocks\n(variable length, 2048 to 8192 frames)"]
+    A["PCM samples"] --> B["Split into blocks\n(variable length, 2048 to 8192/16384 frames)"]
     B --> C["Stereo decorrelation\nL/R, mid/side, cross-channel"]
-    C --> D["Linear prediction\n(per block, up to order 36)"]
-    D --> E["Adaptive sign-LMS filter\n(16 to 64 taps, optional)"]
+    C --> D["Linear prediction\n(per block, up to order 36-64)"]
+    D --> E["Adaptive sign-LMS filter\n(16 or 64 taps, or 16->64 cascade)"]
     E --> F["Residuals\n(small numbers)"]
     F --> G["Rice or byte-plane coding\nsplit into separate streams"]
     G --> H["LZMA2 (liblzma)\non each stream"]
@@ -32,10 +32,10 @@ flowchart LR
     I --> J["Decode, hash and compare\nto source PCM"]
 ```
 
-1. **Blocks.** The audio is cut into blocks. Block length varies (down to 2048 frames) so a sudden transient does not force one poor prediction onto a long quiet stretch.
-2. **Stereo decorrelation.** For stereo, the encoder tries several representations per block: left and right independently, mid/side (`S = L - R`, `M = R + floor(S/2)`, an exactly reversible integer transform), and a channel predicted using up to 13 taps of the other channel. It keeps whichever costs fewest bits.
-3. **Linear prediction.** For each channel and block it fits a linear predictor (up to order 36 in the V6 modes and classic Fast) by regularised covariance estimation, quantises the coefficients to 16-bit integers, and stores them. Each sample is replaced by `sample - prediction`. All arithmetic is integer, so the decoder reproduces the prediction exactly.
-4. **Adaptive sign-LMS stage.** An optional integer-only adaptive filter (16, 32 or 64 taps, or a 64 then 16 cascade) removes structure the fixed predictor left behind. The encoder keeps it only where it helps.
+1. **Blocks.** The audio is cut into blocks. Block length varies (`8192 -> 4096 -> 2048` frames in V6/Fast; `16384` down to `2048` frames in Aggressive/Insane) so a sudden transient does not force one poor prediction onto a long quiet stretch.
+2. **Stereo decorrelation.** For stereo, the encoder tries several representations per block: left and right independently, mid/side (`S = L - R`, `M = R + floor(S/2)`, an exactly reversible integer transform), and a channel predicted using up to 13 taps of the other channel in V6/Fast (up to 17 in Aggressive, up to 21 in Insane). It keeps whichever costs fewest bits.
+3. **Linear prediction.** For each channel and block it fits a linear predictor (up to order 36 in the V6 modes and classic Fast; up to 48 in Aggressive and 64 in Insane) by regularised covariance estimation, quantises the coefficients to 16-bit integers, and stores them. Each sample is replaced by `sample - prediction`. All arithmetic is integer, so the decoder reproduces the prediction exactly.
+4. **Adaptive sign-LMS stage.** An optional integer-only adaptive filter (16 or 64 taps, or a 16-then-64 cascade) removes structure the fixed predictor left behind. The encoder keeps it only where it helps.
 5. **Residual coding.** Residuals are folded to non-negative numbers (zigzag) and split into a quotient and remainder (Rice coding) with a per-partition parameter `k` chosen from local statistics; large values go to an escape stream. Alternatively the residual bytes are split into byte planes. The result is several separate streams (metadata, `k` values, warm-up samples, quotients, escapes, remainders) instead of one mixed byte stream.
 6. **LZMA2.** `liblzma` compresses the streams. Splitting them is what lets LZMA2 work well: quotients are small and highly repetitive, coefficients and parameters form their own tidy streams. The encoder races several entropy layouts and keeps the smallest.
 7. **Verification gate.** Before a file is published, the encoder decodes its own output and checks the PCM hash against the input. See [benchmarks/ROUND_TRIP_VERIFICATION.md](benchmarks/ROUND_TRIP_VERIFICATION.md).

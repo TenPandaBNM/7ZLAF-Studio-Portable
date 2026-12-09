@@ -78,6 +78,20 @@ def _make_wav_file(path: Path, *, frames: int = 24000, channels: int = 2, sampwi
     return pcm
 
 
+def _find_ffmpeg_binary(name: str) -> str | None:
+    found = shutil.which(name)
+    if found:
+        return found
+    exe = f"{name}.exe" if os.name == "nt" else name
+    candidates = [Path(REPO_ROOT.anchor) / "ffmpeg" / "bin" / exe] if REPO_ROOT.anchor else []
+    if os.name == "nt":
+        candidates.extend([Path(r"F:\ffmpeg\bin") / exe, Path(r"C:\ffmpeg\bin") / exe])
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
 def _make_valid_png_bytes() -> bytes:
     from PIL import Image
 
@@ -186,19 +200,8 @@ class NativeCMajorParityTests(unittest.TestCase):
 
     def test_first_party_cpp_tagger_verified_by_ffmpeg_across_real_containers(self):
         """Real ffmpeg-generated FLAC/MP3/M4A/OGG/OPUS/WAV files tagged by C++ must validate cleanly in ffprobe/ffmpeg."""
-        repo_root = REPO_ROOT
-        bundled_ff_dir = repo_root / "windows" / "dist" / "7ZLAF Studio" / "_internal" / "bin"
-        if (bundled_ff_dir / "ffmpeg.exe").is_file() and (bundled_ff_dir / "ffprobe.exe").is_file():
-            ffmpeg = str(bundled_ff_dir / "ffmpeg.exe")
-            ffprobe = str(bundled_ff_dir / "ffprobe.exe")
-        else:
-            ffmpeg = shutil.which("ffmpeg")
-            ffprobe = shutil.which("ffprobe")
-        if not ffmpeg or not ffprobe:
-            drive_ff = Path(PREVIEW_DIR.anchor) / "ffmpeg" / "bin"
-            if (drive_ff / "ffmpeg.exe").is_file():
-                ffmpeg = str(drive_ff / "ffmpeg.exe")
-                ffprobe = str(drive_ff / "ffprobe.exe")
+        ffmpeg = _find_ffmpeg_binary("ffmpeg")
+        ffprobe = _find_ffmpeg_binary("ffprobe")
         if not ffmpeg or not ffprobe:
             self.skipTest("ffmpeg/ffprobe not on PATH")
 
@@ -465,8 +468,7 @@ class NativeCMajorParityTests(unittest.TestCase):
         # 4. Windows Media Foundation lossless FLAC decode bit-exactness (zero FFmpeg needed at runtime!)
         if sys.platform == "win32":
             repo_root = REPO_ROOT
-            bundled_ff = repo_root / "windows" / "dist" / "7ZLAF Studio" / "_internal" / "bin" / "ffmpeg.exe"
-            ffmpeg = str(bundled_ff) if bundled_ff.is_file() else shutil.which("ffmpeg")
+            ffmpeg = _find_ffmpeg_binary("ffmpeg")
             if ffmpeg:
                 with tempfile.TemporaryDirectory() as tmp:
                     tdir = Path(tmp)
@@ -482,7 +484,9 @@ class NativeCMajorParityTests(unittest.TestCase):
                     self.assertEqual(pcm_mf, pcm_orig)
                     self.assertEqual(meta_mf["tags"]["title"], "MF Native FLAC")
 
-            gui_exe = repo_root / "native" / "build" / "7ZLAF-Studio.exe"
+            gui_exe = repo_root / "build" / "7ZLAF-Studio.exe"
+            if not gui_exe.is_file():
+                gui_exe = repo_root / "build" / "Release" / "7ZLAF-Studio.exe"
             if gui_exe.is_file():
                 gui_res = subprocess.run([str(gui_exe), "--self-test"], capture_output=True, timeout=15)
                 self.assertEqual(gui_res.returncode, 0, f"7ZLAF-Studio.exe --self-test failed with {gui_res.returncode}")

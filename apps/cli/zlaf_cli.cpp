@@ -74,6 +74,11 @@ int verify_one(const std::string &path_utf8, const char *backend, const char *pr
         sample_width = src.info.sample_width;
         sample_rate = src.info.sample_rate;
         zlaf_free_decoded_audio(&src);
+        if (sample_width == 1) {
+            for (uint8_t &b : pcm) {
+                b = static_cast<uint8_t>(static_cast<int>(static_cast<int8_t>(b)) + 128);
+            }
+        }
     }
     if (pcm.empty() || channels == 0 || sample_width == 0) {
         std::fprintf(stderr, "verify: '%s' contains no PCM audio\n", path_utf8.c_str());
@@ -474,6 +479,11 @@ int main(int argc, char **argv) {
             sr = wav.sample_rate;
             pcm = std::move(wav.pcm);
         }
+        if (sw == 1) {
+            for (uint8_t &b : pcm) {
+                b = static_cast<uint8_t>(static_cast<int>(b) - 128);
+            }
+        }
         const size_t win_bytes = std::min(pcm.size(), static_cast<size_t>(4096) * ch * sw);
         int32_t levels[ZLAF_SPECTRUM_BANDS]{};
         zlaf_compute_spectrum_pcm_levels(pcm.data(), win_bytes, ch, sw, sr, -72.0, levels);
@@ -525,6 +535,11 @@ int main(int argc, char **argv) {
             sr = wav.sample_rate;
             pcm = std::move(wav.pcm);
         }
+        if (sw == 1) {
+            for (uint8_t &b : pcm) {
+                b = static_cast<uint8_t>(static_cast<int>(b) - 128);
+            }
+        }
 
         if (max_sec > 0.0) {
             const size_t cap = static_cast<size_t>(max_sec * sr) * ch * sw;
@@ -557,7 +572,12 @@ int main(int argc, char **argv) {
         size_t off = 0;
         while (off < pcm.size()) {
             size_t wr = 0;
-            zlaf_audio_stream_write_pcm(stream, pcm.data() + off, pcm.size() - off, &wr);
+            int wrc = zlaf_audio_stream_write_pcm(stream, pcm.data() + off, pcm.size() - off, &wr);
+            if (wrc != ZLAF_OK) {
+                std::fprintf(stderr, "Audio stream write failed: %s\n", zlaf_status_message(wrc));
+                zlaf_audio_stream_close(stream);
+                return 2;
+            }
             if (wr == 0) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             } else {

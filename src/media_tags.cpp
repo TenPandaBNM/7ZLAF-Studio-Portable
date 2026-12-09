@@ -460,8 +460,11 @@ void parse_id3v2_blob(const uint8_t *data, size_t len, zlaf_media_tags_t *out, s
     size_t pos = 10;
     if (flags & 0x40u) { /* Extended header */
         if (pos + 4 > end_pos) return;
-        uint32_t ext_sz = (ver == 4) ? rd_synchsafe32(data + pos) : (rd_u32_be(data + pos) + 4u);
-        pos += ext_sz;
+        uint64_t ext_sz = (ver == 4)
+            ? static_cast<uint64_t>(rd_synchsafe32(data + pos))
+            : (static_cast<uint64_t>(rd_u32_be(data + pos)) + 4ULL);
+        if (ext_sz < 4ULL || ext_sz > static_cast<uint64_t>(end_pos - pos)) return;
+        pos += static_cast<size_t>(ext_sz);
     }
 
     while (pos + 10 <= end_pos) {

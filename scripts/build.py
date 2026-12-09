@@ -96,6 +96,31 @@ def _discover_windows_qt6_prefix(drive_root: Path) -> Path | None:
     return None
 
 
+def ensure_hwinfo(source_dir: Path, build_dir: Path, env: dict[str, str]) -> Path:
+    """Ensure target-OS vendored lfreist/hwinfo static library is staged before CMake configure."""
+    hw_prebuilt = source_dir / "third_party" / "hwinfo" / "prebuilt"
+    expected_lib = (
+        hw_prebuilt / "lib" / "hwinfo_cpu.lib"
+        if os.name == "nt"
+        else hw_prebuilt / "lib" / "libhwinfo_cpu.a"
+    )
+    hwinfo_builder = source_dir / "third_party" / "hwinfo" / "build_hwinfo.py"
+    if hwinfo_builder.is_file() and not expected_lib.is_file():
+        subprocess.run(
+            [
+                sys.executable,
+                str(hwinfo_builder),
+                "--build-dir",
+                str(build_dir / "_hwinfo_stage"),
+                "--output-dir",
+                str(hw_prebuilt),
+            ],
+            env=env,
+            check=True,
+        )
+    return hw_prebuilt
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     source_dir = Path(__file__).resolve().parent.parent
@@ -118,24 +143,7 @@ def main() -> None:
 
     ninja = _find_tool("ninja", env)
     build_dir = args.build_dir.resolve()
-
-    hwinfo_prebuilt = source_dir / "third_party" / "hwinfo" / "prebuilt"
-    hwinfo_lib_win = hwinfo_prebuilt / "lib" / "hwinfo_cpu.lib"
-    hwinfo_lib_unix = hwinfo_prebuilt / "lib" / "libhwinfo_cpu.a"
-    hwinfo_builder = source_dir / "third_party" / "hwinfo" / "build_hwinfo.py"
-    if hwinfo_builder.is_file() and not (hwinfo_lib_win.is_file() or hwinfo_lib_unix.is_file()):
-        subprocess.run(
-            [
-                sys.executable,
-                str(hwinfo_builder),
-                "--build-dir",
-                str(build_dir / "_hwinfo_stage"),
-                "--output-dir",
-                str(hwinfo_prebuilt),
-            ],
-            env=env,
-            check=True,
-        )
+    hwinfo_prebuilt = ensure_hwinfo(source_dir, build_dir, env)
 
     cfg_cmd = [cmake, "-S", str(source_dir), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"]
     cached_xz = build_dir / "_deps" / "xz_liblzma-src"
@@ -191,6 +199,12 @@ def main() -> None:
         for lf in hw_lic_dir.iterdir():
             if lf.is_file():
                 shutil.copy2(lf, lic_dst / lf.name)
+    for fallback_lic in (
+        source_dir / "third_party" / "licenses" / "lfreist-hwinfo-MIT.txt",
+        source_dir / "third_party" / "hwinfo" / "PCI-IDS-LICENSE.txt",
+    ):
+        if fallback_lic.is_file() and not (lic_dst / fallback_lic.name).is_file():
+            shutil.copy2(fallback_lic, lic_dst / fallback_lic.name)
     if qt_prefix is not None and (qt_prefix / "sbom").is_dir():
         for prefix_mod in ("qtbase-", "qtimageformats-", "qtsvg-", "qttranslations-"):
             for spdx in (qt_prefix / "sbom").glob(f"{prefix_mod}*.spdx"):

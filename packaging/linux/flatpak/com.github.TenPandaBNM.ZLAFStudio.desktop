@@ -9,5 +9,5 @@ Icon=com.github.TenPandaBNM.ZLAFStudio
 Terminal=false
 Categories=Audio;AudioVideo;Player;Recorder;
 MimeType=application/x-7zlaf;audio/x-7zlaf;audio/flac;audio/wav;audio/mpeg;audio/ogg;
-StartupWMClass=io.github.zlaf7.Studio
+StartupWMClass=com.github.TenPandaBNM.ZLAFStudio
 StartupNotify=true

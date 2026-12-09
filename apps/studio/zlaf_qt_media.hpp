@@ -5,6 +5,7 @@
 #include <QByteArray>
 #include <QMap>
 #include <QObject>
+#include <QSet>
 #include <QSettings>
 #include <QString>
 #include <QStringList>
@@ -25,6 +26,7 @@ QString default_music_folder();
 QString default_output_folder(QSettings *settings = nullptr);
 void set_active_studio_settings(QSettings *settings);
 void apply_windows_installer_initial_defaults(QSettings &settings);
+void apply_windows_installer_initial_defaults(QSettings &settings, const QMap<QString, QString> &installer_values);
 bool is_supported_audio_extension(const QString &path);
 QStringList supported_audio_extensions();
 
@@ -195,6 +197,7 @@ public:
 
     void play_index(int index);
     void toggle_play_pause();
+    void toggle_play() { toggle_play_pause(); }
     void stop();
     void skip(int delta);
     void seek_seconds(int seconds);
@@ -215,19 +218,20 @@ public:
     bool is_playing() const { return playing_.load(); }
     bool is_paused() const { return paused_.load(); }
     bool has_loaded_track() const { return has_current_; }
+    bool has_queued_tracks() const { return queue_ != nullptr && !queue_->items.empty(); }
     const QueueItem &current_item() const { return current_item_; }
     const TrackMetadataInfo &current_meta() const { return current_meta_; }
     int current_index() const { return current_index_; }
     double position_seconds() const;
     double duration_seconds() const { return current_meta_.duration_sec; }
 
-    bool shuffle_enabled() const { return shuffle_; }
-    QString loop_mode() const { return loop_mode_; } /* "off", "all", "one" */
-    double volume() const { return volume_; }
-    bool exclusive_enabled() const { return exclusive_; }
-    bool cd_dsp_bypass() const { return cd_dsp_bypass_; }
-    bool cd_use_c2() const { return cd_use_c2_; }
-    QString selected_device_key() const { return device_key_; }
+    bool shuffle_enabled() const { std::lock_guard<std::mutex> lk(dsp_mutex_); return shuffle_; }
+    QString loop_mode() const { std::lock_guard<std::mutex> lk(dsp_mutex_); return loop_mode_; } /* "off", "all", "one" */
+    double volume() const { std::lock_guard<std::mutex> lk(dsp_mutex_); return volume_; }
+    bool exclusive_enabled() const { std::lock_guard<std::mutex> lk(dsp_mutex_); return exclusive_; }
+    bool cd_dsp_bypass() const { std::lock_guard<std::mutex> lk(dsp_mutex_); return cd_dsp_bypass_; }
+    bool cd_use_c2() const { std::lock_guard<std::mutex> lk(dsp_mutex_); return cd_use_c2_; }
+    QString selected_device_key() const { std::lock_guard<std::mutex> lk(dsp_mutex_); return device_key_; }
     QString last_output_status() const { return last_output_status_; }
 
 signals:
@@ -238,9 +242,10 @@ signals:
     void spectrum_updated(const std::array<int, 15> &levels);
 
 private:
+    struct PrimedCdStream;
     void stop_playback_stream();
     bool start_pcm_stream(const QueueItem &item, const TrackMetadataInfo &meta, std::vector<uint8_t> &&pcm);
-    bool start_direct_cd_stream(const QueueItem &item, TrackMetadataInfo &meta_out, QString &err_out);
+    bool start_primed_cd_stream(const QueueItem &item, PrimedCdStream &primed, TrackMetadataInfo &meta_out, QString &err_out);
     void on_tick();
     int choose_next_index(int delta, bool auto_advance) const;
 
@@ -251,6 +256,8 @@ private:
 
     AudioQueue *queue_ = nullptr;
     QMap<QString, ActiveJob> jobs_;
+    QSet<QThread *> active_threads_;
+    QMap<QThread *, std::shared_ptr<CancellationToken>> thread_tokens_;
     bool closing_ = false;
 
     /* Current track & stream state */
@@ -276,7 +283,8 @@ private:
 
     QTimer *tick_timer_ = nullptr;
 
-    /* Routing & DSP options */
+    /* Routing & DSP options (guarded by dsp_mutex_ across GUI and feeder threads) */
+    mutable std::mutex dsp_mutex_;
     QString device_key_;
     QString device_label_;
     bool exclusive_ = false;

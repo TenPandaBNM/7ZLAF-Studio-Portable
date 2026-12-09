@@ -1,14 +1,17 @@
 package com.github.tenpandabnm.zlafplayer.decoder
 
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
+import java.util.zip.InflaterInputStream
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.tukaani.xz.LZMA2Options
@@ -231,5 +234,249 @@ class UncompressedAndArtworkDecoderTest {
             byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A),
             png.copyOfRange(0, 8),
         )
+    }
+
+    @Test
+    fun decodes24In32WaveFormatExtensible() {
+        val dir = Files.createTempDirectory("zlaf-jvm-wav-ext24in32").toFile()
+        try {
+            // 2 stereo frames in 32-bit LE container with validBitsPerSample = 24 (low 8 bits are padding, including non-zero 0x5A pad)
+            val raw32Container = byteArrayOf(
+                0x5A, 0x12, 0x34, 0x56,                   // L0: +0x563412 with 0x5A pad LSB
+                0x00, 0xAA.toByte(), 0xCB.toByte(), 0xED.toByte(), // R0: -0x123456
+                0xFF.toByte(), 0x00, 0x00, 0x80.toByte(), // L1: -0x800000 (min 24-bit) with 0xFF pad LSB
+                0x00, 0xFF.toByte(), 0xFF.toByte(), 0x7F, // R1: +0x7FFFFF (max 24-bit)
+            )
+            val expectedPacked24 = byteArrayOf(
+                0x12, 0x34, 0x56,
+                0xAA.toByte(), 0xCB.toByte(), 0xED.toByte(),
+                0x00, 0x00, 0x80.toByte(),
+                0xFF.toByte(), 0xFF.toByte(), 0x7F,
+            )
+
+            val ksMediaPcmTail = byteArrayOf(
+                0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+                0x80.toByte(), 0x00, 0x00, 0xAA.toByte(), 0x00, 0x38, 0x9B.toByte(), 0x71,
+            )
+            val fmtSize = 40
+            val riffSize = 4 + (8 + fmtSize) + (8 + raw32Container.size)
+            val wavBytes = ByteBuffer.allocate(8 + riffSize).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put("RIFF".toByteArray(Charsets.ISO_8859_1))
+                putInt(riffSize)
+                put("WAVE".toByteArray(Charsets.ISO_8859_1))
+                put("fmt ".toByteArray(Charsets.ISO_8859_1))
+                putInt(fmtSize)
+                putShort(0xFFFE.toShort()) // WAVE_FORMAT_EXTENSIBLE
+                putShort(2)                // channels
+                putInt(96000)              // sampleRate
+                putInt(96000 * 8)          // byteRate (2 * 4 bytes)
+                putShort(8)                // blockAlign (2 * 4 bytes)
+                putShort(32)               // container wBitsPerSample = 32
+                putShort(22)               // cbSize
+                putShort(24)               // wValidBitsPerSample = 24
+                putInt(3)                  // dwChannelMask (FL | FR)
+                putShort(1)                // SubFormat = KSDATAFORMAT_SUBTYPE_PCM (1)
+                put(ksMediaPcmTail)
+                put("data".toByteArray(Charsets.ISO_8859_1))
+                putInt(raw32Container.size)
+                put(raw32Container)
+            }.array()
+
+            val wavFile = File(dir, "ext24in32.wav")
+            val outFile = File(dir, "ext24in32.pcm")
+            wavFile.writeBytes(wavBytes)
+
+            val decoded = UncompressedAudioReader.tryDecodeToPcmFile(wavFile, outFile) {}
+            assertNotNull(decoded)
+            assertEquals(96000, decoded!!.sampleRate)
+            assertEquals(2, decoded.channels)
+            assertEquals(3, decoded.sampleWidth)
+            assertEquals(2, decoded.numFrames)
+            assertArrayEquals(expectedPacked24, outFile.readBytes())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun encodesGrayscaleAndGrayscaleAlphaPngColorTypes() {
+        fun inflateFirstIdat(png: ByteArray): ByteArray {
+            var pos = 8
+            while (pos + 8 <= png.size) {
+                val len = ByteBuffer.wrap(png, pos, 4).order(ByteOrder.BIG_ENDIAN).int
+                val type = String(png, pos + 4, 4, Charsets.ISO_8859_1)
+                if (type == "IDAT") {
+                    return InflaterInputStream(ByteArrayInputStream(png, pos + 8, len)).use { it.readBytes() }
+                }
+                pos += 12 + len
+            }
+            throw AssertionError("Missing IDAT chunk")
+        }
+
+        // 1-channel grayscale (3x2) -> PNG color type 0
+        val gray = byteArrayOf(0x00, 0x40, 0x80.toByte(), 0xC0.toByte(), 0xFF.toByte(), 0x20)
+        val png1 = PngEncoder.encode(3, 2, 1, arrayOf(gray), subtractGreen = true)
+        assertEquals(0, png1[25].toInt() and 0xff)
+        assertArrayEquals(
+            byteArrayOf(
+                0x00, 0x00, 0x40, 0x80.toByte(),
+                0x00, 0xC0.toByte(), 0xFF.toByte(), 0x20,
+            ),
+            inflateFirstIdat(png1),
+        )
+
+        // 2-channel grayscale + alpha (2x2) -> PNG color type 4
+        val g2 = byteArrayOf(0x10, 0x20, 0x30, 0x40)
+        val a2 = byteArrayOf(0xFF.toByte(), 0x80.toByte(), 0x40, 0x00)
+        val png2 = PngEncoder.encode(2, 2, 2, arrayOf(g2, a2), subtractGreen = false)
+        assertEquals(4, png2[25].toInt() and 0xff)
+        assertArrayEquals(
+            byteArrayOf(
+                0x00, 0x10, 0xFF.toByte(), 0x20, 0x80.toByte(),
+                0x00, 0x30, 0x40, 0x40, 0x00,
+            ),
+            inflateFirstIdat(png2),
+        )
+
+        assertThrows(IllegalArgumentException::class.java) {
+            PngEncoder.encode(1, 1, 5, Array(5) { byteArrayOf(0) }, subtractGreen = false)
+        }
+    }
+
+    @Test
+    fun reconstructsLossless7zartV3BaselineAndProgressiveJpegs() {
+        fun xz(data: ByteArray): ByteArray =
+            if (data.isEmpty()) ByteArray(0) else ByteArrayOutputStream().also { bos ->
+                XZOutputStream(bos, LZMA2Options(1)).use { it.write(data) }
+            }.toByteArray()
+
+        fun packSubstream(stream: ByteArray): ByteArray =
+            ByteBuffer.allocate(4 + stream.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(stream.size)
+                put(stream)
+            }.array()
+
+        fun build7zartV3(
+            metaRaw: ByteArray,
+            dcStream: ByteArray,
+            acStream: ByteArray,
+            signBits: ByteArray,
+            magBits: ByteArray,
+            miscBits: ByteArray,
+        ): ByteArray {
+            val blobs = arrayOf(
+                xz(metaRaw),
+                xz(packSubstream(dcStream)),
+                xz(packSubstream(acStream)),
+                signBits,
+                magBits,
+                miscBits,
+            )
+            val out = ByteArrayOutputStream()
+            out.write(byteArrayOf(0x37, 0x5A, 0x41, 0x52, 0x54, 0x03, 0x00)) // flags = 0 (raw sign/mag/misc)
+            for (b in blobs) {
+                out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(b.size).array())
+                out.write(b)
+            }
+            return out.toByteArray()
+        }
+
+        // Common DQT + DHT (DC table 0: sym 0x00->'0', sym 0x03->'1'; AC table 0: sym 0x00->'0', sym 0x02->'1')
+        val soi = byteArrayOf(0xFF.toByte(), 0xD8.toByte())
+        val dqt = byteArrayOf(0xFF.toByte(), 0xDB.toByte(), 0x00, 0x43, 0x00) + ByteArray(64) { 1 }
+        val dhtCounts = ByteArray(16).also { it[0] = 2 }
+        val dht = ByteArrayOutputStream().apply {
+            write(byteArrayOf(0xFF.toByte(), 0xC4.toByte(), 0x00, 0x28))
+            write(0x00); write(dhtCounts); write(byteArrayOf(0x00, 0x03))
+            write(0x10); write(dhtCounts); write(byteArrayOf(0x00, 0x02))
+        }.toByteArray()
+        val eoi = byteArrayOf(0xFF.toByte(), 0xD9.toByte())
+
+        fun ByteArrayOutputStream.writeMarkerSeg(seg: ByteArray) {
+            write(0)
+            write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(seg.size).array())
+            write(seg)
+        }
+        fun ByteArrayOutputStream.writeScanSeg(padByte: Byte, rstByte: Byte = 0) {
+            write(1)
+            write(ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(1).array())
+            write(byteArrayOf(padByte, rstByte))
+        }
+
+        // 1. Baseline SOF0 (0xFFC0) 8x8 grayscale with 0xFF->0xFF 0x00 byte stuffing and pad bits
+        val sof0 = byteArrayOf(
+            0xFF.toByte(), 0xC0.toByte(), 0x00, 0x0B,
+            0x08, 0x00, 0x08, 0x00, 0x08, 0x01,
+            0x01, 0x11, 0x00,
+        )
+        val sosBaseline = byteArrayOf(
+            0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08,
+            0x01, 0x01, 0x00, 0x00, 0x3F, 0x00,
+        )
+        val baselineHdr = soi + dqt + sof0 + dht + sosBaseline
+        val baselineMeta = ByteArrayOutputStream().apply {
+            write(ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(7).array())
+            writeMarkerSeg(soi)
+            writeMarkerSeg(dqt)
+            writeMarkerSeg(sof0)
+            writeMarkerSeg(dht)
+            writeMarkerSeg(sosBaseline)
+            writeScanSeg(0x1F)
+            writeMarkerSeg(eoi)
+        }.toByteArray()
+
+        val v3Baseline = build7zartV3(
+            metaRaw = baselineMeta,
+            dcStream = byteArrayOf(0x03),
+            acStream = byteArrayOf(0x02, 0x02, 0x00),
+            signBits = byteArrayOf(0xC0.toByte()),
+            magBits = byteArrayOf(0xE0.toByte()),
+            miscBits = ByteArray(0),
+        )
+        val expectedBaselineJpeg = baselineHdr + byteArrayOf(0xFF.toByte(), 0x00, 0x5F) + eoi
+        assertArrayEquals(expectedBaselineJpeg, ArtworkDecoder.decompressArtwork(v3Baseline))
+
+        // 2. Progressive SOF2 (0xFFC2) 8x8 grayscale with DC first, DC refine, and AC first scans
+        val sof2 = byteArrayOf(
+            0xFF.toByte(), 0xC2.toByte(), 0x00, 0x0B,
+            0x08, 0x00, 0x08, 0x00, 0x08, 0x01,
+            0x01, 0x11, 0x00,
+        )
+        val sosProgDcFirst = byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x00, 0x01)
+        val sosProgDcRefine = byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x00, 0x10)
+        val sosProgAcFirst = byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x08, 0x01, 0x01, 0x00, 0x01, 0x3F, 0x00)
+        val progPrefix = soi + dqt + sof2 + dht + sosProgDcFirst
+
+        val progMeta = ByteArrayOutputStream().apply {
+            write(ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(11).array())
+            writeMarkerSeg(soi)
+            writeMarkerSeg(dqt)
+            writeMarkerSeg(sof2)
+            writeMarkerSeg(dht)
+            writeMarkerSeg(sosProgDcFirst)
+            writeScanSeg(0x7F)
+            writeMarkerSeg(sosProgDcRefine)
+            writeScanSeg(0x00)
+            writeMarkerSeg(sosProgAcFirst)
+            writeScanSeg(0x0F)
+            writeMarkerSeg(eoi)
+        }.toByteArray()
+
+        val v3Prog = build7zartV3(
+            metaRaw = progMeta,
+            dcStream = byteArrayOf(0x00),
+            acStream = byteArrayOf(0x02, 0x00),
+            signBits = byteArrayOf(0x80.toByte()),
+            magBits = byteArrayOf(0x80.toByte()),
+            miscBits = byteArrayOf(0x80.toByte()),
+        )
+        val expectedProgJpeg = progPrefix +
+            byteArrayOf(0x7F) +
+            sosProgDcRefine +
+            byteArrayOf(0x80.toByte()) +
+            sosProgAcFirst +
+            byteArrayOf(0xEF.toByte()) +
+            eoi
+        assertArrayEquals(expectedProgJpeg, ArtworkDecoder.decompressArtwork(v3Prog))
     }
 }

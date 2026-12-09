@@ -26,11 +26,19 @@ Android).
   standard platform/style/image/TLS plugins)** — Dynamically linked under the
   GNU Lesser General Public License version 3 (`LGPL-3.0`). GPL-only Qt modules
   (such as `QtVirtualKeyboard`) are excluded.
-- Full license texts, relinking/source notice, and embedded third-party SPDX
-  attributions (covering FreeType, HarfBuzz, PCRE2, zlib, libpng, libjpeg-turbo,
-  libwebp, and libtiff within Qt DLLs):
-  `licenses/LGPL-3.0.txt`, `licenses/GPL-3.0.txt`,
-  `licenses/Qt6-LGPL-NOTICE.txt`, and `licenses/qt*-6.8.3.spdx`.
+- Full license texts and relinking/source notice:
+  `licenses/LGPL-3.0.txt`, `licenses/GPL-3.0.txt`, and
+  `licenses/Qt6-LGPL-NOTICE.txt`.
+- Binary distributions that bundle the Qt 6 runtime shared libraries (such as
+  the Windows x64 MSI and Linux AppImages built with `ZLAF_QT_RUNTIME_DIR`)
+  also include the corresponding module-level SPDX attribution manifests
+  (`licenses/qtbase-*.spdx`, `licenses/qtimageformats-*.spdx`,
+  `licenses/qtsvg-*.spdx`, and `licenses/qttranslations-*.spdx` when Qt
+  translations are deployed) covering FreeType, HarfBuzz, PCRE2, zlib, libpng,
+  libjpeg-turbo, libwebp, and libtiff embedded within those Qt binaries. The
+  Linux Flatpak uses the shared `org.kde.Platform//6.8` runtime and default
+  host-Qt AppImages dynamically link the host distribution's installed Qt 6
+  packages.
 
 3. 7ZLAF Player for Android (`android/`)
 ----------------------------------------
