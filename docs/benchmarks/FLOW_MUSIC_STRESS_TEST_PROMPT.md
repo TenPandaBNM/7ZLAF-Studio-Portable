@@ -54,6 +54,13 @@ Together they cover: very wide dynamic range, full-band spectra, noise, tonal pu
 ## 4. After you have the file
 
 1. Put it in a folder by itself, for example `build\flow_corpus\`.
-2. Check the round trip: `7zlaf-cli verify build\flow_corpus\flow_stress_test_4min.wav --tamper`
-3. Compare against FLAC: `python scripts\compare_flac.py build\flow_corpus --out docs\benchmarks\flow --title "Flow Music stress-test track"`
-4. Listen once through to confirm it sounds good, and note anything odd (clipping, artefacts) in the results file.
+2. Check the round trip: `7zlaf-cli verify build\flow_corpus\A_Minor_Odyssey.wav --tamper`
+3. Compare against FLAC: `python scripts\compare_flac.py build\flow_corpus --out docs\benchmarks\flow --title "Flow Music stress-test track — A Minor Odyssey (16-bit, 48 kHz stereo, 2:59.6)"`
+4. Compare against raw PCM + LZMA2: `python scripts\raw_lzma_baseline.py build\flow_corpus --json docs\benchmarks\flow\flac_comparison.json --out docs\benchmarks\flow\RAW_LZMA2_BASELINE.md`
+5. Listen once through to confirm it sounds good, and note anything odd (clipping, artefacts) in the results file.
+
+## 5. Measured result from this prompt
+
+- **Generated track:** *A Minor Odyssey* (`https://www.flowmusic.app/song/7a040663-9fe1-4f78-91e4-1c49ffb530d0`, WAV download kept locally in gitignored `build/flow_corpus/` rather than committed to Git).
+- **Delivered WAV properties:** RIFF `WAVE_FORMAT_PCM`, `2` channels, `48,000 Hz`, `16-bit` signed little-endian, `8,622,592` frames (`179.637 s` / `2:59.64`), `34,490,368` bytes of PCM (`SHA-256: 854f67e6a985fbeb15da599e2c1ab02e3c9426789b7ab963379f1d3f8f33efca`). Peak `-0.20 dBFS`, RMS `-17.93 dBFS`, wide stereo image (`-18.50 dBFS` Mid / `-26.98 dBFS` Side), with smooth spectral energy up to ~`20.5 kHz` (`-60.7 dB` above `20.5 kHz` to `24 kHz` Nyquist). The downloaded `.wav` (`35,422,088` bytes total) also embeds a `918.6 KB` `id3 ` chunk (ID3v2.3 tags + JPEG cover art) and a `13.0 KB` `C2PA` provenance manifest; `scripts/compare_flac.py` excludes non-audio chunks from both encoders (`ffmpeg -vn -map_metadata -1`) and measures ratios strictly against the `34,490,368`-byte PCM payload.
+- **Results:** See [flow/FLAC_COMPARISON.md](flow/FLAC_COMPARISON.md) and [flow/RAW_LZMA2_BASELINE.md](flow/RAW_LZMA2_BASELINE.md) — raw PCM + `xz -9e` is **83.5%**, `FLAC -5` is **53.1%**, `FLAC -8` (Subset max) is **51.8%**, `FLAC -12` (`ffmpeg` non-Subset LPC-32 max) is **50.9%**, and `.7ZLAF` (`V6 - Standard` and `V6 - Experimental (ALL THE THREADS)`) is **50.0%** (**1.8% smaller than `FLAC -12`**, **3.6% smaller than `FLAC -8`**, **5.8% smaller than `FLAC -5`**, bit-exact `PASS` with `16/16` single-bit tamper detections, `18.3x` real-time encode on `V6 All Threads`, and `237x` e2e / `264x` in-process decode).

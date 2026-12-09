@@ -6,15 +6,16 @@ This page explains each step. The same stages run in every `.7ZLAF` v5 / V6 file
 
 ## Why raw PCM compresses poorly
 
-PCM samples are strongly correlated with their neighbours (a smooth waveform), but that correlation is arithmetic ("this sample is close to the last few"), not repetition of identical byte strings. LZMA2 finds repeated byte sequences, so it barely sees it. The measured baseline on the benchmark corpus ([RAW_LZMA2_BASELINE.md](benchmarks/RAW_LZMA2_BASELINE.md)):
+PCM samples are strongly correlated with their neighbours (a smooth waveform), but that correlation is arithmetic ("this sample is close to the last few"), not repetition of identical byte strings. LZMA2 finds repeated byte sequences, so it barely sees it. Measured baselines on both the 3-minute musical stress-test track ([benchmarks/flow/RAW_LZMA2_BASELINE.md](benchmarks/flow/RAW_LZMA2_BASELINE.md)) and the 12-file synthetic stress corpus ([benchmarks/RAW_LZMA2_BASELINE.md](benchmarks/RAW_LZMA2_BASELINE.md)):
 
-| What is compressed | Result (percent of PCM size, whole corpus) |
-|---|---:|
-| Raw PCM + LZMA2 (xz preset 9e) | 56.6% |
-| FLAC -8 | 41.0% |
-| `.7ZLAF` (prediction first, then LZMA2) | 38.7% |
+| What is compressed | Musical stress-test track (*A Minor Odyssey*, `16-bit` / `48 kHz`, `2:59.6`) | 12-file synthetic corpus (whole corpus) |
+|---|---:|---:|
+| Raw PCM + LZMA2 (`xz` preset `9e`) | 83.5% | 56.6% |
+| FLAC `-8` (Subset max, LPC-12) | 51.8% | 41.0% |
+| FLAC `-12` (`ffmpeg` non-Subset max, LPC-32) | 50.9% | 40.9% |
+| `.7ZLAF` (prediction first, then LZMA2) | 50.0% | 38.7% |
 
-On music-like material the gap is larger than in the total, because the corpus also contains silence and exact-repeat signals that LZMA2 handles well on its own (for example 73.8% raw versus 50.1% for the synthetic music track).
+On real music (*A Minor Odyssey*), plain `xz -9e` shrinks raw 16-bit stereo PCM by only 16.5% (`83.5%` of original size), whereas linear prediction + adaptive filtering + residual stream splitting before LZMA2 brings `.7ZLAF` down to `50.0%` (`3.6%` smaller than `FLAC -8`, and still `1.8%` smaller than `FLAC -12` even when FLAC is allowed 32-tap Cholesky LPC outside the FLAC Subset). The synthetic-corpus total (`56.6%` raw) is lower only because that corpus intentionally includes digital silence and exact-repeat test tones that LZMA2 can match on its own (on the synthetic music row alone, raw LZMA2 is `73.8%` versus `50.1%` for `.7ZLAF`).
 
 ## The pipeline
 
