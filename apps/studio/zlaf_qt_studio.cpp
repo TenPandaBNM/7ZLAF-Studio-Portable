@@ -92,6 +92,42 @@ int run_self_test(zlaf::qt::PreviewWindow &win) {
     QApplication::processEvents();
     clog->close();
     delete clog;
+
+    /* Every About page must disclose licences: summary label + full-text viewer */
+    auto *lic_label = about->findChild<QLabel *>(QStringLiteral("aboutLicenses"));
+    if (!lic_label || !lic_label->text().contains(QStringLiteral("LGPL")) ||
+        !lic_label->text().contains(QStringLiteral("0BSD")) || !lic_label->text().contains(QStringLiteral("MIT"))) {
+        std::fprintf(stderr, "SELF-TEST FAILED: About dialog does not disclose licences\n");
+        return 1;
+    }
+    if (!about->findChild<QPushButton *>(QStringLiteral("viewLicenseTexts"))) {
+        std::fprintf(stderr, "SELF-TEST FAILED: About dialog is missing the full licence texts button\n");
+        return 1;
+    }
+    auto *lic_dialog = win.create_licenses_dialog_instance(about);
+    auto *lic_selector = lic_dialog->findChild<QComboBox *>(QStringLiteral("licenseSelector"));
+    auto *lic_browser = lic_dialog->findChild<QTextBrowser *>(QStringLiteral("licenseText"));
+    if (!lic_selector || !lic_browser || lic_selector->count() < 7) {
+        std::fprintf(stderr, "SELF-TEST FAILED: licence text viewer is incomplete\n");
+        return 1;
+    }
+    lic_dialog->show();
+    for (int i = 0; i < lic_selector->count(); ++i) {
+        lic_selector->setCurrentIndex(i);
+        QApplication::processEvents();
+        if (lic_browser->toPlainText().trimmed().size() < 100) {
+            std::fprintf(stderr, "SELF-TEST FAILED: bundled licence text '%s' is empty\n", qPrintable(lic_selector->itemText(i)));
+            return 1;
+        }
+    }
+    lic_selector->setCurrentIndex(lic_selector->findText(QStringLiteral("GNU LGPL v3.0 (Qt 6)")));
+    QApplication::processEvents();
+    if (!lic_browser->toPlainText().contains(QStringLiteral("GNU LESSER GENERAL PUBLIC LICENSE"))) {
+        std::fprintf(stderr, "SELF-TEST FAILED: LGPL-3.0 text not bundled in executable\n");
+        return 1;
+    }
+    lic_dialog->close();
+    delete lic_dialog;
     about->close();
     delete about;
 
@@ -234,6 +270,13 @@ int run_dump_screenshots(zlaf::qt::PreviewWindow &win, const QString &out_dir_pa
     about->show();
     QApplication::processEvents();
     about->grab().save(out_dir.filePath(QStringLiteral("09_about.png")));
+    if (auto *lic_dialog = win.create_licenses_dialog_instance(about)) {
+        lic_dialog->show();
+        QApplication::processEvents();
+        lic_dialog->grab().save(out_dir.filePath(QStringLiteral("14_licenses.png")));
+        lic_dialog->close();
+        delete lic_dialog;
+    }
 
     auto *clog = win.create_changelog_dialog_instance(about);
     if (clog) {

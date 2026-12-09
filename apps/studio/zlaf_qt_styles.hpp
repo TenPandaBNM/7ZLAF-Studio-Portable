@@ -114,7 +114,7 @@ inline constexpr const char *kStyleLight = R"QSS(
 QMainWindow, QWidget { color: #1d3445; font-family: 'Segoe UI'; font-size: 13px; }
 QMainWindow, QWidget#previewContent { background: #8eb6ce; }
 QDialog#appearanceDialog, QWidget#settingsContent, QScrollArea#settingsScroll { background: #f3faff; }
-QDialog#aboutDialog, QScrollArea#aboutScroll, QLabel#aboutChanges { background: #f3faff; }
+QDialog#aboutDialog, QScrollArea#aboutScroll, QLabel#aboutChanges, QScrollArea#aboutLicenseScroll, QLabel#aboutLicenses, QDialog#licensesDialog, QTextBrowser#licenseText { background: #f3faff; }
 QDialog#changelogDialog, QDialog#miniPlayer, QDialog#fullScreenPlayer, QMessageBox, QTextBrowser#fullChangelog, QTextBrowser#systemInfoReport { background: #f3faff; }
 QToolTip { color: #1d3445; background: #f3faff; border: 1px solid #729db4; padding: 5px; }
 QCheckBox { spacing: 6px; }
@@ -184,7 +184,7 @@ inline constexpr const char *kStyleDark = R"QSS(
 QMainWindow, QWidget { color: #e4f0f7; }
 QMainWindow, QWidget#previewContent { background: #243f51; }
 QDialog#appearanceDialog, QWidget#settingsContent, QScrollArea#settingsScroll { background: #1d303e; }
-QDialog#aboutDialog, QScrollArea#aboutScroll, QLabel#aboutChanges { background: #1d303e; }
+QDialog#aboutDialog, QScrollArea#aboutScroll, QLabel#aboutChanges, QScrollArea#aboutLicenseScroll, QLabel#aboutLicenses, QDialog#licensesDialog, QTextBrowser#licenseText { background: #1d303e; }
 QDialog#changelogDialog, QDialog#miniPlayer, QDialog#fullScreenPlayer, QMessageBox, QTextBrowser#fullChangelog, QTextBrowser#systemInfoReport { background: #1d303e; }
 QToolTip { color: #e4f0f7; background: #263d4c; border: 1px solid #91c8e1; }
 QCheckBox:focus { color: #8ed7ff; }

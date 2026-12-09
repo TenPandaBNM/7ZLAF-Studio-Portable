@@ -33,7 +33,10 @@ void print_usage() {
         "                   [--c2] [--offset N] [--backend <id>] [-f]\n"
         "  7zlaf-cli hwinfo\n"
         "  7zlaf-cli convert <in.audio> <out.7zlaf> [--backend <id>] [-f]\n"
-        "  7zlaf-cli benchmark [--source <audio_file>] [--backend <id>] [--profile Fast|Aggressive|Insane]\n",
+        "  7zlaf-cli benchmark [--source <audio_file>] [--backend <id>] [--profile Fast|Aggressive|Insane]\n"
+        "  7zlaf-cli licenses            Show open-source licences and third-party notices\n"
+        "  7zlaf-cli version             Show version and licence summary\n"
+        "\nThird-party licences (0BSD, MIT, BSD-3-Clause, LGPL-3.0 Qt in the GUI): run '7zlaf-cli licenses'.\n",
         zlaf_version_string()
     );
 }
@@ -50,6 +53,19 @@ int main(int argc, char **argv) {
         return 1;
     }
     std::string cmd = argv[1];
+
+    if (cmd == "licenses" || cmd == "--licenses" || cmd == "licences") {
+        std::printf("7ZLAF Native CLI (%s)\n\n%s", zlaf_version_string(), zlaf_license_notice());
+        return 0;
+    }
+    if (cmd == "version" || cmd == "--version") {
+        std::printf("7ZLAF Native CLI (%s)\n\n%s", zlaf_version_string(), zlaf_license_notice());
+        return 0;
+    }
+    if (cmd == "help" || cmd == "--help" || cmd == "-h") {
+        print_usage();
+        return 0;
+    }
 
     if (cmd == "budget") {
         const char *modes[] = {

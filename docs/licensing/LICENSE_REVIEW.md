@@ -42,5 +42,9 @@ All technical third-party binary and copyleft dependency blockers identified in 
    - `git rm` removed `legacy/linux_portable/` and `legacy/archives/` from `HEAD` and future branch snapshots, but earlier Git commits and previously published GitHub Releases still retain historical blobs unless rewritten (`git filter-repo`) or withdrawn out-of-band.
 4. **Repeatable per-release audit gate:**
    - Run `python scripts/audit_artifacts.py` and `packaging/windows/test_msi.ps1` on every release candidate to refresh `docs/audits/{apk_audit,android_audit,native_lib_audit}.csv` and confirm zero unexpected copyleft or unattributed binaries enter any package.
+5. **In-product licence disclosure (implemented for every build):**
+   - **Windows and Linux Qt Studio:** `Settings > About 7ZLAF Studio` shows a Licences section (summary from `zlaf_license_notice()` in `src/license_notice.cpp`) and a `View full licence texts...` viewer with `NOTICE`, the Qt 6 LGPL notice, LGPL-3.0, GPL-3.0, 0BSD, MIT and BSD-3-Clause texts embedded in the executable (`apps/studio/zlaf_qt_resources.qrc`). `--self-test` fails if the disclosure or any bundled text is missing.
+   - **CLI:** `7zlaf-cli licenses` (also `version` / `--version`) prints the same notice; the usage text points to it.
+   - **Android:** the About dialog lists the licences and a `Licences` button shows `assets/OPEN_SOURCE_LICENSES.txt` (`AboutLicensesTest` verifies the content).
 
 See `LICENSE_COMPATIBILITY_MATRIX.md`, `THIRD_PARTY_LICENSES.md`, `MISSING_LICENSE_WARNINGS.md`, and `docs/audits/*.csv`.

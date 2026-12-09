@@ -153,6 +153,8 @@ typedef struct {
 
 /* Library metadata & memory management */
 ZLAF_API const char *zlaf_version_string(void);
+/* UTF-8 summary of the open-source licences that apply to this build (shown in every About page / CLI). */
+ZLAF_API const char *zlaf_license_notice(void);
 ZLAF_API const char *zlaf_status_message(int status);
 ZLAF_API void zlaf_free_buffer(void *ptr);
 ZLAF_API void zlaf_free_probe_info(zlaf_probe_info_t *info);

@@ -49,6 +49,7 @@ public:
     AppearanceDialog *full_screen_player() const { return full_screen_player_; }
     AppearanceDialog *create_about_dialog_instance();
     AppearanceDialog *create_changelog_dialog_instance(QWidget *parent_widget);
+    AppearanceDialog *create_licenses_dialog_instance(QWidget *parent_widget);
     void open_mini_player();
     void open_full_screen();
     MediaController *media_controller() const { return media_; }

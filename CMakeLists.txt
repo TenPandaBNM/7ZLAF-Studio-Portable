@@ -64,6 +64,7 @@ set(ZLAF_CORE_SOURCES
     src/encoder_benchmark.cpp
     src/online_lookup.cpp
     src/jni_bridge.cpp
+    src/license_notice.cpp
 )
 
 set(ZLAF_PLATFORM_LIBS "")

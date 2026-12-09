@@ -1397,7 +1397,7 @@ AppearanceDialog *PreviewWindow::create_about_dialog_instance() {
     auto *dialog = new AppearanceDialog(this, settings_dialog_);
     dialog->setObjectName(QStringLiteral("aboutDialog"));
     dialog->setWindowTitle(QStringLiteral("About 7ZLAF Studio"));
-    dialog->resize(560, 520);
+    dialog->resize(600, 680);
 
     auto *layout = new QVBoxLayout(dialog);
     auto *heading = new QHBoxLayout();
@@ -1454,6 +1454,32 @@ AppearanceDialog *PreviewWindow::create_about_dialog_instance() {
     ai_disc->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(ai_disc);
 
+    auto *lic_title = new QLabel(QStringLiteral("Licences"), dialog);
+    lic_title->setObjectName(QStringLiteral("sectionTitle"));
+    layout->addWidget(lic_title);
+
+    auto *lic_label = new QLabel(QString::fromUtf8(zlaf_license_notice()), dialog);
+    lic_label->setObjectName(QStringLiteral("aboutLicenses"));
+    lic_label->setWordWrap(true);
+    lic_label->setTextFormat(Qt::PlainText);
+    lic_label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    auto *lic_scroll = new QScrollArea(dialog);
+    lic_scroll->setObjectName(QStringLiteral("aboutLicenseScroll"));
+    lic_scroll->setMinimumHeight(170);
+    lic_scroll->setWidgetResizable(true);
+    lic_scroll->setWidget(lic_label);
+    layout->addWidget(lic_scroll, 1);
+
+    auto *lic_button = new QPushButton(QStringLiteral("View full licence texts..."), dialog);
+    lic_button->setObjectName(QStringLiteral("viewLicenseTexts"));
+    connect(lic_button, &QPushButton::clicked, this, [this, dialog]() {
+        if (auto *lic = create_licenses_dialog_instance(dialog)) {
+            lic->setAttribute(Qt::WA_DeleteOnClose);
+            lic->show();
+        }
+    });
+    layout->addWidget(lic_button, 0, Qt::AlignLeft);
+
     auto *link = new QLabel(changelog_link_html(is_dark_theme()), dialog);
     link->setObjectName(QStringLiteral("fullChangelogLink"));
     link->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
@@ -1494,6 +1520,53 @@ AppearanceDialog *PreviewWindow::create_changelog_dialog_instance(QWidget *paren
     browser->setOpenLinks(false);
     browser->setHtml(page);
     layout->addWidget(browser);
+
+    auto *btns = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
+    connect(btns, &QDialogButtonBox::rejected, dialog, &QDialog::close);
+    layout->addWidget(btns);
+    return dialog;
+}
+
+AppearanceDialog *PreviewWindow::create_licenses_dialog_instance(QWidget *parent_widget) {
+    struct LicenseDoc { const char *label; const char *resource; };
+    static const std::array<LicenseDoc, 7> kDocs = {{
+        {"Summary and notices (NOTICE)", ":/licenses/NOTICE.txt"},
+        {"Qt 6 LGPL notice and relinking", ":/licenses/Qt6-LGPL-NOTICE.txt"},
+        {"GNU LGPL v3.0 (Qt 6)", ":/licenses/LGPL-3.0.txt"},
+        {"GNU GPL v3.0 (referenced by LGPL v3.0)", ":/licenses/GPL-3.0.txt"},
+        {"liblzma - 0BSD", ":/licenses/liblzma-COPYING.0BSD.txt"},
+        {"lfreist/hwinfo - MIT", ":/licenses/lfreist-hwinfo-MIT.txt"},
+        {"PCI ID database - BSD-3-Clause", ":/licenses/PCI-IDS-LICENSE.txt"},
+    }};
+
+    auto *dialog = new AppearanceDialog(this, parent_widget ? parent_widget : this);
+    dialog->setObjectName(QStringLiteral("licensesDialog"));
+    dialog->setWindowTitle(QStringLiteral("7ZLAF Studio - Full licence texts"));
+    dialog->resize(780, 620);
+
+    auto *layout = new QVBoxLayout(dialog);
+    auto *selector = new QComboBox(dialog);
+    selector->setObjectName(QStringLiteral("licenseSelector"));
+    auto *browser = new QTextBrowser(dialog);
+    browser->setObjectName(QStringLiteral("licenseText"));
+    browser->setAccessibleName(QStringLiteral("Full licence text"));
+    browser->setOpenLinks(false);
+    browser->setOpenExternalLinks(false);
+    for (const auto &doc : kDocs) {
+        selector->addItem(QString::fromUtf8(doc.label), QString::fromLatin1(doc.resource));
+    }
+    auto load = [browser, selector]() {
+        QFile f(selector->currentData().toString());
+        if (f.open(QIODevice::ReadOnly)) {
+            browser->setPlainText(QString::fromUtf8(f.readAll()));
+        } else {
+            browser->setPlainText(QStringLiteral("Licence text is unavailable in this build."));
+        }
+    };
+    connect(selector, QOverload<int>::of(&QComboBox::currentIndexChanged), dialog, [load](int) { load(); });
+    load();
+    layout->addWidget(selector);
+    layout->addWidget(browser, 1);
 
     auto *btns = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
     connect(btns, &QDialogButtonBox::rejected, dialog, &QDialog::close);
