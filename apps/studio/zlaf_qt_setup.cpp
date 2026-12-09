@@ -3,6 +3,8 @@
 #include "zlaf_qt_widgets.hpp"
 
 #include <QApplication>
+#include <QPalette>
+#include <QtGlobal>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -327,9 +329,11 @@ LinuxFirstRunSetupDialog::LinuxFirstRunSetupDialog(
     footer_row->addWidget(finish_btn);
     outer->addWidget(footer);
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     connect(QApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this](Qt::ColorScheme) {
         refresh_dialog_theme();
     });
+#endif
     refresh_dialog_theme();
 }
 
@@ -337,7 +341,11 @@ bool LinuxFirstRunSetupDialog::is_effective_dark_theme() const {
     const QString pref = theme_combo_ ? theme_combo_->currentData().toString() : QStringLiteral("system");
     if (pref == QStringLiteral("dark")) return true;
     if (pref == QStringLiteral("light")) return false;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     return QApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+#else
+    return QApplication::palette().color(QPalette::Window).lightness() < 128;
+#endif
 }
 
 void LinuxFirstRunSetupDialog::refresh_dialog_theme() {

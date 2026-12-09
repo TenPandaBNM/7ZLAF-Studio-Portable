@@ -5,6 +5,8 @@
 #endif
 
 #include <QApplication>
+#include <QPalette>
+#include <QtGlobal>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QDateTime>
@@ -285,9 +287,11 @@ PreviewWindow::PreviewWindow(QSettings *custom_settings, QWidget *parent)
     });
 
     statusBar()->showMessage(QStringLiteral("Ready."));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     connect(QApplication::styleHints(), &QStyleHints::colorSchemeChanged, this, [this](Qt::ColorScheme) {
         update_theme();
     });
+#endif
 
     navigation_->setCurrentRow(0);
     update_queue_view();
@@ -336,7 +340,11 @@ PreviewWindow::~PreviewWindow() {
 bool PreviewWindow::is_dark_theme() const {
     const QString pref = theme_combo_ ? theme_combo_->currentData().toString() : QStringLiteral("system");
     if (pref == QStringLiteral("system")) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
         return QApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+#else
+        return QApplication::palette().color(QPalette::Window).lightness() < 128;
+#endif
     }
     return pref == QStringLiteral("dark");
 }

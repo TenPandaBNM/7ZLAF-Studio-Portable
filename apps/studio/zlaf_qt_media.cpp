@@ -104,7 +104,7 @@ void write_pcm_norm(uint8_t *dst, uint16_t sw, double v) noexcept {
         dst[1] = static_cast<uint8_t>((u >> 8) & 0xFFu);
         dst[2] = static_cast<uint8_t>((u >> 16) & 0xFFu);
     } else if (sw == 4) {
-        int64_t q = std::clamp(static_cast<int64_t>(std::llround(cl * 2147483648.0)), -2147483648LL, 2147483647LL);
+        int64_t q = std::clamp<int64_t>(static_cast<int64_t>(std::llround(cl * 2147483648.0)), -2147483648LL, 2147483647LL);
         uint32_t u = static_cast<uint32_t>(static_cast<int32_t>(q));
         dst[0] = static_cast<uint8_t>(u & 0xFFu);
         dst[1] = static_cast<uint8_t>((u >> 8) & 0xFFu);
