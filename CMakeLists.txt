@@ -1,0 +1,327 @@
+cmake_minimum_required(VERSION 3.22)
+project(zlaf_c_major VERSION 0.0.6.1 LANGUAGES C CXX)
+
+option(ZLAF_BUILD_CLI "Build standalone 7zlaf-cli native executable" ON)
+option(ZLAF_BUILD_GUI "Build standalone C++23 7ZLAF-Studio desktop GUI" ON)
+option(ZLAF_BUILD_TESTS "Build native C++23 CTest verification suite" ON)
+option(ZLAF_USE_SYSTEM_LZMA "Prefer system-installed liblzma before FetchContent" OFF)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+find_package(Threads REQUIRED)
+include(GNUInstallDirs)
+
+set(ZLAF_LZMA_TARGET "")
+if(ZLAF_USE_SYSTEM_LZMA)
+    find_package(LibLZMA QUIET)
+    if(LibLZMA_FOUND)
+        set(ZLAF_LZMA_TARGET LibLZMA::LibLZMA)
+    endif()
+endif()
+
+if(NOT ZLAF_LZMA_TARGET)
+    include(FetchContent)
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    set(XZ_DOC OFF CACHE BOOL "" FORCE)
+    set(XZ_NLS OFF CACHE BOOL "" FORCE)
+    set(XZ_TOOL_XZ OFF CACHE BOOL "" FORCE)
+    set(XZ_TOOL_XZDEC OFF CACHE BOOL "" FORCE)
+    set(XZ_TOOL_LZMADEC OFF CACHE BOOL "" FORCE)
+    set(XZ_TOOL_LZMAINFO OFF CACHE BOOL "" FORCE)
+    set(XZ_TOOL_SYMLINKS OFF CACHE BOOL "" FORCE)
+    set(XZ_TOOL_SYMLINKS_LZMA OFF CACHE BOOL "" FORCE)
+    set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+
+    FetchContent_Declare(
+        xz_liblzma
+        GIT_REPOSITORY https://github.com/tukaani-project/xz.git
+        GIT_TAG v5.8.1
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(xz_liblzma)
+    set(ZLAF_LZMA_TARGET liblzma)
+    set(ZLAF_LZMA_INCLUDE_DIR "${xz_liblzma_SOURCE_DIR}/src/liblzma/api")
+endif()
+
+set(ZLAF_CORE_SOURCES
+    src/sha256.cpp
+    src/xz_codec.cpp
+    src/budget.cpp
+    src/wav_io.cpp
+    src/zlaf_decoder.cpp
+    src/zlaf_encoder.cpp
+    src/media_tags.cpp
+    src/spectrum.cpp
+    src/audio_ring.cpp
+    src/audio_backend.cpp
+    src/cd_optical.cpp
+    src/system_hwinfo.cpp
+    src/audio_decode_any.cpp
+    src/encoder_benchmark.cpp
+    src/online_lookup.cpp
+    src/ctdb_verify.cpp
+    src/jni_bridge.cpp
+    src/license_notice.cpp
+)
+
+set(ZLAF_PLATFORM_LIBS "")
+if(WIN32)
+    list(APPEND ZLAF_PLATFORM_LIBS ole32 avrt winhttp mfplat mfreadwrite mfuuid dxgi)
+elseif(UNIX AND NOT APPLE AND NOT ANDROID)
+    list(APPEND ZLAF_PLATFORM_LIBS ${CMAKE_DL_LIBS})
+endif()
+
+set(ZLAF_HWINFO_LIBS "")
+set(ZLAF_HAS_HWINFO_DEF "")
+set(ZLAF_VENDORED_HWINFO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/hwinfo/prebuilt/lib/cmake")
+set(ZLAF_HWINFO_PREBUILT_READY FALSE)
+if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/hwinfo/prebuilt/lib/hwinfo_cpu.lib")
+    # Prebuilt hwinfo_cpu.lib is Release /MT; skip in single-config Debug and guard multi-config Debug via generator expressions.
+    if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+        set(ZLAF_HWINFO_PREBUILT_READY TRUE)
+    endif()
+elseif(UNIX AND NOT APPLE AND NOT ANDROID AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/hwinfo/prebuilt/lib/libhwinfo_cpu.a")
+    set(ZLAF_HWINFO_PREBUILT_READY TRUE)
+endif()
+
+if(NOT ANDROID)
+    if(ZLAF_HWINFO_PREBUILT_READY)
+        find_package(lfreist-hwinfo CONFIG QUIET PATHS "${ZLAF_VENDORED_HWINFO_DIR}" NO_DEFAULT_PATH)
+    elseif(NOT (WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Debug"))
+        find_package(lfreist-hwinfo CONFIG QUIET)
+    endif()
+    if(lfreist-hwinfo_FOUND)
+        if(WIN32 AND ZLAF_HWINFO_PREBUILT_READY)
+            list(APPEND ZLAF_HWINFO_LIBS
+                "$<$<NOT:$<CONFIG:Debug>>:lfreist-hwinfo::cpu>"
+                "$<$<NOT:$<CONFIG:Debug>>:lfreist-hwinfo::ram>"
+            )
+            set(ZLAF_HAS_HWINFO_DEF "$<$<NOT:$<CONFIG:Debug>>:ZLAF_HAS_HWINFO=1>")
+        else()
+            list(APPEND ZLAF_HWINFO_LIBS lfreist-hwinfo::cpu lfreist-hwinfo::ram)
+            set(ZLAF_HAS_HWINFO_DEF "ZLAF_HAS_HWINFO=1")
+        endif()
+    endif()
+endif()
+
+# Static library for native C++ tools, desktop GUI apps, and CTest suite
+add_library(7zlaf_static STATIC ${ZLAF_CORE_SOURCES})
+target_include_directories(7zlaf_static
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR}
+)
+target_link_libraries(7zlaf_static PUBLIC ${ZLAF_LZMA_TARGET} Threads::Threads ${ZLAF_PLATFORM_LIBS} ${ZLAF_HWINFO_LIBS})
+if(ZLAF_HAS_HWINFO_DEF)
+    target_compile_definitions(7zlaf_static PRIVATE ${ZLAF_HAS_HWINFO_DEF})
+endif()
+if(MSVC)
+    target_compile_definitions(7zlaf_static PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(7zlaf_static PRIVATE /W4 /utf-8 $<$<NOT:$<CONFIG:Debug>>:/O2> /EHsc)
+else()
+    target_compile_options(7zlaf_static PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
+endif()
+
+# Shared library (7zlaf_core.dll / lib7zlaf_core.so) for desktop FFI & Android NDK JNI
+add_library(7zlaf_core SHARED ${ZLAF_CORE_SOURCES})
+target_compile_definitions(7zlaf_core PRIVATE ZLAF_BUILD_SHARED)
+if(ZLAF_HAS_HWINFO_DEF)
+    target_compile_definitions(7zlaf_core PRIVATE ${ZLAF_HAS_HWINFO_DEF})
+endif()
+target_include_directories(7zlaf_core
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR}
+)
+target_link_libraries(7zlaf_core PRIVATE ${ZLAF_LZMA_TARGET} Threads::Threads ${ZLAF_PLATFORM_LIBS} ${ZLAF_HWINFO_LIBS})
+set_target_properties(7zlaf_core PROPERTIES PREFIX "")
+if(UNIX AND NOT APPLE AND NOT ANDROID)
+    set_target_properties(7zlaf_core PROPERTIES PREFIX "lib")
+endif()
+if(MSVC)
+    target_compile_definitions(7zlaf_core PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(7zlaf_core PRIVATE /W4 /utf-8 $<$<NOT:$<CONFIG:Debug>>:/O2> /EHsc)
+else()
+    target_compile_options(7zlaf_core PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
+endif()
+
+if(ZLAF_BUILD_CLI)
+    add_executable(7zlaf-cli apps/cli/zlaf_cli.cpp)
+    target_link_libraries(7zlaf-cli PRIVATE 7zlaf_static)
+    if(MSVC)
+        target_compile_definitions(7zlaf-cli PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_compile_options(7zlaf-cli PRIVATE /W4 /utf-8 $<$<NOT:$<CONFIG:Debug>>:/O2> /EHsc)
+    else()
+        target_compile_options(7zlaf-cli PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
+    endif()
+endif()
+
+if(ZLAF_BUILD_GUI AND NOT ANDROID)
+    find_package(Qt6 COMPONENTS Widgets QUIET)
+    if(Qt6Widgets_FOUND)
+        set(ZLAF_QT_SOURCES
+            apps/studio/zlaf_qt_studio.cpp
+            apps/studio/zlaf_qt_widgets.cpp
+            apps/studio/zlaf_qt_media.cpp
+            apps/studio/zlaf_qt_pages.cpp
+            apps/studio/zlaf_qt_setup.cpp
+            apps/studio/zlaf_qt_window.cpp
+            apps/studio/zlaf_qt_resources.qrc
+            apps/studio/zlaf_qt_styles.hpp
+            apps/studio/zlaf_qt_widgets.hpp
+            apps/studio/zlaf_qt_media.hpp
+            apps/studio/zlaf_qt_pages.hpp
+            apps/studio/zlaf_qt_setup.hpp
+            apps/studio/zlaf_qt_window.hpp
+        )
+        if(WIN32)
+            add_executable(7ZLAF-Studio WIN32
+                ${ZLAF_QT_SOURCES}
+                apps/studio/zlaf_qt_win_media.cpp
+                apps/studio/zlaf_qt_win_media.hpp
+                apps/studio/win32/zlaf_studio.rc
+                apps/studio/win32/app.manifest
+            )
+            set_target_properties(7ZLAF-Studio PROPERTIES
+                AUTOMOC ON
+                AUTORCC ON
+                MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL"
+            )
+            target_compile_definitions(7ZLAF-Studio PRIVATE
+                ZLAF_USE_SHARED
+                NOMINMAX
+                WIN32_LEAN_AND_MEAN
+                _CRT_SECURE_NO_WARNINGS
+            )
+            target_include_directories(7ZLAF-Studio PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/include"
+                "${CMAKE_CURRENT_SOURCE_DIR}/apps/studio"
+            )
+            target_link_libraries(7ZLAF-Studio PRIVATE 7zlaf_core Qt6::Widgets dwmapi shell32 ole32 oleaut32 runtimeobject user32)
+            if(MSVC)
+                target_compile_options(7ZLAF-Studio PRIVATE /W4 /utf-8 $<$<NOT:$<CONFIG:Debug>>:/O2> /EHsc)
+            endif()
+        else()
+            add_executable(7zlaf-studio ${ZLAF_QT_SOURCES})
+            set_target_properties(7zlaf-studio PROPERTIES
+                AUTOMOC ON
+                AUTORCC ON
+            )
+            target_include_directories(7zlaf-studio PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/include"
+                "${CMAKE_CURRENT_SOURCE_DIR}/apps/studio"
+            )
+            target_link_libraries(7zlaf-studio PRIVATE 7zlaf_static Qt6::Widgets)
+            target_compile_options(7zlaf-studio PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
+        endif()
+    elseif(WIN32)
+        add_executable(7ZLAF-Studio WIN32
+            apps/studio/win32/zlaf_win32_studio.cpp
+            apps/studio/win32/zlaf_studio.rc
+            apps/studio/win32/app.manifest
+        )
+        target_include_directories(7ZLAF-Studio PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        )
+        target_link_libraries(7ZLAF-Studio PRIVATE
+            7zlaf_static
+            comctl32
+            uxtheme
+            dwmapi
+            windowscodecs
+            msimg32
+            gdi32
+            user32
+            shell32
+            comdlg32
+            ole32
+        )
+        if(MSVC)
+            target_compile_definitions(7ZLAF-Studio PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+            target_compile_options(7ZLAF-Studio PRIVATE /W4 /utf-8 $<$<NOT:$<CONFIG:Debug>>:/O2> /EHsc)
+        endif()
+    endif()
+endif()
+
+if(ZLAF_BUILD_TESTS)
+    enable_testing()
+    add_executable(test_lib7zlaf tests/cpp/test_lib7zlaf.cpp)
+    target_include_directories(test_lib7zlaf PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(test_lib7zlaf PRIVATE 7zlaf_static)
+    if(MSVC)
+        target_compile_definitions(test_lib7zlaf PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_compile_options(test_lib7zlaf PRIVATE /W4 /utf-8 $<$<NOT:$<CONFIG:Debug>>:/O2> /EHsc)
+    else()
+        target_compile_options(test_lib7zlaf PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
+    endif()
+    add_test(NAME test_lib7zlaf COMMAND test_lib7zlaf)
+    if(TARGET 7ZLAF-Studio)
+        add_test(NAME test_7zlaf_studio_gui COMMAND 7ZLAF-Studio --self-test)
+    elseif(TARGET 7zlaf-studio)
+        add_test(NAME test_7zlaf_studio_gui COMMAND 7zlaf-studio --self-test)
+    endif()
+endif()
+
+if(WIN32)
+    if(TARGET 7ZLAF-Studio)
+        install(TARGETS 7ZLAF-Studio RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
+    if(TARGET 7zlaf_core)
+        install(TARGETS 7zlaf_core
+            RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+            LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+            ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        )
+    endif()
+    if(TARGET 7zlaf-cli)
+        install(TARGETS 7zlaf-cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
+elseif(UNIX AND NOT APPLE AND NOT ANDROID)
+    if(TARGET 7zlaf-studio)
+        install(TARGETS 7zlaf-studio RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
+    if(TARGET 7zlaf-cli)
+        install(TARGETS 7zlaf-cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
+    install(PROGRAMS
+        "${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/flatpak/zlaf-studio-launcher"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}"
+        RENAME zlaf-studio
+    )
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/full-changelog.html"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/default-album-art.png"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/zlaf-studio"
+    )
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/flatpak/com.github.TenPandaBNM.ZLAFStudio.desktop"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/applications"
+    )
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/flatpak/com.github.TenPandaBNM.ZLAFStudio.xml"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/mime/packages"
+    )
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/7zlaf-studio-icon.png"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/512x512/apps"
+        RENAME com.github.TenPandaBNM.ZLAFStudio.png
+    )
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/NOTICE"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/com.github.TenPandaBNM.ZLAFStudio"
+        RENAME NOTICE.txt
+    )
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/liblzma-COPYING.0BSD.txt"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/LGPL-3.0.txt"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/GPL-3.0.txt"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/Qt6-LGPL-NOTICE.txt"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/lfreist-hwinfo-MIT.txt"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/hwinfo/PCI-IDS-LICENSE.txt"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/com.github.TenPandaBNM.ZLAFStudio"
+    )
+endif()

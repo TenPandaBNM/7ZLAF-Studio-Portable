@@ -1,4 +1,0 @@
-#!/usr/bin/env bash
-HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-export LD_LIBRARY_PATH="$HERE/../libs/ffmpeg:$HERE/../libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-exec "$HERE/ffmpeg.bin" "$@"

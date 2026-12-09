@@ -1,0 +1,47 @@
+7ZLAF Studio — Qt 6 Dynamic LGPL-3.0 Attribution & Relinking Notice
+===================================================================
+
+7ZLAF Studio dynamically links unmodified shared libraries from The Qt Company's
+Qt 6 C++ framework (version 6.8.3 on Windows x64; system/runtime Qt 6 on Linux Wayland):
+
+  - Qt6Core
+  - Qt6Gui
+  - Qt6Widgets
+  - Qt6Network
+  - Qt6Svg
+  - Standard Qt 6 platform, style, iconengine, imageformat, networkinformation,
+    and TLS shared plugins (excluding GPL-only modules such as QtVirtualKeyboard)
+
+1. License Election
+-------------------
+These Qt 6 modules are used under the GNU Lesser General Public License version 3
+(LGPL-3.0-only / LGPL-3.0-or-later). Complete copies of the GNU LGPL v3
+(LGPL-3.0.txt) and GNU GPL v3 (GPL-3.0.txt) accompany this distribution in the
+`licenses` directory. Binary distributions that bundle the Qt 6 runtime DLLs or
+shared libraries (such as the Windows x64 MSI and Linux AppImages built with
+`ZLAF_QT_RUNTIME_DIR`) also bundle the module-level SPDX attribution manifests
+(`qtbase-*.spdx`, `qtimageformats-*.spdx`, `qtsvg-*.spdx`, and
+`qttranslations-*.spdx` when Qt translations are deployed) identifying
+third-party components embedded within those Qt 6 binaries; the Linux Flatpak
+uses the `org.kde.Platform//6.8` runtime and default host-Qt AppImages link the
+host distribution's installed Qt 6 packages.
+
+2. Shared Library Replacement & Reverse-Engineering Allowance
+-------------------------------------------------------------
+On Windows, Qt 6 is delivered as separate dynamic link libraries (`Qt6*.dll` and
+`plugins\*\*.dll`) inside the user-writable installation folder; on Linux, Qt 6 is
+dynamically linked via ELF shared objects (`libQt6*.so.6`). Recipients are permitted
+to modify the LGPL-covered Qt 6 libraries, replace those shared libraries with
+interface-compatible modified builds, and perform reverse engineering of 7ZLAF Studio
+to the extent necessary for debugging such modifications to the LGPL-covered Qt 6
+libraries.
+
+3. Corresponding Source Code for Qt 6
+-------------------------------------
+7ZLAF Studio uses unmodified upstream Qt 6.8.3 binaries. Official Qt 6.8.3 source
+archives are published by The Qt Company at:
+  - https://download.qt.io/official_releases/qt/6.8/6.8.3/single/
+  - https://code.qt.io/cgit/qt/qt5.git/
+If you obtained a binary distribution of 7ZLAF Studio from a distributor, you may
+also request the exact corresponding Qt 6.8.3 library source code from that
+distributor under the terms of GNU LGPL version 3 Section 4.

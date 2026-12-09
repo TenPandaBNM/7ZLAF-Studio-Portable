@@ -44,8 +44,6 @@ dependencies {
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.media3.session)
     implementation(libs.media3.common)
-    implementation(libs.ffmpeg.kit)
-    implementation(libs.smart.exception)
     implementation(libs.xz)
     implementation(libs.coroutines)
     debugImplementation(libs.compose.ui.tooling)

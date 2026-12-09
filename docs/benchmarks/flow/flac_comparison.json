@@ -1,0 +1,70 @@
+{
+  "generated": "2026-12-09",
+  "cli": "7ZLAF Native CLI (0.0.6.1-beta1-cpp)",
+  "ffmpeg": "ffmpeg version N-129650-g2b5f17425f-20261208 Copyright (c) 2000-2026 the FFmpeg developers",
+  "backend": "v6_standard",
+  "all_threads_backend": "v6_experimental",
+  "machine": "Windows-11-10.0.26300-SP0",
+  "cpu": "AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD",
+  "rows": [
+    {
+      "file": "A_Minor_Odyssey.wav",
+      "bits": 16,
+      "sample_rate": 48000,
+      "channels": 2,
+      "duration_sec": 179.637,
+      "wav_bytes": 35422088,
+      "pcm_bytes": 34490368,
+      "zlaf": {
+        "backend": "v6_standard",
+        "backend_label": "V6 - Standard (8 Threads mode)",
+        "size": 17230318,
+        "encode_sec": 10.140779549999934,
+        "decode_sec": 0.7472511999985727,
+        "bit_exact": true,
+        "lib_encode_sec": 11.1896,
+        "lib_decode_sec": 0.9272,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 179.637,
+        "pcm_bytes": 34490368,
+        "sample_rate": 48000,
+        "channels": 2
+      },
+      "zlaf_all": {
+        "backend": "v6_experimental",
+        "backend_label": "V6 - Experimental (ALL THE THREADS)",
+        "size": 17230327,
+        "encode_sec": 9.803389349999634,
+        "decode_sec": 0.7580376999976579,
+        "bit_exact": true,
+        "lib_encode_sec": 9.8343,
+        "lib_decode_sec": 0.6804,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 179.637,
+        "pcm_bytes": 34490368,
+        "sample_rate": 48000,
+        "channels": 2
+      },
+      "flac5": {
+        "size": 18299607,
+        "encode_sec": 0.22160290000101668,
+        "decode_sec": 0.053640999998606276,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 17875595,
+        "encode_sec": 0.4437260000013339,
+        "decode_sec": 0.054572799999732524,
+        "bit_exact": true
+      },
+      "flac12": {
+        "size": 17542272,
+        "encode_sec": 2.9054980000000796,
+        "decode_sec": 0.05527470000015455,
+        "bit_exact": true
+      }
+    }
+  ]
+}

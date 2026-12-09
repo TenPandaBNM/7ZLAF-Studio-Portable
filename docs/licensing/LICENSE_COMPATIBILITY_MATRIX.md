@@ -1,0 +1,19 @@
+# Project licence compatibility matrix (`0.0.6.1-beta1-cpp` post-remediation)
+
+**Updated:** 2026-12-09. Following the removal of GPL-2.0+ `Mutagen`, GPL-3.0 `Qt6VirtualKeyboard`, nonfree Linux `ffmpeg.bin`, and Android LGPLv3 `ffmpeg-kit-min` on `7ZLAF-in-C-Major`, the active third-party dependency stack consists solely of:
+- **Desktop (`7ZLAF-Studio` & `7zlaf-cli`):** `0BSD` (`liblzma`), `MIT` (`lfreist/hwinfo`), `BSD-3-Clause` (PCI IDs), and **dynamically linked** `LGPL-3.0` Qt 6 shared libraries (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg` & standard plugins).
+- **Android (`7ZLAF Player`):** `0BSD` (`org.tukaani:xz`) and `Apache-2.0` (AndroidX, Jetpack Compose, Media3, Kotlin).
+
+Subject to confirming first-party contributor/artwork ownership and online API terms (not legal advice):
+
+| Candidate First-Party Licence | Compatible with Remediated Stack? | Conditions for Binary Distribution |
+|---|---|---|
+| **MIT** | **Yes** (once first-party ownership is confirmed) | Preserve `0BSD`/`MIT`/`BSD-3-Clause`/`Apache-2.0` notices and satisfy Qt 6 `LGPL-3.0` dynamic-linking duties (`LGPL-3.0.txt`, `GPL-3.0.txt`, `Qt6-LGPL-NOTICE.txt`, Qt SPDX attributions, user DLL replacement, and Qt source offer/pointer). |
+| **BSD-2-Clause / BSD-3-Clause** | **Yes** (once first-party ownership is confirmed) | Same as MIT, plus BSD non-endorsement clause for BSD-3-Clause. |
+| **Apache-2.0** | **Yes** (once first-party ownership is confirmed) | Compatible with `0BSD`/`MIT`/`BSD-3-Clause`, `Apache-2.0` Android libraries, and `LGPL-3.0` Qt 6 (`Apache-2.0` is compatible with `(L)GPL-3.0`, unlike `GPL-2.0-only`). Preserve `NOTICE` and Qt `LGPL-3.0` dynamic relinking duties. |
+| **MPL-2.0** | **Yes** (once first-party ownership is confirmed) | File-level weak copyleft on first-party MPL files; compatible with `LGPL-3.0` Qt 6 and `Apache-2.0` Android dependencies. |
+| **LGPL-3.0-or-later** | **Yes** (once first-party ownership is confirmed) | Aligns directly with desktop Qt 6 `LGPL-3.0` and permits `Apache-2.0` + `0BSD` dependencies. |
+| **GPL-3.0-or-later** | **Yes** (once first-party ownership is confirmed) | Strong copyleft option compatible with `0BSD`, `MIT`, `BSD-3-Clause`, `Apache-2.0`, and `LGPL-3.0` Qt 6; requires providing full corresponding source and GPLv3 freedoms (including installation information on User Products where applicable, such as locked app stores). |
+| **Proprietary / Commercial** | **Conditionally Yes** (subject to counsel review) | No GPL dependencies remain. Requires preserving all permissive notices, strictly maintaining Qt 6 `LGPL-3.0` dynamic shared-library replacement + reverse-engineering allowance for debugging Qt modifications (or holding a commercial Qt license), and verifying online metadata/artwork API commercial terms and codec patents. |
+
+See `LICENSE_REVIEW.md` and `MISSING_LICENSE_WARNINGS.md` for remaining owner sign-off steps.

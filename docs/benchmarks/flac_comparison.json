@@ -1,0 +1,719 @@
+{
+  "generated": "2026-12-09",
+  "cli": "7ZLAF Native CLI (0.0.6.1-beta1-cpp)",
+  "ffmpeg": "ffmpeg version N-129650-g2b5f17425f-20261208 Copyright (c) 2000-2026 the FFmpeg developers",
+  "backend": "v6_standard",
+  "all_threads_backend": "v6_experimental",
+  "machine": "Windows-11-10.0.26300-SP0",
+  "cpu": "AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD",
+  "rows": [
+    {
+      "file": "01_digital_silence.wav",
+      "bits": 16,
+      "sample_rate": 44100,
+      "channels": 2,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "pcm_bytes": 5292000,
+      "zlaf": {
+        "backend": "v6_standard",
+        "backend_label": "V6 - Standard (8 Threads mode)",
+        "size": 568,
+        "encode_sec": 0.12507449999975506,
+        "decode_sec": 0.04037850000167964,
+        "bit_exact": true,
+        "lib_encode_sec": 0.1051,
+        "lib_decode_sec": 0.0222,
+        "tamper_detected": 0,
+        "tamper_trials": 0,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "zlaf_all": {
+        "backend": "v6_experimental",
+        "backend_label": "V6 - Experimental (ALL THE THREADS)",
+        "size": 577,
+        "encode_sec": 0.13021115000083228,
+        "decode_sec": 0.04004450000138604,
+        "bit_exact": true,
+        "lib_encode_sec": 0.1021,
+        "lib_decode_sec": 0.0233,
+        "tamper_detected": 0,
+        "tamper_trials": 0,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "flac5": {
+        "size": 13007,
+        "encode_sec": 0.0566975999972783,
+        "decode_sec": 0.03232349999962025,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 13007,
+        "encode_sec": 0.05689229999916279,
+        "decode_sec": 0.031623899998521665,
+        "bit_exact": true
+      },
+      "flac12": {
+        "size": 13007,
+        "encode_sec": 0.056825299998308765,
+        "decode_sec": 0.03207680000195978,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "02_pure_sine_440.wav",
+      "bits": 16,
+      "sample_rate": 44100,
+      "channels": 2,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "pcm_bytes": 5292000,
+      "zlaf": {
+        "backend": "v6_standard",
+        "backend_label": "V6 - Standard (8 Threads mode)",
+        "size": 103652,
+        "encode_sec": 0.36857645000236516,
+        "decode_sec": 0.053268300001946045,
+        "bit_exact": true,
+        "lib_encode_sec": 0.3502,
+        "lib_decode_sec": 0.0367,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "zlaf_all": {
+        "backend": "v6_experimental",
+        "backend_label": "V6 - Experimental (ALL THE THREADS)",
+        "size": 103661,
+        "encode_sec": 0.3558274999995774,
+        "decode_sec": 0.05505089999860502,
+        "bit_exact": true,
+        "lib_encode_sec": 0.332,
+        "lib_decode_sec": 0.0363,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "flac5": {
+        "size": 479584,
+        "encode_sec": 0.06200890000036452,
+        "decode_sec": 0.030804199999693083,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 423640,
+        "encode_sec": 0.0797807000017201,
+        "decode_sec": 0.031228799998643808,
+        "bit_exact": true
+      },
+      "flac12": {
+        "size": 402618,
+        "encode_sec": 0.2631471999993664,
+        "decode_sec": 0.03162670000165235,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "03_log_sweep_20_20k.wav",
+      "bits": 16,
+      "sample_rate": 44100,
+      "channels": 2,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "pcm_bytes": 5292000,
+      "zlaf": {
+        "backend": "v6_standard",
+        "backend_label": "V6 - Standard (8 Threads mode)",
+        "size": 517916,
+        "encode_sec": 1.3144575000005716,
+        "decode_sec": 0.07862029999887454,
+        "bit_exact": true,
+        "lib_encode_sec": 1.2764,
+        "lib_decode_sec": 0.061,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "zlaf_all": {
+        "backend": "v6_experimental",
+        "backend_label": "V6 - Experimental (ALL THE THREADS)",
+        "size": 517925,
+        "encode_sec": 1.2791237000001274,
+        "decode_sec": 0.07931029999963357,
+        "bit_exact": true,
+        "lib_encode_sec": 1.2526,
+        "lib_decode_sec": 0.061,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "flac5": {
+        "size": 1133711,
+        "encode_sec": 0.07299140000031912,
+        "decode_sec": 0.032634900002449285,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 1024586,
+        "encode_sec": 0.10425679999752901,
+        "decode_sec": 0.03280399999857764,
+        "bit_exact": true
+      },
+      "flac12": {
+        "size": 929995,
+        "encode_sec": 0.4787954000021273,
+        "decode_sec": 0.032773299997643335,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "04_white_noise_full_scale.wav",
+      "bits": 16,
+      "sample_rate": 44100,
+      "channels": 2,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "pcm_bytes": 5292000,
+      "zlaf": {
+        "backend": "v6_standard",
+        "backend_label": "V6 - Standard (8 Threads mode)",
+        "size": 5411714,
+        "encode_sec": 0.5461192999991908,
+        "decode_sec": 0.053774299998622155,
+        "bit_exact": true,
+        "lib_encode_sec": 0.5258,
+        "lib_decode_sec": 0.0342,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "zlaf_all": {
+        "backend": "v6_experimental",
+        "backend_label": "V6 - Experimental (ALL THE THREADS)",
+        "size": 5411723,
+        "encode_sec": 0.5194293000004109,
+        "decode_sec": 0.05361529999936465,
+        "bit_exact": true,
+        "lib_encode_sec": 0.5017,
+        "lib_decode_sec": 0.0342,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "flac5": {
+        "size": 5385566,
+        "encode_sec": 0.06572950000190758,
+        "decode_sec": 0.032410100000561215,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 5322886,
+        "encode_sec": 0.10008350000134669,
+        "decode_sec": 0.03273409999746946,
+        "bit_exact": true
+      },
+      "flac12": {
+        "size": 5385569,
+        "encode_sec": 0.4709405000030529,
+        "decode_sec": 0.03307270000004792,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "05_pink_noise.wav",
+      "bits": 16,
+      "sample_rate": 44100,
+      "channels": 2,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "pcm_bytes": 5292000,
+      "zlaf": {
+        "backend": "v6_standard",
+        "backend_label": "V6 - Standard (8 Threads mode)",
+        "size": 4172505,
+        "encode_sec": 1.2026908000007097,
+        "decode_sec": 0.08092899999974179,
+        "bit_exact": true,
+        "lib_encode_sec": 1.1773,
+        "lib_decode_sec": 0.0628,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "zlaf_all": {
+        "backend": "v6_experimental",
+        "backend_label": "V6 - Experimental (ALL THE THREADS)",
+        "size": 4172514,
+        "encode_sec": 1.1739936499998294,
+        "decode_sec": 0.08113830000002054,
+        "bit_exact": true,
+        "lib_encode_sec": 1.1524,
+        "lib_decode_sec": 0.0628,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "flac5": {
+        "size": 4193465,
+        "encode_sec": 0.07088730000032228,
+        "decode_sec": 0.03240400000140653,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 4193215,
+        "encode_sec": 0.10483780000140541,
+        "decode_sec": 0.03245489999972051,
+        "bit_exact": true
+      },
+      "flac12": {
+        "size": 4192687,
+        "encode_sec": 0.47697929999776534,
+        "decode_sec": 0.03254740000193124,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "06_synthetic_music.wav",
+      "bits": 16,
+      "sample_rate": 44100,
+      "channels": 2,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "pcm_bytes": 5292000,
+      "zlaf": {
+        "backend": "v6_standard",
+        "backend_label": "V6 - Standard (8 Threads mode)",
+        "size": 2650460,
+        "encode_sec": 0.7522564999999304,
+        "decode_sec": 0.11884869999994407,
+        "bit_exact": true,
+        "lib_encode_sec": 0.739,
+        "lib_decode_sec": 0.0983,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "zlaf_all": {
+        "backend": "v6_experimental",
+        "backend_label": "V6 - Experimental (ALL THE THREADS)",
+        "size": 2650469,
+        "encode_sec": 0.6918094999982713,
+        "decode_sec": 0.12260239999886835,
+        "bit_exact": true,
+        "lib_encode_sec": 0.6678,
+        "lib_decode_sec": 0.0998,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "flac5": {
+        "size": 2795495,
+        "encode_sec": 0.07490189999953145,
+        "decode_sec": 0.032356899999285815,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 2778910,
+        "encode_sec": 0.10824400000274181,
+        "decode_sec": 0.032983799999783514,
+        "bit_exact": true
+      },
+      "flac12": {
+        "size": 2769919,
+        "encode_sec": 0.48531399999774294,
+        "decode_sec": 0.03261719999863999,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "07_dual_mono.wav",
+      "bits": 16,
+      "sample_rate": 44100,
+      "channels": 2,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "pcm_bytes": 5292000,
+      "zlaf": {
+        "backend": "v6_standard",
+        "backend_label": "V6 - Standard (8 Threads mode)",
+        "size": 1367890,
+        "encode_sec": 0.4193035999996937,
+        "decode_sec": 0.08340889999817591,
+        "bit_exact": true,
+        "lib_encode_sec": 0.3992,
+        "lib_decode_sec": 0.066,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "zlaf_all": {
+        "backend": "v6_experimental",
+        "backend_label": "V6 - Experimental (ALL THE THREADS)",
+        "size": 1367899,
+        "encode_sec": 0.3933286000010412,
+        "decode_sec": 0.08253640000111773,
+        "bit_exact": true,
+        "lib_encode_sec": 0.3747,
+        "lib_decode_sec": 0.0676,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "flac5": {
+        "size": 1443118,
+        "encode_sec": 0.0663566000002902,
+        "decode_sec": 0.03274310000051628,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 1435158,
+        "encode_sec": 0.08170380000228761,
+        "decode_sec": 0.03110759999981383,
+        "bit_exact": true
+      },
+      "flac12": {
+        "size": 1431819,
+        "encode_sec": 0.2698113000005833,
+        "decode_sec": 0.031885100001090905,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "08_anti_phase.wav",
+      "bits": 16,
+      "sample_rate": 44100,
+      "channels": 2,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "pcm_bytes": 5292000,
+      "zlaf": {
+        "backend": "v6_standard",
+        "backend_label": "V6 - Standard (8 Threads mode)",
+        "size": 1533651,
+        "encode_sec": 0.4462522000012541,
+        "decode_sec": 0.0847630999996909,
+        "bit_exact": true,
+        "lib_encode_sec": 0.4282,
+        "lib_decode_sec": 0.0661,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "zlaf_all": {
+        "backend": "v6_experimental",
+        "backend_label": "V6 - Experimental (ALL THE THREADS)",
+        "size": 1533660,
+        "encode_sec": 0.4158936999992875,
+        "decode_sec": 0.08265039999969304,
+        "bit_exact": true,
+        "lib_encode_sec": 0.3932,
+        "lib_decode_sec": 0.0659,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "flac5": {
+        "size": 1608454,
+        "encode_sec": 0.06568740000147955,
+        "decode_sec": 0.031048100001498824,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 1600481,
+        "encode_sec": 0.08467800000289571,
+        "decode_sec": 0.03168750000259024,
+        "bit_exact": true
+      },
+      "flac12": {
+        "size": 1597168,
+        "encode_sec": 0.2714799999994284,
+        "decode_sec": 0.03193889999965904,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "09_hard_clipped_loud.wav",
+      "bits": 16,
+      "sample_rate": 44100,
+      "channels": 2,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "pcm_bytes": 5292000,
+      "zlaf": {
+        "backend": "v6_standard",
+        "backend_label": "V6 - Standard (8 Threads mode)",
+        "size": 2965744,
+        "encode_sec": 0.7428976999999577,
+        "decode_sec": 0.12052530000073602,
+        "bit_exact": true,
+        "lib_encode_sec": 0.7269,
+        "lib_decode_sec": 0.0993,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "zlaf_all": {
+        "backend": "v6_experimental",
+        "backend_label": "V6 - Experimental (ALL THE THREADS)",
+        "size": 2965753,
+        "encode_sec": 0.686244299999089,
+        "decode_sec": 0.11997060000066995,
+        "bit_exact": true,
+        "lib_encode_sec": 0.665,
+        "lib_decode_sec": 0.1009,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "flac5": {
+        "size": 3100940,
+        "encode_sec": 0.07368029999997816,
+        "decode_sec": 0.03220850000070641,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 3084312,
+        "encode_sec": 0.10612709999986691,
+        "decode_sec": 0.032703099997888785,
+        "bit_exact": true
+      },
+      "flac12": {
+        "size": 3075032,
+        "encode_sec": 0.4823752999982389,
+        "decode_sec": 0.03312580000056187,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "10_dense_transients.wav",
+      "bits": 16,
+      "sample_rate": 44100,
+      "channels": 2,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "pcm_bytes": 5292000,
+      "zlaf": {
+        "backend": "v6_standard",
+        "backend_label": "V6 - Standard (8 Threads mode)",
+        "size": 856156,
+        "encode_sec": 0.5758893499987607,
+        "decode_sec": 0.060684199997922406,
+        "bit_exact": true,
+        "lib_encode_sec": 0.5496,
+        "lib_decode_sec": 0.0427,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "zlaf_all": {
+        "backend": "v6_experimental",
+        "backend_label": "V6 - Experimental (ALL THE THREADS)",
+        "size": 856165,
+        "encode_sec": 0.5121337000000494,
+        "decode_sec": 0.05988620000061928,
+        "bit_exact": true,
+        "lib_encode_sec": 0.4888,
+        "lib_decode_sec": 0.0443,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 5292000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "flac5": {
+        "size": 1054265,
+        "encode_sec": 0.0649316999988514,
+        "decode_sec": 0.031232000001182314,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 1056344,
+        "encode_sec": 0.09131820000038715,
+        "decode_sec": 0.032494799997948576,
+        "bit_exact": true
+      },
+      "flac12": {
+        "size": 1050666,
+        "encode_sec": 0.3797401000010723,
+        "decode_sec": 0.031962400000338675,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "11_music_24bit.wav",
+      "bits": 24,
+      "sample_rate": 44100,
+      "channels": 2,
+      "duration_sec": 30.0,
+      "wav_bytes": 7938044,
+      "pcm_bytes": 7938000,
+      "zlaf": {
+        "backend": "v6_standard",
+        "backend_label": "V6 - Standard (8 Threads mode)",
+        "size": 5201164,
+        "encode_sec": 0.7647754500012525,
+        "decode_sec": 0.14073939999798313,
+        "bit_exact": true,
+        "lib_encode_sec": 0.7363,
+        "lib_decode_sec": 0.1098,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 7938000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "zlaf_all": {
+        "backend": "v6_experimental",
+        "backend_label": "V6 - Experimental (ALL THE THREADS)",
+        "size": 5201173,
+        "encode_sec": 0.6960818999996263,
+        "decode_sec": 0.1309502000003704,
+        "bit_exact": true,
+        "lib_encode_sec": 0.6986,
+        "lib_decode_sec": 0.1106,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 7938000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "flac5": {
+        "size": 5347642,
+        "encode_sec": 0.061209399998915615,
+        "decode_sec": 0.03386279999904218,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 5330439,
+        "encode_sec": 0.09542530000180705,
+        "decode_sec": 0.0358174000029976,
+        "bit_exact": true
+      },
+      "flac12": {
+        "size": 5321935,
+        "encode_sec": 0.47739329999967595,
+        "decode_sec": 0.036482200001046294,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "12_quiet_detail_24bit.wav",
+      "bits": 24,
+      "sample_rate": 44100,
+      "channels": 2,
+      "duration_sec": 30.0,
+      "wav_bytes": 7938044,
+      "pcm_bytes": 7938000,
+      "zlaf": {
+        "backend": "v6_standard",
+        "backend_label": "V6 - Standard (8 Threads mode)",
+        "size": 1849739,
+        "encode_sec": 0.7589311000010639,
+        "decode_sec": 0.1210544999994454,
+        "bit_exact": true,
+        "lib_encode_sec": 0.7469,
+        "lib_decode_sec": 0.1003,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 7938000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "zlaf_all": {
+        "backend": "v6_experimental",
+        "backend_label": "V6 - Experimental (ALL THE THREADS)",
+        "size": 1849748,
+        "encode_sec": 0.6843449999996665,
+        "decode_sec": 0.12209350000193808,
+        "bit_exact": true,
+        "lib_encode_sec": 0.6613,
+        "lib_decode_sec": 0.1093,
+        "tamper_detected": 16,
+        "tamper_trials": 16,
+        "duration_sec": 30.0,
+        "pcm_bytes": 7938000,
+        "sample_rate": 44100,
+        "channels": 2
+      },
+      "flac5": {
+        "size": 1953895,
+        "encode_sec": 0.060323200003040256,
+        "decode_sec": 0.03363729999909992,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 1941157,
+        "encode_sec": 0.09233130000211531,
+        "decode_sec": 0.03390109999963897,
+        "bit_exact": true
+      },
+      "flac12": {
+        "size": 1937044,
+        "encode_sec": 0.4719714000020758,
+        "decode_sec": 0.0343665999971563,
+        "bit_exact": true
+      }
+    }
+  ]
+}

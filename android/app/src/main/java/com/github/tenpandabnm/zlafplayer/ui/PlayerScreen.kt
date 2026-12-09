@@ -5,6 +5,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.*
@@ -64,12 +67,26 @@ fun PlayerScreen(
     onSelect: (Int) -> Unit,
 ) {
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
+    var showLicenses by remember { mutableStateOf(false) }
+    if (showLicenses) {
+        AlertDialog(
+            onDismissRequest = { showLicenses = false },
+            title = { Text("Open-source licences") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(AboutLicenses.readFullText(context), style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLicenses = false }) { Text("Close") } },
+        )
+    }
     if (showAbout) {
         AlertDialog(
             onDismissRequest = { onAboutChange(false) },
             title = { Text("About") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("7ZLAF Player v${BuildConfig.VERSION_NAME}")
                     Text("A player port of 7ZLAF Studio")
                     Spacer(Modifier.height(8.dp))
@@ -88,14 +105,17 @@ fun PlayerScreen(
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                    Text("XZ for Java 1.12 is used under the 0BSD licence.")
-                    Text("FFmpegKit and FFmpeg are used under the LGPL 3.0 licence.")
+                    Text(AboutLicenses.SUMMARY_LINES.first(), style = MaterialTheme.typography.titleSmall)
+                    AboutLicenses.SUMMARY_LINES.drop(1).forEach { line ->
+                        Spacer(Modifier.height(4.dp))
+                        Text(line, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             },
             confirmButton = {
                 Row {
                     TextButton(onClick = { uriHandler.openUri("https://github.com/TenPandaBNM/7ZLAF-Studio-Portable") }) { Text("GitHub") }
-                    TextButton(onClick = { uriHandler.openUri("https://github.com/ffmpegkit-maintained/ffmpeg") }) { Text("FFmpegKit") }
+                    TextButton(onClick = { showLicenses = true }) { Text("Licences") }
                     TextButton(onClick = { onAboutChange(false) }) { Text("Close") }
                 }
             },

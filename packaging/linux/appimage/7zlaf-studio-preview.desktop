@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=7ZLAF Studio
+GenericName=Lossless Audio Player & CD Ripper
+Comment=Native Wayland C++23 lossless .7ZLAF audio player, V6 encoder and CD ripper
+Exec=AppRun %F
+Icon=7zlaf-studio
+Terminal=false
+Categories=Audio;AudioVideo;Player;Recorder;
+MimeType=application/x-7zlaf;audio/x-7zlaf;audio/flac;audio/wav;audio/mpeg;audio/ogg;
+StartupWMClass=com.github.TenPandaBNM.ZLAFStudio
+StartupNotify=true

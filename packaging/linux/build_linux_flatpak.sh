@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
+BUILD_ROOT="${ZLAF_BUILD_ROOT:-$HOME/.cache/7zlaf-flatpak}"
+APP_ID="com.github.TenPandaBNM.ZLAFStudio"
+BRANCH="stable"
+
+for tool in flatpak flatpak-builder; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "Missing required tool: $tool" >&2
+    exit 1
+  fi
+done
+
+ICON_PNG="$REPO_ROOT/assets/7zlaf-studio-icon.png"
+CHANGELOG_HTML="$REPO_ROOT/assets/full-changelog.html"
+DEFAULT_ART_PNG="$REPO_ROOT/assets/default-album-art.png"
+if [[ ! -f "$ICON_PNG" || ! -f "$CHANGELOG_HTML" || ! -f "$DEFAULT_ART_PNG" ]]; then
+  echo "Required application assets are missing under $REPO_ROOT/assets." >&2
+  exit 1
+fi
+
+THIRD_PARTY_LIC_DIR="$REPO_ROOT/third_party/licenses"
+for req in \
+  "$ROOT/flatpak/zlaf-studio-launcher" \
+  "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.desktop" \
+  "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.xml" \
+  "$REPO_ROOT/NOTICE" \
+  "$THIRD_PARTY_LIC_DIR/liblzma-COPYING.0BSD.txt" \
+  "$THIRD_PARTY_LIC_DIR/LGPL-3.0.txt" \
+  "$THIRD_PARTY_LIC_DIR/GPL-3.0.txt" \
+  "$THIRD_PARTY_LIC_DIR/Qt6-LGPL-NOTICE.txt" \
+  "$THIRD_PARTY_LIC_DIR/lfreist-hwinfo-MIT.txt" \
+  "$REPO_ROOT/third_party/hwinfo/PCI-IDS-LICENSE.txt"; do
+  if [[ ! -f "$req" ]]; then
+    echo "Missing required Flatpak input or license notice: $req" >&2
+    exit 1
+  fi
+done
+
+# Remove any legacy host-binary staging directory from pre-in-SDK builds
+rm -rf "$ROOT/build/linux-flatpak-input"
+
+REPO="$BUILD_ROOT/ostree-repo"
+FLATPAK_BUILD="$BUILD_ROOT/flatpak-build"
+STATE_DIR="$BUILD_ROOT/flatpak-state"
+mkdir -p "$BUILD_ROOT"
+cd "$ROOT"
+flatpak-builder --force-clean --default-branch="$BRANCH" --state-dir="$STATE_DIR" --repo="$REPO" "$FLATPAK_BUILD" "$ROOT/linux-flatpak.yaml"
+
+OUTPUT="${ZLAF_FLATPAK_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.6.1-beta1-cpp-x86_64.flatpak}"
+mkdir -p "$(dirname "$OUTPUT")"
+flatpak build-bundle "$REPO" "$OUTPUT" "$APP_ID" "$BRANCH"
+flatpak build-update-repo "$REPO"
+printf 'Built: %s\n' "$OUTPUT"

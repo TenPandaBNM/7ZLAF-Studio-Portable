@@ -1,0 +1,186 @@
+"""Generate the offline Qt change log from a fetched master revision, without importing Tk."""
+
+import argparse
+import ast
+from html import escape
+from pathlib import Path
+import re
+import subprocess
+
+
+ROOT = Path(__file__).resolve().parent.parent
+
+PREVIEW_HISTORY = (
+    ("0.0.6.1-beta1-cpp", (
+        "Ports the full 0.0.6.0-rc1 Qt 6 Widgets desktop interface 1:1 to native C++23 over in-process C11/C++23 lib7zlaf (0BSD liblzma + MIT lfreist/hwinfo) with zero Python, PyInstaller, NumPy, SciPy, Mutagen, or Tcl/Tk runtime dependencies.",
+        "Restores bit-exact 7ZART v3 Baseline/Progressive JPEG cover art, 7ZART v2 SubtractGreen planar cover art, sibling folder artwork fallback, and rich Cov-LPC [C-SIMD] format labels.",
+        "Synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta1-cpp (MSI ProductVersion 0.6.9).",
+    )),
+    ("0.0.6.0-rc1", (
+        "Promotes the merged beta 7 baseline (75ccd95) to release candidate 0.0.6.0-rc1 across the Qt application, encoder benchmark, MusicBrainz User-Agent, and Windows/Linux package output defaults.",
+        "Retires the legacy Tk/X11 classic player interface and packages only the Qt interface over Tk-free Windows and Linux media/codec backends across MSI, Flatpak, and AppImage.",
+        "MSI ProductVersion advances to 0.6.8; native Wayland remains the Linux display backend, and physical Bazzite DAC/optical-drive acceptance remains outstanding.",
+    )),
+    ("0.0.6.0 beta 7", (
+        "Linux exclusive ALSA negotiates exact hardware formats, with adaptive buffering and actionable device diagnostics; physical DAC acceptance remains outstanding.",
+        "V6 output stores encoder and mode provenance while retaining v5-compatible container encoding.",
+        "Player and ripper load actions close supported trays, wait for the disc and retry TOC reads; eject remains available on both platforms.",
+        "Pioneer optical tray and audio CD TOC were tested on Windows and WSL; native Bazzite optical testing remains outstanding.",
+        "MSI ProductVersion advances to 0.6.7; native Wayland remains the Linux preview display backend.",
+    )),
+    ("0.0.6.0 beta 6", (
+        "The logo banner, Settings and About share one release version; Windows no longer displays a Wayland alpha version suffix.",
+        "Player artwork and metadata stay top-aligned in a compact card; full-screen transport reserves space for controls and separates long titles from buttons.",
+        "Settings category buttons fill aligned grid cells, CD actions use multiple rows, and Cancel is disabled when idle.",
+        "Direct CD playback lives in Media Player with Playback > CD Playback settings; auto-load never disables ripper detection or starts playback.",
+        "Shared disc metadata/artwork and manual corrections update queued tracks; ejection invalidates stale results, and resolved tags/titles persist to WAV and .7ZLAF rips.",
+        "V6 Standard, Potato, High and Experimental modes provide CPU/RAM-bounded thread budgets; Potato retains Low-End Compatible and compression profiles remain editable only for classic Standard v5.",
+        "A local encoder benchmark provides raw text/JSON logs and a verified 1-10 speed/compression score; audio outputs scan on launch and new devices require Yes/No confirmation.",
+        "Encoder and CD help text covers .7ZLAF ripping, HTTPS verification and DSP bypass accurately; saved user settings are preserved.",
+        "MSI ProductVersion advances to 0.6.6; native Wayland remains the only Linux preview display backend.",
+    )),
+    ("0.0.6.0 beta 5", (
+        "CPU/RAM-bounded parallel low-end v5 encoding is the new-settings default, preserving saved classic and single-worker choices.",
+        "Linux discovers kernel ALSA analog/USB outputs omitted by PortAudio and checks exact hardware stream formats.",
+        "CD ripping supports verified .7ZLAF output and Secure/Fast reads with independent C2/CTDB controls.",
+        "Manual online metadata and artwork selection is available for CD, single-track and batch conversion.",
+        "Separate saved automatic CD queue and online metadata/artwork toggles never start playback automatically.",
+        "MSI ProductVersion advances to 0.6.5 for upgrades from beta 4; physical DAC/optical-drive acceptance remains outstanding.",
+    )),
+    ("0.0.6.0 beta 4", (
+        "Selected shared endpoints are retained on both systems; WASAPI shared output permits Windows mixer format conversion without switching devices.",
+        "Exclusive modes require the explicit native hardware backend; stream routing and sample-rate mismatches fail instead of being called bit-perfect.",
+        "The standalone tester uses Qt on native Wayland, representative middle-track encoder excerpts and actionable native inventory helper errors.",
+        "An opt-in single-worker v5 encoder in Conversion settings preserves legacy decoder compatibility and uses less CPU work and memory. Six full-track tests were 0.62% smaller but slower in wall time than multi-core Fast on the test desktop; results are content-dependent.",
+        "MSI ProductVersion advances to 0.6.4; physical DAC, optical-drive and installer-lifecycle checks remain separate acceptance tests.",
+    )),
+    ("0.0.6.0 beta 3 (3924233)", (
+        "Added Windows native decoding and strict WASAPI exclusive playback, whole-disc CTDB verification/repair and native C2 pointer probing.",
+        "Connected direct CD playback, loop/shuffle, metadata and diagnostics settings, and honest rate-limited MusicBrainz requests.",
+    )),
+    ("0.0.6.0 beta 2 media hotfix 1 (0077a76)", (
+        "Restored the bundled Linux native v5 decoder and repaired preview conversion dependencies and FLAC decoding.",
+        "Added desktop PulseAudio and PipeWire shared playback, explicit direct ALSA output, and native gamescope launch checks.",
+        "Improved sample-rate-aware spectrum analysis and the portrait mini player; added Windows system media and taskbar transport controls.",
+        "Windows and Linux automated suites and real-file decoding and conversion checks passed; physical optical drives and direct DAC output remained unverified.",
+    )),
+    ("0.0.6.0 beta 2 (0064c18)", (
+        "Connected the Qt preview queue, shared playback, seeking, volume, artwork, metadata and spectrum.",
+        "Added single and batch v5 conversion with lossless verification and initial selected-track secure WAV ripping.",
+        "Advanced CD features and other explicitly marked legacy settings remained placeholders.",
+    )),
+    ("0.0.6.0 beta 1 (b2fb48c)", (
+        "Added shared appearance controls and artwork-based glass backgrounds for the main and full-screen preview.",
+        "Made preview pages responsive and settings categories wrap; bundled local hardware diagnostics and an offline master release history.",
+        "Media controls and legacy settings were still preview or placeholder features at this stage.",
+    )),
+    ("Earlier UI review builds (9f2185a - 6679eed)", (
+        "Introduced the Qt interface preview and Windows MSI installation and output-folder choices.",
+        "Added native Wayland review packages and an AppImage, window transparency, the About dialog, and appearance fixes.",
+        "These builds were experimental and did not connect the preview media controls.",
+    )),
+)
+
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(ROOT), *args]).decode("utf-8")
+
+
+WINDOWS_PLAYER_CANDIDATES = (
+    "legacy/python_classic/windows/src/7zlaf_player.py",
+    "windows/src/7zlaf_player.py",
+)
+LINUX_PLAYER_CANDIDATES = (
+    "legacy/python_classic/linux/7zlaf_player.py",
+    "linux/7ZLAF_Studio_Portable/7zlaf_player.py",
+    "linux/7zlaf_player.py",
+)
+
+
+def git_show_first(commit, candidates):
+    for rel_path in candidates:
+        spec = f"{commit}:{rel_path}"
+        probe = subprocess.run(
+            ["git", "-C", str(ROOT), "cat-file", "-e", spec],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if probe.returncode == 0:
+            return git("show", spec)
+    raise FileNotFoundError(f"None of {tuple(candidates)!r} exist in git revision {commit}")
+
+
+def extract_history(source):
+    assignments = [
+        node for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "CHANGELOG_DATA" for target in node.targets)
+    ]
+    if len(assignments) != 1:
+        raise ValueError("Expected exactly one CHANGELOG_DATA assignment in the master player")
+    history = ast.literal_eval(assignments[0].value)
+    if not isinstance(history, (tuple, list)) or not history:
+        raise ValueError("Master change log is empty or invalid")
+    for entry in history:
+        if not isinstance(entry, dict) or any(not isinstance(entry.get(key), str) or not entry[key] for key in ("version", "title", "benchmark")):
+            raise ValueError("Master change log has invalid release metadata")
+        if not isinstance(entry.get("changes"), (tuple, list)) or not entry["changes"] or any(not isinstance(item, str) or not item for item in entry["changes"]):
+            raise ValueError("Master change log has invalid release notes")
+    return history
+
+
+def render_page(commit, date, histories, preview_history=PREVIEW_HISTORY):
+    parts = [
+        '<!DOCTYPE html><html><head><meta charset="utf-8"><title>7ZLAF Studio - Full change log</title></head><body>',
+        '<h1>7ZLAF Studio - Full change log</h1>',
+        '<h2>Release candidate and Experimental Qt preview test builds</h2>',
+        '<p>Release candidate and historical preview notes describe each build at that stage; hardware acceptance items remain noted explicitly.</p>',
+    ]
+    for version, changes in preview_history:
+        parts.append(f'<h3>{escape(version)}</h3><ul>')
+        parts.extend(f'<li>{escape(item)}</li>' for item in changes)
+        parts.append('</ul>')
+    parts.extend([
+        f'<p>Master build source: {escape(commit)}<br>Commit date: {escape(date)}</p>',
+        '<p>Release notes and benchmarks reproduced from master. These describe the production player, not features connected in the experimental Qt preview.</p>',
+    ])
+    for platform, history in histories:
+        parts.append(f'<h2>{escape(platform)}</h2>')
+        for entry in history:
+            parts.append(f'<h3>{escape(entry["version"])} - {escape(entry["title"])}</h3>')
+            parts.append(f'<p><b>Benchmark:</b> {escape(entry["benchmark"])}</p><ul>')
+            parts.extend(f'<li>{escape(item)}</li>' for item in entry["changes"])
+            parts.append('</ul>')
+    parts.append('</body></html>')
+    return '\n'.join(parts) + '\n'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ref", default="origin/master", help="Fetched master revision to snapshot (default: origin/master)")
+    parser.add_argument("--check", action="store_true", help="Verify assets/full-changelog.html matches --ref without modifying disk")
+    args = parser.parse_args()
+    commit = git("rev-parse", "--verify", f"{args.ref}^{{commit}}").strip()
+    date = git("show", "-s", "--format=%cI", commit).strip()
+    windows = extract_history(git_show_first(commit, WINDOWS_PLAYER_CANDIDATES))
+    linux = extract_history(git_show_first(commit, LINUX_PLAYER_CANDIDATES))
+    histories = [("Windows and Linux release history", windows)] if windows == linux else [("Windows release history", windows), ("Linux release history", linux)]
+    rendered = render_page(commit, date, histories)
+    output = ROOT / "assets" / "full-changelog.html"
+    if args.check:
+        if not output.is_file():
+            raise SystemExit(f"{output.name} is missing")
+        source_line_re = re.compile(r"<p>Master build source: [0-9a-f]{7,40}<br>Commit date: [^<]+</p>")
+        existing_norm = source_line_re.sub("<p>Master build source: SNAPSHOT</p>", output.read_text(encoding="utf-8").replace("\r\n", "\n"))
+        rendered_norm = source_line_re.sub("<p>Master build source: SNAPSHOT</p>", rendered)
+        if existing_norm != rendered_norm:
+            raise SystemExit(f"{output.name} release notes are out of sync with {args.ref} ({commit}); re-run scripts/sync_changelog.py")
+        print(f"Verified {output.name} release history matches {args.ref} ({commit}): {len(windows)} Windows / {len(linux)} Linux releases")
+        return
+    with output.open("w", encoding="utf-8", newline="\n") as page:
+        page.write(rendered)
+    print(f"Updated {output.name} from master {commit}: {len(windows)} Windows / {len(linux)} Linux releases")
+
+
+if __name__ == "__main__":
+    main()

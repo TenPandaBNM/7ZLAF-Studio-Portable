@@ -8,8 +8,11 @@ class AudioFormatsTest {
     @Test
     fun recognizesDesktopFormatsWithoutMatchingUnrelatedFiles() {
         for (extension in listOf("7zlaf", "wav", "flac", "mp3", "m4a", "aac", "ogg",
-            "opus", "aiff", "aif", "wv", "ape", "wma", "caf")) {
+            "opus", "aiff", "aif", "caf")) {
             assertTrue(extension, isSupportedAudioFile("track.${extension.uppercase()}"))
+        }
+        for (unsupported in listOf("wv", "ape", "wma")) {
+            assertFalse(unsupported, isSupportedAudioFile("track.$unsupported"))
         }
         assertFalse(isSupportedAudioFile("track.flac.txt"))
         assertFalse(isSupportedAudioFile("flac"))

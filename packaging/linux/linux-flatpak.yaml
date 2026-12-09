@@ -1,0 +1,85 @@
+app-id: com.github.TenPandaBNM.ZLAFStudio
+runtime: org.kde.Platform
+runtime-version: '6.8'
+sdk: org.kde.Sdk
+command: zlaf-studio
+build-options:
+  strip: false
+  no-debuginfo: true
+cleanup:
+  - /include
+  - /lib/cmake
+  - '*.a'
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --device=dri
+  - --device=all
+  - --socket=pulseaudio
+  - --filesystem=home
+  - --filesystem=/run/media:ro
+  - --filesystem=/media:ro
+modules:
+  - name: lfreist-hwinfo
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DNO_OCL=ON
+      - -DHWINFO_SHARED=OFF
+      - -DHWINFO_STATIC=ON
+      - -DHWINFO_GPU_BACKENDS=OFF
+      - -DBUILD_EXAMPLES=OFF
+      - -DBUILD_TESTING=OFF
+    post-install:
+      - |
+        if [ -f data/pci.ids ]; then
+          install -Dm644 data/pci.ids /app/share/licenses/com.github.TenPandaBNM.ZLAFStudio/pci.ids-source.txt
+        elif [ -f ../data/pci.ids ]; then
+          install -Dm644 ../data/pci.ids /app/share/licenses/com.github.TenPandaBNM.ZLAFStudio/pci.ids-source.txt
+        fi
+    sources:
+      - type: git
+        url: https://github.com/lfreist/hwinfo.git
+        commit: 1a77a8088919b98b417ab3ffd0ac5d0eb3a6ba96
+
+  - name: zlaf-studio
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DZLAF_USE_SYSTEM_LZMA=ON
+      - -DZLAF_BUILD_TESTS=OFF
+    post-install:
+      - |
+        src_root="."
+        if [ ! -f "$src_root/NOTICE" ] && [ -f "../NOTICE" ]; then
+          src_root=".."
+        fi
+        lic_dest="/app/share/licenses/com.github.TenPandaBNM.ZLAFStudio"
+        install -d "$lic_dest"
+        [ -f /app/bin/zlaf-studio ] || install -Dm755 "$src_root/packaging/linux/flatpak/zlaf-studio-launcher" /app/bin/zlaf-studio
+        [ -f /app/share/zlaf-studio/full-changelog.html ] || install -Dm644 "$src_root/assets/full-changelog.html" /app/share/zlaf-studio/full-changelog.html
+        [ -f /app/share/zlaf-studio/default-album-art.png ] || install -Dm644 "$src_root/assets/default-album-art.png" /app/share/zlaf-studio/default-album-art.png
+        [ -f /app/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop ] || install -Dm644 "$src_root/packaging/linux/flatpak/com.github.TenPandaBNM.ZLAFStudio.desktop" /app/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop
+        [ -f /app/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml ] || install -Dm644 "$src_root/packaging/linux/flatpak/com.github.TenPandaBNM.ZLAFStudio.xml" /app/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml
+        [ -f /app/share/icons/hicolor/512x512/apps/com.github.TenPandaBNM.ZLAFStudio.png ] || install -Dm644 "$src_root/assets/7zlaf-studio-icon.png" /app/share/icons/hicolor/512x512/apps/com.github.TenPandaBNM.ZLAFStudio.png
+        [ -f "$lic_dest/NOTICE.txt" ] || install -Dm644 "$src_root/NOTICE" "$lic_dest/NOTICE.txt"
+        for lic in liblzma-COPYING.0BSD.txt LGPL-3.0.txt GPL-3.0.txt Qt6-LGPL-NOTICE.txt lfreist-hwinfo-MIT.txt; do
+          [ -f "$lic_dest/$lic" ] || install -Dm644 "$src_root/third_party/licenses/$lic" "$lic_dest/$lic"
+        done
+        [ -f "$lic_dest/PCI-IDS-LICENSE.txt" ] || install -Dm644 "$src_root/third_party/hwinfo/PCI-IDS-LICENSE.txt" "$lic_dest/PCI-IDS-LICENSE.txt"
+        sed -i 's/\r$//' /app/bin/zlaf-studio /app/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop /app/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml
+        test -x /app/bin/7zlaf-studio
+        test -x /app/bin/7zlaf-cli
+        test -x /app/bin/zlaf-studio
+        test -f /app/share/zlaf-studio/full-changelog.html
+        test -f /app/share/zlaf-studio/default-album-art.png
+        test -f /app/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop
+        test -f /app/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml
+        test -f /app/share/icons/hicolor/512x512/apps/com.github.TenPandaBNM.ZLAFStudio.png
+        for lic in NOTICE.txt liblzma-COPYING.0BSD.txt LGPL-3.0.txt GPL-3.0.txt Qt6-LGPL-NOTICE.txt lfreist-hwinfo-MIT.txt PCI-IDS-LICENSE.txt pci.ids-source.txt; do
+          test -f "$lic_dest/$lic"
+        done
+    sources:
+      - type: dir
+        path: ../..

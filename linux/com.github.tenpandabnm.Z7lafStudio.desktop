@@ -1,8 +1,0 @@
-[Desktop Entry]
-Name=7ZLAF Studio
-Comment=Portable VSync audio player
-Exec=7ZLAF_Studio.flatpak
-Icon=com.github.tenpandabnm.Z7lafStudio
-Terminal=false
-Type=Application
-Categories=AudioVideo;Audio;Player;

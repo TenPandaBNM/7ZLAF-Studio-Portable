@@ -1,0 +1,227 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="7ZLAF Studio 0.0.6.1-beta1-cpp" Manufacturer="TenPandaBNM" Version="0.6.9"
+           UpgradeCode="6C9F0F19-76AF-4B10-8AE5-14654E2CB56C" Scope="perUser" InstallerVersion="500">
+    <SummaryInformation Description="7ZLAF Studio Windows audio player and CD ripper" Manufacturer="TenPandaBNM" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of 7ZLAF Studio is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="AppIcon" SourceFile="..\..\assets\7zlaf-studio.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+
+    <!-- Public configurable properties (interactive wizard + unattended msiexec /qn CLI) -->
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <Property Id="OUTPUTFOLDER" Secure="yes" />
+    <Property Id="STARTMENUSHORTCUT" Secure="yes" />
+    <Property Id="DESKTOPSHORTCUT" Secure="yes" />
+    <Property Id="ASSOCIATE7ZLAF" Secure="yes" />
+    <Property Id="EXPLORERCONTEXTMENU" Secure="yes" />
+    <Property Id="INSTALLCLI" Secure="yes" />
+    <Property Id="ADDCLIPATH" Secure="yes" />
+    <Property Id="DEFAULTCOLORTHEME" Secure="yes" />
+    <Property Id="DEFAULTENCODERMODE" Secure="yes" />
+    <Property Id="DEFAULTCDAUTOLOAD" Secure="yes" />
+    <Property Id="DEFAULTONLINEART" Secure="yes" />
+
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch 7ZLAF Studio" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+
+    <!-- Saved per-user preferences across MajorUpgrades -->
+    <Property Id="SAVEDINSTALLFOLDER">
+      <RegistrySearch Id="FindInstallFolder" Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="InstallDirectory" Type="raw" />
+    </Property>
+    <Property Id="SAVEDOUTPUTFOLDER">
+      <RegistrySearch Id="FindOutputFolder" Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="OutputDirectory" Type="raw" />
+    </Property>
+    <Property Id="SYSTEMMUSICFOLDER">
+      <RegistrySearch Id="FindSystemMusicFolder" Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders" Name="My Music" Type="raw" />
+    </Property>
+    <Property Id="SAVEDSTARTMENUSHORTCUT">
+      <RegistrySearch Id="FindStartMenuShortcut" Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="StartMenuShortcut" Type="raw" />
+    </Property>
+    <Property Id="SAVEDDESKTOPSHORTCUT">
+      <RegistrySearch Id="FindDesktopShortcut" Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="DesktopShortcut" Type="raw" />
+    </Property>
+    <Property Id="SAVEDASSOCIATE7ZLAF">
+      <RegistrySearch Id="FindAssociate7zlaf" Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="Associate7zlaf" Type="raw" />
+    </Property>
+    <Property Id="SAVEDEXPLORERCONTEXTMENU">
+      <RegistrySearch Id="FindExplorerContextMenu" Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="ExplorerContextMenu" Type="raw" />
+    </Property>
+    <Property Id="SAVEDINSTALLCLI">
+      <RegistrySearch Id="FindInstallCli" Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="InstallCli" Type="raw" />
+    </Property>
+    <Property Id="SAVEDADDCLIPATH">
+      <RegistrySearch Id="FindAddCliPath" Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="AddCliPath" Type="raw" />
+    </Property>
+    <Property Id="SAVEDDEFAULTCOLORTHEME">
+      <RegistrySearch Id="FindDefaultColorTheme" Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="DefaultColorTheme" Type="raw" />
+    </Property>
+    <Property Id="SAVEDDEFAULTENCODERMODE">
+      <RegistrySearch Id="FindDefaultEncoderMode" Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="DefaultEncoderMode" Type="raw" />
+    </Property>
+    <Property Id="SAVEDDEFAULTCDAUTOLOAD">
+      <RegistrySearch Id="FindDefaultCdAutoLoad" Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="DefaultCdAutoLoad" Type="raw" />
+    </Property>
+    <Property Id="SAVEDDEFAULTONLINEART">
+      <RegistrySearch Id="FindDefaultOnlineArt" Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="DefaultOnlineArt" Type="raw" />
+    </Property>
+
+    <!-- Folder resolution chain -->
+    <SetProperty Id="INSTALLFOLDER" Value="[SAVEDINSTALLFOLDER]" After="AppSearch" Sequence="first" Condition="NOT INSTALLFOLDER AND SAVEDINSTALLFOLDER" />
+    <SetProperty Id="OUTPUTFOLDER" Value="[SAVEDOUTPUTFOLDER]" After="AppSearch" Sequence="first" Condition="NOT OUTPUTFOLDER AND SAVEDOUTPUTFOLDER" />
+    <SetProperty Id="OUTPUTFOLDER" Action="SetSystemMusicFolder" Value="[SYSTEMMUSICFOLDER]" After="AppSearch" Sequence="first" Condition="NOT OUTPUTFOLDER AND NOT SAVEDOUTPUTFOLDER AND SYSTEMMUSICFOLDER" />
+    <SetProperty Id="OUTPUTFOLDER" Action="SetDefaultOutputFolder" Value="[%USERPROFILE]\Music" After="AppSearch" Sequence="first" Condition="NOT OUTPUTFOLDER AND NOT SAVEDOUTPUTFOLDER AND NOT SYSTEMMUSICFOLDER" />
+
+    <!-- Checkbox & combo defaults + saved registry restoration (note: MSI checkboxes treat empty property as unchecked and "1" as checked; CLI "0" is normalized to empty) -->
+    <SetProperty Id="STARTMENUSHORTCUT" Action="RestoreStartMenuShortcut" Value="[SAVEDSTARTMENUSHORTCUT]" After="AppSearch" Sequence="first" Condition="NOT STARTMENUSHORTCUT AND SAVEDSTARTMENUSHORTCUT" />
+    <SetProperty Id="STARTMENUSHORTCUT" Action="DefaultStartMenuShortcut" Value="1" After="RestoreStartMenuShortcut" Sequence="first" Condition="NOT STARTMENUSHORTCUT AND NOT SAVEDSTARTMENUSHORTCUT" />
+    <SetProperty Id="STARTMENUSHORTCUT" Action="ClearStartMenuShortcutZero" Value="{}" After="DefaultStartMenuShortcut" Sequence="first" Condition="STARTMENUSHORTCUT = &quot;0&quot;" />
+
+    <SetProperty Id="DESKTOPSHORTCUT" Action="RestoreDesktopShortcut" Value="[SAVEDDESKTOPSHORTCUT]" After="AppSearch" Sequence="first" Condition="NOT DESKTOPSHORTCUT AND SAVEDDESKTOPSHORTCUT" />
+    <SetProperty Id="DESKTOPSHORTCUT" Action="DefaultDesktopShortcut" Value="1" After="RestoreDesktopShortcut" Sequence="first" Condition="NOT DESKTOPSHORTCUT AND NOT SAVEDDESKTOPSHORTCUT" />
+    <SetProperty Id="DESKTOPSHORTCUT" Action="ClearDesktopShortcutZero" Value="{}" After="DefaultDesktopShortcut" Sequence="first" Condition="DESKTOPSHORTCUT = &quot;0&quot;" />
+
+    <SetProperty Id="ASSOCIATE7ZLAF" Action="RestoreAssociate7zlaf" Value="[SAVEDASSOCIATE7ZLAF]" After="AppSearch" Sequence="first" Condition="NOT ASSOCIATE7ZLAF AND SAVEDASSOCIATE7ZLAF" />
+    <SetProperty Id="ASSOCIATE7ZLAF" Action="DefaultAssociate7zlaf" Value="1" After="RestoreAssociate7zlaf" Sequence="first" Condition="NOT ASSOCIATE7ZLAF AND NOT SAVEDASSOCIATE7ZLAF" />
+    <SetProperty Id="ASSOCIATE7ZLAF" Action="ClearAssociate7zlafZero" Value="{}" After="DefaultAssociate7zlaf" Sequence="first" Condition="ASSOCIATE7ZLAF = &quot;0&quot;" />
+
+    <SetProperty Id="EXPLORERCONTEXTMENU" Action="RestoreExplorerContextMenu" Value="[SAVEDEXPLORERCONTEXTMENU]" After="AppSearch" Sequence="first" Condition="NOT EXPLORERCONTEXTMENU AND SAVEDEXPLORERCONTEXTMENU" />
+    <SetProperty Id="EXPLORERCONTEXTMENU" Action="DefaultExplorerContextMenu" Value="1" After="RestoreExplorerContextMenu" Sequence="first" Condition="NOT EXPLORERCONTEXTMENU AND NOT SAVEDEXPLORERCONTEXTMENU" />
+    <SetProperty Id="EXPLORERCONTEXTMENU" Action="ClearExplorerContextMenuZero" Value="{}" After="DefaultExplorerContextMenu" Sequence="first" Condition="EXPLORERCONTEXTMENU = &quot;0&quot;" />
+
+    <SetProperty Id="INSTALLCLI" Action="RestoreInstallCli" Value="[SAVEDINSTALLCLI]" After="AppSearch" Sequence="first" Condition="NOT INSTALLCLI AND SAVEDINSTALLCLI" />
+    <SetProperty Id="INSTALLCLI" Action="DefaultInstallCli" Value="1" After="RestoreInstallCli" Sequence="first" Condition="NOT INSTALLCLI AND NOT SAVEDINSTALLCLI" />
+    <SetProperty Id="INSTALLCLI" Action="ClearInstallCliZero" Value="{}" After="DefaultInstallCli" Sequence="first" Condition="INSTALLCLI = &quot;0&quot;" />
+
+    <!-- ADDCLIPATH defaults to OFF (opt-in) so user PATH is only modified when explicitly chosen -->
+    <SetProperty Id="ADDCLIPATH" Action="RestoreAddCliPath" Value="[SAVEDADDCLIPATH]" After="AppSearch" Sequence="first" Condition="NOT ADDCLIPATH AND SAVEDADDCLIPATH" />
+    <SetProperty Id="ADDCLIPATH" Action="ClearAddCliPathZero" Value="{}" After="RestoreAddCliPath" Sequence="first" Condition="ADDCLIPATH = &quot;0&quot;" />
+
+    <SetProperty Id="DEFAULTCOLORTHEME" Action="RestoreDefaultColorTheme" Value="[SAVEDDEFAULTCOLORTHEME]" After="AppSearch" Sequence="first" Condition="NOT DEFAULTCOLORTHEME AND SAVEDDEFAULTCOLORTHEME" />
+    <SetProperty Id="DEFAULTCOLORTHEME" Action="SetDefaultColorTheme" Value="system" After="RestoreDefaultColorTheme" Sequence="first" Condition="NOT DEFAULTCOLORTHEME" />
+
+    <SetProperty Id="DEFAULTENCODERMODE" Action="RestoreDefaultEncoderMode" Value="[SAVEDDEFAULTENCODERMODE]" After="AppSearch" Sequence="first" Condition="NOT DEFAULTENCODERMODE AND SAVEDDEFAULTENCODERMODE" />
+    <SetProperty Id="DEFAULTENCODERMODE" Action="SetDefaultEncoderMode" Value="v6_standard" After="RestoreDefaultEncoderMode" Sequence="first" Condition="NOT DEFAULTENCODERMODE" />
+
+    <SetProperty Id="DEFAULTCDAUTOLOAD" Action="RestoreDefaultCdAutoLoad" Value="[SAVEDDEFAULTCDAUTOLOAD]" After="AppSearch" Sequence="first" Condition="NOT DEFAULTCDAUTOLOAD AND SAVEDDEFAULTCDAUTOLOAD" />
+    <SetProperty Id="DEFAULTCDAUTOLOAD" Action="DefaultCdAutoLoadOn" Value="1" After="RestoreDefaultCdAutoLoad" Sequence="first" Condition="NOT DEFAULTCDAUTOLOAD AND NOT SAVEDDEFAULTCDAUTOLOAD" />
+    <SetProperty Id="DEFAULTCDAUTOLOAD" Action="ClearDefaultCdAutoLoadZero" Value="{}" After="DefaultCdAutoLoadOn" Sequence="first" Condition="DEFAULTCDAUTOLOAD = &quot;0&quot;" />
+
+    <SetProperty Id="DEFAULTONLINEART" Action="RestoreDefaultOnlineArt" Value="[SAVEDDEFAULTONLINEART]" After="AppSearch" Sequence="first" Condition="NOT DEFAULTONLINEART AND SAVEDDEFAULTONLINEART" />
+    <SetProperty Id="DEFAULTONLINEART" Action="DefaultOnlineArtOn" Value="1" After="RestoreDefaultOnlineArt" Sequence="first" Condition="NOT DEFAULTONLINEART AND NOT SAVEDDEFAULTONLINEART" />
+    <SetProperty Id="DEFAULTONLINEART" Action="ClearDefaultOnlineArtZero" Value="{}" After="DefaultOnlineArtOn" Sequence="first" Condition="DEFAULTONLINEART = &quot;0&quot;" />
+
+    <!-- Explicit "1"/"0" persistence properties evaluated in InstallExecuteSequence right before WriteRegistryValues -->
+    <Property Id="PERSIST_STARTMENUSHORTCUT" Value="0" />
+    <Property Id="PERSIST_DESKTOPSHORTCUT" Value="0" />
+    <Property Id="PERSIST_ASSOCIATE7ZLAF" Value="0" />
+    <Property Id="PERSIST_EXPLORERCONTEXTMENU" Value="0" />
+    <Property Id="PERSIST_INSTALLCLI" Value="0" />
+    <Property Id="PERSIST_ADDCLIPATH" Value="0" />
+    <Property Id="PERSIST_DEFAULTCDAUTOLOAD" Value="0" />
+    <Property Id="PERSIST_DEFAULTONLINEART" Value="0" />
+
+    <SetProperty Id="PERSIST_STARTMENUSHORTCUT" Value="1" Before="WriteRegistryValues" Sequence="execute" Condition="STARTMENUSHORTCUT = &quot;1&quot;" />
+    <SetProperty Id="PERSIST_DESKTOPSHORTCUT" Value="1" Before="WriteRegistryValues" Sequence="execute" Condition="DESKTOPSHORTCUT = &quot;1&quot;" />
+    <SetProperty Id="PERSIST_ASSOCIATE7ZLAF" Value="1" Before="WriteRegistryValues" Sequence="execute" Condition="ASSOCIATE7ZLAF = &quot;1&quot;" />
+    <SetProperty Id="PERSIST_EXPLORERCONTEXTMENU" Value="1" Before="WriteRegistryValues" Sequence="execute" Condition="EXPLORERCONTEXTMENU = &quot;1&quot;" />
+    <SetProperty Id="PERSIST_INSTALLCLI" Value="1" Before="WriteRegistryValues" Sequence="execute" Condition="INSTALLCLI = &quot;1&quot;" />
+    <SetProperty Id="PERSIST_ADDCLIPATH" Value="1" Before="WriteRegistryValues" Sequence="execute" Condition="INSTALLCLI = &quot;1&quot; AND ADDCLIPATH = &quot;1&quot;" />
+    <SetProperty Id="PERSIST_DEFAULTCDAUTOLOAD" Value="1" Before="WriteRegistryValues" Sequence="execute" Condition="DEFAULTCDAUTOLOAD = &quot;1&quot;" />
+    <SetProperty Id="PERSIST_DEFAULTONLINEART" Value="1" Before="WriteRegistryValues" Sequence="execute" Condition="DEFAULTONLINEART = &quot;1&quot;" />
+
+    <CustomAction Id="LaunchApplication" Directory="INSTALLFOLDER" ExeCommand="&quot;[INSTALLFOLDER]7ZLAF-Studio.exe&quot;" Impersonate="yes" Return="asyncNoWait" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Programs\7ZLAF Studio">
+        <Component Id="FolderPreferences" Guid="1C2A0A84-C4E4-4AF7-B60E-310A017BA7A2">
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="InstallDirectory" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="OutputDirectory" Type="string" Value="[OUTPUTFOLDER]" />
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="StartMenuShortcut" Type="string" Value="[PERSIST_STARTMENUSHORTCUT]" />
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="DesktopShortcut" Type="string" Value="[PERSIST_DESKTOPSHORTCUT]" />
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="Associate7zlaf" Type="string" Value="[PERSIST_ASSOCIATE7ZLAF]" />
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="ExplorerContextMenu" Type="string" Value="[PERSIST_EXPLORERCONTEXTMENU]" />
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="InstallCli" Type="string" Value="[PERSIST_INSTALLCLI]" />
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="AddCliPath" Type="string" Value="[PERSIST_ADDCLIPATH]" />
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="DefaultColorTheme" Type="string" Value="[DEFAULTCOLORTHEME]" />
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="DefaultEncoderMode" Type="string" Value="[DEFAULTENCODERMODE]" />
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="DefaultCdAutoLoad" Type="string" Value="[PERSIST_DEFAULTCDAUTOLOAD]" />
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="DefaultOnlineArt" Type="string" Value="[PERSIST_DEFAULTONLINEART]" />
+        </Component>
+
+        <Component Id="CliToolComponent" Guid="5E4D8A21-3C9B-47E2-A156-9F02C7D84B13" Condition="INSTALLCLI = &quot;1&quot;">
+          <File Id="ZlafCliExe" Source="$(var.AppDir)\7zlaf-cli.exe" KeyPath="yes" />
+        </Component>
+
+        <Component Id="CliPathEnvironmentComponent" Guid="9A71C6F2-8D4E-42B9-B734-12E6F9A05C84" Condition="INSTALLCLI = &quot;1&quot; AND ADDCLIPATH = &quot;1&quot;">
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="CliPathRegistered" Type="integer" Value="1" KeyPath="yes" />
+          <Environment Id="ZlafCliUserPath" Name="PATH" Value="[INSTALLFOLDER]" Permanent="no" Part="last" Action="set" System="no" />
+        </Component>
+
+        <Component Id="FileAssociation7zlaf" Guid="4D6A92E1-7B38-4E5C-8F19-3A0C5D28E764" Condition="ASSOCIATE7ZLAF = &quot;1&quot;">
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="FileAssocRegistered" Type="integer" Value="1" KeyPath="yes" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\.7zlaf" Type="string" Value="TenPandaBNM.7ZLAFStudio.AudioFile" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\.7zlaf" Name="Content Type" Type="string" Value="audio/x-7zlaf" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\.7zlaf" Name="PerceivedType" Type="string" Value="audio" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\.7zlaf\OpenWithProgids" Name="TenPandaBNM.7ZLAFStudio.AudioFile" Type="string" Value="" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\.flac\OpenWithProgids" Name="TenPandaBNM.7ZLAFStudio.AudioFile" Type="string" Value="" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\.wav\OpenWithProgids" Name="TenPandaBNM.7ZLAFStudio.AudioFile" Type="string" Value="" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\TenPandaBNM.7ZLAFStudio.AudioFile" Type="string" Value="7ZLAF Lossless Audio" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\TenPandaBNM.7ZLAFStudio.AudioFile\DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]7ZLAF-Studio.exe&quot;,0" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\TenPandaBNM.7ZLAFStudio.AudioFile\shell\open" Type="string" Value="Play in 7ZLAF Studio" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\TenPandaBNM.7ZLAFStudio.AudioFile\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]7ZLAF-Studio.exe&quot; &quot;%1&quot;" />
+        </Component>
+
+        <Component Id="ExplorerFolderContextMenu" Guid="7C18E3B5-2F49-4C8A-9E61-8B50A3D17F42" Condition="EXPLORERCONTEXTMENU = &quot;1&quot;">
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="ExplorerMenuRegistered" Type="integer" Value="1" KeyPath="yes" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\7ZLAFStudio" Type="string" Value="Open folder in 7ZLAF Studio" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\7ZLAFStudio" Name="Icon" Type="string" Value="&quot;[INSTALLFOLDER]7ZLAF-Studio.exe&quot;,0" />
+          <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\7ZLAFStudio\command" Type="string" Value="&quot;[INSTALLFOLDER]7ZLAF-Studio.exe&quot; &quot;%V&quot;" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="PersonalFolder">
+      <Directory Id="OUTPUTFOLDER" Name="." />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppProgramMenuFolder" Name="7ZLAF Studio">
+        <Component Id="StartMenuShortcut" Guid="2F012729-4C6A-46B9-8EEA-A40AB79929EA" Condition="STARTMENUSHORTCUT = &quot;1&quot;">
+          <Shortcut Id="AppStartMenuShortcut" Name="7ZLAF Studio" Description="Lossless audio player and CD ripper"
+                    Target="[INSTALLFOLDER]7ZLAF-Studio.exe" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+          <RemoveFolder Id="RemoveAppProgramMenuFolder" On="uninstall" />
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopShortcutComponent" Guid="8B37B9E4-61D2-4A78-9C1B-58E2D4C03F91" Condition="DESKTOPSHORTCUT = &quot;1&quot;">
+        <Shortcut Id="AppDesktopShortcut" Name="7ZLAF Studio" Description="Lossless audio player and CD ripper"
+                  Target="[INSTALLFOLDER]7ZLAF-Studio.exe" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+        <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="DesktopShortcutInstalled" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="7ZLAF Studio" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="FolderPreferences" />
+      <ComponentRef Id="CliToolComponent" />
+      <ComponentRef Id="CliPathEnvironmentComponent" />
+      <ComponentRef Id="FileAssociation7zlaf" />
+      <ComponentRef Id="ExplorerFolderContextMenu" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcutComponent" />
+    </Feature>
+    <UIRef Id="StudioUI" />
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.AppDir)\**">
+        <Exclude Files="$(var.AppDir)\7zlaf-cli.exe" />
+      </Files>
+    </ComponentGroup>
+  </Fragment>
+</Wix>
