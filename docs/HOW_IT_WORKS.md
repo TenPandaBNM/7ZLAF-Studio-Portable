@@ -40,7 +40,7 @@ The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studi
 - **`packaging/` — Platform Installers**
   - `packaging/windows/`: WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`) outputting `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi` (numeric MSI `ProductVersion` `0.6.9`).
   - `packaging/linux/`: Native-Wayland Flatpak (compiled inside `org.kde.Sdk//6.8`) & AppImage scripts (`build_linux_flatpak.sh`, `build_linux_appimage.sh`, `linux-flatpak.yaml`).
-- **`android/` — Android Player (`0.0.0.2-a`, Kotlin + Jetpack Compose)**
+- **`android/` — Android Player (`0.0.0.3-a`, Kotlin + Jetpack Compose)**
   - Self-contained Gradle project with standard `android/gradle/libs.versions.toml`, pure-Kotlin `.7ZLAF` v1–v5 & `7ZART` decoders, pure-Kotlin `UncompressedAudioReader` (WAV/AIFF/CAF), and Android OS `MediaExtractor`/`MediaCodec` standard audio decoding (`0BSD` `org.tukaani:xz` + `Apache-2.0` AndroidX/Media3/Kotlin; zero FFmpegKit or copyleft native libraries).
 - **`docs/` & `legacy/`**
   - `docs/`: `HOW_IT_WORKS.md`, `PCM_BEFORE_LZMA2.md`, `INSTALLERS.md`, `AI_DISCLOSURE.md`, `AI_RULES.md`, `benchmarks/`, `screenshots/`, `design-preview/`, `licensing/`, and `audits/`.

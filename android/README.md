@@ -8,8 +8,8 @@ in `gradle/libs.versions.toml`.
 ./gradlew :app:copyNamedDebugApk
 ```
 
-The command writes a debug-signed APK to `dist/7ZLAF-Player-V0.0.0.2-a.apk`
-with version `0.0.0.2-a`. The player alternates the artist badge with the
+The command writes a debug-signed APK to `dist/7ZLAF-Player-V0.0.0.3-a.apk`
+with version `0.0.0.3-a`. The player alternates the artist badge with the
 decoded track's sample rate and bit depth.
 
 On Android 16 and newer, Material 3 Expressive follows the system light/dark

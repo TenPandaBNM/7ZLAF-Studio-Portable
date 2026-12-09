@@ -18,7 +18,7 @@ All technical third-party binary and copyleft dependency blockers identified in 
 4. **Android `ffmpeg-kit-min` (18 LGPLv3 `.so` libraries) eliminated from the APK:**
    - `dev.ffmpegkit-maintained:ffmpeg-kit-min:8.1.7` and `com.arthenica:smart-exception-java:0.2.1` have been removed from `android/gradle/libs.versions.toml` and `android/app/build.gradle.kts`.
    - `StandardAudioDecoder.kt` and `UncompressedAudioReader.kt` decode WAV, AIFF/AIFC, and CAF directly in Kotlin and use Android's built-in framework `MediaExtractor`, `MediaCodec`, and `MediaMetadataRetriever` for FLAC (including 24-bit), MP3, M4A/AAC, Ogg Vorbis, and Opus.
-   - The rebuilt `android/dist/7ZLAF-Player-V0.0.0.2-a.apk` contains **zero** FFmpeg/LGPL/GPL `.so` files (only AndroidX's Apache-2.0 `libandroidx.graphics.path.so`, `0BSD` `org.tukaani:xz:1.12`, and Apache-2.0 AndroidX/Compose/Media3/Kotlin bytecode, with `assets/OPEN_SOURCE_LICENSES.txt` bundled).
+   - The rebuilt `android/dist/7ZLAF-Player-V0.0.0.3-a.apk` contains **zero** FFmpeg/LGPL/GPL `.so` files (only AndroidX's Apache-2.0 `libandroidx.graphics.path.so`, `0BSD` `org.tukaani:xz:1.12`, and Apache-2.0 AndroidX/Compose/Media3/Kotlin bytecode, with `assets/OPEN_SOURCE_LICENSES.txt` bundled).
 
 ---
 
@@ -28,7 +28,7 @@ All technical third-party binary and copyleft dependency blockers identified in 
 |---|---|---|
 | **Windows x64 MSI** (`7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi`) | Static: `liblzma` 5.8.1 (`0BSD`), `lfreist/hwinfo` 2.0.0 (`MIT`) + PCI IDs (`BSD-3-Clause`). Dynamic: Qt 6.8.3 (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg` & standard plugins under `LGPL-3.0`). | `licenses\` includes `NOTICE.txt`, `LGPL-3.0.txt`, `GPL-3.0.txt`, `Qt6-LGPL-NOTICE.txt`, `qt*-6.8.3.spdx`, `liblzma-COPYING.0BSD.txt`, `lfreist-hwinfo-MIT.txt`, `PCI-IDS-LICENSE.txt`, `pci.ids-source.txt`. Enforced by `packaging/windows/test_msi.ps1` and `scripts/audit_artifacts.py`. |
 | **Linux x86_64 Flatpak & AppImage** (`packaging/linux/`) | Static: `liblzma` 5.8.1 (`0BSD`), `lfreist/hwinfo` 2.0.0 (`MIT`) + PCI IDs (`BSD-3-Clause`). Dynamic: `org.kde.Platform` `6.8` / host Wayland Qt 6 (`LGPL-3.0`), ALSA (`libasound.so.2`), `libcurl`. | `/app/share/licenses/com.github.TenPandaBNM.ZLAFStudio/` (Flatpak) and `/usr/share/licenses/7zlaf-studio/` (AppImage) stage the full license bundle; Wayland-only policy enforced by `test_wayland_launcher.sh`. |
-| **Android APK** (`7ZLAF-Player-V0.0.0.2-a.apk`) | `org.tukaani:xz:1.12` (`0BSD`), AndroidX / Jetpack Compose / Media3 / Kotlin (`Apache-2.0`). | `assets/OPEN_SOURCE_LICENSES.txt` and updated in-app About dialog; verified via `scripts/audit_artifacts.py` (`0` unresolved `needs-review` rows). |
+| **Android APK** (`7ZLAF-Player-V0.0.0.3-a.apk`) | `org.tukaani:xz:1.12` (`0BSD`), AndroidX / Jetpack Compose / Media3 / Kotlin (`Apache-2.0`). | `assets/OPEN_SOURCE_LICENSES.txt` and updated in-app About dialog; verified via `scripts/audit_artifacts.py` (`0` unresolved `needs-review` rows). |
 
 ---
 

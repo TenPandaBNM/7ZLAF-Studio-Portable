@@ -159,7 +159,7 @@ jobs:
             printf '%s  7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi\n' "${MSI_SHA256,,}" >> SHA256SUMS.txt
           fi
           if [[ -n "${APK_SHA256:-}" ]]; then
-            printf '%s  7ZLAF-Player-V0.0.0.2-a.apk\n' "${APK_SHA256,,}" >> SHA256SUMS.txt
+            printf '%s  7ZLAF-Player-V0.0.0.3-a.apk\n' "${APK_SHA256,,}" >> SHA256SUMS.txt
           fi
           cat SHA256SUMS.txt
           ls -lh *.AppImage *.flatpak SHA256SUMS.txt
@@ -204,7 +204,7 @@ jobs:
           cat > "$NOTES_FILE" <<EOF
           ## 7ZLAF Studio \`0.0.6.1-beta1-cpp\` (Pre-Release)
 
-          First native **C11/C++23 + Qt 6 Widgets** pre-release of **7ZLAF Studio** (\`0.0.6.1-beta1-cpp\`, MSI \`ProductVersion\` \`0.6.9\`) alongside the FFmpeg-free **7ZLAF Player for Android** (\`0.0.0.2-a\`).
+          First native **C11/C++23 + Qt 6 Widgets** pre-release of **7ZLAF Studio** (\`0.0.6.1-beta1-cpp\`, MSI \`ProductVersion\` \`0.6.9\`) alongside the FFmpeg-free **7ZLAF Player for Android** (\`0.0.0.3-a\`).
 
           ### Highlights
           - **100% Native C11/C++23 Desktop Engine (\`lib7zlaf\`):** Replaces the Python / PyInstaller / PySide6 / NumPy / SciPy / OpenBLAS / GPL Mutagen / PortAudio / Tcl-Tk desktop runtime with an in-process C11/C++23 engine statically linking \`0BSD\` \`liblzma\` and \`MIT\` \`lfreist/hwinfo\` (\`2.0.0\`), paired with the 1:1 Qt 6 Widgets desktop UI (\`LGPL-3.0\` dynamic).
@@ -212,7 +212,7 @@ jobs:
           - **Whole-Disc CTDB Verify & \`GF(2^16)\` Reed-Solomon Repair + Hardware Optical C2:** Native C++23 CUETools Database verification and \`GF(2^16)\` (\`0x1100B\`) syndrome repair, Win32 SPTD & Linux \`SG_IO\` hardware C2 error-pointer reads, motorized tray load, and strict-TLS MusicBrainz / Cover Art Archive / iTunes lookup.
           - **Bit-Perfect Hardware Audio & Desktop Integration:** Lock-free SPSC WASAPI Exclusive/Shared (Windows 11, with native taskbar thumbnail transport buttons & WinRT SMTC media keys) and Linux PipeWire/PulseAudio + Direct ALSA (\`hw:CARD=...,DEV=...\`, native Wayland only).
           - **Full WiX v5 MSI Wizard & Linux First-Run Setup:** Per-user Windows x64 MSI (\`0.6.9\`, preserving \`UpgradeCode\` and saved settings), self-contained \`org.kde.Platform//6.8\` Linux x86_64 Flatpak, portable Linux x86_64 Wayland AppImage, and fresh-install Linux setup dialog.
-          - **GPL-Free Android Player (\`7ZLAF-Player-V0.0.0.2-a.apk\`):** Pure Kotlin/Jetpack Compose + \`0BSD\` XZ for Java + Android platform \`MediaExtractor\`/\`MediaCodec\` and \`UncompressedAudioReader\` with full in-app licence text viewer.
+          - **GPL-Free Android Player (\`7ZLAF-Player-V0.0.0.3-a.apk\`):** Pure Kotlin/Jetpack Compose + \`0BSD\` XZ for Java + Android platform \`MediaExtractor\`/\`MediaCodec\` and \`UncompressedAudioReader\` with full in-app licence text viewer.
 
           ### Third-Party Licence Summary
           - **Desktop (\`.msi\`, \`.AppImage\`, \`.flatpak\`):** Qt 6 Widgets/Gui/Core/Svg/Network/Wayland (\`LGPL-3.0\` dynamic), XZ Utils \`liblzma\` (\`0BSD\`), \`lfreist/hwinfo\` 2.0.0 (\`MIT\`), and PCI IDs database (\`BSD-3-Clause OR GPL-2.0+\`, elected under \`BSD-3-Clause\`). Full licence texts are viewable inside **About 7ZLAF Studio → View full licence texts** and packaged under \`licenses/\`.
@@ -229,7 +229,7 @@ jobs:
           printf '| `%s` | Linux x86_64 (Wayland AppImage) | `%s` |\n' "$APPIMAGE_FILE" "$APPIMAGE_SHA" >> "$NOTES_FILE"
           printf '| `%s` | Linux x86_64 (Flatpak `org.kde.Platform//6.8`) | `%s` |\n' "$FLATPAK_FILE" "$FLATPAK_SHA" >> "$NOTES_FILE"
           if [[ -n "${APK_SHA256:-}" ]]; then
-            printf '| `7ZLAF-Player-V0.0.0.2-a.apk` | Android 8.0+ (`minSdk 26`) | `%s` |\n' "${APK_SHA256,,}" >> "$NOTES_FILE"
+            printf '| `7ZLAF-Player-V0.0.0.3-a.apk` | Android 8.0+ (`minSdk 26`) | `%s` |\n' "${APK_SHA256,,}" >> "$NOTES_FILE"
           fi
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
