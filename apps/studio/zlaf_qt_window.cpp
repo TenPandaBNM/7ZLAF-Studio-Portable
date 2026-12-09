@@ -33,6 +33,7 @@ PreviewWindow::PreviewWindow(QSettings *custom_settings, QWidget *parent)
       settings_(custom_settings ? custom_settings
                                 : new QSettings(QStringLiteral("7ZLAF Studio"), QStringLiteral("Qt Preview"), this)) {
 
+    set_active_studio_settings(settings_);
     media_ = new MediaController(&audio_queue_, this);
     const QString plat = QApplication::platformName().toLower();
     wayland_opacity_ = plat.startsWith(QStringLiteral("wayland"));
@@ -299,6 +300,7 @@ PreviewWindow::PreviewWindow(QSettings *custom_settings, QWidget *parent)
 
 PreviewWindow::~PreviewWindow() {
     destroying_ = true;
+    set_active_studio_settings(nullptr);
     appearance_dialogs_.clear();
     if (disc_page_ && disc_page_->monitor_timer()) {
         disc_page_->monitor_timer()->stop();
@@ -1345,7 +1347,21 @@ void PreviewWindow::reset_all_settings() {
     );
     if (res != QMessageBox::Yes) return;
 
+    const QVariant kept_default_out_dir = settings_->value(QStringLiteral("setup/default_output_dir"));
+    const bool has_setup_completed = settings_->contains(QStringLiteral("setup/initial_setup_completed"));
+    const bool kept_setup_completed = settings_->value(QStringLiteral("setup/initial_setup_completed"), false).toBool();
+    const bool kept_xdg_installed = settings_->value(QStringLiteral("setup/xdg_desktop_installed"), false).toBool();
+
     settings_->clear();
+    if (kept_default_out_dir.isValid() && !kept_default_out_dir.toString().trimmed().isEmpty()) {
+        settings_->setValue(QStringLiteral("setup/default_output_dir"), kept_default_out_dir.toString().trimmed());
+    }
+    if (has_setup_completed) {
+        settings_->setValue(QStringLiteral("setup/initial_setup_completed"), kept_setup_completed);
+    }
+    if (kept_xdg_installed) {
+        settings_->setValue(QStringLiteral("setup/xdg_desktop_installed"), true);
+    }
     startup_settings_warning_.clear();
     theme_combo_->setCurrentIndex(0);
     mica_checkbox_->setChecked(true);

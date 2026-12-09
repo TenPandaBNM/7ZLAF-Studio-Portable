@@ -22,6 +22,9 @@
 namespace zlaf::qt {
 
 QString default_music_folder();
+QString default_output_folder(QSettings *settings = nullptr);
+void set_active_studio_settings(QSettings *settings);
+void apply_windows_installer_initial_defaults(QSettings &settings);
 bool is_supported_audio_extension(const QString &path);
 QStringList supported_audio_extensions();
 

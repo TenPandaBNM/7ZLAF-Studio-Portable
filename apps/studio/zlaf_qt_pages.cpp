@@ -638,10 +638,10 @@ DiscPage::DiscPage(
 
     output_label_ = new QLabel(QStringLiteral("Save WAV tracks to"));
     output_ = add_path_field(form, output_label_, [this]() {
-        const QString f = QFileDialog::getExistingDirectory(this, QStringLiteral("Save ripped tracks"), default_music_folder());
+        const QString f = QFileDialog::getExistingDirectory(this, QStringLiteral("Save ripped tracks"), default_output_folder(settings_));
         if (!f.isEmpty()) output_->setText(QDir::toNativeSeparators(f));
     });
-    output_->setText(QDir::toNativeSeparators(QDir(default_music_folder()).filePath(QStringLiteral("7ZLAF CD Rips"))));
+    output_->setText(QDir::toNativeSeparators(QDir(default_output_folder(settings_)).filePath(QStringLiteral("7ZLAF CD Rips"))));
 
     read_offset_spin_ = new QSpinBox();
     read_offset_spin_->setObjectName(QStringLiteral("cdReadOffset"));
@@ -1804,13 +1804,14 @@ void ConversionPage::browse_source() {
 
 void ConversionPage::browse_output() {
     if (batch_) {
-        const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Select output folder"), default_music_folder());
+        const QString start_dir = output_->text().trimmed().isEmpty() ? default_output_folder() : output_->text().trimmed();
+        const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Select output folder"), start_dir);
         if (!dir.isEmpty()) output_->setText(QDir::toNativeSeparators(dir));
     } else {
         const QString f = QFileDialog::getSaveFileName(
             this,
             QStringLiteral("Save .7ZLAF v5 file"),
-            output_->text().trimmed().isEmpty() ? default_music_folder() : output_->text().trimmed(),
+            output_->text().trimmed().isEmpty() ? default_output_folder() : output_->text().trimmed(),
             QStringLiteral("7ZLAF Lossless Audio (*.7ZLAF *.7zlaf)")
         );
         if (!f.isEmpty()) output_->setText(QDir::toNativeSeparators(f));
@@ -2205,7 +2206,7 @@ void MetadataPage::browse_output() {
     const QString f = QFileDialog::getSaveFileName(
         this,
         QStringLiteral("Save edited .7ZLAF v5 copy"),
-        output_->text().trimmed().isEmpty() ? default_music_folder() : output_->text().trimmed(),
+        output_->text().trimmed().isEmpty() ? default_output_folder() : output_->text().trimmed(),
         QStringLiteral("7ZLAF files (*.7ZLAF *.7zlaf)")
     );
     if (!f.isEmpty()) output_->setText(QDir::toNativeSeparators(f));

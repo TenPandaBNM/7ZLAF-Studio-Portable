@@ -29,7 +29,14 @@ wix extension add WixToolset.UI.wixext/5.0.2
 .\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi
 ```
 
-The default output is `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi` (`ProductName`: `7ZLAF Studio 0.0.6.1-beta1-cpp`, numeric `ProductVersion`: `0.6.9`, `UpgradeCode`: `6C9F0F19-76AF-4B10-8AE5-14654E2CB56C`). Unattended installation supports:
+The default output is `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi` (`ProductName`: `7ZLAF Studio 0.0.6.1-beta1-cpp`, numeric `ProductVersion`: `0.6.9`, `UpgradeCode`: `6C9F0F19-76AF-4B10-8AE5-14654E2CB56C`). `build_msi.ps1` automatically detects portable `.NET` installations (such as `F:\dotnet`) as well as `C:\Program Files\dotnet` when invoking `wix.exe`.
+
+The interactive installer includes pages for `INSTALLFOLDER`, `OUTPUTFOLDER`, shortcuts & Windows shell/CLI integration (`InstallOptionsDlg`), initial Studio defaults (`StudioDefaultsDlg`), and an optional `"Launch 7ZLAF Studio"` checkbox on `ExitDialog`. Unattended installation supports all public properties:
 ```powershell
-msiexec /i "7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi" /qn INSTALLFOLDER="C:\Apps\7ZLAF" OUTPUTFOLDER="D:\Audio Output"
+msiexec /i "7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi" /qn `
+  INSTALLFOLDER="C:\Apps\7ZLAF" `
+  OUTPUTFOLDER="D:\Audio Output" `
+  STARTMENUSHORTCUT=1 DESKTOPSHORTCUT=0 ASSOCIATE7ZLAF=1 EXPLORERCONTEXTMENU=1 `
+  INSTALLCLI=1 ADDCLIPATH=1 `
+  DEFAULTCOLORTHEME=dark DEFAULTENCODERMODE=v6_high DEFAULTCDAUTOLOAD=1 DEFAULTONLINEART=1
 ```

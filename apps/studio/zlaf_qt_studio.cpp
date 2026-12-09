@@ -1,3 +1,4 @@
+#include "zlaf_qt_setup.hpp"
 #include "zlaf_qt_styles.hpp"
 #include "zlaf_qt_window.hpp"
 
@@ -103,9 +104,71 @@ int run_self_test(zlaf::qt::PreviewWindow &win) {
     QApplication::processEvents();
     win.full_screen_player()->close();
 
+    /* Exercise Linux First-Run Setup window (fresh-install detection, upgrade non-interference, and XDG launcher output) */
+    {
+        QTemporaryDir setup_tmp;
+        if (!setup_tmp.isValid()) {
+            std::fprintf(stderr, "SELF-TEST FAILED: could not create temporary directory for first-run setup test\n");
+            return 1;
+        }
+        QSettings fresh_cfg(setup_tmp.filePath(QStringLiteral("fresh_linux.ini")), QSettings::IniFormat);
+        if (!zlaf::qt::should_show_linux_initial_setup(fresh_cfg, true)) {
+            std::fprintf(stderr, "SELF-TEST FAILED: should_show_linux_initial_setup(force=true) returned false\n");
+            return 1;
+        }
+#if defined(__linux__) && !defined(__ANDROID__)
+        if (!zlaf::qt::should_show_linux_initial_setup(fresh_cfg, false)) {
+            std::fprintf(stderr, "SELF-TEST FAILED: fresh Linux QSettings did not trigger initial setup\n");
+            return 1;
+        }
+#endif
+        const QString xdg_dir = setup_tmp.filePath(QStringLiteral("xdg_data"));
+        const QString custom_out = setup_tmp.filePath(QStringLiteral("custom_rips"));
+        zlaf::qt::LinuxFirstRunSetupDialog setup_dlg(&fresh_cfg, xdg_dir);
+        setup_dlg.show();
+        QApplication::processEvents();
+        setup_dlg.output_dir_edit()->setText(custom_out);
+        const int dark_idx = setup_dlg.theme_combo()->findData(QStringLiteral("dark"));
+        if (dark_idx >= 0) setup_dlg.theme_combo()->setCurrentIndex(dark_idx);
+        const int high_idx = setup_dlg.encoder_backend_combo()->findData(QString::fromLatin1(ZLAF_BACKEND_V6_HIGH));
+        if (high_idx >= 0) setup_dlg.encoder_backend_combo()->setCurrentIndex(high_idx);
+        setup_dlg.cd_autoload_checkbox()->setChecked(false);
+        setup_dlg.apply_selected_settings();
+        QApplication::processEvents();
+
+        if (!fresh_cfg.value(QStringLiteral("setup/initial_setup_completed"), false).toBool() ||
+            fresh_cfg.value(QStringLiteral("appearance/theme")).toString() != QStringLiteral("dark") ||
+            fresh_cfg.value(QStringLiteral("conversion/encoder_backend")).toString() != QString::fromLatin1(ZLAF_BACKEND_V6_HIGH) ||
+            fresh_cfg.value(QStringLiteral("placeholders/cd_auto_load_var"), true).toBool() != false ||
+            zlaf::qt::default_output_folder(&fresh_cfg) != QDir::toNativeSeparators(QDir::cleanPath(custom_out))) {
+            std::fprintf(stderr, "SELF-TEST FAILED: LinuxFirstRunSetupDialog did not persist selected defaults\n");
+            return 1;
+        }
+        if (qEnvironmentVariableIsEmpty("FLATPAK_ID")) {
+            const QString desktop_file = QDir(xdg_dir).filePath(QStringLiteral("applications/com.github.TenPandaBNM.ZLAFStudio.desktop"));
+            const QString mime_file = QDir(xdg_dir).filePath(QStringLiteral("mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml"));
+            if (!QFileInfo::exists(desktop_file) || !QFileInfo::exists(mime_file)) {
+                std::fprintf(stderr, "SELF-TEST FAILED: LinuxFirstRunSetupDialog did not write user XDG .desktop or MIME XML\n");
+                return 1;
+            }
+        }
+        if (zlaf::qt::should_show_linux_initial_setup(fresh_cfg, false)) {
+            std::fprintf(stderr, "SELF-TEST FAILED: completed setup triggered should_show_linux_initial_setup again\n");
+            return 1;
+        }
+
+        QSettings upgrade_cfg(setup_tmp.filePath(QStringLiteral("upgrade_linux.ini")), QSettings::IniFormat);
+        upgrade_cfg.setValue(QStringLiteral("appearance/theme"), QStringLiteral("light"));
+        if (zlaf::qt::should_show_linux_initial_setup(upgrade_cfg, false) ||
+            upgrade_cfg.value(QStringLiteral("appearance/theme")).toString() != QStringLiteral("light")) {
+            std::fprintf(stderr, "SELF-TEST FAILED: simulated upgrade QSettings was not preserved silently\n");
+            return 1;
+        }
+    }
+
     win.close();
     QApplication::processEvents();
-    std::printf("7ZLAF-Studio Qt6 C++23 self-test passed (6 pages, 8 Settings tabs, About, Changelog, Mini Player, Full Screen).\n");
+    std::printf("7ZLAF-Studio Qt6 C++23 self-test passed (6 pages, 8 Settings tabs, About, Changelog, Mini Player, Full Screen, First-Run Setup).\n");
     std::fflush(stdout);
     return 0;
 }
@@ -196,6 +259,22 @@ int run_dump_screenshots(zlaf::qt::PreviewWindow &win, const QString &out_dir_pa
     fs->grab().save(out_dir.filePath(QStringLiteral("12_full_screen.png")));
     fs->close();
 
+    {
+        QTemporaryDir setup_shot_tmp;
+        QSettings setup_shot_cfg(setup_shot_tmp.filePath(QStringLiteral("shot_setup.ini")), QSettings::IniFormat);
+        zlaf::qt::LinuxFirstRunSetupDialog setup_dlg(&setup_shot_cfg, setup_shot_tmp.filePath(QStringLiteral("xdg")));
+        const int dark_idx = setup_dlg.theme_combo()->findData(QStringLiteral("dark"));
+        if (dark_idx >= 0) setup_dlg.theme_combo()->setCurrentIndex(dark_idx);
+        setup_dlg.resize(760, 740);
+        setup_dlg.show();
+        for (int i = 0; i < 6; ++i) {
+            QApplication::processEvents();
+            QThread::msleep(25);
+        }
+        setup_dlg.grab().save(out_dir.filePath(QStringLiteral("13_linux_initial_setup.png")));
+        setup_dlg.close();
+    }
+
     win.close();
     QApplication::processEvents();
     return 0;
@@ -205,11 +284,14 @@ int run_dump_screenshots(zlaf::qt::PreviewWindow &win, const QString &out_dir_pa
 
 int main(int argc, char *argv[]) {
     bool self_test = false;
+    bool force_first_run_setup = false;
     QString dump_dir;
     QString demo_track;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--self-test") == 0) {
             self_test = true;
+        } else if (std::strcmp(argv[i], "--first-run-setup") == 0) {
+            force_first_run_setup = true;
         } else if (std::strcmp(argv[i], "--dump-screenshots") == 0 && i + 1 < argc) {
             dump_dir = QString::fromLocal8Bit(argv[++i]);
         } else if (std::strcmp(argv[i], "--demo-track") == 0 && i + 1 < argc) {
@@ -259,7 +341,14 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    zlaf::qt::PreviewWindow window;
+    QSettings user_settings(QStringLiteral("7ZLAF Studio"), QStringLiteral("Qt Preview"));
+    zlaf::qt::apply_windows_installer_initial_defaults(user_settings);
+    if (zlaf::qt::should_show_linux_initial_setup(user_settings, force_first_run_setup)) {
+        zlaf::qt::LinuxFirstRunSetupDialog setup_dialog(&user_settings);
+        setup_dialog.exec();
+    }
+
+    zlaf::qt::PreviewWindow window(&user_settings);
     window.show();
     if (!cli_paths.isEmpty()) {
         QTimer::singleShot(0, &window, [&window, cli_paths]() {

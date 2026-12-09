@@ -112,7 +112,8 @@ Worker budgets query in-process `lfreist/hwinfo` logical CPUs (with OS fallback)
 ## 6. Qt 6 Studio Frontend (`apps/studio/`) & Wayland Policy
 
 - **Aero & Mica Visuals:** Light/Dark Aero and Flat QSS themes, `GlassBackground` (blurred cover-art backdrop, Windows 7 diagonal light shafts, cubic Bezier ribbon, simulated edge refraction), Windows 11 DWM Mica (`DWMWA_SYSTEMBACKDROP_TYPE = 38`), responsive two-column `Music player` (`< 1120 px` vs `>= 1120 px`), wrapping 8-tab `Settings` dialog, `1:2` `PortraitMiniPlayer`, and frameless `Full screen` `Now playing` view.
-- **Linux Native Wayland Only:** Enforces `QT_QPA_PLATFORM=wayland` (`wayland` / `wayland-egl`, including `gamescope --expose-wayland`) and refuses X11/XWayland (`xcb`) fallback.
+- **Linux Native Wayland Only & Fresh-Install Initial Setup (`zlaf_qt_setup.*`):** Enforces `QT_QPA_PLATFORM=wayland` (`wayland` / `wayland-egl`, including `gamescope --expose-wayland`) and refuses X11/XWayland (`xcb`) fallback. On a brand-new Linux install (empty `QSettings` with `setup/initial_setup_completed` unset), `LinuxFirstRunSetupDialog` presents a one-time setup window for the default rip/conversion output folder (`setup/default_output_dir`), Wayland color theme and client translucency, PipeWire/PulseAudio vs direct ALSA (`hw:CARD=...,DEV=...`) bit-perfect output, default V6 encoder mode, CD auto-load and online HTTPS metadata toggles, and optional user `~/.local/share` `.desktop`/MIME integration (existing upgraded configs skip the dialog automatically without modifying saved preferences).
+- **Windows WiX v5 MSI Integration (`packaging/windows/` & `zlaf_qt_media.cpp`):** Persists per-user install and default output folders, Start Menu and Desktop shortcuts, `.7ZLAF` file association, File Explorer folder context menu, `7zlaf-cli.exe` + opt-in user `PATH`, and initial theme/encoder/CD defaults under `HKCU\Software\TenPandaBNM\7ZLAFStudio` (seeded into `QSettings` only when unset).
 
 ---
 
@@ -136,7 +137,7 @@ Worker budgets query in-process `lfreist/hwinfo` logical CPUs (with OS fallback)
 # Build 7zlaf_core, 7ZLAF-Studio, 7zlaf-cli, deploy Qt 6 plugins, and run CTest (Windows & Linux)
 python scripts/build.py --test
 
-# Headless GUI self-test (6 pages, 8 Settings tabs, About, Full change log, Mini player, Full screen)
+# Headless GUI self-test (6 pages, 8 Settings tabs, About, Full change log, Mini player, Full screen, First-run setup)
 .\build\7ZLAF-Studio.exe --self-test
 
 # Cross-language C++23 <-> Python bit-exact parity & FFmpeg container tagger verification

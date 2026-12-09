@@ -145,12 +145,14 @@ if(ZLAF_BUILD_GUI AND NOT ANDROID)
             apps/studio/zlaf_qt_widgets.cpp
             apps/studio/zlaf_qt_media.cpp
             apps/studio/zlaf_qt_pages.cpp
+            apps/studio/zlaf_qt_setup.cpp
             apps/studio/zlaf_qt_window.cpp
             apps/studio/zlaf_qt_resources.qrc
             apps/studio/zlaf_qt_styles.hpp
             apps/studio/zlaf_qt_widgets.hpp
             apps/studio/zlaf_qt_media.hpp
             apps/studio/zlaf_qt_pages.hpp
+            apps/studio/zlaf_qt_setup.hpp
             apps/studio/zlaf_qt_window.hpp
         )
         if(WIN32)

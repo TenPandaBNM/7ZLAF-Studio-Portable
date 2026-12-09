@@ -18,6 +18,10 @@
 #include <cmath>
 #include <cstring>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace zlaf::qt {
 
 namespace {
@@ -138,6 +142,116 @@ QString default_music_folder() {
         dir = QDir::homePath();
     }
     return QDir::toNativeSeparators(dir);
+}
+
+namespace {
+QSettings *g_active_studio_settings = nullptr;
+
+bool is_valid_absolute_output_path(const QString &raw) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty() || !QDir::isAbsolutePath(trimmed)) {
+        return false;
+    }
+    static constexpr const char kBadChars[] = "<>|?*\"";
+    for (char c : kBadChars) {
+        if (c != '\0' && trimmed.contains(QLatin1Char(c))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+#ifdef _WIN32
+QString read_windows_installer_reg_string(const wchar_t *value_name) {
+    wchar_t raw_buf[2048]{};
+    DWORD cb = sizeof(raw_buf) - sizeof(wchar_t);
+    DWORD reg_type = 0;
+    const LSTATUS st = RegGetValueW(
+        HKEY_CURRENT_USER,
+        L"Software\\TenPandaBNM\\7ZLAFStudio",
+        value_name,
+        RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+        &reg_type,
+        raw_buf,
+        &cb
+    );
+    if (st != ERROR_SUCCESS || raw_buf[0] == L'\0') {
+        return QString();
+    }
+    if (reg_type == REG_EXPAND_SZ) {
+        wchar_t exp_buf[2048]{};
+        const DWORD n = ExpandEnvironmentStringsW(raw_buf, exp_buf, 2048);
+        if (n > 0 && n < 2048) {
+            return QString::fromWCharArray(exp_buf).trimmed();
+        }
+    }
+    return QString::fromWCharArray(raw_buf).trimmed();
+}
+#endif
+} // namespace
+
+void set_active_studio_settings(QSettings *settings) {
+    g_active_studio_settings = settings;
+}
+
+QString default_output_folder(QSettings *settings) {
+    QSettings *eff = settings ? settings : g_active_studio_settings;
+    if (eff) {
+        const QString cfg = eff->value(QStringLiteral("setup/default_output_dir")).toString().trimmed();
+        if (is_valid_absolute_output_path(cfg)) {
+            return QDir::toNativeSeparators(QDir::cleanPath(cfg));
+        }
+    }
+#ifdef _WIN32
+    const QString reg_out = read_windows_installer_reg_string(L"OutputDirectory");
+    if (is_valid_absolute_output_path(reg_out)) {
+        return QDir::toNativeSeparators(QDir::cleanPath(reg_out));
+    }
+#endif
+    return default_music_folder();
+}
+
+void apply_windows_installer_initial_defaults(QSettings &settings) {
+#ifdef _WIN32
+    bool changed = false;
+    if (!settings.contains(QStringLiteral("appearance/theme"))) {
+        const QString theme = read_windows_installer_reg_string(L"DefaultColorTheme").toLower();
+        if (theme == QStringLiteral("system") || theme == QStringLiteral("dark") || theme == QStringLiteral("light")) {
+            settings.setValue(QStringLiteral("appearance/theme"), theme);
+            changed = true;
+        }
+    }
+    if (!settings.contains(QStringLiteral("conversion/encoder_backend"))) {
+        const QString enc = read_windows_installer_reg_string(L"DefaultEncoderMode");
+        if (!enc.isEmpty()) {
+            bool invalid = false;
+            const QString norm = normalize_encoder_backend_id(enc, &invalid);
+            if (!invalid) {
+                settings.setValue(QStringLiteral("conversion/encoder_backend"), norm);
+                changed = true;
+            }
+        }
+    }
+    if (!settings.contains(QStringLiteral("placeholders/cd_auto_load_var"))) {
+        const QString cd_auto = read_windows_installer_reg_string(L"DefaultCdAutoLoad");
+        if (cd_auto == QStringLiteral("0") || cd_auto == QStringLiteral("1")) {
+            settings.setValue(QStringLiteral("placeholders/cd_auto_load_var"), cd_auto == QStringLiteral("1"));
+            changed = true;
+        }
+    }
+    if (!settings.contains(QStringLiteral("cd/auto_online_metadata"))) {
+        const QString online_art = read_windows_installer_reg_string(L"DefaultOnlineArt");
+        if (online_art == QStringLiteral("0") || online_art == QStringLiteral("1")) {
+            settings.setValue(QStringLiteral("cd/auto_online_metadata"), online_art == QStringLiteral("1"));
+            changed = true;
+        }
+    }
+    if (changed) {
+        settings.sync();
+    }
+#else
+    (void)settings;
+#endif
 }
 
 QStringList supported_audio_extensions() {

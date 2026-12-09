@@ -40,6 +40,22 @@ foreach ($req in @($changelogSrc, $defaultArtSrc, $lzmaLicSrc,
 if (-not (Test-Path -LiteralPath $wix)) {
 	throw "WiX CLI not found: $wix. Install it with 'dotnet tool install --global wix --version 5.0.2'."
 }
+if (-not $env:DOTNET_ROOT -or -not (Test-Path -LiteralPath (Join-Path $env:DOTNET_ROOT 'dotnet.exe') -PathType Leaf)) {
+	$repoDrive = Split-Path -Qualifier $repoRoot
+	foreach ($dotnetCand in @(
+		$(if ($repoDrive) { Join-Path "$repoDrive\" 'dotnet' }),
+		'F:\dotnet',
+		'C:\Program Files\dotnet'
+	)) {
+		if ($dotnetCand -and (Test-Path -LiteralPath (Join-Path $dotnetCand 'dotnet.exe') -PathType Leaf)) {
+			$env:DOTNET_ROOT = $dotnetCand
+			if (($env:PATH -split ';') -notcontains $dotnetCand) {
+				$env:PATH = "$dotnetCand;$env:PATH"
+			}
+			break
+		}
+	}
+}
 $uiExtension = Join-Path $root '.wix\extensions\WixToolset.UI.wixext\5.0.2\wixext5\WixToolset.UI.wixext.dll'
 if (-not (Test-Path -LiteralPath $uiExtension -PathType Leaf)) {
 	throw "WiX UI extension 5.0.2 not found. From windows, run: wix extension add WixToolset.UI.wixext/5.0.2"
