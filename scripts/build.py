@@ -136,6 +136,14 @@ def main() -> None:
         qt_prefix = _discover_windows_qt6_prefix(drive_anchor)
         if qt_prefix is not None:
             env["PATH"] = f"{qt_prefix / 'bin'};{env.get('PATH', '')}"
+    elif sys.platform.startswith("linux") and not env.get("CXX"):
+        for ver in ("15", "14"):
+            gxx = shutil.which(f"g++-{ver}", path=env.get("PATH"))
+            gcc = shutil.which(f"gcc-{ver}", path=env.get("PATH"))
+            if gxx and gcc:
+                env["CC"] = gcc
+                env["CXX"] = gxx
+                break
 
     cmake = _find_tool("cmake", env)
     if not cmake:

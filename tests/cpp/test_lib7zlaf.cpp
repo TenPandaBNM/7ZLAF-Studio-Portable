@@ -4,6 +4,7 @@
 #include "wav_io.hpp"
 #include "xz_codec.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>

@@ -21,6 +21,7 @@
 #include <QToolButton>
 
 #include <deque>
+#include <functional>
 #include <memory>
 #include <vector>
 
