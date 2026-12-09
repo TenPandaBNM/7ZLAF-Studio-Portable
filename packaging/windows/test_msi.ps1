@@ -163,9 +163,17 @@ Check ($appExes.Count -eq 1) "Expected single 7ZLAF-Studio.exe in MSI, found $($
 $cliExes = @($files | Where-Object { $_ -match '(^|\|)7zlaf-cli\.exe$' })
 Check ($cliExes.Count -eq 1) "Expected single 7zlaf-cli.exe in MSI (no duplicate from AppFiles), found $($cliExes.Count)"
 Check ([bool](-not ($files -match '(^|\|)7ZLAF Qt Preview\.exe$'))) 'Unexpected legacy 7ZLAF Qt Preview.exe in Windows installer'
-Check ([bool](-not ($files -match '(^|\|)(_tkinter\.pyd|tcl86t\.dll|tk86t\.dll|python3.*\.dll|Qt6VirtualKeyboard\.dll)$'))) 'Unexpected Python, Tcl/Tk, or GPL QtVirtualKeyboard runtime bundled in native C++23 MSI'
-foreach ($name in @('7zlaf_core.dll', '7zlaf-cli.exe', 'Qt6Widgets.dll', 'full-changelog.html', 'default-album-art.png', 'liblzma-COPYING.0BSD.txt', 'lfreist-hwinfo-MIT.txt', 'PCI-IDS-LICENSE.txt', 'pci.ids-source.txt')) {
+Check ([bool](-not ($files -match '(^|\|)(_tkinter\.pyd|tcl86t\.dll|tk86t\.dll|python3.*\.dll|Qt6VirtualKeyboard\.dll|dxcompiler\.dll|dxil\.dll)$'))) 'Unexpected Python, Tcl/Tk, GPL QtVirtualKeyboard, or DirectX shader compiler runtime bundled in native C++23 MSI'
+foreach ($name in @(
+	'7zlaf_core.dll', '7zlaf-cli.exe', 'Qt6Widgets.dll',
+	'full-changelog.html', 'default-album-art.png',
+	'NOTICE.txt', 'LGPL-3.0.txt', 'GPL-3.0.txt', 'Qt6-LGPL-NOTICE.txt',
+	'liblzma-COPYING.0BSD.txt', 'lfreist-hwinfo-MIT.txt', 'PCI-IDS-LICENSE.txt', 'pci.ids-source.txt'
+)) {
 	Check ([bool]($files -match ('(^|\|)' + [regex]::Escape($name) + '$'))) "Missing required native runtime or attribution file: $name"
+}
+foreach ($spdxPrefix in @('qtbase-', 'qtimageformats-', 'qtsvg-', 'qttranslations-')) {
+	Check ([bool]($files -match ('(^|\|)' + [regex]::Escape($spdxPrefix) + '[^|]+\.spdx$'))) "Missing required Qt 6 SPDX attribution manifest: $spdxPrefix*.spdx"
 }
 
 $registry = @(Rows 'SELECT `Key`, `Name`, `Value` FROM `Registry`' 3 | ForEach-Object { $_ -join '|' })

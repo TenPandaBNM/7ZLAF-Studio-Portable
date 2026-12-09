@@ -1,13 +1,39 @@
 #!/bin/sh
 set -eu
-if [ "${1:-}" = "--qt-preview" ]; then
+
+n=$#
+i=0
+while [ "$i" -lt "$n" ]; do
+    arg="$1"
     shift
+    case "$arg" in
+        --qt-preview)
+            ;;
+        --classic|-platform|--platform|-platform=*|--platform=*)
+            echo "This native Wayland build does not support the retired X11 classic UI or Qt platform overrides." >&2
+            exit 2
+            ;;
+        --self-test|--first-run-setup)
+            set -- "$@" "$arg"
+            ;;
+        -*)
+            echo "Unsupported launch option: $arg" >&2
+            exit 2
+            ;;
+        *)
+            set -- "$@" "$arg"
+            ;;
+    esac
+    i=$((i + 1))
+done
+
+if [ "${1:-}" != "--self-test" ]; then
+    if [ -z "${WAYLAND_DISPLAY:-}${WAYLAND_SOCKET:-}" ] && [ ! -S "${XDG_RUNTIME_DIR:-/nonexistent}/wayland-0" ]; then
+        echo "7ZLAF Studio requires an active Wayland compositor session (WAYLAND_DISPLAY is unset and no wayland-0 socket was found)." >&2
+        exit 1
+    fi
 fi
-if [ "$#" -ne 0 ]; then
-    echo "This Wayland-only preview does not accept launch arguments or support the classic X11 application." >&2
-    exit 2
-fi
-# The application validates the compositor socket and records actionable startup errors.
+
 unset DISPLAY
 export QT_QPA_PLATFORM=wayland
-exec "/app/lib/zlaf-qt-preview/7ZLAF Qt Preview"
+exec "/app/bin/7zlaf-studio" "$@"

@@ -1,0 +1,698 @@
+package com.github.tenpandabnm.zlafplayer.decoder
+
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.pow
+import kotlin.math.roundToLong
+
+internal data class FlacProbeMetadata(
+    val sampleRate: Int,
+    val channels: Int,
+    val bitsPerSample: Int,
+    val totalSamples: Long,
+    val tags: Map<String, String>,
+    val artwork: ByteArray?,
+)
+
+internal object UncompressedAudioReader {
+    fun tryDecodeToPcmFile(
+        inputFile: File,
+        outputFile: File,
+        checkCancelled: () -> Unit,
+    ): DecodedAudio? {
+        if (inputFile.length() < 12L) return null
+        val header = ByteArray(12)
+        RandomAccessFile(inputFile, "r").use { raf ->
+            raf.readFully(header)
+        }
+        val magic4 = String(header, 0, 4, Charsets.ISO_8859_1)
+        val formType = String(header, 8, 4, Charsets.ISO_8859_1)
+        return when {
+            magic4 == "RIFF" && formType == "WAVE" -> decodeWave(inputFile, outputFile, checkCancelled)
+            magic4 == "FORM" && (formType == "AIFF" || formType == "AIFC") ->
+                decodeAiff(inputFile, outputFile, formType == "AIFC", checkCancelled)
+            magic4 == "caff" -> decodeCaf(inputFile, outputFile, checkCancelled)
+            else -> null
+        }
+    }
+
+    fun probeFlacMetadata(inputFile: File): FlacProbeMetadata? {
+        if (inputFile.length() < 42L) return null
+        RandomAccessFile(inputFile, "r").use { raf ->
+            val magic = ByteArray(4)
+            raf.readFully(magic)
+            if (String(magic, Charsets.ISO_8859_1) != "fLaC") return null
+
+            var sampleRate = 0
+            var channels = 0
+            var bitsPerSample = 0
+            var totalSamples = 0L
+            val tags = LinkedHashMap<String, String>()
+            var artwork: ByteArray? = null
+
+            var isLast = false
+            while (!isLast && raf.filePointer + 4 <= raf.length()) {
+                val blockHdr = raf.readUnsignedByte()
+                isLast = (blockHdr and 0x80) != 0
+                val blockType = blockHdr and 0x7f
+                val blockLen = (raf.readUnsignedByte() shl 16) or
+                    (raf.readUnsignedByte() shl 8) or
+                    raf.readUnsignedByte()
+                val nextPos = raf.filePointer + blockLen
+                if (nextPos > raf.length()) break
+
+                if (blockType == 0 && blockLen >= 34) {
+                    val si = ByteArray(34)
+                    raf.readFully(si)
+                    sampleRate = ((si[10].toInt() and 0xff) shl 12) or
+                        ((si[11].toInt() and 0xff) shl 4) or
+                        ((si[12].toInt() and 0xf0) ushr 4)
+                    channels = (((si[12].toInt() and 0x0e) ushr 1) + 1)
+                    bitsPerSample = (((si[12].toInt() and 0x01) shl 4) or
+                        ((si[13].toInt() and 0xf0) ushr 4)) + 1
+                    totalSamples = ((si[13].toLong() and 0x0fL) shl 32) or
+                        ((si[14].toLong() and 0xffL) shl 24) or
+                        ((si[15].toLong() and 0xffL) shl 16) or
+                        ((si[16].toLong() and 0xffL) shl 8) or
+                        (si[17].toLong() and 0xffL)
+                } else if (blockType == 4 && blockLen in 8..4_194_304) {
+                    val vc = ByteArray(blockLen)
+                    raf.readFully(vc)
+                    parseVorbisComments(vc, tags)
+                } else if (blockType == 6 && artwork == null && blockLen in 32..16_777_216) {
+                    val pic = ByteArray(blockLen)
+                    raf.readFully(pic)
+                    artwork = parseFlacPicture(pic)
+                }
+                raf.seek(nextPos)
+            }
+            if (sampleRate <= 0 || channels <= 0) return null
+            return FlacProbeMetadata(sampleRate, channels, bitsPerSample, totalSamples, tags, artwork)
+        }
+    }
+
+    fun detectMp4ProtectedCodecTag(inputFile: File): Boolean {
+        val len = inputFile.length()
+        if (len < 16L) return false
+        val scanBytes = minOf(len, 512_000L).toInt()
+        val buf = ByteArray(scanBytes)
+        RandomAccessFile(inputFile, "r").use { it.readFully(buf) }
+        val isIsoBmff = scanBytes >= 12 &&
+            buf[4] == 'f'.code.toByte() &&
+            buf[5] == 't'.code.toByte() &&
+            buf[6] == 'y'.code.toByte() &&
+            buf[7] == 'p'.code.toByte()
+        if (!isIsoBmff) return false
+        return scanIsoBmffBoxesForProtection(buf, 0, scanBytes)
+    }
+
+    private fun scanIsoBmffBoxesForProtection(buf: ByteArray, start: Int, limit: Int): Boolean {
+        var pos = start
+        while (pos + 8 <= limit) {
+            val size32 = readU32BeLong(buf, pos)
+            val type = String(buf, pos + 4, 4, Charsets.ISO_8859_1)
+            val headerLen = if (size32 == 1L) 16 else 8
+            val boxSize = when {
+                size32 == 0L -> (limit - pos).toLong()
+                size32 == 1L -> {
+                    if (pos + 16 > limit) return false
+                    (readU32BeLong(buf, pos + 8) shl 32) or readU32BeLong(buf, pos + 12)
+                }
+                else -> size32
+            }
+            if (boxSize < headerLen || pos + boxSize > limit) break
+            if (isProtectedCodecTag(type)) return true
+            val boxEnd = (pos + boxSize).toInt()
+            when (type) {
+                "moov", "trak", "mdia", "minf", "stbl", "udta" -> {
+                    if (scanIsoBmffBoxesForProtection(buf, pos + headerLen, boxEnd)) return true
+                }
+                "stsd" -> {
+                    if (pos + headerLen + 8 <= boxEnd &&
+                        scanIsoBmffBoxesForProtection(buf, pos + headerLen + 8, boxEnd)
+                    ) return true
+                }
+            }
+            pos = boxEnd
+        }
+        return false
+    }
+
+    private fun parseVorbisComments(vc: ByteArray, tags: MutableMap<String, String>) {
+        if (vc.size < 8) return
+        var p = 0
+        val vendorLen = readI32Le(vc, p); p += 4
+        if (vendorLen < 0 || p + vendorLen + 4 > vc.size) return
+        p += vendorLen
+        val count = readI32Le(vc, p); p += 4
+        if (count < 0 || count > 4096) return
+        repeat(count) {
+            if (p + 4 > vc.size) return
+            val cLen = readI32Le(vc, p); p += 4
+            if (cLen < 0 || p + cLen > vc.size) return
+            val entry = String(vc, p, cLen, Charsets.UTF_8)
+            p += cLen
+            val eq = entry.indexOf('=')
+            if (eq > 0) {
+                val k = entry.substring(0, eq).trim().lowercase()
+                val v = entry.substring(eq + 1).trim()
+                if ((k == "title" || k == "artist") && v.isNotEmpty() && !tags.containsKey(k)) {
+                    tags[k] = v
+                }
+            }
+        }
+    }
+
+    private fun parseFlacPicture(pic: ByteArray): ByteArray? {
+        var p = 4 // skip picture type
+        if (p + 4 > pic.size) return null
+        val mimeLen = readI32Be(pic, p); p += 4
+        if (mimeLen < 0 || p + mimeLen + 4 > pic.size) return null
+        p += mimeLen
+        val descLen = readI32Be(pic, p); p += 4
+        if (descLen < 0 || p + descLen + 20 > pic.size) return null
+        p += descLen + 16 // skip width, height, depth, colors
+        val dataLen = readI32Be(pic, p); p += 4
+        if (dataLen <= 0 || p + dataLen > pic.size) return null
+        return pic.copyOfRange(p, p + dataLen)
+    }
+
+    private fun decodeWave(
+        inputFile: File,
+        outputFile: File,
+        checkCancelled: () -> Unit,
+    ): DecodedAudio {
+        RandomAccessFile(inputFile, "r").use { raf ->
+            raf.seek(12L)
+            var audioFormat = 0
+            var channels = 0
+            var sampleRate = 0
+            var bitsPerSample = 0
+            var isFloat = false
+            var dataOffset = -1L
+            var dataSize = 0L
+            val tags = LinkedHashMap<String, String>()
+
+            while (raf.filePointer + 8 <= raf.length()) {
+                val idBytes = ByteArray(4)
+                raf.readFully(idBytes)
+                val id = String(idBytes, Charsets.ISO_8859_1)
+                val chunkSize = readU32LeRaf(raf)
+                val chunkStart = raf.filePointer
+                val boundedEnd = minOf(raf.length(), chunkStart + chunkSize)
+
+                when (id) {
+                    "fmt " -> {
+                        if (chunkSize < 16L) throw IOException("Truncated WAV fmt chunk")
+                        audioFormat = readU16LeRaf(raf)
+                        channels = readU16LeRaf(raf)
+                        sampleRate = readU32LeRaf(raf).toInt()
+                        raf.skipBytes(6) // byteRate (4) + blockAlign (2)
+                        bitsPerSample = readU16LeRaf(raf)
+                        if (audioFormat == 0xfffe && chunkSize >= 40L) {
+                            val cbSize = readU16LeRaf(raf)
+                            if (cbSize >= 22) {
+                                val validBits = readU16LeRaf(raf)
+                                if (validBits > 0) bitsPerSample = validBits
+                                raf.skipBytes(4) // channelMask
+                                val subFmt = readU16LeRaf(raf)
+                                val guidTail = ByteArray(14)
+                                raf.readFully(guidTail)
+                                val ksMediaTail = byteArrayOf(
+                                    0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+                                    0x80.toByte(), 0x00, 0x00, 0xAA.toByte(), 0x00, 0x38, 0x9B.toByte(), 0x71,
+                                )
+                                if (!guidTail.contentEquals(ksMediaTail)) {
+                                    throw IOException("Unsupported extensible WAV subformat")
+                                }
+                                audioFormat = subFmt
+                            }
+                        }
+                        isFloat = when (audioFormat) {
+                            1 -> false
+                            3 -> true
+                            else -> throw IOException("Unsupported WAV format tag: $audioFormat")
+                        }
+                    }
+                    "data" -> {
+                        dataOffset = chunkStart
+                        dataSize = boundedEnd - chunkStart
+                    }
+                    "LIST" -> {
+                        if (chunkSize >= 4L) {
+                            val listType = ByteArray(4)
+                            raf.readFully(listType)
+                            if (String(listType, Charsets.ISO_8859_1) == "INFO") {
+                                parseRiffInfoTags(raf, boundedEnd, tags)
+                            }
+                        }
+                    }
+                }
+                val paddedNext = chunkStart + chunkSize + (chunkSize and 1L)
+                if (paddedNext < chunkStart || paddedNext >= raf.length()) break
+                raf.seek(paddedNext)
+            }
+
+            if (dataOffset < 0 || sampleRate <= 0) throw IOException("Invalid WAV file: missing fmt or data chunk")
+            if (channels !in 1..2) throw IOException("Only mono and stereo audio are supported")
+            val srcBytesPerSample = when {
+                isFloat && bitsPerSample == 32 -> 4
+                !isFloat && bitsPerSample == 8 -> 1
+                !isFloat && bitsPerSample == 16 -> 2
+                !isFloat && bitsPerSample == 24 -> 3
+                !isFloat && bitsPerSample == 32 -> 4
+                else -> throw IOException("Unsupported WAV bit depth: $bitsPerSample")
+            }
+            val dstSampleWidth = srcBytesPerSample
+            val srcFrameSize = channels * srcBytesPerSample
+            val validBytes = dataSize - (dataSize % srcFrameSize)
+            if (validBytes <= 0L) throw IOException("Decoded WAV audio is empty")
+            val framesLong = validBytes / srcFrameSize
+            if (framesLong > Int.MAX_VALUE) throw IOException("Decoded audio is too long")
+
+            raf.seek(dataOffset)
+            outputFile.outputStream().buffered().use { out ->
+                val chunkFrames = 8192
+                val inBuf = ByteArray(srcFrameSize * chunkFrames)
+                var remaining = validBytes
+                while (remaining > 0L) {
+                    checkCancelled()
+                    val toRead = minOf(remaining, inBuf.size.toLong()).toInt()
+                    raf.readFully(inBuf, 0, toRead)
+                    if (!isFloat) {
+                        out.write(inBuf, 0, toRead)
+                    } else {
+                        val outBuf = ByteArray(toRead)
+                        val bbIn = ByteBuffer.wrap(inBuf, 0, toRead).order(ByteOrder.LITTLE_ENDIAN)
+                        val bbOut = ByteBuffer.wrap(outBuf).order(ByteOrder.LITTLE_ENDIAN)
+                        repeat(toRead / 4) {
+                            val f = bbIn.float.coerceIn(-1.0f, 1.0f)
+                            val s32 = (f.toDouble() * 2147483647.0).roundToLong()
+                                .coerceIn(-2147483648L, 2147483647L).toInt()
+                            bbOut.putInt(s32)
+                        }
+                        out.write(outBuf)
+                    }
+                    remaining -= toRead
+                }
+            }
+
+            return DecodedAudio(
+                metadata = mapOf("tags" to tags, "art_bytes" to null),
+                channels = channels,
+                sampleWidth = dstSampleWidth,
+                sampleRate = sampleRate,
+                numFrames = framesLong.toInt(),
+                pcm = ByteArray(0),
+                pcmFile = outputFile,
+            )
+        }
+    }
+
+    private fun parseRiffInfoTags(raf: RandomAccessFile, endPos: Long, tags: MutableMap<String, String>) {
+        while (raf.filePointer + 8 <= endPos) {
+            val idBytes = ByteArray(4)
+            raf.readFully(idBytes)
+            val id = String(idBytes, Charsets.ISO_8859_1)
+            val sz = readU32LeRaf(raf)
+            val start = raf.filePointer
+            if (sz in 1..65536 && start + sz <= endPos && (id == "INAM" || id == "IART")) {
+                val raw = ByteArray(sz.toInt())
+                raf.readFully(raw)
+                val str = String(raw, Charsets.UTF_8).trimEnd('\u0000', ' ', '\r', '\n')
+                if (str.isNotBlank()) {
+                    tags[if (id == "INAM") "title" else "artist"] = str
+                }
+            }
+            val next = start + sz + (sz and 1L)
+            if (next < start || next > endPos) break
+            raf.seek(next)
+        }
+    }
+
+    private fun decodeAiff(
+        inputFile: File,
+        outputFile: File,
+        isAifc: Boolean,
+        checkCancelled: () -> Unit,
+    ): DecodedAudio {
+        RandomAccessFile(inputFile, "r").use { raf ->
+            raf.seek(12L)
+            var channels = 0
+            var numFrames = 0L
+            var sampleSizeBits = 0
+            var sampleRate = 0
+            var compression = "NONE"
+            var ssndDataOffset = -1L
+            var ssndDataBytes = 0L
+            val tags = LinkedHashMap<String, String>()
+
+            while (raf.filePointer + 8 <= raf.length()) {
+                val idBytes = ByteArray(4)
+                raf.readFully(idBytes)
+                val id = String(idBytes, Charsets.ISO_8859_1)
+                val sz = readU32BeRaf(raf)
+                val start = raf.filePointer
+                val boundedEnd = minOf(raf.length(), start + sz)
+
+                when (id) {
+                    "COMM" -> {
+                        if (sz < 18L) throw IOException("Truncated AIFF COMM chunk")
+                        channels = raf.readUnsignedShort()
+                        numFrames = readU32BeRaf(raf)
+                        sampleSizeBits = raf.readUnsignedShort()
+                        val ext80 = ByteArray(10)
+                        raf.readFully(ext80)
+                        sampleRate = parseIeee80ExtendedSampleRate(ext80)
+                        if (isAifc && sz >= 22L) {
+                            val compBytes = ByteArray(4)
+                            raf.readFully(compBytes)
+                            compression = String(compBytes, Charsets.ISO_8859_1)
+                        }
+                    }
+                    "SSND" -> {
+                        if (sz >= 8L) {
+                            val offset = readU32BeRaf(raf)
+                            raf.skipBytes(4) // blockSize
+                            ssndDataOffset = raf.filePointer + offset
+                            ssndDataBytes = maxOf(0L, boundedEnd - ssndDataOffset)
+                        }
+                    }
+                    "NAME", "AUTH" -> {
+                        if (sz in 1..65536 && start + sz <= raf.length()) {
+                            val raw = ByteArray(sz.toInt())
+                            raf.readFully(raw)
+                            val str = String(raw, Charsets.UTF_8).trimEnd('\u0000', ' ')
+                            if (str.isNotBlank()) {
+                                tags[if (id == "NAME") "title" else "artist"] = str
+                            }
+                        }
+                    }
+                }
+                val next = start + sz + (sz and 1L)
+                if (next < start || next >= raf.length()) break
+                raf.seek(next)
+            }
+
+            if (ssndDataOffset < 0 || sampleRate <= 0 || numFrames <= 0L) {
+                throw IOException("Invalid AIFF file")
+            }
+            if (channels !in 1..2) throw IOException("Only mono and stereo audio are supported")
+            val littleEndian = when (compression) {
+                "NONE", "twos", "fl32", "FL32" -> false
+                "sowt" -> true
+                else -> throw IOException("Unsupported AIFC compression: $compression")
+            }
+            val isFloat = compression.equals("fl32", ignoreCase = true)
+            val sampleWidth = when (sampleSizeBits) {
+                in 1..8 -> 1
+                in 9..16 -> 2
+                in 17..24 -> 3
+                in 25..32 -> 4
+                else -> throw IOException("Unsupported AIFF sample size: $sampleSizeBits")
+            }
+            val frameSize = channels * sampleWidth
+            val maxFramesFromData = ssndDataBytes / frameSize
+            val actualFrames = minOf(numFrames, maxFramesFromData)
+            if (actualFrames <= 0L || actualFrames > Int.MAX_VALUE) {
+                throw IOException("Decoded AIFF audio is empty or too long")
+            }
+
+            raf.seek(ssndDataOffset)
+            transcodeLinearPcmToLittleEndian(
+                raf = raf,
+                outputFile = outputFile,
+                totalBytes = actualFrames * frameSize,
+                sampleWidth = sampleWidth,
+                isLittleEndian = littleEndian,
+                isFloat = isFloat,
+                signedEightBit = true,
+                checkCancelled = checkCancelled,
+            )
+
+            return DecodedAudio(
+                metadata = mapOf("tags" to tags, "art_bytes" to null),
+                channels = channels,
+                sampleWidth = sampleWidth,
+                sampleRate = sampleRate,
+                numFrames = actualFrames.toInt(),
+                pcm = ByteArray(0),
+                pcmFile = outputFile,
+            )
+        }
+    }
+
+    private fun decodeCaf(
+        inputFile: File,
+        outputFile: File,
+        checkCancelled: () -> Unit,
+    ): DecodedAudio {
+        RandomAccessFile(inputFile, "r").use { raf ->
+            raf.seek(4L)
+            val version = raf.readUnsignedShort()
+            raf.skipBytes(2) // flags
+            if (version != 1) throw IOException("Unsupported CAF version: $version")
+
+            var sampleRate = 0
+            var formatId = ""
+            var formatFlags = 0
+            var bytesPerPacket = 0
+            var framesPerPacket = 0
+            var channels = 0
+            var bitsPerChannel = 0
+            var dataOffset = -1L
+            var dataBytes = 0L
+            val tags = LinkedHashMap<String, String>()
+
+            while (raf.filePointer + 12 <= raf.length()) {
+                val typeBytes = ByteArray(4)
+                raf.readFully(typeBytes)
+                val chunkType = String(typeBytes, Charsets.ISO_8859_1)
+                val chunkSize = raf.readLong()
+                val start = raf.filePointer
+                val effectiveSize = if (chunkSize < 0L) (raf.length() - start) else chunkSize
+                val boundedEnd = minOf(raf.length(), start + effectiveSize)
+
+                when (chunkType) {
+                    "desc" -> {
+                        if (effectiveSize < 32L) throw IOException("Truncated CAF desc chunk")
+                        sampleRate = java.lang.Double.longBitsToDouble(raf.readLong()).roundToLong().toInt()
+                        val fmtBytes = ByteArray(4)
+                        raf.readFully(fmtBytes)
+                        formatId = String(fmtBytes, Charsets.ISO_8859_1)
+                        formatFlags = raf.readInt()
+                        bytesPerPacket = raf.readInt()
+                        framesPerPacket = raf.readInt()
+                        channels = raf.readInt()
+                        bitsPerChannel = raf.readInt()
+                    }
+                    "data" -> {
+                        if (effectiveSize >= 4L) {
+                            raf.skipBytes(4) // mEditCount
+                            dataOffset = raf.filePointer
+                            dataBytes = maxOf(0L, boundedEnd - dataOffset)
+                        }
+                    }
+                    "info" -> {
+                        if (effectiveSize in 4..262_144) {
+                            val numEntries = raf.readInt()
+                            val raw = ByteArray((boundedEnd - raf.filePointer).toInt())
+                            raf.readFully(raw)
+                            parseCafInfoStrings(raw, numEntries, tags)
+                        }
+                    }
+                }
+                if (chunkSize < 0L || boundedEnd < start || boundedEnd >= raf.length()) break
+                raf.seek(boundedEnd)
+            }
+
+            if (formatId != "lpcm" || framesPerPacket != 1) {
+                throw IOException("Unsupported CAF codec: $formatId")
+            }
+            if (dataOffset < 0 || sampleRate <= 0) throw IOException("Invalid CAF audio stream")
+            if (channels !in 1..2) throw IOException("Only mono and stereo audio are supported")
+            val isFloat = (formatFlags and 1) != 0
+            val isLittleEndian = (formatFlags and 2) != 0
+            val sampleWidth = when (bitsPerChannel) {
+                8 -> 1
+                16 -> 2
+                24 -> 3
+                32 -> 4
+                else -> throw IOException("Unsupported CAF bit depth: $bitsPerChannel")
+            }
+            val frameSize = if (bytesPerPacket > 0) bytesPerPacket else (channels * sampleWidth)
+            if (frameSize != channels * sampleWidth) {
+                throw IOException("Unsupported non-packed CAF frame layout")
+            }
+            val validBytes = dataBytes - (dataBytes % frameSize)
+            if (validBytes <= 0L) throw IOException("Decoded CAF audio is empty")
+            val framesLong = validBytes / frameSize
+            if (framesLong > Int.MAX_VALUE) throw IOException("Decoded audio is too long")
+
+            raf.seek(dataOffset)
+            transcodeLinearPcmToLittleEndian(
+                raf = raf,
+                outputFile = outputFile,
+                totalBytes = validBytes,
+                sampleWidth = sampleWidth,
+                isLittleEndian = isLittleEndian,
+                isFloat = isFloat,
+                signedEightBit = true,
+                checkCancelled = checkCancelled,
+            )
+
+            return DecodedAudio(
+                metadata = mapOf("tags" to tags, "art_bytes" to null),
+                channels = channels,
+                sampleWidth = sampleWidth,
+                sampleRate = sampleRate,
+                numFrames = framesLong.toInt(),
+                pcm = ByteArray(0),
+                pcmFile = outputFile,
+            )
+        }
+    }
+
+    private fun parseCafInfoStrings(raw: ByteArray, numEntries: Int, tags: MutableMap<String, String>) {
+        var p = 0
+        fun nextCString(): String? {
+            if (p >= raw.size) return null
+            val start = p
+            while (p < raw.size && raw[p].toInt() != 0) p++
+            val s = String(raw, start, p - start, Charsets.UTF_8)
+            if (p < raw.size) p++
+            return s
+        }
+        repeat(numEntries.coerceIn(0, 512)) {
+            val k = nextCString()?.trim()?.lowercase() ?: return
+            val v = nextCString()?.trim() ?: return
+            if ((k == "title" || k == "artist") && v.isNotEmpty() && !tags.containsKey(k)) {
+                tags[k] = v
+            }
+        }
+    }
+
+    private fun transcodeLinearPcmToLittleEndian(
+        raf: RandomAccessFile,
+        outputFile: File,
+        totalBytes: Long,
+        sampleWidth: Int,
+        isLittleEndian: Boolean,
+        isFloat: Boolean,
+        signedEightBit: Boolean,
+        checkCancelled: () -> Unit,
+    ) {
+        outputFile.outputStream().buffered().use { out ->
+            val bufSize = sampleWidth * 16384
+            val inBuf = ByteArray(bufSize)
+            val outBuf = ByteArray(bufSize)
+            var remaining = totalBytes
+            while (remaining > 0L) {
+                checkCancelled()
+                val toRead = minOf(remaining, inBuf.size.toLong()).toInt()
+                raf.readFully(inBuf, 0, toRead)
+                if (isFloat && sampleWidth == 4) {
+                    val bbIn = ByteBuffer.wrap(inBuf, 0, toRead)
+                        .order(if (isLittleEndian) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN)
+                    val bbOut = ByteBuffer.wrap(outBuf, 0, toRead).order(ByteOrder.LITTLE_ENDIAN)
+                    repeat(toRead / 4) {
+                        val f = bbIn.float.coerceIn(-1.0f, 1.0f)
+                        val s32 = (f.toDouble() * 2147483647.0).roundToLong()
+                            .coerceIn(-2147483648L, 2147483647L).toInt()
+                        bbOut.putInt(s32)
+                    }
+                    out.write(outBuf, 0, toRead)
+                } else if (sampleWidth == 1) {
+                    if (signedEightBit) {
+                        for (i in 0 until toRead) {
+                            outBuf[i] = ((inBuf[i].toInt() + 128) and 0xff).toByte()
+                        }
+                        out.write(outBuf, 0, toRead)
+                    } else {
+                        out.write(inBuf, 0, toRead)
+                    }
+                } else if (isLittleEndian) {
+                    out.write(inBuf, 0, toRead)
+                } else {
+                    when (sampleWidth) {
+                        2 -> {
+                            var i = 0
+                            while (i < toRead) {
+                                outBuf[i] = inBuf[i + 1]
+                                outBuf[i + 1] = inBuf[i]
+                                i += 2
+                            }
+                        }
+                        3 -> {
+                            var i = 0
+                            while (i < toRead) {
+                                outBuf[i] = inBuf[i + 2]
+                                outBuf[i + 1] = inBuf[i + 1]
+                                outBuf[i + 2] = inBuf[i]
+                                i += 3
+                            }
+                        }
+                        4 -> {
+                            var i = 0
+                            while (i < toRead) {
+                                outBuf[i] = inBuf[i + 3]
+                                outBuf[i + 1] = inBuf[i + 2]
+                                outBuf[i + 2] = inBuf[i + 1]
+                                outBuf[i + 3] = inBuf[i]
+                                i += 4
+                            }
+                        }
+                    }
+                    out.write(outBuf, 0, toRead)
+                }
+                remaining -= toRead
+            }
+        }
+    }
+
+    private fun parseIeee80ExtendedSampleRate(bytes: ByteArray): Int {
+        val exp = (((bytes[0].toInt() and 0x7f) shl 8) or (bytes[1].toInt() and 0xff)) - 16383
+        var mantissa = 0UL
+        for (i in 2 until 10) {
+            mantissa = (mantissa shl 8) or (bytes[i].toInt() and 0xff).toULong()
+        }
+        if (mantissa == 0UL || exp < -30 || exp > 40) return 0
+        val rate = mantissa.toDouble() * 2.0.pow(exp - 63)
+        return rate.roundToLong().coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+    }
+
+    private fun readU16LeRaf(raf: RandomAccessFile): Int {
+        val b0 = raf.readUnsignedByte()
+        val b1 = raf.readUnsignedByte()
+        return b0 or (b1 shl 8)
+    }
+
+    private fun readU32LeRaf(raf: RandomAccessFile): Long {
+        val b0 = raf.readUnsignedByte().toLong()
+        val b1 = raf.readUnsignedByte().toLong()
+        val b2 = raf.readUnsignedByte().toLong()
+        val b3 = raf.readUnsignedByte().toLong()
+        return b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
+    }
+
+    private fun readU32BeRaf(raf: RandomAccessFile): Long =
+        raf.readInt().toLong() and 0xffffffffL
+
+    private fun readI32Le(b: ByteArray, p: Int): Int =
+        (b[p].toInt() and 0xff) or
+            ((b[p + 1].toInt() and 0xff) shl 8) or
+            ((b[p + 2].toInt() and 0xff) shl 16) or
+            ((b[p + 3].toInt() and 0xff) shl 24)
+
+    private fun readI32Be(b: ByteArray, p: Int): Int =
+        ((b[p].toInt() and 0xff) shl 24) or
+            ((b[p + 1].toInt() and 0xff) shl 16) or
+            ((b[p + 2].toInt() and 0xff) shl 8) or
+            (b[p + 3].toInt() and 0xff)
+
+    private fun readU32BeLong(b: ByteArray, p: Int): Long =
+        readI32Be(b, p).toLong() and 0xffffffffL
+}

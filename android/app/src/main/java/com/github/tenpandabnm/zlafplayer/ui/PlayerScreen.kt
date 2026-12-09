@@ -89,13 +89,13 @@ fun PlayerScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     Text("XZ for Java 1.12 is used under the 0BSD licence.")
-                    Text("FFmpegKit and FFmpeg are used under the LGPL 3.0 licence.")
+                    Text("AndroidX, Jetpack Compose, Media3, and Kotlin libraries are used under the Apache License 2.0.")
                 }
             },
             confirmButton = {
                 Row {
                     TextButton(onClick = { uriHandler.openUri("https://github.com/TenPandaBNM/7ZLAF-Studio-Portable") }) { Text("GitHub") }
-                    TextButton(onClick = { uriHandler.openUri("https://github.com/ffmpegkit-maintained/ffmpeg") }) { Text("FFmpegKit") }
+                    TextButton(onClick = { uriHandler.openUri("https://tukaani.org/xz/java.html") }) { Text("XZ for Java") }
                     TextButton(onClick = { onAboutChange(false) }) { Text("Close") }
                 }
             },

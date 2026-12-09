@@ -26,9 +26,14 @@ if (-not (Test-Path -LiteralPath $qtWidgets -PathType Leaf)) {
 
 $changelogSrc = Join-Path $repoRoot 'assets\full-changelog.html'
 $defaultArtSrc = Join-Path $repoRoot 'assets\default-album-art.png'
-$lzmaLicSrc = Join-Path $repoRoot 'third_party\licenses\liblzma-COPYING.0BSD.txt'
+$noticeSrc = Join-Path $repoRoot 'NOTICE'
+$tpLicDir = Join-Path $repoRoot 'third_party\licenses'
+$lzmaLicSrc = Join-Path $tpLicDir 'liblzma-COPYING.0BSD.txt'
+$lgplLicSrc = Join-Path $tpLicDir 'LGPL-3.0.txt'
+$gplLicSrc = Join-Path $tpLicDir 'GPL-3.0.txt'
+$qtNoticeSrc = Join-Path $tpLicDir 'Qt6-LGPL-NOTICE.txt'
 $hwinfoLicDir = Join-Path $repoRoot 'third_party\hwinfo\prebuilt\licenses'
-foreach ($req in @($changelogSrc, $defaultArtSrc, $lzmaLicSrc,
+foreach ($req in @($changelogSrc, $defaultArtSrc, $noticeSrc, $lzmaLicSrc, $lgplLicSrc, $gplLicSrc, $qtNoticeSrc,
                    (Join-Path $hwinfoLicDir 'lfreist-hwinfo-MIT.txt'),
                    (Join-Path $hwinfoLicDir 'PCI-IDS-LICENSE.txt'),
                    (Join-Path $hwinfoLicDir 'pci.ids-source.txt'))) {
@@ -67,7 +72,7 @@ if (Test-Path -LiteralPath $stageDir) {
 }
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
-foreach ($binName in @('7ZLAF-Studio.exe', '7zlaf_core.dll', '7zlaf-cli.exe', 'dxcompiler.dll', 'dxil.dll')) {
+foreach ($binName in @('7ZLAF-Studio.exe', '7zlaf_core.dll', '7zlaf-cli.exe')) {
 	$cand = Join-Path $AppDir $binName
 	if (Test-Path -LiteralPath $cand -PathType Leaf) {
 		Copy-Item -LiteralPath $cand -Destination $stageDir
@@ -93,9 +98,54 @@ Copy-Item -LiteralPath $changelogSrc -Destination (Join-Path $stageDir 'full-cha
 Copy-Item -LiteralPath $defaultArtSrc -Destination (Join-Path $stageDir 'default-album-art.png')
 $licOut = Join-Path $stageDir 'licenses'
 New-Item -ItemType Directory -Path $licOut -Force | Out-Null
+Copy-Item -LiteralPath $noticeSrc -Destination (Join-Path $licOut 'NOTICE.txt')
 Copy-Item -LiteralPath $lzmaLicSrc -Destination (Join-Path $licOut 'liblzma-COPYING.0BSD.txt')
+Copy-Item -LiteralPath $lgplLicSrc -Destination (Join-Path $licOut 'LGPL-3.0.txt')
+Copy-Item -LiteralPath $gplLicSrc -Destination (Join-Path $licOut 'GPL-3.0.txt')
+Copy-Item -LiteralPath $qtNoticeSrc -Destination (Join-Path $licOut 'Qt6-LGPL-NOTICE.txt')
 foreach ($licName in @('lfreist-hwinfo-MIT.txt', 'PCI-IDS-LICENSE.txt', 'pci.ids-source.txt')) {
 	Copy-Item -LiteralPath (Join-Path $hwinfoLicDir $licName) -Destination (Join-Path $licOut $licName)
+}
+
+$sbomDir = $null
+$buildLicDir = Join-Path $AppDir 'licenses'
+if ((Test-Path -LiteralPath $buildLicDir -PathType Container) -and (Get-ChildItem -LiteralPath $buildLicDir -Filter 'qtbase-*.spdx' -File -ErrorAction SilentlyContinue)) {
+	$sbomDir = $buildLicDir
+}
+if (-not $sbomDir) {
+	$repoDrive = Split-Path -Qualifier $repoRoot
+	foreach ($qtRoot in @(
+		$(if ($env:QT_ROOT_DIR) { $env:QT_ROOT_DIR }),
+		$(if ($repoDrive) { Join-Path "$repoDrive\" 'Qt' }),
+		'F:\Qt',
+		'C:\Qt'
+	)) {
+		if (-not $qtRoot -or -not (Test-Path -LiteralPath $qtRoot -PathType Container)) { continue }
+		if (Test-Path -LiteralPath (Join-Path $qtRoot 'sbom') -PathType Container) {
+			$sbomDir = Join-Path $qtRoot 'sbom'
+			break
+		}
+		$foundSbom = Get-ChildItem -LiteralPath $qtRoot -Recurse -Directory -Filter 'sbom' -ErrorAction SilentlyContinue |
+			Where-Object { $_.FullName -match 'msvc.*_64\\sbom$' } |
+			Sort-Object FullName -Descending |
+			Select-Object -First 1
+		if ($foundSbom) {
+			$sbomDir = $foundSbom.FullName
+			break
+		}
+	}
+}
+if (-not $sbomDir) {
+	throw 'Qt 6 SPDX SBOM attribution directory (qtbase-*.spdx) not found. Ensure Qt 6 SDK sbom files or build\licenses are present.'
+}
+foreach ($spdxMod in @('qtbase-', 'qtimageformats-', 'qtsvg-', 'qttranslations-')) {
+	$matched = @(Get-ChildItem -LiteralPath $sbomDir -Filter "$spdxMod*.spdx" -File | Where-Object { $_.Name -notlike '*.source.spdx' })
+	if ($matched.Count -eq 0) {
+		throw "Missing Qt 6 SPDX attribution file matching $spdxMod*.spdx in $sbomDir"
+	}
+	foreach ($spdxFile in $matched) {
+		Copy-Item -LiteralPath $spdxFile.FullName -Destination (Join-Path $licOut $spdxFile.Name)
+	}
 }
 
 if (-not $OutputPath) {

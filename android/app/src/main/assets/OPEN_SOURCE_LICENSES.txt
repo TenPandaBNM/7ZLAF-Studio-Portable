@@ -1,0 +1,51 @@
+7ZLAF Player for Android — Third-Party Open Source Notices
+==========================================================
+
+7ZLAF Player for Android bundles only permissive open-source runtime dependencies
+under the Zero-Clause BSD (0BSD) and Apache License 2.0 licenses.
+
+------------------------------------------------------------------------
+1. XZ for Java (org.tukaani:xz:1.12)
+License: 0BSD (Zero-Clause BSD) / Public Domain
+Upstream: https://tukaani.org/xz/java.html
+
+Copyright (C) Lasse Collin and contributors.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+------------------------------------------------------------------------
+2. AndroidX, Jetpack Compose, AndroidX Media3 & Kotlin Libraries
+License: Apache License, Version 2.0
+Components:
+  - androidx.activity:activity-compose
+  - androidx.compose.ui:ui / ui-tooling-preview
+  - androidx.compose.material3:material3
+  - androidx.compose.material:material-icons-extended
+  - androidx.lifecycle:lifecycle-runtime-compose / lifecycle-viewmodel-compose
+  - androidx.media3:media3-common / media3-session
+  - org.jetbrains.kotlin:kotlin-stdlib
+  - org.jetbrains.kotlinx:kotlinx-coroutines-android
+
+Copyright (C) The Android Open Source Project
+Copyright (C) JetBrains s.r.o. and Kotlin Programming Language contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use these files except in compliance with the License.
+You may obtain a copy of the License at:
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.

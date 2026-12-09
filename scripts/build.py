@@ -160,15 +160,42 @@ def main() -> None:
                     "--no-translations",
                     "--no-opengl-sw",
                     "--no-system-d3d-compiler",
+                    "--no-system-dxc-compiler",
                     str(studio_exe),
                 ],
                 env=env,
                 check=True,
             )
+            for unwanted_dll in ("dxcompiler.dll", "dxil.dll"):
+                unwanted_path = build_dir / unwanted_dll
+                if unwanted_path.is_file():
+                    unwanted_path.unlink()
             offscreen_dll = qt_prefix / "plugins" / "platforms" / "qoffscreen.dll"
             platforms_dst = build_dir / "platforms"
             if offscreen_dll.is_file() and platforms_dst.is_dir():
                 shutil.copy2(offscreen_dll, platforms_dst / "qoffscreen.dll")
+
+    # Stage third-party license notices alongside build outputs (and Qt SPDX SBOMs when Qt SDK is present)
+    lic_dst = build_dir / "licenses"
+    lic_dst.mkdir(parents=True, exist_ok=True)
+    notice_src = source_dir / "NOTICE"
+    if notice_src.is_file():
+        shutil.copy2(notice_src, lic_dst / "NOTICE.txt")
+    tp_lic_dir = source_dir / "third_party" / "licenses"
+    if tp_lic_dir.is_dir():
+        for lf in tp_lic_dir.iterdir():
+            if lf.is_file():
+                shutil.copy2(lf, lic_dst / lf.name)
+    hw_lic_dir = hwinfo_prebuilt / "licenses"
+    if hw_lic_dir.is_dir():
+        for lf in hw_lic_dir.iterdir():
+            if lf.is_file():
+                shutil.copy2(lf, lic_dst / lf.name)
+    if qt_prefix is not None and (qt_prefix / "sbom").is_dir():
+        for prefix_mod in ("qtbase-", "qtimageformats-", "qtsvg-", "qttranslations-"):
+            for spdx in (qt_prefix / "sbom").glob(f"{prefix_mod}*.spdx"):
+                if spdx.is_file() and not spdx.name.endswith(".source.spdx"):
+                    shutil.copy2(spdx, lic_dst / spdx.name)
 
     if args.test:
         ctest = _find_tool("ctest", env) or str(Path(cmake).with_name("ctest.exe" if sys.platform == "win32" else "ctest"))

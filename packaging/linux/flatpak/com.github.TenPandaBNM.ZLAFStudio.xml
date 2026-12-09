@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-7zlaf">
+    <comment>7ZLAF Lossless Audio</comment>
+    <magic priority="80">
+      <match type="string" offset="0" value="7ZLAF"/>
+    </magic>
+    <glob pattern="*.7zlaf"/>
+    <glob pattern="*.7ZLAF"/>
+    <icon name="com.github.TenPandaBNM.ZLAFStudio"/>
+  </mime-type>
+</mime-info>

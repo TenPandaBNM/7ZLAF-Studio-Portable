@@ -1,9 +1,13 @@
 [Desktop Entry]
 Type=Application
-Name=7ZLAF Studio UI Preview
-Comment=Experimental interface preview; media controls are not connected
-Exec=zlaf-studio
+Version=1.0
+Name=7ZLAF Studio
+GenericName=Lossless Audio Player & CD Ripper
+Comment=Native Wayland C++23 lossless .7ZLAF audio player, V6 encoder and CD ripper
+Exec=zlaf-studio %F
 Icon=com.github.TenPandaBNM.ZLAFStudio
 Terminal=false
-Categories=Audio;AudioVideo;Player;
+Categories=Audio;AudioVideo;Player;Recorder;
+MimeType=application/x-7zlaf;audio/x-7zlaf;audio/flac;audio/wav;audio/mpeg;audio/ogg;
+StartupWMClass=io.github.zlaf7.Studio
 StartupNotify=true
