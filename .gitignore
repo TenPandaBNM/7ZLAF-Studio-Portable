@@ -1,20 +1,24 @@
-/.windows-build-venv/
-/.winbuild-venv/
-/windows/.windows-build-venv/
-/windows/.wix/
-/windows/build/
-/windows/dist/
-/linux/build/
-/linux/dist/
-/.flatpak-builder/
+# Build & distribution outputs
 /build/
 /dist/
-/native/build/
-/UI-Overhaul preview/hardware/
+/third_party/hwinfo/prebuilt/
+/packaging/windows/.wix/
+/packaging/windows/build/
+/packaging/windows/dist/
+/packaging/linux/build/
+/packaging/linux/dist/
+/.flatpak-builder/
+
+# Local Python virtual environments & bytecode
+/.venv/
+/.windows-build-venv/
+/.winbuild-venv/
+__pycache__/
+*.py[cod]
+
+# Android Gradle & IDE caches
 android/.gradle/
 android/.kotlin/
 android/local.properties
 android/**/build/
 android/dist/
-__pycache__/
-*.py[cod]

@@ -1,0 +1,128 @@
+import ast
+import os
+from pathlib import Path
+import re
+import sys
+import types
+import unittest
+from unittest import mock
+
+
+SOURCE = Path(__file__).resolve().parent.parent.parent / "legacy" / "python_classic" / "windows" / "src" / "7zlaf_player.py"
+TREE = ast.parse(SOURCE.read_text(encoding="utf-8"))
+
+
+def load_function(name, namespace):
+    node = next(n for n in ast.walk(TREE) if isinstance(n, ast.FunctionDef) and n.name == name)
+    code = ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[]))
+    exec(compile(code, str(SOURCE), "exec"), namespace)
+    return namespace[name]
+
+
+class Value:
+    def __init__(self, value=""):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def set(self, value):
+        self.value = value
+
+
+class OutputDefaultTests(unittest.TestCase):
+    def setUp(self):
+        self.fallback = os.path.join("C:\\Users", "Example", "Music")
+        self.warning = mock.Mock()
+        self.function = load_function("get_default_output_dir", {
+            "os": os, "re": re, "_warn_output_preference": self.warning,
+            "get_user_music_dir": lambda: self.fallback,
+        })
+
+    def registry(self, value, kind=1):
+        key = mock.MagicMock()
+        registry = types.SimpleNamespace(
+            HKEY_CURRENT_USER=1, REG_SZ=1, REG_EXPAND_SZ=2,
+            OpenKey=mock.Mock(return_value=key),
+            QueryValueEx=mock.Mock(return_value=(value, kind)),
+        )
+        return registry
+
+    def test_valid_preference_and_missing_directory(self):
+        registry = self.registry("C:\\Some Folder\\Not Yet Created\\")
+        with mock.patch.dict(sys.modules, {"winreg": registry}):
+            self.assertEqual(self.function(), "C:\\Some Folder\\Not Yet Created")
+            registry.OpenKey.assert_called_once_with(1, r"Software\TenPandaBNM\7ZLAFStudio")
+
+    def test_missing_invalid_and_non_string_preferences_fall_back(self):
+        for value, kind in [("", 1), ("relative\\folder", 1), (123, 1), ("C:\\Music", 4), ("C:\\Invalid?", 1)]:
+            self.warning.reset_mock()
+            with self.subTest(value=value), mock.patch.dict(sys.modules, {"winreg": self.registry(value, kind)}):
+                self.assertEqual(self.function(), self.fallback)
+                self.warning.assert_called_once()
+        for missing in ("OpenKey", "QueryValueEx"):
+            self.warning.reset_mock()
+            registry = self.registry("")
+            getattr(registry, missing).side_effect = FileNotFoundError()
+            with mock.patch.dict(sys.modules, {"winreg": registry}):
+                self.assertEqual(self.function(), self.fallback)
+                self.warning.assert_not_called()
+
+    def test_registry_access_failure_is_reported(self):
+        registry = self.registry("")
+        registry.OpenKey.side_effect = PermissionError("access denied")
+        with mock.patch.dict(sys.modules, {"winreg": registry}):
+            self.assertEqual(self.function(), self.fallback)
+        self.warning.assert_called_once()
+        self.assertIn("access denied", self.warning.call_args.args[0])
+
+    def test_expanded_registry_preference(self):
+        with mock.patch.dict(os.environ, {"Z7_TEST_ROOT": "C:\\Music"}), \
+             mock.patch.dict(sys.modules, {"winreg": self.registry(r"%Z7_TEST_ROOT%\Output", 2)}):
+            self.assertEqual(self.function(), "C:\\Music\\Output")
+
+    def test_system_music_known_folder(self):
+        import ctypes
+        shell = mock.Mock()
+        def resolve(_window, _folder, _token, _flags, buffer):
+            buffer.value = "D:\\Redirected Music"
+            return 0
+        shell.SHGetFolderPathW.side_effect = resolve
+        fake_ctypes = types.SimpleNamespace(create_unicode_buffer=ctypes.create_unicode_buffer,
+                                            windll=types.SimpleNamespace(shell32=shell))
+        fn = load_function("get_user_music_dir", {"os": os, "ctypes": fake_ctypes})
+        self.assertEqual(fn(), "D:\\Redirected Music")
+        shell.SHGetFolderPathW.assert_called_once()
+        shell.SHGetFolderPathW.side_effect = None
+        shell.SHGetFolderPathW.return_value = -1
+        self.assertEqual(fn(), os.path.join(os.path.expanduser("~"), "Music"))
+
+    def test_cd_metadata_does_not_replace_manual_output(self):
+        fn = load_function("_on_discid_result", {
+            "os": os, "get_default_output_dir": lambda: "C:\\Default",
+            "sanitize_filename": lambda text: text,
+        })
+        app = types.SimpleNamespace(
+            cd_artist_var=Value(), cd_album_var=Value(), cd_year_var=Value(),
+            cd_out_var=Value("C:\\Custom"), cd_tracks=[],
+            _refresh_cd_tree=lambda: None, cd_status_lbl=mock.Mock(),
+        )
+        fn(app, {"artist": "Artist", "album": "Album", "track_titles": {}}, b"", True)
+        self.assertEqual(app.cd_out_var.get(), "C:\\Custom")
+        app.cd_out_var.set("C:\\Default")
+        fn(app, {"artist": "Artist", "album": "Album", "track_titles": {}}, b"", True)
+        self.assertEqual(app.cd_out_var.get(), "C:\\Default\\Artist - Album")
+
+    def test_all_output_paths_use_preference_but_input_browsing_does_not(self):
+        for name in ("_reset_cd_fields", "_on_discid_result", "_open_cd_manual_lookup", "_start_cd_rip",
+                     "_reset_batch_fields", "_select_batch_input", "_start_batch_convert", "_start_encode", "_export_wav"):
+            node = next(n for n in ast.walk(TREE) if isinstance(n, ast.FunctionDef) and n.name == name)
+            calls = [n.func.id for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+            with self.subTest(method=name):
+                self.assertIn("get_default_output_dir", calls)
+        node = next(n for n in ast.walk(TREE) if isinstance(n, ast.FunctionDef) and n.name == "_select_batch_input")
+        self.assertIn("get_user_music_dir", [n.func.id for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)])
+
+
+if __name__ == "__main__":
+    unittest.main()

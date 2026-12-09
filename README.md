@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="dependencies/assets/7zlaf-studio-icon.png" alt="7ZLAF Studio logo" width="200">
+  <img src="assets/7zlaf-studio-icon.png" alt="7ZLAF Studio logo" width="200">
 </p>
 
 # 7ZLAF Studio
@@ -16,7 +16,7 @@ Audio-output discovery scans at startup without prompting for existing devices. 
 
 ### Native C11/C++23 `0.0.6.1-beta1-cpp` highlights (built on `0.0.6.0-rc1` / `beta7`)
 
-- **In-process C11/C++23 `lib7zlaf` engine (`native/`):** Ports the `.7ZLAF` v1–v5 multi-threaded decoder, V6 CPU/RAM-bounded parallel encoder (`v6_standard`, `v6_potato`, `v6_high`, `v6_experimental`, plus `classic`), deterministic 1–10 local encoder benchmark, Cooley-Tukey/Bluestein FFT spectrum analyzer, 10-band RBJ peaking biquad equalizer, lock-free SPSC WASAPI/ALSA audio engine, first-party multi-format tagger, strict-TLS WinHTTP/libcurl metadata client, and Win32 SPTD / Linux `SG_IO` hardware C2 optical engine to native C11/C++23 with zero Python or GPL runtime dependencies.
+- **In-process C11/C++23 `lib7zlaf` engine (`include/`, `src/`, `apps/`):** Ports the `.7ZLAF` v1–v5 multi-threaded decoder, V6 CPU/RAM-bounded parallel encoder (`v6_standard`, `v6_potato`, `v6_high`, `v6_experimental`, plus `classic`), deterministic 1–10 local encoder benchmark, Cooley-Tukey/Bluestein FFT spectrum analyzer, 10-band RBJ peaking biquad equalizer, lock-free SPSC WASAPI/ALSA audio engine, first-party multi-format tagger, strict-TLS WinHTTP/libcurl metadata client, and Win32 SPTD / Linux `SG_IO` hardware C2 optical engine to native C11/C++23 with zero Python or GPL runtime dependencies.
 - **Bit-exact `7ZART` v1/v2/v3 & sibling folder cover art:** Restores embedded `7ZART\x03` Baseline (`SOF0`) and Progressive (`SOF2`) JPEGs bit-for-bit via DCT-Huffman-to-LZMA2 reconstruction, pixel-exact `7ZART\x02` `SubtractGreen` (`[G, R-G, B-G]`) planar images, `7ZART\x01` raw LZMA2 art, and sibling folder `cover.jpg`/`folder.jpg` fallbacks, alongside rich `Cov-LPC (...) + Cross + 2-LMS + ... [C-SIMD]` mode labels.
 
 Linux direct ALSA setup checks exact rate, channels and integer format separately, adapting only period/buffer sizes to hardware limits. Exclusive playback suspends matching PipeWire card sinks and sources and restores them afterward. Rejected constraints report format/rate/channel details without shared-output or resampling fallback. Regression and silent libasound ABI tests are not physical Bazzite/DAC acceptance; issue #23 remains open pending that check.
@@ -133,7 +133,7 @@ flatpak install --user ./7ZLAF-Studio-v0.0.5.37-x86_64.flatpak
 flatpak run com.github.TenPandaBNM.ZLAFStudio
 ```
 
-To remove the app, run `flatpak uninstall --user com.github.TenPandaBNM.ZLAFStudio`. The Flatpak requests network, home-directory, audio, X11/Wayland, GPU and device access, plus read-only access to `/media` and `/run/media`. Optical-drive access still depends on host permissions and hardware. See [INSTALLERS.txt](INSTALLERS.txt) for the full build and runtime details.
+To remove the app, run `flatpak uninstall --user com.github.TenPandaBNM.ZLAFStudio`. The Flatpak requests network, home-directory, audio, X11/Wayland, GPU and device access, plus read-only access to `/media` and `/run/media`. Optical-drive access still depends on host permissions and hardware. See [docs/INSTALLERS.md](docs/INSTALLERS.md) for the full build and runtime details.
 
 ### macOS and other environments
 
@@ -155,7 +155,7 @@ Shortcuts outside text fields: `Space` plays/pauses, Left/Right seek, Up/Down ad
 With Python and NumPy installed, run from the repository root:
 
 ```sh
-python -m unittest discover -s tests -p test_playback.py -v
+python -m unittest discover -s tests/playback_harness -p test_playback.py -v
 ```
 
 The headless harness exercises both platform source copies using generated WAV and `.7ZLAF` v1 fixtures, playback controls and a fake audio backend.
@@ -173,7 +173,7 @@ Build each artifact on its target platform with Python, NumPy, sounddevice, PySi
 To test existing `.7ZLAF` files without changing them, use the real-file harness (requires NumPy and sounddevice). Provide one file or a directory and optionally a rip log with track CRC32 values:
 
 ```sh
-python tests/playback_real_files.py --source windows --rip-log "PATH_TO_RIP_LOG" "PATH_TO_ALBUM"
+python tests/playback_harness/playback_real_files.py --source windows --rip-log "PATH_TO_RIP_LOG" "PATH_TO_ALBUM"
 ```
 
 Use `--source linux` to test the Linux source. The tool decodes each file, checks its PCM length, optionally compares its CRC32 with the log, and verifies sample blocks at the beginning, middle and end using the playback renderer. Without a log, the CRC is informational, not an independent losslessness check. The tool does not open an audio device; GUI operation, other codecs, full real-time output and hardware bit-perfect behavior still require separate testing.
@@ -196,15 +196,15 @@ By default, the app uses the system Music folder (including the configured XDG M
 
 ## UI design reference
 
-The [Windows Media Player-inspired CSS style guide](UI-Overhaul%20preview/windows-media-inspired-style-guide.css) defines original design tokens and component states for a future UI overhaul. It is a design reference, not an active theme: the current Tk UI does not load CSS. The [7.css documentation](https://khang-nd.github.io/7.css/) is an additional reference for Windows 7-style controls; the preview uses its own CSS and does not require the framework.
+The [Windows Media Player-inspired CSS style guide](docs/design-preview/windows-media-inspired-style-guide.css) defines original design tokens and component states for a future UI overhaul. It is a design reference, not an active theme: the current Tk UI does not load CSS. The [7.css documentation](https://khang-nd.github.io/7.css/) is an additional reference for Windows 7-style controls; the preview uses its own CSS and does not require the framework.
 
-Open [the static UI preview](UI-Overhaul%20preview/ui-preview.html) in a browser to see the player, queue, CD ripper, and converter concepts. It runs locally without a server; navigation opens separate pages, but the application controls are mock-ups and do not perform actions.
+Open [the static UI preview](docs/design-preview/ui-preview.html) in a browser to see the player, queue, CD ripper, and converter concepts. It runs locally without a server; navigation opens separate pages, but the application controls are mock-ups and do not perform actions.
 
-An experimental [Qt preview](UI-Overhaul%20preview/qt_preview.py) offers the same page structure as a native Qt Widgets window. The supplied 7ZLAF logo is the preview's default album artwork. Its original styles also draw inspiration from [Aero10](https://github.com/vaporvance/aero10); it does not bundle Aero10 assets or require system theme modifications. Install its separate dependencies with `python -m pip install -r dependencies/python/requirements-qt-preview.txt`, then run `python "UI-Overhaul preview/qt_preview.py"`. Beta 2 connects the platform-specific classic codecs and shared audio engine without starting the Tk interface. Add files or a folder (or pass file/folder paths on the command line), then double-click a queued track to play. Play/pause, stop, previous/next, **Loop** (`Off`, `Loop All`, `Loop One`), deterministic **Shuffle**, seek and volume stay synchronized across the main, **Mini player** and **Full screen** views, with live track metadata, artwork and spectrum, plus a **Clear queue** button on both the Player inspector and Play Queue page that safely cancels any in-flight decode. **Artwork & tags** opens the **Metadata** page directly. Use close or Escape to return to the main window. On Linux, direct launches require a working Wayland session and use Qt's Wayland backend, not X11 or XWayland.
+The historical Python [Qt prototype](legacy/python_qt_preview/qt_preview.py) served as the design baseline for the native C++23 Qt 6 desktop application (`apps/studio/`). The supplied 7ZLAF logo is the default album artwork (`assets/default-album-art.png`). Its original styles also draw inspiration from [Aero10](https://github.com/vaporvance/aero10); it does not bundle Aero10 assets or require system theme modifications. Beta 2 connects the platform-specific classic codecs and shared audio engine without starting the Tk interface. Add files or a folder (or pass file/folder paths on the command line), then double-click a queued track to play. Play/pause, stop, previous/next, **Loop** (`Off`, `Loop All`, `Loop One`), deterministic **Shuffle**, seek and volume stay synchronized across the main, **Mini player** and **Full screen** views, with live track metadata, artwork and spectrum, plus a **Clear queue** button on both the Player inspector and Play Queue page that safely cancels any in-flight decode. **Artwork & tags** opens the **Metadata** page directly. Use close or Escape to return to the main window. On Linux, direct launches require a working Wayland session and use Qt's Wayland backend, not X11 or XWayland.
 
 The review Flatpak and AppImage open the experimental Qt preview on **native Wayland only**; X11 and XWayland are not supported. The preview now uses the classic media backend for playback, conversion and basic WAV ripping. Although the classic application files are also bundled, review launchers do not start its X11-based interface. The review Flatpak uses the same application ID and branch as the current release and can replace it when installed.
 
-For the AppImage, make the downloaded file executable (`chmod +x 7ZLAF-Studio-0.0.6.1-beta1-cpp-x86_64.AppImage`) and run it from a Wayland session. It is an x86_64 Linux build made on Ubuntu 26.04, so older distributions may not provide compatible system libraries. FUSE is normally required; if unavailable, run it with `--appimage-extract-and-run`. See [INSTALLERS.txt](INSTALLERS.txt) for build and compatibility details.
+For the AppImage, make the downloaded file executable (`chmod +x 7ZLAF-Studio-0.0.6.1-beta1-cpp-x86_64.AppImage`) and run it from a Wayland session. It is an x86_64 Linux build made on Ubuntu 26.04, so older distributions may not provide compatible system libraries. FUSE is normally required; if unavailable, run it with `--appimage-extract-and-run`. See [docs/INSTALLERS.md](docs/INSTALLERS.md) for build and compatibility details.
 
 **Beta 2 migration scope:** the in-memory queue supports files/folders, removal and clearing. Single-track and batch conversion use the existing v5 profiles with SHA-256 lossless verification before publishing outputs. Existing tags are copied, and artwork embedding can be independently enabled for single and batch conversion in Settings. Single conversion permits title/artist overrides; batch conversion can override nonempty artist, album and year fields when enabled in Settings. Batch conversion optionally includes subfolders, preserves relative folders and skips existing outputs. Its load-in-player option queues newly created tracks only after the batch succeeds, without starting playback. Existing files are never overwritten, and source files are not edited. Conversion defaults to the Fast profile. Single conversion, batch conversion and CD ripping share one task slot; batch and CD tracks are processed sequentially, so the redundant one-track-at-a-time placeholder has been removed. The codec may still use multiple workers within a track. Decoder/device failures appear in Activity, the status bar and an error dialog. Jobs run off the UI thread; cancellation is cooperative and can wait for a codec stage to finish. Closing requests cancellation and asks you to close again after pending work stops. Completed output files are retained after cancellation or a later failure.
 
@@ -264,14 +264,36 @@ Beta 2 regression coverage includes real WAV/24-bit FLAC decoding, v5 PCM round 
 
 To build the separate Windows preview executable, install those requirements in `windows/.windows-build-venv` along with the Windows build requirements (including PyInstaller), then run `powershell -NoProfile -ExecutionPolicy Bypass -File "UI-Overhaul preview\build_qt_preview.ps1"`. The output is under `windows/build/qt-preview/dist/`; it does not replace the app. The review MSI includes it alongside the production application with a separate Start menu shortcut, and provides installation and default output folder choices. See [Windows build instructions](windows/WINDOWS_BUILD.txt); test the MSI in a disposable Windows environment because it can upgrade an existing installation.
 
-## Build from source
+## Repository Layout & Build from Source
 
-- **Native C11/C++23 + Qt 6 Desktop Build (`0.0.6.1-beta1-cpp`, in `native/`):** requires CMake >= 3.22, Ninja, a C11/C++23 compiler (MSVC 2022/2026 on Windows x64; GCC 14/15 or Clang 18+ on Linux x86_64), and a Qt 6.8+ Widgets SDK (`qtbase`, `qtimageformats`, `qtsvg`, plus `qtwayland` on Linux). Run `python native/build_native.py --test` from the repository root to compile `7zlaf_core.dll` / `lib7zlaf_core.so`, `7ZLAF-Studio.exe` / `7zlaf-studio`, and `7zlaf-cli`, deploy Qt runtime plugins (`windeployqt` on Windows), and execute both CTest suites (`test_lib7zlaf` and `test_7zlaf_studio_gui`). On Windows, package the single-app MSI (`dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi`, numeric `ProductVersion` `0.6.9`) with WiX CLI 5.0.2 and `windows\build_msi.ps1`. See [WINDOWS_BUILD.txt](windows/WINDOWS_BUILD.txt) and [INSTALLERS.txt](INSTALLERS.txt).
-- **Legacy Python / Flatpak pipelines** (in `windows/` and `linux/`): retained for reference, cross-language parity testing (`UI-Overhaul preview/test_native_c_major.py`), and Linux container packaging (`linux/build_linux_flatpak.sh`, `linux/build_linux_appimage.sh`). See [WINDOWS_BUILD.txt](windows/WINDOWS_BUILD.txt) and [INSTALLERS.txt](INSTALLERS.txt).
+```text
+7ZLAF-Studio-Portable/
+├── CMakeLists.txt        # Root C11/C++23 CMake project (lib7zlaf, 7ZLAF-Studio, 7zlaf-cli)
+├── include/zlaf/         # Public C11 ABI header (zlaf_core.h)
+├── src/                  # Core C11/C++23 lib7zlaf implementation
+├── apps/
+│   ├── studio/           # Native C++23 Qt 6 Widgets desktop application (7ZLAF-Studio)
+│   └── cli/              # Standalone command-line tool (7zlaf-cli)
+├── assets/               # Application icons, default album art & bundled full-changelog.html
+├── third_party/          # Pinned MIT lfreist/hwinfo builder & third-party license notices
+├── android/              # Kotlin + Jetpack Compose Android player (gradle/libs.versions.toml)
+├── packaging/
+│   ├── windows/          # WiX v5 x64 MSI installer (build_msi.ps1, build_msi.wxs, WINDOWS_BUILD.md)
+│   └── linux/            # Native-Wayland Flatpak & AppImage packaging
+├── scripts/              # build.py, sync_changelog.py, native_lib_audit.py
+├── tests/
+│   ├── cpp/              # C++23 lib7zlaf CTest verification suite
+│   ├── parity/           # C++23 <-> Python bit-exact parity, changelog & installer tests
+│   └── playback_harness/ # Standalone hardware & real-file playback verification harness
+├── docs/                 # HOW_IT_WORKS.md, INSTALLERS.md, AI_DISCLOSURE.md, screenshots/, licensing/, audits/
+└── legacy/               # Isolated historical Python prototypes & portable archives
+```
 
-The primary native C11/C++23 engine and Qt 6 Widgets desktop frontend live under [`native/`](native/) (`native/include/zlaf/zlaf_core.h`, `native/src/`, `native/gui_qt/`, `native/third_party/liblzma/`), while platform packaging scripts live under `windows/` and `linux/`, and shared assets, hardware helper sources, and historical manifests live under [`dependencies/`](dependencies/).
+- **Native C11/C++23 + Qt 6 Desktop Build (`0.0.6.1-beta1-cpp`):** requires CMake >= 3.22, Ninja, a C11/C++23 compiler (MSVC 2022/2026 on Windows x64; GCC 14/15 or Clang 18+ on Linux x86_64), and a Qt 6.8+ Widgets SDK (`qtbase`, `qtimageformats`, `qtsvg`, plus `qtwayland` on Linux). Run `python scripts/build.py --test` from the repository root to compile `7zlaf_core.dll` / `lib7zlaf_core.so`, `7ZLAF-Studio.exe` / `7zlaf-studio`, and `7zlaf-cli`, deploy Qt runtime plugins (`windeployqt` on Windows), and execute both CTest suites (`test_lib7zlaf` and `test_7zlaf_studio_gui`).
+- **Windows MSI & Linux Wayland Packaging:** on Windows, package the single-app MSI (`packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi`, numeric `ProductVersion` `0.6.9`) with WiX CLI 5.0.2 and `packaging\windows\build_msi.ps1`. See [packaging/windows/WINDOWS_BUILD.md](packaging/windows/WINDOWS_BUILD.md) and [docs/INSTALLERS.md](docs/INSTALLERS.md).
+- **Android Build (`android/`):** run `./gradlew :app:copyNamedDebugApk` inside `android/` (`android/gradle/libs.versions.toml` is auto-discovered by Gradle). See [android/README.md](android/README.md).
 
-For full architecture and implementation notes across the C11/C++23 `lib7zlaf` codec, `7ZART` v1–v3 cover-art restoration, WASAPI/ALSA bit-perfect audio engine, hardware C2 + CTDB optical ripper, Qt 6 Studio UI, Android app, and packaging, see [HOW IT WORKS.md](HOW%20IT%20WORKS.md) (and the plain-text mirror [HOW_IT_WORKS.txt](linux/7ZLAF_Studio_Portable/HOW_IT_WORKS.txt)).
+For full architecture and implementation notes across the C11/C++23 `lib7zlaf` codec, `7ZART` v1–v3 cover-art restoration, WASAPI/ALSA bit-perfect audio engine, hardware C2 + CTDB optical ripper, Qt 6 Studio UI, Android app, and packaging, see [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md).
 
 ### AI Disclosure
 

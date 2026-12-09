@@ -66,10 +66,10 @@ if [[ ! -x "$VENV_DIR/bin/python" ]]; then
   uv venv --python 3.15.2 "$VENV_DIR"
 fi
 
-if [[ -f "$REPO_ROOT/dependencies/python/requirements-linux.txt" ]]; then
-  uv pip install --python "$VENV_DIR/bin/python" -r "$REPO_ROOT/dependencies/python/requirements-linux.txt"
-elif [[ -f "$REPO_ROOT/dependencies/python/requirements-qt-preview.txt" ]]; then
-  uv pip install --python "$VENV_DIR/bin/python" -r "$REPO_ROOT/dependencies/python/requirements-qt-preview.txt"
+if [[ -f "$REPO_ROOT/legacy/python_classic/requirements/requirements-linux.txt" ]]; then
+  uv pip install --python "$VENV_DIR/bin/python" -r "$REPO_ROOT/legacy/python_classic/requirements/requirements-linux.txt"
+elif [[ -f "$REPO_ROOT/legacy/python_classic/requirements/requirements-qt-preview.txt" ]]; then
+  uv pip install --python "$VENV_DIR/bin/python" -r "$REPO_ROOT/legacy/python_classic/requirements/requirements-qt-preview.txt"
 fi
 
 # 4. Install non-intrusive compatibility hooks in venv site-packages:
@@ -161,7 +161,7 @@ _install_hooks()
 EOF
 echo "import zlaf_fast_compat" > "$VENV_SITE_PACKAGES/zlaf_fast_compat.pth"
 
-FAST_SRC="$REPO_ROOT/dependencies/native/codec/_7zlaf_fast.c"
+FAST_SRC="$REPO_ROOT/legacy/python_classic/codec/_7zlaf_fast.c"
 if [[ -f "$FAST_SRC" ]]; then
   mkdir -p "$HOME/.cache/7zlaf-native"
   FAST_HASH="$(sha256sum "$FAST_SRC" | cut -c1-16)"
@@ -172,7 +172,7 @@ if [[ -f "$FAST_SRC" ]]; then
 fi
 
 # 5. Pre-build C++23 lfreist/hwinfo helper cache outside the git working tree
-HWINFO_BUILDER="$REPO_ROOT/dependencies/native/hwinfo/build_hwinfo.py"
+HWINFO_BUILDER="$REPO_ROOT/third_party/hwinfo/build_hwinfo.py"
 if [[ -f "$HWINFO_BUILDER" && ! -x "$HOME/.cache/7zlaf-hwinfo/zlaf-hwinfo" ]]; then
   CC=gcc-14 CXX=g++-14 "$VENV_DIR/bin/python" "$HWINFO_BUILDER" \
     --build-dir "$HOME/.cache/7zlaf-hwinfo-build" \

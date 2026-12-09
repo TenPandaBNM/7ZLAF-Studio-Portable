@@ -1,0 +1,8 @@
+<RCC>
+  <qresource prefix="/assets">
+    <file alias="7zlaf-studio.ico">../../assets/7zlaf-studio.ico</file>
+    <file alias="7zlaf-studio-icon.png">../../assets/7zlaf-studio-icon.png</file>
+    <file alias="default-album-art.png">../../assets/default-album-art.png</file>
+    <file alias="full-changelog.html">../../assets/full-changelog.html</file>
+  </qresource>
+</RCC>

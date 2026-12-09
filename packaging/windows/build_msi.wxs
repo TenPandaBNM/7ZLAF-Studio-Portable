@@ -1,0 +1,59 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="7ZLAF Studio 0.0.6.1-beta1-cpp" Manufacturer="TenPandaBNM" Version="0.6.9"
+           UpgradeCode="6C9F0F19-76AF-4B10-8AE5-14654E2CB56C" Scope="perUser" InstallerVersion="500">
+    <SummaryInformation Description="7ZLAF Studio Windows audio player and CD ripper" Manufacturer="TenPandaBNM" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of 7ZLAF Studio is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="AppIcon" SourceFile="..\..\assets\7zlaf-studio.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <Property Id="OUTPUTFOLDER" Secure="yes" />
+    <Property Id="SAVEDINSTALLFOLDER">
+      <RegistrySearch Id="FindInstallFolder" Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="InstallDirectory" Type="raw" />
+    </Property>
+    <Property Id="SAVEDOUTPUTFOLDER">
+      <RegistrySearch Id="FindOutputFolder" Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="OutputDirectory" Type="raw" />
+    </Property>
+    <Property Id="SYSTEMMUSICFOLDER">
+      <RegistrySearch Id="FindSystemMusicFolder" Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders" Name="My Music" Type="raw" />
+    </Property>
+    <SetProperty Id="INSTALLFOLDER" Value="[SAVEDINSTALLFOLDER]" After="AppSearch" Sequence="first" Condition="NOT INSTALLFOLDER AND SAVEDINSTALLFOLDER" />
+    <SetProperty Id="OUTPUTFOLDER" Value="[SAVEDOUTPUTFOLDER]" After="AppSearch" Sequence="first" Condition="NOT OUTPUTFOLDER AND SAVEDOUTPUTFOLDER" />
+    <SetProperty Id="OUTPUTFOLDER" Action="SetSystemMusicFolder" Value="[SYSTEMMUSICFOLDER]" After="AppSearch" Sequence="first" Condition="NOT OUTPUTFOLDER AND NOT SAVEDOUTPUTFOLDER AND SYSTEMMUSICFOLDER" />
+    <SetProperty Id="OUTPUTFOLDER" Action="SetDefaultOutputFolder" Value="[%USERPROFILE]\Music" After="AppSearch" Sequence="first" Condition="NOT OUTPUTFOLDER AND NOT SAVEDOUTPUTFOLDER AND NOT SYSTEMMUSICFOLDER" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Programs\7ZLAF Studio">
+        <Component Id="FolderPreferences" Guid="1C2A0A84-C4E4-4AF7-B60E-310A017BA7A2">
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="InstallDirectory" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="OutputDirectory" Type="string" Value="[OUTPUTFOLDER]" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="PersonalFolder">
+      <Directory Id="OUTPUTFOLDER" Name="." />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppProgramMenuFolder" Name="7ZLAF Studio">
+        <Component Id="StartMenuShortcut" Guid="2F012729-4C6A-46B9-8EEA-A40AB79929EA">
+          <Shortcut Id="AppStartMenuShortcut" Name="7ZLAF Studio" Description="Lossless audio player and CD ripper"
+                    Target="[INSTALLFOLDER]7ZLAF-Studio.exe" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+          <RemoveFolder Id="RemoveAppProgramMenuFolder" On="uninstall" />
+          <RegistryValue Root="HKCU" Key="Software\TenPandaBNM\7ZLAFStudio" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="MainFeature" Title="7ZLAF Studio" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="FolderPreferences" />
+    </Feature>
+    <UIRef Id="StudioUI" />
+  </Package>
+  <Fragment>
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.AppDir)\**" />
+    </ComponentGroup>
+  </Fragment>
+</Wix>
