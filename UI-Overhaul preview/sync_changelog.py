@@ -10,6 +10,16 @@ import subprocess
 ROOT = Path(__file__).resolve().parent.parent
 
 PREVIEW_HISTORY = (
+    ("0.0.6.1-beta1-cpp", (
+        "Ports the full 0.0.6.0-rc1 Qt 6 Widgets desktop interface 1:1 to native C++23 over in-process C11/C++23 lib7zlaf (0BSD liblzma + MIT lfreist/hwinfo) with zero Python, PyInstaller, NumPy, SciPy, Mutagen, or Tcl/Tk runtime dependencies.",
+        "Restores bit-exact 7ZART v3 Baseline/Progressive JPEG cover art, 7ZART v2 SubtractGreen planar cover art, sibling folder artwork fallback, and rich Cov-LPC [C-SIMD] format labels.",
+        "Synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta1-cpp (MSI ProductVersion 0.6.9).",
+    )),
+    ("0.0.6.0-rc1", (
+        "Promotes the merged beta 7 baseline (75ccd95) to release candidate 0.0.6.0-rc1 across the Qt application, encoder benchmark, MusicBrainz User-Agent, and Windows/Linux package output defaults.",
+        "Retires the legacy Tk/X11 classic player interface and packages only the Qt interface over Tk-free Windows and Linux media/codec backends across MSI, Flatpak, and AppImage.",
+        "MSI ProductVersion advances to 0.6.8; native Wayland remains the Linux display backend, and physical Bazzite DAC/optical-drive acceptance remains outstanding.",
+    )),
     ("0.0.6.0 beta 7", (
         "Linux exclusive ALSA negotiates exact hardware formats, with adaptive buffering and actionable device diagnostics; physical DAC acceptance remains outstanding.",
         "V6 output stores encoder and mode provenance while retaining v5-compatible container encoding.",
@@ -98,8 +108,8 @@ def render_page(commit, date, histories, preview_history=PREVIEW_HISTORY):
     parts = [
         '<!DOCTYPE html><html><head><meta charset="utf-8"><title>7ZLAF Studio - Full change log</title></head><body>',
         '<h1>7ZLAF Studio - Full change log</h1>',
-        '<h2>Experimental Qt preview test builds</h2>',
-        '<p>These historical notes describe each preview at that stage, not the current feature status or a stable release.</p>',
+        '<h2>Release candidate and Experimental Qt preview test builds</h2>',
+        '<p>Release candidate and historical preview notes describe each build at that stage; hardware acceptance items remain noted explicitly.</p>',
     ]
     for version, changes in preview_history:
         parts.append(f'<h3>{escape(version)}</h3><ul>')

@@ -6,7 +6,13 @@ shipping, identify the exact components in each artifact and include their
 complete copyright notices, licence texts, and corresponding source or offers
 as required. See LICENSE_REVIEW.md and MISSING_LICENSE_WARNINGS.md.
 
-Known tracked third-party materials include:
+Known tracked third-party materials in the `0.0.6.1-beta1-cpp` Native C11/C++23 Edition (`native/`) include:
+- Tuck `liblzma` (`native/third_party/liblzma/`): 0BSD (Zero-Clause BSD); see `native/third_party/liblzma/COPYING.0BSD`.
+- `lfreist/hwinfo` (2.0.0) and PCI ID database: MIT (`lfreist-hwinfo-MIT.txt`) and BSD-3-Clause (`PCI-IDS-LICENSE.txt` + `pci.ids-source.txt`).
+- Qt 6.8 C++ modules (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg` and standard plugins): dynamically linked under LGPL-3.0 (GPL-only `Qt6VirtualKeyboard` is excluded). Preserve applicable LGPL-3.0 notices, licence texts, and dynamic relinking capability.
+(The native C++23 desktop build eliminates Python, PyInstaller, GPL Mutagen, NumPy/OpenBLAS, PortAudio, and bundled FFmpeg binaries.)
+
+Known tracked third-party materials in legacy Python / Linux-portable trees include:
 - Mutagen: GPL-2.0-or-later; see the bundled Mutagen COPYING and metadata.
 - NumPy and bundled OpenBLAS/LAPACK/GCC runtime components: see the complete
   bundled NumPy licence tree.

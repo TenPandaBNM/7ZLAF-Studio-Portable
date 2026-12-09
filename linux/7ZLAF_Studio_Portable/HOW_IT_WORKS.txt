@@ -1,28 +1,54 @@
 ================================================================================
-            7ZLAF STUDIO (0.0.6.0beta7 Qt UI / v0.0.5.37) — HOW IT WORKS
+         7ZLAF STUDIO (0.0.6.1-beta1-cpp C++23 Qt 6 / v0.0.5.37) — HOW IT WORKS
 ================================================================================
 
 7ZLAF Studio is a lossless audio compressor, desktop and mobile music player,
-real-time spectrum visualizer, 10-band linear-phase equalizer, and Audio CD
-player/ripper built around the custom .7ZLAF (7-Zip Lossless Audio Format)
-container.
+real-time spectrum visualizer, 10-band equalizer, and Audio CD player/ripper
+built around the custom .7ZLAF (7-Zip Lossless Audio Format) container.
 
-UI Status: The native Qt Widgets application (UI-Overhaul preview/qt_preview.py)
-is the new desktop UI for Windows and native Wayland Linux. The original Tkinter
-UI inside 7zlaf_player.py is now deprecated; 7zlaf_player.py is retained as the
-shared codec, audio-engine, and CD backend imported headlessly by the Qt UI
-(and for legacy v0.0.5.37 compatibility).
+UI & Runtime Status (0.0.6.1-beta1-cpp on 7ZLAF-in-C-Major):
+The primary desktop application (7ZLAF-Studio.exe on Windows x64, 7zlaf-studio
+on native Wayland Linux) is now a 1:1 native C11/C++23 + Qt 6 Widgets desktop
+application (native/gui_qt/) powered in-process by lib7zlaf (7zlaf_core.dll /
+7zlaf_static). It eliminates Python, PyInstaller, PySide6, NumPy, SciPy,
+OpenBLAS, GPL Mutagen, PortAudio, and Tcl/Tk from the shipped desktop runtime
+while preserving 1:1 visual and functional parity with 0.0.6.0-rc1 and all
+saved QSettings("7ZLAF Studio", "Qt Preview") preferences. (See also the root
+Markdown reference: HOW IT WORKS.md.)
 
 
 --------------------------------------------------------------------------------
 1. REPOSITORY & PROJECT STRUCTURE
 --------------------------------------------------------------------------------
-The repository separates platform builds so changes on one OS do not break
-another, while centralizing shared manifests, native helpers, portable Linux
-runtimes, icons, and historical archives under dependencies/:
+The repository organizes the native C11/C++23 engine and Qt 6 UI under native/,
+alongside platform installer pipelines, Android sources, and shared assets:
 
-  UI-Overhaul preview/         New Qt Widgets desktop UI (0.0.6.0beta7) & shared
-                               V6 encoder modules:
+  native/                      Primary C11/C++23 engine & Qt 6 UI (0.0.6.1-beta1-cpp):
+      include/zlaf/zlaf_core.h   Pure C11 ABI exported by 7zlaf_core.
+      src/zlaf_encoder.cpp       Multi-threaded C++23 .7ZLAF v5 & V6 encoder
+                                 with mandatory SHA-256 round-trip verification.
+      src/zlaf_decoder.cpp       Unified .7ZLAF v1-v5 multi-threaded decoder,
+                                 bit-exact 7ZART v1/v2/v3 cover-art restorer,
+                                 and zero-reencode v5 metadata updater.
+      src/media_tags.cpp         First-party GPL-free tagger (.7ZLAF, WAV, FLAC,
+                                 MP3, M4A/MP4 stco/co64, Ogg Vorbis, Opus).
+      src/audio_decode_any.cpp   Native WAV + OS Media Foundation audio decoder
+                                 with sibling folder cover.jpg fallback.
+      src/audio_engine.cpp       Lock-free SPSC WASAPI / ALSA audio engine.
+      src/fft_spectrum.cpp       Cooley-Tukey / Bluestein 15-band FFT analyzer.
+      src/cd_optical.cpp         Win32 SPTD / Linux SG_IO optical TOC, C2 & tray.
+      src/online_lookup.cpp      Strict-TLS WinHTTP / libcurl HTTPS lookup.
+      src/system_hwinfo.cpp      In-process MIT lfreist/hwinfo 2.0.0 inventory.
+      src/encoder_benchmark.cpp  Deterministic local 1-10 encoder benchmark.
+      third_party/liblzma/       Vendored 0BSD liblzma (LZMA1/LZMA2/XZ/CRC).
+      gui_qt/                    1:1 C++23 Qt 6 Widgets Studio frontend.
+      tools/zlaf_cli.cpp         Standalone native CLI (7zlaf-cli).
+      tests/test_lib7zlaf.cpp    C++23 CTest verification suite.
+      build_native.py            CMake + Ninja + windeployqt build driver.
+
+  UI-Overhaul preview/         Python ctypes bridge (native_core.py), bundled
+                               full-changelog.html, sync_changelog.py, and the
+                               historical Python/PySide6 reference UI:
       qt_preview.py              New primary Qt Widgets desktop UI (Windows 11 &
                                  native Wayland Linux).
       low_end_encoder.py         V6 low-memory single- & multi-worker .7ZLAF v5
@@ -365,24 +391,22 @@ CUETools Database (CTDB) Verification & GF(2^16) Reed-Solomon Repair:
 --------------------------------------------------------------------------------
 7. DESKTOP & MOBILE FRONTENDS (NEW QT UI, ANDROID & DEPRECATED TK UI)
 --------------------------------------------------------------------------------
-New Desktop UI — Qt Widgets (UI-Overhaul preview/qt_preview.py, 0.0.6.0beta7):
-  - Replaces the deprecated Tkinter interface as the desktop frontend for
-    Windows 11 and native Wayland Linux (wayland / wayland-egl only, including
-    gamescope --expose-wayland; X11 and XWayland fallback is intentionally
-    disabled).
+Primary Desktop UI — Native C++23 Qt 6 Widgets (native/gui_qt/, 0.0.6.1-beta1-cpp):
+  - Ports the full 0.0.6.0-rc1 Qt 6 Widgets desktop interface 1:1 to C++23 linked
+    in-process against C11/C++23 lib7zlaf (7zlaf_core.dll / 7zlaf_static), with
+    zero Python, PyInstaller, PySide6, NumPy, Mutagen, or Tcl/Tk runtime.
+  - Targets Windows 11 x64 and native Wayland Linux (wayland / wayland-egl only,
+    including gamescope --expose-wayland; X11 and XWayland fallback is disabled).
   - Synchronizes playback, Loop (Off / Loop All / Loop One), deterministic
-    Shuffle, seek, volume, artwork, and a 30 Hz 15-band stereo-preserving
+    Shuffle, seek, volume, 7ZART v1/v2/v3 artwork, and a 15-band stereo-preserving
     (-72 to 0 dBFS) spectrum across the Main window, 1:2 portrait Mini Player,
     and Full Screen view.
-  - Supports light/dark/system themes, simulated Win7 light shafts, adjustable
-    artwork backdrop blur/refraction, client-rendered Wayland window
-    translucency, Windows 11 frame Mica, native WinRT System Media Transport
-    Controls (media keys & system flyout), and Explorer taskbar thumbnail
-    transport buttons.
-  - Includes a background System Info hardware inventory powered by the bundled
-    zlaf-hwinfo helper (lfreist/hwinfo 2.0.0, OS-only GPU queries with CUDA/
-    OpenCL disabled, no serials/UUIDs/uploads) with Windows CIM and Linux
-    /proc + sysfs + lspci fallbacks, plus an offline master release changelog.
+  - Supports light/dark/system Aero & Flat themes, simulated Win7 light shafts,
+    adjustable artwork backdrop blur/refraction, client-rendered Wayland window
+    translucency, and Windows 11 frame Mica.
+  - Includes an in-process System Info hardware inventory powered by static MIT
+    lfreist/hwinfo 2.0.0 + OS DXGI/sysfs GPU enumeration (no serials/UUIDs/
+    uploads) and a bundled offline release changelog (:/assets/full-changelog.html).
 
 Android Player (android/, 0.0.0.2-a):
   - Package com.github.tenpandabnm.zlafplayer built with Kotlin and Jetpack
@@ -395,12 +419,10 @@ Android Player (android/, 0.0.0.2-a):
 
 Deprecated Desktop UI — Tkinter + OpenGL 3.3 Core GLSL (legacy v0.0.5.37):
   - Retained in windows/src/7zlaf_player.py and
-    linux/7ZLAF_Studio_Portable/7zlaf_player.py for legacy compatibility while
-    its codec, audio-engine, and CD modules serve the Qt UI headlessly; the
-    Tkinter GUI itself (X11-bound on Linux) is deprecated and is not launched by
-    the Wayland Flatpak or AppImage packages. The Windows MSI still installs it
-    as a legacy app with its own "7ZLAF Studio" Start-menu shortcut alongside
-    "7ZLAF Qt Preview".
+    linux/7ZLAF_Studio_Portable/7zlaf_player.py as historical reference code and
+    cross-language parity baseline; starting in 0.0.6.0-rc1 and 0.0.6.1-beta1-cpp,
+    Windows MSI, Linux Flatpak, and AppImage packages ship ONLY the Qt 6 UI
+    with a single "7ZLAF Studio" shortcut/launcher.
   - Uses an OpenGL 3.3 Core GLSL Aero Glass compositor (ModernGL / Mesa EGL with
     Pillow/NumPy CPU fallback), 4-pass separable GPU Gaussian blur, Win7
     AeroGlassBlur tinting, parallax reflections, 9-slice controls, Full-Art
@@ -440,7 +462,12 @@ Runtime Dependency Resolution:
   Mesa OpenGL/EGL, PipeWire/ALSA, and glibc native.
 
 Running & Building:
-  - Qt Desktop UI (src)  : pip install -r dependencies/python/requirements-qt-preview.txt
+  - Native C++23 Qt 6 UI : python native/build_native.py --test
+                           .\native\build\7ZLAF-Studio.exe --self-test
+  - Windows MSI (0.6.9)  : python native/build_native.py --test
+                           then windows\build_msi.ps1 (see INSTALLERS.txt)
+  - C++ <-> Python tests : python -m unittest "UI-Overhaul preview/test_native_c_major.py" -v
+  - Qt Python ref (hist.): pip install -r dependencies/python/requirements-qt-preview.txt
                            python dependencies/native/hwinfo/build_hwinfo.py \
                              --build-dir <cache> --output-dir "UI-Overhaul preview/hardware"
                            python "UI-Overhaul preview/qt_preview.py"

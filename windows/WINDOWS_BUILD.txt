@@ -1,70 +1,66 @@
-Windows build
-=============
+Windows build (`0.0.6.1-beta1-cpp` Native C11/C++23 + Qt 6)
+===========================================================
 
-Run build_windows.ps1 in PowerShell on 64-bit Windows with Python, internet access,
-and the Visual Studio C++ build tools plus Windows SDK (needed to compile glcontext).
-Install the BtbN static LGPL FFmpeg package first, or pass its ffmpeg.exe path with
-`-FfmpegPath`. The script creates an isolated build environment and packages native
-Windows Python wheels; it does not reuse the Linux-only libraries in the archive.
-Both Windows bundles compile the shared C decoder source into a baseline x64 DLL
-using Visual C++ without requiring AVX or AVX-512. To build just the decoder for
-a source preview, run `powershell -ExecutionPolicy Bypass -File .\build_native_decoder.ps1`.
-The FFmpeg license is included in the output folder. File dialogs start in the
-system Music or Pictures folder, and OpenGL rendering requests the platform's
-native context (WGL on Windows, Cocoa on macOS, EGL on Linux). Audio CD ripping
-uses native Windows CD-ROM IOCTL reads, Linux CDDA ioctls, or `cdparanoia` on macOS.
-For macOS, install `cdparanoia` and ensure `drutil status` can identify the optical
-drive. Windows CD reading depends on the drive and device driver supporting raw
-CDDA reads; it cannot be verified without a physical audio CD drive and disc.
+Primary Native C++23 Build (`native\`)
+--------------------------------------
+`0.0.6.1-beta1-cpp` compiles `7ZLAF Studio` directly to native x64 C11/C++23 binaries
+using MSVC, CMake >= 3.22, Ninja, and Qt 6.8+ (`qtbase`, `qtimageformats`, `qtsvg`),
+eliminating Python, PyInstaller, PySide6, NumPy, OpenBLAS, GPL Mutagen, PortAudio, and
+Tcl/Tk from the desktop runtime:
 
-The executable and Tk window use the supplied 7ZLAF Studio icon artwork. The executable is written to:
-  dist\7ZLAF Studio\7ZLAF Studio.exe
+  1. From the repository root, run:
+       python native\build_native.py --test
+     `build_native.py` auto-discovers Visual Studio / BuildTools (`F:\BuildTools` or
+     standard Program Files paths), Windows SDK headers/libs, CMake/Ninja, and Qt 6
+     (`QT_ROOT_DIR`, `CMAKE_PREFIX_PATH`, `F:\Qt`, or `C:\Qt`).
+  2. Build outputs are written to `native\build\`:
+       `7ZLAF-Studio.exe`   Native C++23 Qt 6 Widgets desktop application (`0.0.6.1-beta1-cpp`)
+       `7zlaf_core.dll`     In-process C11/C++23 codec, WASAPI, Media Foundation, tagger,
+                            WinHTTP strict-TLS, `0BSD` `liblzma`, & `MIT` `lfreist/hwinfo`
+       `7zlaf-cli.exe`      Command-line encoder, decoder, tagger & budget inspector
+     `windeployqt.exe` automatically deploys required LGPLv3 Qt 6 DLLs and image/platform
+     plugins alongside `7ZLAF-Studio.exe` (excluding GPL-only `Qt6VirtualKeyboard`).
+  3. `--test` runs CTest (`test_lib7zlaf` and `test_7zlaf_studio_gui` `--self-test`).
 
-This is a PyInstaller one-directory build. Keep the entire `dist\7ZLAF Studio`
-folder together when moving or launching the application. FFmpeg and FFprobe are bundled for
-media decoding and source format detection. If the optional OpenGL context backend is unavailable, the app
-uses its CPU rendering fallback.
+Keep `7ZLAF-Studio.exe`, `7zlaf_core.dll`, and the deployed Qt 6 DLL/plugin folders
+together when running portably. Standard formats (FLAC, MP3, M4A/AAC, Ogg, Opus, WMA)
+decode natively through Windows Media Foundation (`MFPlat.dll` / `MFReadWrite.dll`),
+and audio CD reading/C2 error pointers use native Win32 CD-ROM and SPTD IOCTLs.
 
-MSI build and folders
----------------------
-Build both the production app and the Qt preview first; run the preview's
-`UI-Overhaul preview\build_qt_preview.ps1` from the repository root. The full MSI
-contains both bundles and separate Start-menu shortcuts. The preview is experimental;
-it does not replace the production app or implement its output-folder preference.
-Missing executables cause the MSI build to fail. Do not mix stale bundles with new
-source when producing a release.
+MSI build and folders (`0.0.6.1-beta1-cpp`, numeric `ProductVersion` `0.6.9`)
+-----------------------------------------------------------------------------
+Build `native\build\7ZLAF-Studio.exe` first with `python native\build_native.py --test`.
+`windows\build_msi.ps1` stages a clean release directory (`windows\build\msi-stage`)
+containing only the native C++23 application, `7zlaf_core.dll`, deployed LGPLv3 Qt 6
+runtime files, `full-changelog.html`, `default-album-art.png`, and third-party license
+notices (`liblzma-COPYING.0BSD.txt`, `lfreist-hwinfo-MIT.txt`, `PCI-IDS-LICENSE.txt`,
+`pci.ids-source.txt`) — excluding CMake `.obj`/`.lib` intermediates and test binaries.
 
-With WiX CLI 5.0.2 installed, run the following in the windows directory to restore
-its project-local build extension, then build:
+With WiX CLI 5.0.2 installed, run the following in the `windows` directory to restore
+its project-local UI extension, then build:
   wix extension add WixToolset.UI.wixext/5.0.2
   .\build_msi.ps1
-The local .wix cache is ignored by git. The default output is
-`dist\7ZLAF-Studio-0.0.6.0beta7-preview-x64.msi`; use `-OutputPath`, `-PublishDir`, and
-`-PreviewDir` to supply alternative full paths. The displayed product name is
-`7ZLAF Studio 0.0.6.0beta 7 Preview`, while MSI's numeric ProductVersion is `0.6.7`.
-Beta 6 used `0.6.6`, beta 5 used `0.6.5`, beta 4 used `0.6.4`, beta 3 used `0.6.3`, beta 2 hotfix 1 used `0.6.2`, original beta 2 used `0.6.1` and beta 1 used `0.6.0`. This can upgrade older installations and future installers must use a higher numeric
-version for a major upgrade; test upgrades in a disposable Windows environment.
 
-The per-user installer offers installation and output directory pages. The install
+The local `.wix` cache is ignored by git. The default output is:
+  `dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi`
+Use `-OutputPath` and `-AppDir` (defaults to `..\native\build`) to supply alternative
+paths. The displayed product name is `7ZLAF Studio 0.0.6.1-beta1-cpp`, while MSI's
+numeric `ProductVersion` is `0.6.9` with preserved `UpgradeCode`
+`6C9F0F19-76AF-4B10-8AE5-14654E2CB56C` (`0.0.6.0-rc1` used `0.6.8`, beta 7 used `0.6.7`,
+beta 6 used `0.6.6`, beta 5 used `0.6.5`, beta 4 used `0.6.4`, beta 3 used `0.6.3`,
+beta 2 hotfix 1 used `0.6.2`, original beta 2 used `0.6.1`, and beta 1 used `0.6.0`).
+
+The per-user installer preserves the installation and output directory pages. The install
 default is `%LOCALAPPDATA%\Programs\7ZLAF Studio`; the output default is the user's
-resolved Windows Music folder (including redirection). If the shell Music registry
-entry is unavailable, the installer falls back to `%USERPROFILE%\Music`. The
-production app reads the per-user registry preference for CD rips, album conversions,
-single-track saves and WAV exports. Missing preferences use the system Music folder;
-invalid values or registry access errors use that folder and emit a Verbose Terminal
-warning. Rips and album conversions still create album subfolders, and output can be
-overridden in the app. Input browsing is unaffected. The installer stores both locations under
-`HKCU\Software\TenPandaBNM\7ZLAFStudio`. An upgrade reuses saved locations unless
-explicitly overridden; older installers without these values use the defaults.
-Uninstall removes the installer-owned values, not the user's output files.
+resolved Windows Music folder (falling back to `%USERPROFILE%\Music`). Both locations
+are persisted under `HKCU\Software\TenPandaBNM\7ZLAFStudio` (`InstallDirectory` and
+`OutputDirectory`) so upgrades reuse saved locations unless overridden. Uninstall removes
+installer-owned registry values without touching user audio files.
 
-For unattended installation, use full absolute paths if overriding either property:
-  msiexec /i "7ZLAF-Studio-0.0.6.0beta7-preview-x64.msi" /qn INSTALLFOLDER="C:\Apps\7ZLAF" OUTPUTFOLDER="D:\Audio Output"
-Omit properties to retain saved upgrade values or use the defaults. Repair uses the
-saved values; change them on a major upgrade or by uninstalling and reinstalling.
-No installer operation creates or deletes the output folder or its contents.
+For unattended installation, pass full absolute paths when overriding properties:
+  msiexec /i "7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi" /qn INSTALLFOLDER="C:\Apps\7ZLAF" OUTPUTFOLDER="D:\Audio Output"
 
-Run `python test_installer.py` on Windows for output-preference regression tests.
-Run `powershell -ExecutionPolicy Bypass -File .\test_msi.ps1 -MsiPath <path>` to
-inspect a built MSI and simulate folder resolution without installing it. A full UI,
-upgrade, repair and removal still require testing in a disposable Windows VM.
+Run `.\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi` in PowerShell
+to inspect a built MSI and simulate folder resolution without installing it, and run
+`python test_installer.py` for registry output-preference regression tests. Full UI,
+upgrade, repair, and removal checks should still be run in a disposable Windows VM.

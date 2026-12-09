@@ -1,129 +1,86 @@
 Installer builds
 ================
 
-The repository is split by platform so that changes to one build cannot affect the
-other. Each folder has its own copy of the application source:
+Starting in `0.0.6.1-beta1-cpp` (branch `7ZLAF-in-C-Major`), the primary desktop
+application is a 100% native C11/C++23 + Qt 6 Widgets executable (`native/gui_qt/`)
+linked in-process against `lib7zlaf` (`7zlaf_core.dll` / `lib7zlaf_core.so`), with
+zero Python, PyInstaller, PySide6, NumPy, SciPy, OpenBLAS, GPL Mutagen, PortAudio,
+or Tcl/Tk runtime dependencies:
 
-  windows/       src/7zlaf_player.py, build_windows.ps1, build_msi.ps1/.wxs
-  linux/         7ZLAF_Studio_Portable/ (application sources), build_linux_flatpak.sh,
-                 linux-flatpak.yaml, flatpak/
-  dependencies/  python/, android/, native/, linux-portable/, assets/, archives/
+  native/        C11/C++23 `lib7zlaf` core, `0BSD` `liblzma`, `7ZLAF-Studio` Qt 6 UI,
+                 `7zlaf-cli`, `test_lib7zlaf`, `CMakeLists.txt`, `build_native.py`
+  windows/       `build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`,
+                 plus legacy Python build scripts (`src/7zlaf_player.py`, `build_windows.ps1`)
+  linux/         `build_linux_flatpak.sh`, `build_linux_appimage.sh`, `linux-flatpak.yaml`,
+                 `flatpak/`, `appimage/`, `7ZLAF_Studio_Portable/`
+  dependencies/  `assets/`, `native/hwinfo/` (pinned MIT `lfreist/hwinfo` 2.0.0),
+                 `python/`, `android/`, `linux-portable/`, `archives/`
 
-Fixes that apply to both platforms must be made in both copies of 7zlaf_player.py.
+Following `0.0.6.0-rc1`, Windows MSI, Linux Flatpak, and Linux AppImage installers
+package ONLY the Qt 6 Studio interface (retiring the legacy Tk/X11 UI and the separate
+`Qt Preview` subfolder/shortcut).
 
-Windows MSI (run from the windows\ folder)
-------------------------------------------
+Windows MSI (`0.0.6.1-beta1-cpp`, run from the `windows\` folder)
+-----------------------------------------------------------------
 
-1. Build the Windows application with `build_windows.ps1`.
-2. Build the separate Qt preview with `UI-Overhaul preview\build_qt_preview.ps1`.
-   This requires Git, CMake >= 3.22 and a C++23 compiler (Visual Studio 2026 tested).
-   The script can locate Visual Studio's bundled CMake automatically.
+1. Install CMake >= 3.22, Ninja, Visual Studio 2022/2026 C++ build tools + Windows SDK,
+   and official Qt 6.8+ MSVC x64 (`qtbase`, `qtimageformats`, `qtsvg`; auto-detected
+   from `QT_ROOT_DIR`, `CMAKE_PREFIX_PATH`, `F:\Qt`, or `C:\Qt`).
+2. From the repository root, build and verify the native C11/C++23 + Qt 6 suite:
+     python native\build_native.py --test
+   This compiles `7zlaf_core.dll` (embedding `0BSD` `liblzma` and static `MIT`
+   `lfreist/hwinfo`), `7ZLAF-Studio.exe` (with bundled `:/assets/full-changelog.html`
+   and icons via Qt `AUTORCC`), and `7zlaf-cli.exe`, runs `windeployqt.exe`, and
+   executes both `test_lib7zlaf` and `test_7zlaf_studio_gui` via CTest.
 3. Install WiX Toolset CLI 5.0.2 with `dotnet tool install --global wix --version 5.0.2`,
-   then run `wix extension add WixToolset.UI.wixext/5.0.2` in the windows directory.
-4. Run `build_msi.ps1`.
+   then run `wix extension add WixToolset.UI.wixext/5.0.2` in the `windows` directory.
+4. From `windows\`, run:
+     .\build_msi.ps1
+   (`build_msi.ps1` stages the clean runtime payload from `..\native\build` together
+   with `0BSD` `liblzma`, `MIT` `lfreist/hwinfo`, and `BSD` `PCI-IDS` license notices,
+   omitting CMake intermediates and unit-test binaries.)
 
-The beta 6 MSI defaults to `windows\dist\7ZLAF-Studio-0.0.6.0beta6-preview-x64.msi`,
-with display name `0.0.6.0beta 6 Preview` and numeric MSI ProductVersion `0.6.6`.
-Beta 5 used `0.6.5`, beta 4 used `0.6.4`, beta 3 used `0.6.3`, the beta 2 media hotfix used `0.6.2`, original beta 2 used `0.6.1`, and beta 1 used `0.6.0`. Windows Installer cannot encode the beta suffix in
-ProductVersion; future upgrade planning must account for its numeric ordering.
-The separately distributed playback tester retains its beta 4 identity and is not
-part of the beta 6 application upload.
-It includes the complete production application and a separate
-Qt UI preview with its own Start menu shortcut. Beta 3 connects shared and exclusive
-WASAPI playback, Loop/Shuffle/Clear-queue controls, metadata/artwork editing, verified
-v5 conversion, direct CD playback, opt-in whole-disc CTDB v3 verification/repair,
-Win32 SPTD C2 pointer probing, shared MusicBrainz rate limiting, and live Appearance
-and Diagnostics settings; see README.md for details and hardware-validation caveats.
-Note that the MSI is unsigned (Windows SmartScreen / Installer prompts apply). The
-interactive installer lets the user select installation and default rip/conversion output
-folders. It can upgrade the existing per-user installation: review it in a disposable
-Windows environment. See `windows\WINDOWS_BUILD.txt` for options and test limitations.
+The `0.0.6.1-beta1-cpp` MSI defaults to `windows\dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi`,
+with display name `7ZLAF Studio 0.0.6.1-beta1-cpp` and numeric MSI ProductVersion `0.6.9`.
+`0.0.6.0-rc1` used `0.6.8`, beta 7 used `0.6.7`, beta 6 used `0.6.6`, beta 5 used `0.6.5`,
+beta 4 used `0.6.4`, beta 3 used `0.6.3`, the beta 2 media hotfix used `0.6.2`, original
+beta 2 used `0.6.1`, and beta 1 used `0.6.0`. Windows Installer cannot encode pre-release
+suffixes in ProductVersion; incrementing to `0.6.9` preserves clean major upgrades across
+earlier installations using `UpgradeCode` `6C9F0F19-76AF-4B10-8AE5-14654E2CB56C`.
 
-Linux Flatpak (run from the linux/ folder)
-------------------------------------------
+The MSI installs the native Qt 6 application directly into `INSTALLFOLDER`
+(`%LOCALAPPDATA%\Programs\7ZLAF Studio` by default) with a single `7ZLAF Studio` Start-menu
+shortcut targeting `7ZLAF-Studio.exe`, while preserving the interactive `StudioUI`
+installation and default output folder pages and `HKCU\Software\TenPandaBNM\7ZLAFStudio`
+registry preferences. Validate a built MSI without installing it by running:
+  .\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi
 
-The Flatpak build targets x86_64 and the Freedesktop 26.08 runtime. Build it on an
-x86_64 Linux machine (or WSL2 Ubuntu) with Flatpak, flatpak-builder, Python 3.15,
-Python venv/pip, Git, CMake >= 3.22, a C compiler, a C++23 compiler (GCC 15 tested),
-libpulse0 (PulseAudio client library), and X11/OpenGL development headers for the
-bundled classic player installed. Both frozen bundles must include the compiled
-libs/_7zlaf_fast.so decoder; AppImage/Flatpak packaging rejects a missing library.
-The script installs the pinned Python dependencies into an isolated build venv.
-Flatpak packaging disables binary stripping and debug-symbol extraction to preserve
-the already frozen, validated application payloads.
-Both platform builders compile a pinned MIT-licensed lfreist/hwinfo helper and
-bundle its executable and MIT/PCI ID BSD notices with the Qt preview. End users
-need no separate HWiNFO application, licence or package installation. Hardware
-detection starts in the background at preview launch, supports manual refresh and
-retains native OS fallbacks; see README.md.
+Note that the MSI is unsigned (Windows SmartScreen / Installer prompts apply). Test
+upgrades, repair, and removal in a disposable Windows VM. See `windows\WINDOWS_BUILD.txt`.
 
-The Linux review packages launch the Qt preview on native Wayland only, with no X11
-permission in the Flatpak. The classic Tk application still needs an X11-to-Wayland
-port and is not launched by these review packages. The existing v0.0.5.37 release
-is unchanged. Verify startup, rendering, dialogs, clipboard, and input on a Wayland
-compositor with X11 access disabled before a production release.
+Linux Native Wayland Build, Flatpak & AppImage (`0.0.6.1-beta1-cpp`)
+--------------------------------------------------------------------
 
-On WSL2 Ubuntu, install the system tools with:
+To compile the native C11/C++23 + Qt 6 Linux binary (`native/build/7zlaf-studio` and
+`native/build/7zlaf-cli`) directly from source on x86_64 Linux:
+1. Install CMake >= 3.22, Ninja, GCC 14/15 or Clang 18+, Qt 6 Widgets + Wayland development
+   packages (`qt6-base-dev`, `qt6-wayland`, `qt6-svg-dev`, `qt6-image-formats-plugins`),
+   ALSA headers (`libasound2-dev`), and `libcurl` runtime (`libcurl4`).
+2. Build `lfreist/hwinfo` static libraries via `dependencies/native/hwinfo/build_hwinfo.py`
+   into `UI-Overhaul preview/hardware`, then run:
+     python3 native/build_native.py --test
 
-  sudo apt update
-  sudo apt install flatpak flatpak-builder build-essential g++-15 cmake git libpulse0 libx11-dev libgl-dev libxext-dev libxrender-dev libxft-dev
-  flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-  flatpak install flathub org.freedesktop.Sdk//26.08 org.freedesktop.Platform//26.08
+Linux Qt builds target **native Wayland only** (`QT_QPA_PLATFORM=wayland` / `wayland-egl`,
+including `gamescope --expose-wayland`); X11 and XWayland (`xcb`) fallback is refused at
+startup. Shared desktop audio routes through desktop PipeWire/PulseAudio/ALSA, while
+**Settings > Playback** offers direct kernel ALSA (`hw:CARD=...,DEV=...`) hardware output
+with zero resampling and no silent fallback in bit-perfect mode.
 
-Install Python 3.15.2, for example with uv:
-
-  curl -LsSf https://astral.sh/uv/install.sh | sh
-  ~/.local/bin/uv python install 3.15.2
-
-Then run `bash build_linux_flatpak.sh` from the `linux` folder. The bundle defaults to
-`linux/dist/7ZLAF-Studio-0.0.6.0beta6-x86_64.flatpak`; set `ZLAF_FLATPAK_OUTPUT` to choose
-another output path. The review bundle opens the experimental Qt preview on Wayland;
-playback (including Loop/Shuffle, Clear Queue, and direct CD playback), verified v5
-conversion, Metadata editing, SG_IO C2 probing, and opt-in CTDB v3 WAV verification/repair
-are connected. Linux shared
-output uses the desktop PulseAudio/PipeWire route; Settings > Playback offers direct
-ALSA hardware output with no shared fallback for bit-perfect mode. The bundled classic
-application cannot be launched from this Wayland-only package. The Flatpak uses the
-existing application ID and branch and can replace the installed release.
-
-Linux review AppImage
----------------------
-
-Build the Flatpak first using the instructions above to prepare fresh production and
-Qt PyInstaller bundles, then install the official x86_64 appimagetool and run:
-
-  APPIMAGETOOL=/path/to/appimagetool bash build_linux_appimage.sh
-
-The output defaults to `linux/dist/7ZLAF-Studio-0.0.6.0beta6-x86_64.AppImage`. Set
-`ZLAF_APPIMAGE_OUTPUT` to change it, or `ZLAF_APPIMAGE_INPUT` to use a different
-freshly built Flatpak input directory. The AppImage opens the Qt preview on Wayland;
-the bundled classic application is not launched. Make the downloaded file executable
-with `chmod +x`. FUSE is normally needed; use `--appimage-extract-and-run` if it is
-unavailable. The x86_64 review build is built on Ubuntu 26.04 and can require newer
-system libraries than older distributions provide. The AppImage is not sandboxed.
-
-The review Flatpak retains access to the user's home files, audio output, network,
-GPU, optical devices and removable-media mount points. Flatpak users must have the
-Freedesktop 26.08 runtime installed to install/run the application bundle. Direct ALSA
-hardware access is not guaranteed by the sandbox or desktop device policy.
-
-For native gamescope launch, use gamescope --expose-wayland -- before the AppImage
-command or flatpak run command. From a Wayland desktop the AppImage also accepts
---gamescope. X11/XWayland fallback is never enabled. See README.md for socket/startup
-logging, bit-perfect setup and the limits of the current validation.
-
-Media hotfix 1 (both platforms)
-------------------------------
-The Qt preview includes a sample-rate-aware, channel-preserving 30 Hz spectrum and
-a 1:2 portrait mini player with album artwork above the playhead and controls.
-Windows additionally bundles PyWinRT for native system media keys/flyout metadata,
-artwork and timeline, plus actual taskbar thumbnail transport buttons. Its existing
-audio-output backend is unchanged. Install the preview requirements before rebuilding.
-Linux packages must contain libs/_7zlaf_fast.so; a missing v5 decoder is an explicit
-error, while v1-v4 decoding remains available. Linux spawned encoder workers use the
-preview's pinned libraries rather than inherited classic portable vendor wheels. The
-Windows v5 decoder still uses the slower classic Python fallback for long tracks.
-Physical DAC bit-perfect output, gamescope GPU sessions, keyboard/headset presses and
-physical-drive ripping remain hardware-validation items. Synthetic and representative
-real-file conversion round trips were verified at service level on both systems; not
-every interactive conversion workflow was tested.
+The `linux/build_linux_flatpak.sh` and `linux/build_linux_appimage.sh` packaging scripts
+default their output filenames to:
+  `linux/dist/7ZLAF-Studio-0.0.6.1-beta1-cpp-x86_64.flatpak`
+  `linux/dist/7ZLAF-Studio-0.0.6.1-beta1-cpp-x86_64.AppImage`
+(override via `ZLAF_FLATPAK_OUTPUT` and `ZLAF_APPIMAGE_OUTPUT`). Before distributing any
+Linux bundle that incorporates files from `dependencies/linux-portable/`, review and
+remediate the FFmpeg licensing gate documented in `LICENSE_REVIEW.md` (the native C++23
+`7zlaf-studio` binary itself does not link or bundle FFmpeg or Mutagen).

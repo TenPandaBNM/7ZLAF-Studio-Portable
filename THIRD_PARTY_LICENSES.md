@@ -4,7 +4,9 @@ This index identifies evidence, not a substitute for delivering the full upstrea
 
 | Component | Evidence and applicable action |
 |---|---|
-| Mutagen 1.48.1 | GPL-2.0-or-later: `dependencies\linux-portable\vendor\mutagen-1.48.1.dist-info\METADATA` and `licenses\COPYING`. Preserve upstream text and copyright notices; deliver GPL-compliant corresponding source for covered distribution. |
+| Tuck `liblzma` (`native\third_party\liblzma`, `0.0.6.1-beta1-cpp`) | 0BSD (`native\third_party\liblzma\COPYING.0BSD`). Statically compiled into `7zlaf_core`; staged as `licenses\liblzma-COPYING.0BSD.txt` in the native C++23 Windows MSI. |
+| Qt 6.8 C++ SDK (`0.0.6.1-beta1-cpp` native desktop UI) | Dynamically linked `Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg` and image/platform/TLS plugins under LGPL-3.0 (`Qt6VirtualKeyboard` explicitly excluded by `windows\build_msi.ps1`). Include complete LGPL-3.0 text, Qt module notices, and relinking/source offer materials before external distribution. |
+| Mutagen 1.48.1 (legacy Python trees only; eliminated in `0.0.6.1-beta1-cpp` native C++23 build) | GPL-2.0-or-later: `dependencies\linux-portable\vendor\mutagen-1.48.1.dist-info\METADATA` and `licenses\COPYING`. Preserve upstream text and copyright notices; deliver GPL-compliant corresponding source for covered distribution. |
 | NumPy 2.5.5 | Preserve `dependencies\linux-portable\vendor\numpy-2.5.5.dist-info\licenses\` in full. `LICENSE.txt` includes BSD/OpenBLAS/LAPACK and GCC-runtime exception material. Review each platform wheel separately. |
 | sounddevice 0.5.6 | MIT; bundled `sounddevice-0.5.6.dist-info\licenses\LICENSE`; include notice. PortAudio is a separate native dependency. |
 | soundfile 0.14.0 | BSD-3-Clause; bundled `soundfile-0.14.0.dist-info\LICENSE`; review `vendor\licensing\license_notes.md` and `vendor\_soundfile_data\COPYING` for bundled libsndfile and codecs. Notes/links alone may be insufficient. |
