@@ -63,6 +63,7 @@ The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studi
   6. `rem_blob`: Bit-packed Rice remainders (raw or LZMA2-compressed per `flags_byte & 1`)
 
 ### Prediction & Verification Pipeline
+*(Plain-language walkthrough: [PCM_BEFORE_LZMA2.md](PCM_BEFORE_LZMA2.md). Reproducible round-trip check and FLAC comparison: [benchmarks/](benchmarks/README.md).)*
 1. **Variable Block Splitting:** Subdivides transients from `16384` down to `2048` frames (`8192/4096` in `Fast`).
 2. **Joint Stereo Decorrelation + Regularized Covariance LPC (up to Order 64):** Evaluates `L + (R|L)`, `R + (L|R)`, and exact lifting `Mid + (Side|Mid)` ($S = L - R$, $M = R + \lfloor S/2 \rfloor$) with L2-regularized Cholesky Covariance LPC and up to 25 cross-channel taps ($t-12 \dots t+12$).
 3. **2-Stage Cascaded Adaptive Sign-LMS Post-Filter:** Evaluates 7 integer Sign-LMS filter modes (16, 32, 64, and cascaded 16+64 taps) per channel-block.

@@ -2,15 +2,164 @@
 #include "../src/sha256.hpp"
 #include "../src/wav_io.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
 
 namespace {
+
+double steady_seconds() {
+    using clock = std::chrono::steady_clock;
+    return std::chrono::duration<double>(clock::now().time_since_epoch()).count();
+}
+
+std::string json_escape(const std::string &s) {
+    std::string out;
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) { char b[8]; std::snprintf(b, sizeof(b), "\\u%04x", c); out += b; }
+                else out += static_cast<char>(c);
+        }
+    }
+    return out;
+}
+
+std::string lower_ext(const std::filesystem::path &p) {
+    std::string e = p.extension().string();
+    std::transform(e.begin(), e.end(), e.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return e;
+}
+
+/* Independent bit-exact round-trip check: source PCM -> .7ZLAF v5/V6 -> PCM, compared byte-for-byte and by SHA-256.
+ * Optional tamper trials flip single bits inside the encoded stream and confirm the check notices. */
+int verify_one(const std::string &path_utf8, const char *backend, const char *profile, bool tamper, bool json) {
+    const auto path = zlaf::path_from_utf8(path_utf8.c_str());
+    std::vector<uint8_t> pcm;
+    uint16_t channels = 0, sample_width = 0;
+    uint32_t sample_rate = 0;
+    if (lower_ext(path) == ".wav") {
+        zlaf::WavPcmData wav;
+        int rc = zlaf::read_riff_wav_pcm(path, wav);
+        if (rc != ZLAF_OK) {
+            std::fprintf(stderr, "verify: cannot read WAV '%s': %s\n", path_utf8.c_str(), zlaf_status_message(rc));
+            return 2;
+        }
+        pcm = std::move(wav.pcm);
+        channels = wav.channels;
+        sample_width = wav.sample_width;
+        sample_rate = wav.sample_rate;
+    } else {
+        zlaf_decoded_audio_t src{};
+        char err[256]{};
+        int rc = zlaf_decode_any_audio_file(path_utf8.c_str(), 0, nullptr, &src, err, sizeof(err));
+        if (rc != ZLAF_OK) {
+            std::fprintf(stderr, "verify: cannot decode '%s': %s\n", path_utf8.c_str(), err[0] ? err : zlaf_status_message(rc));
+            return 2;
+        }
+        pcm.assign(src.pcm_data, src.pcm_data + src.pcm_len);
+        channels = src.info.channels;
+        sample_width = src.info.sample_width;
+        sample_rate = src.info.sample_rate;
+        zlaf_free_decoded_audio(&src);
+    }
+    if (pcm.empty() || channels == 0 || sample_width == 0) {
+        std::fprintf(stderr, "verify: '%s' contains no PCM audio\n", path_utf8.c_str());
+        return 2;
+    }
+
+    const std::string source_sha = zlaf::Sha256::hex_of(pcm.data(), pcm.size());
+
+    zlaf_encode_options_t opts{};
+    opts.backend = backend;
+    opts.classic_profile = profile;
+    uint8_t *enc = nullptr;
+    size_t enc_len = 0;
+    zlaf_encode_stats_t stats{};
+    double t0 = steady_seconds();
+    int rc = zlaf_encode_pcm_to_v5_buffer(pcm.data(), pcm.size(), channels, sample_width, sample_rate, &opts, &enc, &enc_len, &stats);
+    const double enc_sec = steady_seconds() - t0;
+    if (rc != ZLAF_OK || !enc) {
+        std::fprintf(stderr, "verify: encode failed for '%s': %s\n", path_utf8.c_str(), zlaf_status_message(rc));
+        return 2;
+    }
+
+    zlaf_decoded_audio_t dec{};
+    t0 = steady_seconds();
+    rc = zlaf_decode_to_pcm_buffer(enc, enc_len, 0, nullptr, &dec);
+    const double dec_sec = steady_seconds() - t0;
+    bool bit_exact = false;
+    std::string decoded_sha;
+    if (rc == ZLAF_OK) {
+        decoded_sha = zlaf::Sha256::hex_of(dec.pcm_data, dec.pcm_len);
+        bit_exact = dec.pcm_len == pcm.size() && std::memcmp(dec.pcm_data, pcm.data(), pcm.size()) == 0 &&
+                    decoded_sha == source_sha &&
+                    dec.info.channels == channels && dec.info.sample_width == sample_width && dec.info.sample_rate == sample_rate;
+        zlaf_free_decoded_audio(&dec);
+    }
+
+    int tamper_trials = 0, tamper_detected = 0;
+    if (tamper && enc_len > 4096) {
+        const size_t lo = enc_len / 4, hi = enc_len - enc_len / 20;
+        tamper_trials = 16;
+        for (int i = 0; i < tamper_trials; ++i) {
+            std::vector<uint8_t> bad(enc, enc + enc_len);
+            const size_t pos = lo + (hi - lo) * static_cast<size_t>(i) / static_cast<size_t>(tamper_trials);
+            bad[pos] ^= static_cast<uint8_t>(1u << (i & 7));
+            zlaf_decoded_audio_t d2{};
+            int rc2 = zlaf_decode_to_pcm_buffer(bad.data(), bad.size(), 0, nullptr, &d2);
+            bool differs = rc2 != ZLAF_OK || d2.pcm_len != pcm.size() ||
+                           std::memcmp(d2.pcm_data, pcm.data(), pcm.size()) != 0;
+            if (differs) ++tamper_detected;
+            if (rc2 == ZLAF_OK) zlaf_free_decoded_audio(&d2);
+        }
+    }
+    zlaf_free_buffer(enc);
+
+    const double duration = static_cast<double>(pcm.size()) / (static_cast<double>(channels) * sample_width * (sample_rate ? sample_rate : 1));
+    const double ratio = static_cast<double>(enc_len) / static_cast<double>(pcm.size());
+    if (json) {
+        std::printf(
+            "{\"file\":\"%s\",\"channels\":%u,\"sample_width\":%u,\"sample_rate\":%u,\"duration_sec\":%.3f,"
+            "\"pcm_bytes\":%llu,\"encoded_bytes\":%llu,\"ratio\":%.6f,\"encode_sec\":%.4f,\"decode_sec\":%.4f,"
+            "\"backend\":\"%s\",\"source_sha256\":\"%s\",\"decoded_sha256\":\"%s\",\"bit_exact\":%s,"
+            "\"tamper_trials\":%d,\"tamper_detected\":%d}\n",
+            json_escape(path_utf8).c_str(), channels, sample_width, sample_rate, duration,
+            static_cast<unsigned long long>(pcm.size()), static_cast<unsigned long long>(enc_len), ratio, enc_sec, dec_sec,
+            json_escape(stats.backend_label).c_str(), source_sha.c_str(), decoded_sha.c_str(), bit_exact ? "true" : "false",
+            tamper_trials, tamper_detected
+        );
+    } else {
+        std::printf(
+            "%s  %s\n"
+            "  %u ch, %u-bit, %u Hz, %.2f s | PCM %llu B -> .7ZLAF %llu B (%.2f%% of PCM)\n"
+            "  encode %.3f s | decode %.3f s (%.1fx real time)\n"
+            "  source SHA-256  %s\n"
+            "  decoded SHA-256 %s\n",
+            bit_exact ? "[PASS] bit-exact round trip" : "[FAIL] round trip differs", path_utf8.c_str(),
+            channels, sample_width * 8u, sample_rate, duration,
+            static_cast<unsigned long long>(pcm.size()), static_cast<unsigned long long>(enc_len), ratio * 100.0,
+            enc_sec, dec_sec, dec_sec > 0.0 ? duration / dec_sec : 0.0,
+            source_sha.c_str(), decoded_sha.c_str()
+        );
+        if (tamper_trials > 0) {
+            std::printf("  tamper control: %d/%d single-bit corruptions of the encoded stream were detected\n", tamper_detected, tamper_trials);
+        }
+    }
+    return bit_exact ? 0 : 3;
+}
 
 void print_usage() {
     std::printf(
@@ -34,6 +183,8 @@ void print_usage() {
         "  7zlaf-cli hwinfo\n"
         "  7zlaf-cli convert <in.audio> <out.7zlaf> [--backend <id>] [-f]\n"
         "  7zlaf-cli benchmark [--source <audio_file>] [--backend <id>] [--profile Fast|Aggressive|Insane]\n"
+        "  7zlaf-cli verify <file|dir> [--backend <id>] [--profile P] [--json] [--tamper]\n"
+        "                   Independent bit-exact round-trip check (PCM -> .7ZLAF -> PCM, byte + SHA-256)\n"
         "  7zlaf-cli licenses            Show open-source licences and third-party notices\n"
         "  7zlaf-cli version             Show version and licence summary\n"
         "\nThird-party licences (0BSD, MIT, BSD-3-Clause, LGPL-3.0 Qt in the GUI): run '7zlaf-cli licenses'.\n",
@@ -540,6 +691,44 @@ int main(int argc, char **argv) {
         }
         std::printf("%s\n", report);
         return 0;
+    }
+
+    if (cmd == "verify" && argc >= 3) {
+        const char *backend = ZLAF_BACKEND_V6_STANDARD;
+        const char *profile = "Fast";
+        bool json = false, tamper = false;
+        for (int i = 3; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--json") json = true;
+            else if (a == "--tamper") tamper = true;
+            else if (a == "--backend" && i + 1 < argc) backend = argv[++i];
+            else if (a == "--profile" && i + 1 < argc) profile = argv[++i];
+        }
+        std::vector<std::string> targets;
+        const auto root = zlaf::path_from_utf8(argv[2]);
+        std::error_code ec;
+        if (std::filesystem::is_directory(root, ec)) {
+            for (const auto &entry : std::filesystem::directory_iterator(root, ec)) {
+                if (!entry.is_regular_file()) continue;
+                const std::string e = lower_ext(entry.path());
+                if (e == ".wav" || e == ".flac" || e == ".mp3" || e == ".m4a" || e == ".ogg" || e == ".opus" || e == ".aiff") {
+                    const auto u8 = entry.path().u8string();
+                    targets.emplace_back(reinterpret_cast<const char *>(u8.c_str()), u8.size());
+                }
+            }
+            std::sort(targets.begin(), targets.end());
+        } else {
+            targets.push_back(argv[2]);
+        }
+        if (targets.empty()) {
+            std::fprintf(stderr, "verify: no audio files found in '%s'\n", argv[2]);
+            return 2;
+        }
+        int worst = 0;
+        for (const auto &t : targets) {
+            worst = std::max(worst, verify_one(t, backend, profile, tamper, json));
+        }
+        return worst;
     }
 
     if (cmd == "convert" && argc >= 4) {

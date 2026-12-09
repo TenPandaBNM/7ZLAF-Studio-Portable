@@ -112,6 +112,7 @@ Captured from the v0.0.6.0-rc1 Qt app on Windows 11. Main pages are a maximised 
 - **Tags and artwork:** use local or embedded artwork, edit track/album information, save cover art, or search iTunes and MusicBrainz/Cover Art Archive online. Lookup requires an internet connection and availability of the external services.
 - **Sound and appearance:** a 10-band equalizer with presets, output-device selection, an exclusive/bit-perfect mode where supported, a real-time spectrum visualizer, and configurable Aero-style effects. OpenGL is used when available, with a CPU rendering fallback.
 - **Diagnostics:** each tab includes a collapsible verbose terminal. Press `F12` to show or hide it.
+- **Verification and benchmarks:** `7zlaf-cli verify <file|folder> --tamper` runs an independent bit-exact round-trip check (source PCM → `.7ZLAF` → PCM, byte-for-byte plus SHA-256). Published size and speed comparisons against FLAC, the plain-LZMA2 baseline and an explanation of how PCM is prepared before LZMA2 are in [docs/benchmarks/](docs/benchmarks/README.md) and [docs/PCM_BEFORE_LZMA2.md](docs/PCM_BEFORE_LZMA2.md).
 
 ## Install and run
 

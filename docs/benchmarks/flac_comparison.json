@@ -1,0 +1,346 @@
+{
+  "generated": "2026-12-09",
+  "cli": "7ZLAF Native CLI (0.0.6.1-beta1-cpp)",
+  "ffmpeg": "ffmpeg version N-129650-g2b5f17425f-20261208 Copyright (c) 2000-2026 the FFmpeg developers",
+  "backend": "v6_standard",
+  "machine": "Windows-11-10.0.26300-SP0",
+  "cpu": "AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD",
+  "rows": [
+    {
+      "file": "01_digital_silence.wav",
+      "bits": 16,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "zlaf": {
+        "size": 568,
+        "encode_sec": 0.12897479999992356,
+        "decode_sec": 0.03560180000022228,
+        "bit_exact": true,
+        "lib_encode_sec": 0.11,
+        "lib_decode_sec": 0.0226,
+        "tamper_detected": 0,
+        "tamper_trials": 0
+      },
+      "flac5": {
+        "size": 13007,
+        "encode_sec": 0.05101530000138155,
+        "decode_sec": 0.025240599999960978,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 13007,
+        "encode_sec": 0.051599399999759044,
+        "decode_sec": 0.027188299998670118,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "02_pure_sine_440.wav",
+      "bits": 16,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "zlaf": {
+        "size": 103652,
+        "encode_sec": 0.3664863499998319,
+        "decode_sec": 0.050778700000591925,
+        "bit_exact": true,
+        "lib_encode_sec": 0.3438,
+        "lib_decode_sec": 0.037,
+        "tamper_detected": 16,
+        "tamper_trials": 16
+      },
+      "flac5": {
+        "size": 479584,
+        "encode_sec": 0.05790210000122897,
+        "decode_sec": 0.026847799999814015,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 423640,
+        "encode_sec": 0.07615590000023076,
+        "decode_sec": 0.030021400001714937,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "03_log_sweep_20_20k.wav",
+      "bits": 16,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "zlaf": {
+        "size": 517916,
+        "encode_sec": 1.3036180500002956,
+        "decode_sec": 0.07534479999958421,
+        "bit_exact": true,
+        "lib_encode_sec": 1.31,
+        "lib_decode_sec": 0.0633,
+        "tamper_detected": 16,
+        "tamper_trials": 16
+      },
+      "flac5": {
+        "size": 1133711,
+        "encode_sec": 0.06678949999877659,
+        "decode_sec": 0.02661219999936293,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 1024586,
+        "encode_sec": 0.09948850000000675,
+        "decode_sec": 0.026599200000418932,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "04_white_noise_full_scale.wav",
+      "bits": 16,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "zlaf": {
+        "size": 5411714,
+        "encode_sec": 0.5458158999999796,
+        "decode_sec": 0.05066879999867524,
+        "bit_exact": true,
+        "lib_encode_sec": 0.533,
+        "lib_decode_sec": 0.0344,
+        "tamper_detected": 16,
+        "tamper_trials": 16
+      },
+      "flac5": {
+        "size": 5385566,
+        "encode_sec": 0.06114259999958449,
+        "decode_sec": 0.027098900000055437,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 5322886,
+        "encode_sec": 0.09510430000045744,
+        "decode_sec": 0.027088099999673432,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "05_pink_noise.wav",
+      "bits": 16,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "zlaf": {
+        "size": 4172505,
+        "encode_sec": 1.2142063500004951,
+        "decode_sec": 0.07887080000000424,
+        "bit_exact": true,
+        "lib_encode_sec": 1.1906,
+        "lib_decode_sec": 0.0617,
+        "tamper_detected": 16,
+        "tamper_trials": 16
+      },
+      "flac5": {
+        "size": 4193465,
+        "encode_sec": 0.06755539999903704,
+        "decode_sec": 0.027365000001736917,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 4193215,
+        "encode_sec": 0.09887010000056762,
+        "decode_sec": 0.027777199999036384,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "06_synthetic_music.wav",
+      "bits": 16,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "zlaf": {
+        "size": 2650460,
+        "encode_sec": 0.741895950000071,
+        "decode_sec": 0.11675670000113314,
+        "bit_exact": true,
+        "lib_encode_sec": 0.7416,
+        "lib_decode_sec": 0.1069,
+        "tamper_detected": 16,
+        "tamper_trials": 16
+      },
+      "flac5": {
+        "size": 2795495,
+        "encode_sec": 0.07086460000027728,
+        "decode_sec": 0.027319299999362556,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 2778910,
+        "encode_sec": 0.10286749999977474,
+        "decode_sec": 0.027321800000208896,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "07_dual_mono.wav",
+      "bits": 16,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "zlaf": {
+        "size": 1367890,
+        "encode_sec": 0.4230335999991439,
+        "decode_sec": 0.08051340000019991,
+        "bit_exact": true,
+        "lib_encode_sec": 0.4048,
+        "lib_decode_sec": 0.0675,
+        "tamper_detected": 16,
+        "tamper_trials": 16
+      },
+      "flac5": {
+        "size": 1443118,
+        "encode_sec": 0.06020170000010694,
+        "decode_sec": 0.0263528999985283,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 1435158,
+        "encode_sec": 0.07581570000002102,
+        "decode_sec": 0.027317699999912293,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "08_anti_phase.wav",
+      "bits": 16,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "zlaf": {
+        "size": 1533651,
+        "encode_sec": 0.44371235000016895,
+        "decode_sec": 0.0807927000005293,
+        "bit_exact": true,
+        "lib_encode_sec": 0.4239,
+        "lib_decode_sec": 0.0658,
+        "tamper_detected": 16,
+        "tamper_trials": 16
+      },
+      "flac5": {
+        "size": 1608454,
+        "encode_sec": 0.05953070000032312,
+        "decode_sec": 0.026306599998861202,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 1600481,
+        "encode_sec": 0.07594310000058613,
+        "decode_sec": 0.026489599998967606,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "09_hard_clipped_loud.wav",
+      "bits": 16,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "zlaf": {
+        "size": 2965744,
+        "encode_sec": 0.7362943999996787,
+        "decode_sec": 0.11595049999959883,
+        "bit_exact": true,
+        "lib_encode_sec": 0.7236,
+        "lib_decode_sec": 0.0997,
+        "tamper_detected": 16,
+        "tamper_trials": 16
+      },
+      "flac5": {
+        "size": 3100940,
+        "encode_sec": 0.0690414000000601,
+        "decode_sec": 0.02711029999954917,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 3084312,
+        "encode_sec": 0.10198999999920488,
+        "decode_sec": 0.028492399998867768,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "10_dense_transients.wav",
+      "bits": 16,
+      "duration_sec": 30.0,
+      "wav_bytes": 5292044,
+      "zlaf": {
+        "size": 856156,
+        "encode_sec": 0.5918377999996665,
+        "decode_sec": 0.05731740000010177,
+        "bit_exact": true,
+        "lib_encode_sec": 0.5592,
+        "lib_decode_sec": 0.0421,
+        "tamper_detected": 16,
+        "tamper_trials": 16
+      },
+      "flac5": {
+        "size": 1054265,
+        "encode_sec": 0.060466599999926984,
+        "decode_sec": 0.026174999999057036,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 1056344,
+        "encode_sec": 0.08583529999850725,
+        "decode_sec": 0.027486999999382533,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "11_music_24bit.wav",
+      "bits": 24,
+      "duration_sec": 30.0,
+      "wav_bytes": 7938044,
+      "zlaf": {
+        "size": 5201164,
+        "encode_sec": 0.7539399499992214,
+        "decode_sec": 0.13109600000097998,
+        "bit_exact": true,
+        "lib_encode_sec": 0.7526,
+        "lib_decode_sec": 0.1299,
+        "tamper_detected": 16,
+        "tamper_trials": 16
+      },
+      "flac5": {
+        "size": 5347642,
+        "encode_sec": 0.056355700000494835,
+        "decode_sec": 0.028773800000635674,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 5330439,
+        "encode_sec": 0.09020540000165056,
+        "decode_sec": 0.02915509999911592,
+        "bit_exact": true
+      }
+    },
+    {
+      "file": "12_quiet_detail_24bit.wav",
+      "bits": 24,
+      "duration_sec": 30.0,
+      "wav_bytes": 7938044,
+      "zlaf": {
+        "size": 1849739,
+        "encode_sec": 0.7557244999998147,
+        "decode_sec": 0.11697970000022906,
+        "bit_exact": true,
+        "lib_encode_sec": 0.7561,
+        "lib_decode_sec": 0.1039,
+        "tamper_detected": 16,
+        "tamper_trials": 16
+      },
+      "flac5": {
+        "size": 1953895,
+        "encode_sec": 0.055169900000691996,
+        "decode_sec": 0.02707409999857191,
+        "bit_exact": true
+      },
+      "flac8": {
+        "size": 1941157,
+        "encode_sec": 0.0875302999993437,
+        "decode_sec": 0.027837600000566454,
+        "bit_exact": true
+      }
+    }
+  ]
+}
