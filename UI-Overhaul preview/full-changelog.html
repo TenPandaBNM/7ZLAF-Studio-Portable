@@ -2,6 +2,11 @@
 <h1>7ZLAF Studio - Full change log</h1>
 <h2>Release candidate and Experimental Qt preview test builds</h2>
 <p>Release candidate and historical preview notes describe each build at that stage; hardware acceptance items remain noted explicitly.</p>
+<h3>0.0.6.1-beta1-cpp</h3><ul>
+<li>Ports the full 0.0.6.0-rc1 Qt 6 Widgets desktop interface 1:1 to native C++23 over in-process C11/C++23 lib7zlaf (0BSD liblzma + MIT lfreist/hwinfo) with zero Python, PyInstaller, NumPy, SciPy, Mutagen, or Tcl/Tk runtime dependencies.</li>
+<li>Restores bit-exact 7ZART v3 Baseline/Progressive JPEG cover art, 7ZART v2 SubtractGreen planar cover art, sibling folder artwork fallback, and rich Cov-LPC [C-SIMD] format labels.</li>
+<li>Synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta1-cpp.</li>
+</ul>
 <h3>0.0.6.0-rc1</h3><ul>
 <li>Promotes the merged beta 7 baseline (75ccd95) to release candidate 0.0.6.0-rc1 across the Qt application, encoder benchmark, MusicBrainz User-Agent, and Windows/Linux package output defaults.</li>
 <li>Retires the legacy Tk/X11 classic player interface and packages only the Qt interface over Tk-free Windows and Linux media/codec backends across MSI, Flatpak, and AppImage.</li>

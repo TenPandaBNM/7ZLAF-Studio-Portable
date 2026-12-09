@@ -93,7 +93,7 @@ PreviewWindow::PreviewWindow(QSettings *custom_settings, QWidget *parent)
     brand->setObjectName(QStringLiteral("brand"));
     header_row->addWidget(brand);
     header_row->addStretch();
-    auto *notice = new QLabel(QStringLiteral("%1 RC1 - Parallel encoding, metadata/artwork lookup and CD WAV/7ZLAF ripping")
+    auto *notice = new QLabel(QStringLiteral("%1 - Parallel encoding, metadata/artwork lookup and CD WAV/7ZLAF ripping")
                                   .arg(QString::fromLatin1(kPreviewVersion)));
     notice->setObjectName(QStringLiteral("notice"));
     notice->setWordWrap(true);
@@ -236,7 +236,7 @@ PreviewWindow::PreviewWindow(QSettings *custom_settings, QWidget *parent)
     sidebar_layout->setSpacing(0);
     sidebar_layout->addWidget(navigation_);
     auto *note = new QLabel(QStringLiteral(
-        "Release candidate\nPlayback, direct CD, CTDB verify/repair, conversion, metadata copy and diagnostics are connected."
+        "C++23 beta build\nPlayback, direct CD, CTDB verify/repair, conversion, metadata copy and diagnostics are connected."
     ));
     note->setObjectName(QStringLiteral("previewNote"));
     note->setWordWrap(true);
@@ -1390,7 +1390,7 @@ AppearanceDialog *PreviewWindow::create_about_dialog_instance() {
     heading->addWidget(logo);
 
     auto *details = new QLabel(
-        QStringLiteral("7ZLAF Studio\nRelease candidate (Native C++23 Qt interface)\nVersion: %1")
+        QStringLiteral("7ZLAF Studio\nNative C++23 beta build (Qt interface)\nVersion: %1")
             .arg(QString::fromLatin1(kPreviewVersion)),
         dialog
     );
@@ -1400,7 +1400,7 @@ AppearanceDialog *PreviewWindow::create_about_dialog_instance() {
     layout->addLayout(heading);
 
     auto *notice = new QLabel(
-        QStringLiteral("%1: Qt-only release candidate over in-process C11/C++23 lib7zlaf with responsive player and full-screen controls, parallel V6 encoding, direct .7ZLAF CD ripping and configurable CD loading without autoplay.")
+        QStringLiteral("%1: Native C11/C++23 Qt 6 build over in-process lib7zlaf with responsive player and full-screen controls, parallel V6 encoding, direct .7ZLAF CD ripping and configurable CD loading without autoplay.")
             .arg(QString::fromLatin1(kPreviewVersion)),
         dialog
     );
@@ -1414,7 +1414,7 @@ AppearanceDialog *PreviewWindow::create_about_dialog_instance() {
     rt->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(rt);
 
-    auto *hist_title = new QLabel(QStringLiteral("Release candidate and preview history"), dialog);
+    auto *hist_title = new QLabel(QStringLiteral("C++23 beta, release candidate and preview history"), dialog);
     hist_title->setObjectName(QStringLiteral("sectionTitle"));
     layout->addWidget(hist_title);
 

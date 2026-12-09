@@ -3,8 +3,8 @@
 101 ICON "../../dependencies/assets/7zlaf-studio.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,1,0,0
- PRODUCTVERSION 0,1,0,0
+ FILEVERSION 0,0,6,1
+ PRODUCTVERSION 0,0,6,1
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -17,11 +17,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "7ZLAF Studio"
             VALUE "FileDescription", "7ZLAF Studio (Native C++23 Edition)"
-            VALUE "FileVersion", "0.1.0-c-major"
+            VALUE "FileVersion", "0.0.6.1-beta1-cpp"
             VALUE "InternalName", "7ZLAF-Studio"
             VALUE "OriginalFilename", "7ZLAF-Studio.exe"
             VALUE "ProductName", "7ZLAF Studio"
-            VALUE "ProductVersion", "0.1.0-c-major"
+            VALUE "ProductVersion", "0.0.6.1-beta1-cpp"
         END
     END
     BLOCK "VarFileInfo"

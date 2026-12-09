@@ -781,7 +781,11 @@ void test_7zart_v2_v3_folder_artwork_and_mode_labels() {
 } // namespace
 
 int main() {
-    std::printf("=== Running native lib7zlaf C++23 verification suite ===\n");
+    std::printf("=== Running native lib7zlaf C++23 verification suite (%s) ===\n", zlaf_version_string());
+    if (std::strcmp(zlaf_version_string(), "0.0.6.1-beta1-cpp") != 0) {
+        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.6.1-beta1-cpp, got %s\n", zlaf_version_string());
+        return 1;
+    }
     test_sha256_vectors();
     test_v6_worker_budgets_and_labels();
     test_codec_roundtrips_all_widths_and_modes();

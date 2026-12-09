@@ -180,7 +180,7 @@ ZLAF_API int zlaf_https_get(
     }
 
     HINTERNET session = WinHttpOpen(
-        L"7ZLAF-Studio/0.1.0-c-major ( https://github.com/TenPanda )",
+        L"7ZLAF-Studio/0.0.6.1-beta1-cpp ( https://github.com/TenPanda )",
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,
@@ -330,7 +330,7 @@ ZLAF_API int zlaf_https_get(
     };
 
     easy_setopt(curl, 10002 /* CURLOPT_URL */, https_url);
-    easy_setopt(curl, 10018 /* CURLOPT_USERAGENT */, "7ZLAF-Studio/0.1.0-c-major");
+    easy_setopt(curl, 10018 /* CURLOPT_USERAGENT */, "7ZLAF-Studio/0.0.6.1-beta1-cpp");
     easy_setopt(curl, 52    /* CURLOPT_FOLLOWLOCATION */, 1L);
     easy_setopt(curl, 64    /* CURLOPT_SSL_VERIFYPEER */, 1L);
     easy_setopt(curl, 81    /* CURLOPT_SSL_VERIFYHOST */, 2L);

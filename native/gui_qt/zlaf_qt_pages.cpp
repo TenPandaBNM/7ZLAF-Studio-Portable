@@ -2502,6 +2502,7 @@ void EncoderBenchmarkPanel::run_benchmark() {
             }
             {
                 QJsonObject jobj;
+                jobj.insert(QStringLiteral("app_version"), QString::fromUtf8(zlaf_version_string()));
                 jobj.insert(QStringLiteral("passed"), static_cast<bool>(res_holder->passed));
                 jobj.insert(QStringLiteral("score"), res_holder->score);
                 jobj.insert(QStringLiteral("speed_subscore"), res_holder->speed_subscore);
