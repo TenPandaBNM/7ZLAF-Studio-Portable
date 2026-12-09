@@ -26,6 +26,7 @@ if (-not (Test-Path -LiteralPath $qtWidgets -PathType Leaf)) {
 
 $changelogSrc = Join-Path $repoRoot 'assets\full-changelog.html'
 $defaultArtSrc = Join-Path $repoRoot 'assets\default-album-art.png'
+$licenseSrc = Join-Path $repoRoot 'LICENSE'
 $noticeSrc = Join-Path $repoRoot 'NOTICE'
 $tpLicDir = Join-Path $repoRoot 'third_party\licenses'
 $lzmaLicSrc = Join-Path $tpLicDir 'liblzma-COPYING.0BSD.txt'
@@ -55,7 +56,7 @@ if (-not $pciIdsSourceSrc) {
 	}
 	$pciIdsSourceSrc = Join-Path $repoRoot 'third_party\hwinfo\prebuilt\licenses\pci.ids-source.txt'
 }
-foreach ($req in @($changelogSrc, $defaultArtSrc, $noticeSrc, $lzmaLicSrc, $lgplLicSrc, $gplLicSrc, $qtNoticeSrc,
+foreach ($req in @($changelogSrc, $defaultArtSrc, $licenseSrc, $noticeSrc, $lzmaLicSrc, $lgplLicSrc, $gplLicSrc, $qtNoticeSrc,
                    $hwinfoMitSrc, $pciIdsLicSrc, $pciIdsSourceSrc)) {
 	if (-not (Test-Path -LiteralPath $req -PathType Leaf)) {
 		throw "Required packaging resource or license notice missing: $req"
@@ -118,6 +119,7 @@ Copy-Item -LiteralPath $changelogSrc -Destination (Join-Path $stageDir 'full-cha
 Copy-Item -LiteralPath $defaultArtSrc -Destination (Join-Path $stageDir 'default-album-art.png')
 $licOut = Join-Path $stageDir 'licenses'
 New-Item -ItemType Directory -Path $licOut -Force | Out-Null
+Copy-Item -LiteralPath $licenseSrc -Destination (Join-Path $licOut 'LICENSE.txt')
 Copy-Item -LiteralPath $noticeSrc -Destination (Join-Path $licOut 'NOTICE.txt')
 Copy-Item -LiteralPath $lzmaLicSrc -Destination (Join-Path $licOut 'liblzma-COPYING.0BSD.txt')
 Copy-Item -LiteralPath $lgplLicSrc -Destination (Join-Path $licOut 'LGPL-3.0.txt')

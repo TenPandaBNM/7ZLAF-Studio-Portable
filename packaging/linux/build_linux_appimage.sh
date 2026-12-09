@@ -40,6 +40,7 @@ for file in \
   "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" \
   "$REPO_ROOT/assets/full-changelog.html" \
   "$REPO_ROOT/assets/default-album-art.png" \
+  "$REPO_ROOT/LICENSE" \
   "$REPO_ROOT/NOTICE" \
   "$THIRD_PARTY_LIC_DIR/liblzma-COPYING.0BSD.txt" \
   "$THIRD_PARTY_LIC_DIR/LGPL-3.0.txt" \
@@ -84,6 +85,7 @@ install -Dm644 "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" "$APPDIR/7zlaf-stud
 install -Dm644 "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" "$APPDIR/usr/share/icons/hicolor/512x512/apps/7zlaf-studio.png"
 install -Dm644 "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" "$APPDIR/usr/share/icons/hicolor/512x512/apps/com.github.TenPandaBNM.ZLAFStudio.png"
 
+install -Dm644 "$REPO_ROOT/LICENSE" "$APPDIR/usr/share/licenses/7zlaf-studio/LICENSE.txt"
 install -Dm644 "$REPO_ROOT/NOTICE" "$APPDIR/usr/share/licenses/7zlaf-studio/NOTICE.txt"
 for lic in liblzma-COPYING.0BSD.txt LGPL-3.0.txt GPL-3.0.txt Qt6-LGPL-NOTICE.txt; do
   install -Dm644 "$THIRD_PARTY_LIC_DIR/$lic" "$APPDIR/usr/share/licenses/7zlaf-studio/$lic"

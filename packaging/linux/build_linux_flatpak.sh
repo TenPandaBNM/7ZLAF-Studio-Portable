@@ -27,6 +27,7 @@ for req in \
   "$ROOT/flatpak/zlaf-studio-launcher" \
   "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.desktop" \
   "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.xml" \
+  "$REPO_ROOT/LICENSE" \
   "$REPO_ROOT/NOTICE" \
   "$THIRD_PARTY_LIC_DIR/liblzma-COPYING.0BSD.txt" \
   "$THIRD_PARTY_LIC_DIR/LGPL-3.0.txt" \

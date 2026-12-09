@@ -316,6 +316,11 @@ elseif(UNIX AND NOT APPLE AND NOT ANDROID)
         RENAME com.github.TenPandaBNM.ZLAFStudio.png
     )
     install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/com.github.TenPandaBNM.ZLAFStudio"
+        RENAME LICENSE.txt
+    )
+    install(FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/NOTICE"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/com.github.TenPandaBNM.ZLAFStudio"
         RENAME NOTICE.txt

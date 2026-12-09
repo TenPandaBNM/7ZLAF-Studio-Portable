@@ -6,6 +6,7 @@
     <file alias="full-changelog.html">../../assets/full-changelog.html</file>
   </qresource>
   <qresource prefix="/licenses">
+    <file alias="LICENSE.txt">../../LICENSE</file>
     <file alias="NOTICE.txt">../../NOTICE</file>
     <file alias="liblzma-COPYING.0BSD.txt">../../third_party/licenses/liblzma-COPYING.0BSD.txt</file>
     <file alias="LGPL-3.0.txt">../../third_party/licenses/LGPL-3.0.txt</file>

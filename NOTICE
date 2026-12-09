@@ -1,20 +1,66 @@
-7ZLAF Studio & 7ZLAF Player — Third-Party Software Notices
-==========================================================
+7ZLAF Studio & 7ZLAF Player — Project Licence Caveats & Third-Party Notices
+===========================================================================
 
-This file summarizes the third-party open-source components distributed with
-the native C11/C++23 desktop edition of 7ZLAF Studio (`0.0.6.1-beta1-cpp` for
-Windows x64 and native Wayland Linux) and 7ZLAF Player for Android. Complete
-upstream license texts and module-level SPDX attribution manifests are bundled
-alongside each release package (`licenses/` on Windows, `/app/share/licenses/`
-or `/usr/share/licenses/` on Linux, and `assets/OPEN_SOURCE_LICENSES.txt` on
-Android).
+First-Party Project Licence (MIT) & Scope Caveats
+-------------------------------------------------
+First-party source code, build/packaging scripts, documentation, and original
+visual assets in this repository (`include/`, `src/`, `apps/`, `android/`,
+`packaging/`, `scripts/`, `tests/`, `docs/`, `assets/`, and first-party source
+files in `legacy/`) are licensed under the **MIT License** (see root `LICENSE`,
+packaged as `licenses/LICENSE.txt`).
+
+**Important Caveats — Components Not Relicensed Under the Project MIT License:**
+
+1. **Bundled or Dynamically Linked Third-Party Libraries:**
+   Third-party libraries and datasets compiled into or distributed alongside
+   7ZLAF Studio and 7ZLAF Player remain under their own upstream licences
+   summarized below (including **GNU LGPL v3.0** dynamic-linking terms for the
+   Qt 6 desktop UI framework, **0BSD** for `liblzma` / XZ for Java, **MIT** for
+   `lfreist/hwinfo`, **BSD-3-Clause** for the PCI ID database, and **Apache-2.0**
+   for AndroidX / Jetpack Compose / Media3 / Kotlin libraries). Nothing in the
+   project's MIT License restricts your rights under LGPL-3.0 to modify,
+   replace, relink, or reverse-engineer for debugging modifications to the
+   dynamically linked Qt 6 shared libraries, nor does the project's MIT License
+   relicense any third-party component.
+2. **Operating-System & Platform Runtimes:**
+   External platform APIs and runtime libraries invoked by the software —
+   including Windows APIs (WASAPI, Media Foundation, WinHTTP, DXGI, SPTD,
+   WinRT SMTC) and the Microsoft Visual C++ Redistributable, Linux Wayland,
+   ALSA (`libasound.so.2`), PipeWire/PulseAudio, `libcurl`, and `SG_IO`, and
+   Android framework `MediaExtractor`, `MediaCodec`, and `AudioTrack` — are not
+   distributed as part of this repository and remain governed by their
+   respective operating-system and platform licences.
+3. **Optional Online Metadata, Cover Art & Rip-Verification Services:**
+   Opt-in HTTPS queries (disabled unless enabled or triggered by the user) talk
+   to external third-party services: MusicBrainz (core metadata CC0; non-core
+   data CC BY-NC-SA), Cover Art Archive (artwork retains per-image copyright),
+   the Apple iTunes Search API (governed by Apple's promotional API terms), and
+   the CUETools Database (`db.cuetools.net`). Metadata, syndrome records, and
+   album artwork retrieved from external services or read from user media are
+   **not** licensed under this project's MIT License.
+4. **Isolated Legacy Python Prototypes (`legacy/`) & Historical Git Commits:**
+   First-party `.py` and `.c` source files under `legacy/python_classic/` and
+   `legacy/python_qt_preview/` are covered by the project's MIT License, **but**
+   installing or bundling external dependencies listed in
+   `legacy/python_classic/requirements/` — specifically `mutagen`
+   (**GPL-2.0-or-later**) — subjects any combined distribution of those legacy
+   Python prototypes with `mutagen` to `GPL-2.0-or-later`. Historical Git
+   commits prior to the `0.0.6.1-beta1-cpp` licensing remediation that contained
+   now-removed third-party binaries remain subject to those binaries' upstream
+   terms and are not relicensed by `LICENSE`.
+
+Complete upstream licence texts and module-level SPDX attribution manifests are
+bundled alongside each release package (`licenses/` on Windows,
+`/app/share/licenses/` or `/usr/share/licenses/` on Linux, and
+`assets/OPEN_SOURCE_LICENSES.txt` on Android).
 
 1. Desktop Native Core & CLI (`7zlaf_core`, `7ZLAF-Studio`, `7zlaf-cli`)
 ------------------------------------------------------------------------
 - **Tukaani `liblzma` (`v5.8.1`)** — Zero-Clause BSD (`0BSD`).
   Statically compiled into `lib7zlaf` for `.7ZLAF` v1–v5 and `7ZART` LZMA2
   streams. Full text: `licenses/liblzma-COPYING.0BSD.txt`.
-- **`lfreist/hwinfo` (`2.0.0`) & PCI ID Database** — `MIT` and `BSD-3-Clause`.
+- **`lfreist/hwinfo` (`2.0.0`) & PCI ID Database** — `MIT` and `BSD-3-Clause`
+  (elected under the upstream `BSD-3-Clause OR GPL-2.0-or-later` dual licence).
   Statically linked into `lib7zlaf` for local hardware inventory and V6 worker
   budgeting. Full texts and data source notice:
   `licenses/lfreist-hwinfo-MIT.txt`, `licenses/PCI-IDS-LICENSE.txt`, and
@@ -22,11 +68,11 @@ Android).
 
 2. Desktop Graphical Interface (Qt 6 C++ Framework)
 ---------------------------------------------------
-- **Qt 6.8 (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg` and
-  standard platform/style/image/TLS plugins)** — Dynamically linked under the
-  GNU Lesser General Public License version 3 (`LGPL-3.0`). GPL-only Qt modules
-  (such as `QtVirtualKeyboard`) are excluded.
-- Full license texts and relinking/source notice:
+- **Qt 6 (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg`,
+  `Qt6WaylandClient` and standard platform/style/image/TLS plugins)** —
+  Dynamically linked under the GNU Lesser General Public License version 3
+  (`LGPL-3.0`). GPL-only Qt modules (such as `QtVirtualKeyboard`) are excluded.
+- Full licence texts and relinking/source notice:
   `licenses/LGPL-3.0.txt`, `licenses/GPL-3.0.txt`, and
   `licenses/Qt6-LGPL-NOTICE.txt`.
 - Binary distributions that bundle the Qt 6 runtime shared libraries (such as
@@ -40,11 +86,14 @@ Android).
   host-Qt AppImages dynamically link the host distribution's installed Qt 6
   packages.
 
-3. 7ZLAF Player for Android (`android/`)
-----------------------------------------
+3. 7ZLAF Player for Android (`android/`, `7ZLAF-Player-V0.0.0.3-a.apk`)
+-----------------------------------------------------------------------
+- **First-party Kotlin/Compose code & vector artwork** — `MIT` (`LICENSE`).
 - **XZ for Java (`org.tukaani:xz:1.12`)** — Zero-Clause BSD (`0BSD`) / Public Domain.
 - **AndroidX, Jetpack Compose, AndroidX Media3, and Kotlin Libraries** —
   Apache License, Version 2.0 (`Apache-2.0`).
+- **JUnit 4 (`junit:junit:4.13.2`)** — Eclipse Public License 1.0 (`EPL-1.0`),
+  used for local unit tests only and never packaged in the distributed APK.
 - Full texts: `assets/OPEN_SOURCE_LICENSES.txt` inside the APK and the in-app
   About dialog.
 

@@ -194,6 +194,9 @@ def main() -> None:
     # Stage third-party license notices alongside build outputs (and Qt SPDX SBOMs when Qt SDK is present)
     lic_dst = build_dir / "licenses"
     lic_dst.mkdir(parents=True, exist_ok=True)
+    license_src = source_dir / "LICENSE"
+    if license_src.is_file():
+        shutil.copy2(license_src, lic_dst / "LICENSE.txt")
     notice_src = source_dir / "NOTICE"
     if notice_src.is_file():
         shutil.copy2(notice_src, lic_dst / "NOTICE.txt")

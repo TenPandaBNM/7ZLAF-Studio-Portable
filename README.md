@@ -268,6 +268,8 @@ To build the native Windows desktop application and MSI installer from source, r
 
 ```text
 7ZLAF-Studio-Portable/
+├── LICENSE               # First-party project MIT License
+├── NOTICE                # Third-party licence caveats, Qt 6 LGPLv3 & API notices
 ├── CMakeLists.txt        # Root C11/C++23 CMake project (lib7zlaf, 7ZLAF-Studio, 7zlaf-cli)
 ├── include/zlaf/         # Public C11 ABI header (zlaf_core.h)
 ├── src/                  # Core C11/C++23 lib7zlaf implementation
@@ -316,3 +318,16 @@ Manually declared AI systems:
 AI assistance does not imply ownership, endorsement, sponsorship, certification, partnership, or affiliation with any AI provider. References to specific AI systems are included solely for transparency regarding development tooling. Model usage may have varied over the project lifetime, and model availability, names, capabilities, and versions may change over time.
 
 For the full disclosure, evidence inventory, release-notes text, and website documentation page, see [docs/AI_DISCLOSURE.md](docs/AI_DISCLOSURE.md) and [docs/ai-disclosure.html](docs/ai-disclosure.html).
+
+## License & Third-Party Caveats
+
+First-party source code, build/packaging scripts, documentation, and original visual assets in this repository are licensed under the **[MIT License](LICENSE)** (`Copyright (c) 2026 TenPandaBNM and 7ZLAF Studio contributors`), subject to the scope and third-party caveats detailed in **[NOTICE](NOTICE)** and **[docs/licensing/THIRD_PARTY_LICENSES.md](docs/licensing/THIRD_PARTY_LICENSES.md)**:
+
+- **Qt 6 Desktop UI (`LGPL-3.0`, dynamic):** Desktop builds (`7ZLAF-Studio` on Windows x64 and native Wayland Linux) dynamically link unmodified Qt 6 shared libraries (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg`, `Qt6WaylandClient` and standard plugins) under **GNU LGPL v3.0** (`GPL`-only modules such as `QtVirtualKeyboard` are excluded). Nothing in the project's MIT License restricts your LGPL-3.0 rights to replace, relink, or debug modifications to those Qt shared libraries (`licenses/LGPL-3.0.txt`, `licenses/GPL-3.0.txt`, `licenses/Qt6-LGPL-NOTICE.txt`, and `licenses/qt*-*.spdx`).
+- **Permissive Bundled Libraries (not relicensed; governed by upstream terms):**
+  - Tukaani `liblzma` `v5.8.1` (desktop static) & XZ for Java `1.12` (Android) — **Zero-Clause BSD (`0BSD`)** / Public Domain.
+  - `lfreist/hwinfo` `2.0.0` (desktop static) — **MIT License**, with the embedded PCI ID database elected under **3-Clause BSD (`BSD-3-Clause`)**.
+  - AndroidX, Jetpack Compose, AndroidX Media3, and Kotlin libraries (`android/`) — **Apache License 2.0 (`Apache-2.0`)** (JUnit 4 under `EPL-1.0` is unit-test-only and never shipped in the APK; WiX Toolset v5 under `MS-RL` is a build-only MSI compiler).
+- **OS & Platform Runtimes:** Windows APIs (WASAPI, Media Foundation, WinHTTP, DXGI, SPTD, WinRT SMTC) and the Microsoft Visual C++ Runtime, Linux Wayland/ALSA/PipeWire/`libcurl`/`SG_IO`, and Android platform `MediaExtractor`/`MediaCodec`/`AudioTrack` are external platform components governed by their respective OS/platform terms.
+- **Online Metadata, Cover Art & Rip Verification:** Opt-in HTTPS queries to MusicBrainz (CC0 core / CC BY-NC-SA non-core), Cover Art Archive (per-image copyright), the Apple iTunes Search API (Apple promotional API terms), and the CUETools Database (`db.cuetools.net`) remain subject to each provider's terms; retrieved metadata and artwork are not licensed under this repository's MIT License.
+- **Isolated Legacy Python Prototypes (`legacy/`):** First-party `.py` and `.c` source files under `legacy/` are covered by the project's MIT License, **however** installing or distributing external packages from `legacy/python_classic/requirements/` — specifically `mutagen` (**GPL-2.0-or-later**) — subjects any combined distribution of those legacy Python prototypes with `mutagen` to `GPL-2.0-or-later`.

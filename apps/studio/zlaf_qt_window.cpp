@@ -1548,8 +1548,9 @@ AppearanceDialog *PreviewWindow::create_changelog_dialog_instance(QWidget *paren
 
 AppearanceDialog *PreviewWindow::create_licenses_dialog_instance(QWidget *parent_widget) {
     struct LicenseDoc { const char *label; const char *resource; };
-    static const std::array<LicenseDoc, 7> kDocs = {{
-        {"Summary and notices (NOTICE)", ":/licenses/NOTICE.txt"},
+    static const std::array<LicenseDoc, 8> kDocs = {{
+        {"7ZLAF Studio - MIT License (LICENSE)", ":/licenses/LICENSE.txt"},
+        {"Project caveats and third-party notices (NOTICE)", ":/licenses/NOTICE.txt"},
         {"Qt 6 LGPL notice and relinking", ":/licenses/Qt6-LGPL-NOTICE.txt"},
         {"GNU LGPL v3.0 (Qt 6)", ":/licenses/LGPL-3.0.txt"},
         {"GNU GPL v3.0 (referenced by LGPL v3.0)", ":/licenses/GPL-3.0.txt"},

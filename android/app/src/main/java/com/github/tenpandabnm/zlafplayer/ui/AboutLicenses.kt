@@ -8,8 +8,9 @@ internal object AboutLicenses {
 
     val SUMMARY_LINES: List<String> = listOf(
         "Licences",
-        "7ZLAF Player's own source code and artwork: a project licence has not been published yet; " +
-            "the third-party licences below do not grant any rights to 7ZLAF Player's own code or assets.",
+        "7ZLAF Player first-party source code and original vector artwork: MIT License " +
+            "(Copyright (c) 2026 TenPandaBNM and 7ZLAF Studio contributors). Caveat: bundled third-party " +
+            "libraries, Android OS runtimes, and third-party media/online content remain under their own terms below.",
         "XZ for Java 1.12 (org.tukaani:xz) - 0BSD (Zero-Clause BSD) / public domain.",
         "AndroidX, Jetpack Compose, Media3 and Kotlin libraries - Apache License 2.0.",
         "Audio is decoded with Android's built-in MediaCodec; no FFmpeg or other GPL/LGPL native libraries are bundled.",

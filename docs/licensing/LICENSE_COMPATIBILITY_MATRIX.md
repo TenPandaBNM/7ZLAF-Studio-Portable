@@ -8,7 +8,7 @@ Subject to confirming first-party contributor/artwork ownership and online API t
 
 | Candidate First-Party Licence | Compatible with Remediated Stack? | Conditions for Binary Distribution |
 |---|---|---|
-| **MIT** | **Yes** (once first-party ownership is confirmed) | Preserve `0BSD`/`MIT`/`BSD-3-Clause`/`Apache-2.0` notices and satisfy Qt 6 `LGPL-3.0` dynamic-linking duties (`LGPL-3.0.txt`, `GPL-3.0.txt`, `Qt6-LGPL-NOTICE.txt`, Qt SPDX attributions, user DLL replacement, and Qt source offer/pointer). |
+| **MIT (Selected — see root `LICENSE` & `NOTICE`)** | **Yes** | Preserve `0BSD`/`MIT`/`BSD-3-Clause`/`Apache-2.0` notices and satisfy Qt 6 `LGPL-3.0` dynamic-linking duties (`LGPL-3.0.txt`, `GPL-3.0.txt`, `Qt6-LGPL-NOTICE.txt`, Qt SPDX attributions, user DLL replacement, and Qt source offer/pointer). |
 | **BSD-2-Clause / BSD-3-Clause** | **Yes** (once first-party ownership is confirmed) | Same as MIT, plus BSD non-endorsement clause for BSD-3-Clause. |
 | **Apache-2.0** | **Yes** (once first-party ownership is confirmed) | Compatible with `0BSD`/`MIT`/`BSD-3-Clause`, `Apache-2.0` Android libraries, and `LGPL-3.0` Qt 6 (`Apache-2.0` is compatible with `(L)GPL-3.0`, unlike `GPL-2.0-only`). Preserve `NOTICE` and Qt `LGPL-3.0` dynamic relinking duties. |
 | **MPL-2.0** | **Yes** (once first-party ownership is confirmed) | File-level weak copyleft on first-party MPL files; compatible with `LGPL-3.0` Qt 6 and `Apache-2.0` Android dependencies. |

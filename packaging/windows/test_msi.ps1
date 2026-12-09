@@ -174,7 +174,7 @@ Check ([bool](-not ($files -match '(^|\|)(_tkinter\.pyd|tcl86t\.dll|tk86t\.dll|p
 foreach ($name in @(
 	'7zlaf_core.dll', '7zlaf-cli.exe', 'Qt6Widgets.dll',
 	'full-changelog.html', 'default-album-art.png',
-	'NOTICE.txt', 'LGPL-3.0.txt', 'GPL-3.0.txt', 'Qt6-LGPL-NOTICE.txt',
+	'LICENSE.txt', 'NOTICE.txt', 'LGPL-3.0.txt', 'GPL-3.0.txt', 'Qt6-LGPL-NOTICE.txt',
 	'liblzma-COPYING.0BSD.txt', 'lfreist-hwinfo-MIT.txt', 'PCI-IDS-LICENSE.txt', 'pci.ids-source.txt'
 )) {
 	Check ([bool]($files -match ('(^|\|)' + [regex]::Escape($name) + '$'))) "Missing required native runtime or attribution file: $name"
