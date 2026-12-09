@@ -1,7 +1,12 @@
 <!DOCTYPE html><html><head><meta charset="utf-8"><title>7ZLAF Studio - Full change log</title></head><body>
 <h1>7ZLAF Studio - Full change log</h1>
-<h2>Experimental Qt preview test builds</h2>
-<p>These historical notes describe each preview at that stage, not the current feature status or a stable release.</p>
+<h2>Release candidate and Experimental Qt preview test builds</h2>
+<p>Release candidate and historical preview notes describe each build at that stage; hardware acceptance items remain noted explicitly.</p>
+<h3>0.0.6.0-rc1</h3><ul>
+<li>Promotes the merged beta 7 baseline (75ccd95) to release candidate 0.0.6.0-rc1 across the Qt application, encoder benchmark, MusicBrainz User-Agent, and Windows/Linux package output defaults.</li>
+<li>Retires the legacy Tk/X11 classic player interface and packages only the Qt interface over Tk-free Windows and Linux media/codec backends across MSI, Flatpak, and AppImage.</li>
+<li>MSI ProductVersion advances to 0.6.8; native Wayland remains the Linux display backend, and physical Bazzite DAC/optical-drive acceptance remains outstanding.</li>
+</ul>
 <h3>0.0.6.0 beta 7</h3><ul>
 <li>Linux exclusive ALSA negotiates exact hardware formats, with adaptive buffering and actionable device diagnostics; physical DAC acceptance remains outstanding.</li>
 <li>V6 output stores encoder and mode provenance while retaining v5-compatible container encoding.</li>

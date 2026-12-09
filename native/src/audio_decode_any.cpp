@@ -70,9 +70,29 @@ void populate_tags_from_tagger(const char *utf8_path, zlaf_probe_info_t& info) {
             std::memcpy(info.artwork_data, mtags.artwork_data, mtags.artwork_len);
             info.artwork_len = mtags.artwork_len;
             copy_cstr(info.artwork_mime, sizeof(info.artwork_mime), mtags.artwork_mime);
+            copy_cstr(info.artwork_source, sizeof(info.artwork_source), mtags.artwork_source[0] ? mtags.artwork_source : "Embedded");
         }
     }
     zlaf_free_media_tags(&mtags);
+}
+
+void attach_folder_cover_if_missing(const std::filesystem::path& fpath, zlaf_probe_info_t& info) {
+    if (info.artwork_data != nullptr && info.artwork_len > 0) {
+        return;
+    }
+    std::vector<uint8_t> fart;
+    std::string fname, fmime;
+    if (!zlaf::find_folder_cover_art(fpath, fart, fname, fmime) || fart.empty()) {
+        return;
+    }
+    info.artwork_data = static_cast<uint8_t*>(std::malloc(fart.size()));
+    if (info.artwork_data != nullptr) {
+        std::memcpy(info.artwork_data, fart.data(), fart.size());
+        info.artwork_len = fart.size();
+        copy_cstr(info.artwork_mime, sizeof(info.artwork_mime), fmime.c_str());
+        const std::string src = "Folder (" + fname + ")";
+        copy_cstr(info.artwork_source, sizeof(info.artwork_source), src.c_str());
+    }
 }
 
 #ifdef _WIN32
@@ -291,8 +311,10 @@ ZLAF_API int zlaf_decode_any_audio_file(
         const int rc = zlaf_decode_file_to_pcm(utf8_path, n_threads, cancel_flag, out_decoded);
         if (rc != ZLAF_OK) {
             set_err(err_out, err_cap, std::string(".7ZLAF decode failed: ") + zlaf_status_message(rc));
+            return rc;
         }
-        return rc;
+        attach_folder_cover_if_missing(fpath, out_decoded->info);
+        return ZLAF_OK;
     }
 
     if (ext == ".wav" || ext == ".wave") {
@@ -325,9 +347,15 @@ ZLAF_API int zlaf_decode_any_audio_file(
         out_decoded->info.duration_sec = (wav.sample_rate > 0)
             ? (static_cast<double>(wav.num_frames) / static_cast<double>(wav.sample_rate))
             : 0.0;
+        {
+            char mbuf[64];
+            std::snprintf(mbuf, sizeof(mbuf), "WAV PCM (%u-bit)", static_cast<unsigned>(wav.sample_width * 8));
+            copy_cstr(out_decoded->info.mode_label, sizeof(out_decoded->info.mode_label), mbuf);
+        }
         const std::string sha = zlaf::Sha256::hex_of(out_decoded->pcm_data, out_decoded->pcm_len);
         copy_cstr(out_decoded->pcm_sha256, sizeof(out_decoded->pcm_sha256), sha.c_str());
         populate_tags_from_tagger(utf8_path, out_decoded->info);
+        attach_folder_cover_if_missing(fpath, out_decoded->info);
         return ZLAF_OK;
     }
 
@@ -351,9 +379,17 @@ ZLAF_API int zlaf_decode_any_audio_file(
         out_decoded->info.sample_rate = sr;
         out_decoded->info.num_frames = frames;
         out_decoded->info.duration_sec = static_cast<double>(frames) / static_cast<double>(sr);
+        {
+            std::string cname = ext.size() > 1 ? ext.substr(1) : std::string("AUDIO");
+            for (char &c : cname) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            char mbuf[64];
+            std::snprintf(mbuf, sizeof(mbuf), "%s (%u-bit)", cname.c_str(), static_cast<unsigned>(sw * 8));
+            copy_cstr(out_decoded->info.mode_label, sizeof(out_decoded->info.mode_label), mbuf);
+        }
         const std::string sha = zlaf::Sha256::hex_of(buf, mf_pcm.size());
         copy_cstr(out_decoded->pcm_sha256, sizeof(out_decoded->pcm_sha256), sha.c_str());
         populate_tags_from_tagger(utf8_path, out_decoded->info);
+        attach_folder_cover_if_missing(fpath, out_decoded->info);
         return ZLAF_OK;
     }
     if (cancel_flag != nullptr && *cancel_flag != 0) {

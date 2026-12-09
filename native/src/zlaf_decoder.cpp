@@ -6,10 +6,14 @@
 #include "xz_codec.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -17,6 +21,7 @@ namespace {
 constexpr uint8_t MAGIC_PREFIX[5] = {'7', 'Z', 'L', 'A', 'F'};
 constexpr uint8_t ART_MAGIC_LZMA[6] = {'7', 'Z', 'A', 'R', 'T', 0x01};
 constexpr uint8_t ART_MAGIC_PLANAR[6] = {'7', 'Z', 'A', 'R', 'T', 0x02};
+constexpr uint8_t ART_MAGIC_JPEG[6] = {'7', 'Z', 'A', 'R', 'T', 0x03};
 
 inline uint8_t rd_u8(const uint8_t *p) noexcept { return p[0]; }
 inline uint16_t rd_u16(const uint8_t *p) noexcept {
@@ -192,12 +197,463 @@ int decompress_7zart(
         }
         if ((flags & 1u) && ch >= 3) {
             for (size_t i = 0; i < plane_sz; ++i) {
-                uint8_t g = planes[1][i];
-                planes[0][i] = static_cast<uint8_t>(planes[0][i] + g);
-                planes[2][i] = static_cast<uint8_t>(planes[2][i] + g);
+                uint8_t g = planes[0][i];
+                uint8_t r = static_cast<uint8_t>(planes[1][i] + g);
+                uint8_t b = static_cast<uint8_t>(planes[2][i] + g);
+                planes[0][i] = r;
+                planes[1][i] = g;
+                planes[2][i] = b;
             }
         }
         out = encode_stored_png(w, h, ch, planes);
+        return ZLAF_OK;
+    }
+    if (stored_len >= 7 + 24 && std::memcmp(stored, ART_MAGIC_JPEG, 6) == 0) {
+        /* 7ZART v3: Bit-exact lossless JPEG (Baseline SOF0 & Progressive SOF2) entropy-to-LZMA2 restoration */
+        uint8_t flags = stored[6];
+        size_t pos = 7;
+        const uint8_t *bptrs[6]{};
+        uint32_t blens[6]{};
+        for (int i = 0; i < 6; ++i) {
+            if (pos + 4 > stored_len) return ZLAF_ERR_CORRUPT;
+            blens[i] = rd_u32(stored + pos);
+            pos += 4;
+            if (pos + blens[i] > stored_len) return ZLAF_ERR_CORRUPT;
+            bptrs[i] = stored + pos;
+            pos += blens[i];
+        }
+
+        std::vector<uint8_t> meta_raw, dc_raw, ac_raw, sign_raw, mag_raw, misc_raw;
+        auto dec_opt = [&](const uint8_t *p, uint32_t l, bool is_xz, std::vector<uint8_t> &dst) -> int {
+            dst.clear();
+            if (l == 0) return ZLAF_OK;
+            if (is_xz) return zlaf::xz_decompress(p, l, dst, cancel_flag);
+            dst.assign(p, p + l);
+            return ZLAF_OK;
+        };
+        int rc = dec_opt(bptrs[0], blens[0], true, meta_raw);
+        if (rc != ZLAF_OK) return rc;
+        rc = dec_opt(bptrs[1], blens[1], true, dc_raw);
+        if (rc != ZLAF_OK) return rc;
+        rc = dec_opt(bptrs[2], blens[2], true, ac_raw);
+        if (rc != ZLAF_OK) return rc;
+        rc = dec_opt(bptrs[3], blens[3], (flags & 1u) != 0, sign_raw);
+        if (rc != ZLAF_OK) return rc;
+        rc = dec_opt(bptrs[4], blens[4], (flags & 2u) != 0, mag_raw);
+        if (rc != ZLAF_OK) return rc;
+        rc = dec_opt(bptrs[5], blens[5], (flags & 4u) != 0, misc_raw);
+        if (rc != ZLAF_OK) return rc;
+
+        struct JpegSeg {
+            uint8_t stype = 0;
+            const uint8_t *raw = nullptr;
+            uint32_t raw_len = 0;
+            const uint8_t *pads = nullptr;
+            const uint8_t *rsts = nullptr;
+            uint16_t niv = 0;
+        };
+        if (meta_raw.size() < 2) return ZLAF_ERR_CORRUPT;
+        size_t mp = 0;
+        uint16_t n_segs = rd_u16(meta_raw.data());
+        mp += 2;
+        std::vector<JpegSeg> segments;
+        segments.reserve(n_segs);
+        for (uint16_t si = 0; si < n_segs; ++si) {
+            if (mp >= meta_raw.size()) return ZLAF_ERR_CORRUPT;
+            uint8_t stype = meta_raw[mp++];
+            if (stype == 0) {
+                if (mp + 4 > meta_raw.size()) return ZLAF_ERR_CORRUPT;
+                uint32_t slen = rd_u32(meta_raw.data() + mp);
+                mp += 4;
+                if (mp + slen > meta_raw.size()) return ZLAF_ERR_CORRUPT;
+                segments.push_back(JpegSeg{0, meta_raw.data() + mp, slen, nullptr, nullptr, 0});
+                mp += slen;
+            } else {
+                if (mp + 2 > meta_raw.size()) return ZLAF_ERR_CORRUPT;
+                uint16_t niv = rd_u16(meta_raw.data() + mp);
+                mp += 2;
+                if (mp + static_cast<size_t>(niv) * 2 > meta_raw.size()) return ZLAF_ERR_CORRUPT;
+                segments.push_back(JpegSeg{1, nullptr, 0, meta_raw.data() + mp, meta_raw.data() + mp + niv, niv});
+                mp += static_cast<size_t>(niv) * 2;
+            }
+        }
+
+        struct ByteSpan { const uint8_t *p = nullptr; size_t len = 0; size_t cur = 0; };
+        auto unpack_streams = [](const std::vector<uint8_t> &src, std::vector<ByteSpan> &dst) -> bool {
+            size_t p = 0;
+            while (p < src.size()) {
+                if (p + 4 > src.size()) return false;
+                uint32_t l = rd_u32(src.data() + p);
+                p += 4;
+                if (p + l > src.size()) return false;
+                dst.push_back(ByteSpan{src.data() + p, l, 0});
+                p += l;
+            }
+            return true;
+        };
+        std::vector<ByteSpan> dc_streams, ac_streams;
+        if (!unpack_streams(dc_raw, dc_streams) || !unpack_streams(ac_raw, ac_streams)) {
+            return ZLAF_ERR_CORRUPT;
+        }
+
+        struct BitReader {
+            const uint8_t *data = nullptr;
+            size_t n = 0, pos = 0;
+            uint32_t buf = 0;
+            int cnt = 0;
+            bool ok = true;
+            uint32_t read_bits(int k) noexcept {
+                if (k <= 0) return 0;
+                while (cnt < k && pos < n) {
+                    buf = (buf << 8) | data[pos++];
+                    cnt += 8;
+                }
+                if (cnt < k) { ok = false; return 0; }
+                cnt -= k;
+                uint32_t mask = (1u << k) - 1u;
+                uint32_t val = (buf >> cnt) & mask;
+                buf &= (cnt > 0) ? ((1u << cnt) - 1u) : 0u;
+                return val;
+            }
+        };
+        struct EcsWriter {
+            std::vector<uint8_t> buf_out;
+            uint32_t bit_buf = 0;
+            int bit_cnt = 0;
+            void write_bits(uint32_t val, int k) {
+                if (k <= 0) return;
+                uint32_t mask = (k >= 32) ? 0xFFFFFFFFu : ((1u << k) - 1u);
+                bit_buf = (bit_buf << k) | (val & mask);
+                bit_cnt += k;
+                while (bit_cnt >= 8) {
+                    bit_cnt -= 8;
+                    uint8_t b = static_cast<uint8_t>((bit_buf >> bit_cnt) & 0xFFu);
+                    buf_out.push_back(b);
+                    if (b == 0xFFu) buf_out.push_back(0x00u);
+                }
+                bit_buf &= (bit_cnt > 0) ? ((1u << bit_cnt) - 1u) : 0u;
+            }
+            void finish_interval(uint8_t pad_val, uint8_t rst_marker) {
+                if (bit_cnt > 0) write_bits(pad_val, 8 - bit_cnt);
+                if (rst_marker != 0) {
+                    buf_out.push_back(0xFFu);
+                    buf_out.push_back(rst_marker);
+                }
+            }
+        };
+
+        BitReader sign_r{sign_raw.data(), sign_raw.size()};
+        BitReader mag_r{mag_raw.data(), mag_raw.size()};
+        BitReader misc_r{misc_raw.data(), misc_raw.size()};
+
+        struct SofComp { uint8_t cid = 0; int hs = 1, vs = 1; };
+        struct SofInfo {
+            bool valid = false;
+            bool prog = false;
+            int w = 0, h = 0, max_h = 1, max_v = 1;
+            std::vector<SofComp> comps;
+        } sof;
+
+        struct SosComp { int c_idx = 0, hs = 1, vs = 1, td = 0, ta = 0; };
+        struct SosInfo {
+            bool valid = false;
+            std::vector<SosComp> comps;
+            int ss = 0, se = 0, ah = 0, al = 0;
+        } sos;
+
+        struct HuffCode { uint16_t code = 0; uint8_t len = 0; };
+        std::array<std::array<HuffCode, 256>, 8> dht{}; /* index = (tc << 2) | th */
+        std::array<bool, 8> dht_valid{};
+        int dri = 0;
+        std::vector<std::vector<uint8_t>> nz_maps;
+
+        out.reserve(stored_len * 2);
+        for (const auto &seg : segments) {
+            if (seg.stype == 0) {
+                out.insert(out.end(), seg.raw, seg.raw + seg.raw_len);
+                if (seg.raw_len >= 4 && seg.raw[0] == 0xFFu) {
+                    size_t q = 1;
+                    while (q < seg.raw_len && seg.raw[q] == 0xFFu) ++q;
+                    if (q < seg.raw_len) {
+                        uint8_t marker = seg.raw[q];
+                        const uint8_t *pl = (q + 3 <= seg.raw_len) ? (seg.raw + q + 3) : nullptr;
+                        size_t plen = (q + 3 <= seg.raw_len) ? (seg.raw_len - (q + 3)) : 0;
+                        if ((marker == 0xC0u || marker == 0xC2u) && pl && plen >= 6) {
+                            if (pl[0] != 8) return ZLAF_ERR_CORRUPT;
+                            sof.prog = (marker == 0xC2u);
+                            sof.h = (static_cast<int>(pl[1]) << 8) | pl[2];
+                            sof.w = (static_cast<int>(pl[3]) << 8) | pl[4];
+                            int nc = pl[5];
+                            if (nc < 1 || nc > 4 || plen < static_cast<size_t>(6 + 3 * nc)) return ZLAF_ERR_CORRUPT;
+                            sof.comps.clear();
+                            sof.max_h = 1;
+                            sof.max_v = 1;
+                            for (int i = 0; i < nc; ++i) {
+                                uint8_t cid = pl[6 + 3 * i];
+                                int hs = pl[7 + 3 * i] >> 4;
+                                int vs = pl[7 + 3 * i] & 0x0F;
+                                if (hs < 1 || vs < 1) return ZLAF_ERR_CORRUPT;
+                                sof.max_h = std::max(sof.max_h, hs);
+                                sof.max_v = std::max(sof.max_v, vs);
+                                sof.comps.push_back(SofComp{cid, hs, vs});
+                            }
+                            sof.valid = true;
+                            nz_maps.clear();
+                            for (const auto &c : sof.comps) {
+                                int cw = (sof.w * c.hs + sof.max_h - 1) / sof.max_h;
+                                int ch_dim = (sof.h * c.vs + sof.max_v - 1) / sof.max_v;
+                                size_t nzb = static_cast<size_t>((cw + 7) / 8) * static_cast<size_t>((ch_dim + 7) / 8) * 64u;
+                                nz_maps.emplace_back(nzb, 0);
+                            }
+                        } else if (marker == 0xC4u && pl) {
+                            size_t hp = 0;
+                            while (hp < plen) {
+                                if (hp + 17 > plen) return ZLAF_ERR_CORRUPT;
+                                int tc = (pl[hp] >> 4) & 1;
+                                int th = pl[hp] & 3;
+                                const uint8_t *counts = pl + hp + 1;
+                                hp += 17;
+                                size_t tot = 0;
+                                for (int i = 0; i < 16; ++i) tot += counts[i];
+                                if (hp + tot > plen) return ZLAF_ERR_CORRUPT;
+                                const uint8_t *syms = pl + hp;
+                                hp += tot;
+                                auto &tbl = dht[static_cast<size_t>((tc << 2) | th)];
+                                tbl.fill(HuffCode{0, 0});
+                                uint16_t code = 0;
+                                size_t s_idx = 0;
+                                for (uint8_t blen = 1; blen <= 16; ++blen) {
+                                    for (uint8_t ci = 0; ci < counts[blen - 1]; ++ci) {
+                                        tbl[syms[s_idx++]] = HuffCode{code, blen};
+                                        ++code;
+                                    }
+                                    code = static_cast<uint16_t>(code << 1);
+                                }
+                                dht_valid[static_cast<size_t>((tc << 2) | th)] = true;
+                            }
+                        } else if (marker == 0xDDu && pl && plen >= 2) {
+                            dri = (static_cast<int>(pl[0]) << 8) | pl[1];
+                        } else if (marker == 0xDAu && pl && sof.valid && plen >= 1) {
+                            int ns = pl[0];
+                            if (ns < 1 || plen != static_cast<size_t>(1 + 2 * ns + 3)) return ZLAF_ERR_CORRUPT;
+                            sos.comps.clear();
+                            for (int j = 0; j < ns; ++j) {
+                                uint8_t cid = pl[1 + 2 * j];
+                                uint8_t tdta = pl[2 + 2 * j];
+                                int found_idx = -1;
+                                for (size_t ci = 0; ci < sof.comps.size(); ++ci) {
+                                    if (sof.comps[ci].cid == cid) { found_idx = static_cast<int>(ci); break; }
+                                }
+                                if (found_idx < 0 || (tdta >> 4) > 3 || (tdta & 0x0F) > 3) return ZLAF_ERR_CORRUPT;
+                                sos.comps.push_back(SosComp{
+                                    found_idx,
+                                    sof.comps[static_cast<size_t>(found_idx)].hs,
+                                    sof.comps[static_cast<size_t>(found_idx)].vs,
+                                    tdta >> 4,
+                                    tdta & 0x0F
+                                });
+                            }
+                            sos.ss = pl[1 + 2 * ns];
+                            sos.se = pl[2 + 2 * ns];
+                            sos.ah = pl[3 + 2 * ns] >> 4;
+                            sos.al = pl[3 + 2 * ns] & 0x0F;
+                            sos.valid = true;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if (!sof.valid || !sos.valid || seg.niv == 0) return ZLAF_ERR_CORRUPT;
+            struct BlockSpec { int c_idx, td, ta; };
+            std::vector<BlockSpec> mcu_blocks;
+            int total_mcus = 0;
+            if (sos.comps.size() > 1) {
+                int mcu_cols = (sof.w + 8 * sof.max_h - 1) / (8 * sof.max_h);
+                int mcu_rows = (sof.h + 8 * sof.max_v - 1) / (8 * sof.max_v);
+                total_mcus = mcu_cols * mcu_rows;
+                for (const auto &sc : sos.comps) {
+                    for (int r = 0; r < sc.hs * sc.vs; ++r) {
+                        mcu_blocks.push_back(BlockSpec{sc.c_idx, sc.td, sc.ta});
+                    }
+                }
+            } else {
+                const auto &sc = sos.comps[0];
+                int cw = (sof.w * sc.hs + sof.max_h - 1) / sof.max_h;
+                int ch_dim = (sof.h * sc.vs + sof.max_v - 1) / sof.max_v;
+                total_mcus = ((cw + 7) / 8) * ((ch_dim + 7) / 8);
+                mcu_blocks.push_back(BlockSpec{sc.c_idx, sc.td, sc.ta});
+            }
+
+            EcsWriter ew;
+            size_t iv_idx = 0;
+            int eobrun = 0;
+            const int ss = sos.ss, se = sos.se, ah = sos.ah;
+            if (ss < 0 || se >= 64 || ss > se) return ZLAF_ERR_CORRUPT;
+
+            auto write_coef_mag = [&](int s) {
+                uint32_t sign = sign_r.read_bits(1);
+                if (s == 1) {
+                    ew.write_bits(sign, 1);
+                } else {
+                    uint32_t mask = (1u << (s - 1)) - 1u;
+                    uint32_t mag = mag_r.read_bits(s - 1);
+                    if (sign == 0) mag ^= mask;
+                    ew.write_bits((sign << (s - 1)) | mag, s);
+                }
+            };
+
+            for (int mcu_i = 0; mcu_i < total_mcus; ++mcu_i) {
+                if (!sof.prog) {
+                    for (const auto &blk : mcu_blocks) {
+                        size_t dc_ti = static_cast<size_t>(blk.td);
+                        size_t ac_ti = static_cast<size_t>(4 | blk.ta);
+                        if (!dht_valid[dc_ti] || !dht_valid[ac_ti]) return ZLAF_ERR_CORRUPT;
+                        if (static_cast<size_t>(blk.c_idx) >= dc_streams.size() ||
+                            static_cast<size_t>(blk.c_idx) >= ac_streams.size()) return ZLAF_ERR_CORRUPT;
+                        auto &dcs = dc_streams[static_cast<size_t>(blk.c_idx)];
+                        auto &acs = ac_streams[static_cast<size_t>(blk.c_idx)];
+                        if (dcs.cur >= dcs.len) return ZLAF_ERR_CORRUPT;
+                        uint8_t s = dcs.p[dcs.cur++];
+                        if (s > 15) return ZLAF_ERR_CORRUPT;
+                        const auto &dc_hc = dht[dc_ti][s];
+                        if (dc_hc.len == 0) return ZLAF_ERR_CORRUPT;
+                        ew.write_bits(dc_hc.code, dc_hc.len);
+                        if (s > 0) write_coef_mag(s);
+
+                        int k = 1;
+                        while (k < 64) {
+                            if (acs.cur >= acs.len) return ZLAF_ERR_CORRUPT;
+                            uint8_t rs = acs.p[acs.cur++];
+                            const auto &ac_hc = dht[ac_ti][rs];
+                            if (ac_hc.len == 0) return ZLAF_ERR_CORRUPT;
+                            ew.write_bits(ac_hc.code, ac_hc.len);
+                            if (rs == 0) break;
+                            int r = rs >> 4;
+                            int as = rs & 0x0F;
+                            if (as == 0) {
+                                k += 16;
+                            } else {
+                                write_coef_mag(as);
+                                k += r + 1;
+                            }
+                        }
+                    }
+                } else if (ss == 0 && se == 0) {
+                    if (ah == 0) {
+                        for (const auto &blk : mcu_blocks) {
+                            size_t dc_ti = static_cast<size_t>(blk.td);
+                            if (!dht_valid[dc_ti] || static_cast<size_t>(blk.c_idx) >= dc_streams.size()) return ZLAF_ERR_CORRUPT;
+                            auto &dcs = dc_streams[static_cast<size_t>(blk.c_idx)];
+                            if (dcs.cur >= dcs.len) return ZLAF_ERR_CORRUPT;
+                            uint8_t s = dcs.p[dcs.cur++];
+                            if (s > 15) return ZLAF_ERR_CORRUPT;
+                            const auto &dc_hc = dht[dc_ti][s];
+                            if (dc_hc.len == 0) return ZLAF_ERR_CORRUPT;
+                            ew.write_bits(dc_hc.code, dc_hc.len);
+                            if (s > 0) write_coef_mag(s);
+                        }
+                    } else {
+                        for (size_t bi = 0; bi < mcu_blocks.size(); ++bi) {
+                            ew.write_bits(misc_r.read_bits(1), 1);
+                        }
+                    }
+                } else {
+                    const auto &blk = mcu_blocks[0];
+                    size_t ac_ti = static_cast<size_t>(4 | blk.ta);
+                    if (!dht_valid[ac_ti] || static_cast<size_t>(blk.c_idx) >= ac_streams.size() ||
+                        static_cast<size_t>(blk.c_idx) >= nz_maps.size()) return ZLAF_ERR_CORRUPT;
+                    auto &acs = ac_streams[static_cast<size_t>(blk.c_idx)];
+                    auto &nz = nz_maps[static_cast<size_t>(blk.c_idx)];
+                    size_t b_base = static_cast<size_t>(mcu_i) * 64u;
+                    if (b_base + 64u > nz.size()) return ZLAF_ERR_CORRUPT;
+                    if (ah == 0) {
+                        if (eobrun > 0) {
+                            --eobrun;
+                        } else {
+                            int k = ss;
+                            while (k <= se) {
+                                if (acs.cur >= acs.len) return ZLAF_ERR_CORRUPT;
+                                uint8_t rs = acs.p[acs.cur++];
+                                const auto &ac_hc = dht[ac_ti][rs];
+                                if (ac_hc.len == 0) return ZLAF_ERR_CORRUPT;
+                                ew.write_bits(ac_hc.code, ac_hc.len);
+                                int r = rs >> 4;
+                                int as = rs & 0x0F;
+                                if (as > 0) {
+                                    k += r;
+                                    if (k > se) return ZLAF_ERR_CORRUPT;
+                                    write_coef_mag(as);
+                                    nz[b_base + static_cast<size_t>(k)] = 1;
+                                    ++k;
+                                } else if (r == 15) {
+                                    k += 16;
+                                } else {
+                                    uint32_t extra = (r > 0) ? misc_r.read_bits(r) : 0u;
+                                    if (r > 0) ew.write_bits(extra, r);
+                                    eobrun = (1 << r) + static_cast<int>(extra) - 1;
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        int k = ss;
+                        if (eobrun == 0) {
+                            while (k <= se) {
+                                if (acs.cur >= acs.len) return ZLAF_ERR_CORRUPT;
+                                uint8_t rs = acs.p[acs.cur++];
+                                const auto &ac_hc = dht[ac_ti][rs];
+                                if (ac_hc.len == 0) return ZLAF_ERR_CORRUPT;
+                                ew.write_bits(ac_hc.code, ac_hc.len);
+                                int r = rs >> 4;
+                                int as = rs & 0x0F;
+                                if (as != 0) {
+                                    ew.write_bits(misc_r.read_bits(1), 1);
+                                } else if (r < 15) {
+                                    uint32_t extra = (r > 0) ? misc_r.read_bits(r) : 0u;
+                                    if (r > 0) ew.write_bits(extra, r);
+                                    eobrun = (1 << r) + static_cast<int>(extra);
+                                    break;
+                                }
+                                while (k <= se) {
+                                    if (nz[b_base + static_cast<size_t>(k)]) {
+                                        ew.write_bits(misc_r.read_bits(1), 1);
+                                    } else {
+                                        if (r == 0) break;
+                                        --r;
+                                    }
+                                    ++k;
+                                }
+                                if (as != 0 && k <= se) {
+                                    nz[b_base + static_cast<size_t>(k)] = 1;
+                                }
+                                ++k;
+                            }
+                        }
+                        if (eobrun > 0) {
+                            while (k <= se) {
+                                if (nz[b_base + static_cast<size_t>(k)]) {
+                                    ew.write_bits(misc_r.read_bits(1), 1);
+                                }
+                                ++k;
+                            }
+                            --eobrun;
+                        }
+                    }
+                }
+
+                if (!sign_r.ok || !mag_r.ok || !misc_r.ok) return ZLAF_ERR_CORRUPT;
+                if (dri > 0 && ((mcu_i + 1) % dri == 0) && (mcu_i + 1) < total_mcus) {
+                    if (iv_idx >= seg.niv) return ZLAF_ERR_CORRUPT;
+                    ew.finish_interval(seg.pads[iv_idx], seg.rsts[iv_idx]);
+                    ++iv_idx;
+                    eobrun = 0;
+                }
+            }
+            if (iv_idx >= seg.niv) return ZLAF_ERR_CORRUPT;
+            ew.finish_interval(seg.pads[iv_idx], seg.rsts[iv_idx]);
+            out.insert(out.end(), ew.buf_out.begin(), ew.buf_out.end());
+        }
         return ZLAF_OK;
     }
     out.assign(stored, stored + stored_len);
@@ -1188,6 +1644,11 @@ ZLAF_API int zlaf_probe_buffer(
         return ZLAF_ERR_CORRUPT;
     }
     out_info->duration_sec = static_cast<double>(out_info->num_frames) / static_cast<double>(out_info->sample_rate);
+    {
+        char vbuf[32];
+        std::snprintf(vbuf, sizeof(vbuf), ".7ZLAF v%d", ver);
+        copy_cstr_trunc(out_info->mode_label, sizeof(out_info->mode_label), vbuf);
+    }
 
     if (ver == 5) {
         if (len < 40) return ZLAF_ERR_CORRUPT;
@@ -1200,6 +1661,7 @@ ZLAF_API int zlaf_probe_buffer(
         uint32_t alen = rd_u32(data + 36);
         if (40ULL + tlen + alen > len) return ZLAF_ERR_CORRUPT;
 
+        std::string art_codec_tag;
         if (tlen > 0) {
             out_info->tags_json = static_cast<char *>(std::malloc(static_cast<size_t>(tlen) + 1));
             if (!out_info->tags_json) return ZLAF_ERR_OOM;
@@ -1209,6 +1671,8 @@ ZLAF_API int zlaf_probe_buffer(
 
             zlaf::TagMap tmap;
             if (zlaf::parse_flat_json_object(std::string_view(out_info->tags_json, tlen), tmap)) {
+                auto ac_it = tmap.find("art_codec");
+                if (ac_it != tmap.end()) art_codec_tag = ac_it->second;
                 std::string bid, mlbl;
                 if (zlaf::resolve_stored_v6_provenance(tmap, bid, mlbl)) {
                     copy_cstr_trunc(out_info->encoder_generation, sizeof(out_info->encoder_generation), "V6");
@@ -1217,6 +1681,51 @@ ZLAF_API int zlaf_probe_buffer(
                 }
             }
         }
+
+        /* Compute avg_lpc_order from block-metadata blob 0 (~2 KB) for exact format_v5_decoded_mode_label */
+        double avg_order = 0.0;
+        size_t b0_off = 40ULL + tlen + alen;
+        if (out_info->num_blocks > 0 && b0_off + 4 <= len) {
+            uint32_t b0_len = rd_u32(data + b0_off);
+            if (b0_len > 0 && b0_off + 4 + b0_len <= len) {
+                std::vector<uint8_t> mraw;
+                if (zlaf::xz_decompress(data + b0_off + 4, b0_len, mraw) == ZLAF_OK) {
+                    size_t tch = static_cast<size_t>(out_info->num_blocks) * out_info->channels;
+                    size_t od_off = static_cast<size_t>(out_info->num_blocks) * 3;
+                    if (tch > 0 && mraw.size() >= od_off + tch) {
+                        uint64_t sum_od = 0;
+                        for (size_t i = 0; i < tch; ++i) sum_od += mraw[od_off + i];
+                        avg_order = static_cast<double>(sum_od) / static_cast<double>(tch);
+                    }
+                }
+            }
+        }
+        std::string ent_tag;
+        if (out_info->entropy_mode == 0) {
+            ent_tag = std::to_string(out_info->flags_byte) + "P-LZMA2";
+        } else if (out_info->entropy_mode == 3) {
+            ent_tag = "CrumbRice/LZMA2";
+        } else if (out_info->entropy_mode == 1) {
+            ent_tag = "NibRice/LZMA2";
+        } else {
+            ent_tag = "ByteRice/LZMA2";
+        }
+        char mlbuf[160];
+        if (out_info->encoder_mode[0] != '\0') {
+            std::snprintf(
+                mlbuf, sizeof(mlbuf),
+                "%s: Cov-LPC (%.1f) + Cross + 2-LMS + %s [C-SIMD]",
+                out_info->encoder_mode, avg_order, ent_tag.c_str()
+            );
+        } else {
+            std::snprintf(
+                mlbuf, sizeof(mlbuf),
+                "v5 Cov-LPC (%.1f) + Cross + 2-LMS + %s [C-SIMD]",
+                avg_order, ent_tag.c_str()
+            );
+        }
+        copy_cstr_trunc(out_info->mode_label, sizeof(out_info->mode_label), mlbuf);
+
         if (include_artwork && alen > 0) {
             std::vector<uint8_t> art;
             int rc = decompress_7zart(data + 40 + tlen, alen, art);
@@ -1234,6 +1743,8 @@ ZLAF_API int zlaf_probe_buffer(
                 out_info->artwork_len = art.size();
                 auto mime = zlaf::detect_image_mime(art.data(), art.size());
                 copy_cstr_trunc(out_info->artwork_mime, sizeof(out_info->artwork_mime), mime);
+                std::string asrc = art_codec_tag.empty() ? "Embedded .7ZLAF" : ("Embedded (" + art_codec_tag + ")");
+                copy_cstr_trunc(out_info->artwork_source, sizeof(out_info->artwork_source), asrc);
             }
         }
     }

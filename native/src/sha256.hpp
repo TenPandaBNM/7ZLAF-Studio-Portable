@@ -44,5 +44,11 @@ bool resolve_stored_v6_provenance(const TagMap &tags, std::string &backend_id, s
 std::filesystem::path path_from_utf8(const char *utf8_path);
 bool read_file_bytes(const std::filesystem::path &path, std::vector<uint8_t> &out);
 bool write_file_bytes_atomic(const std::filesystem::path &path, const uint8_t *data, size_t len, bool overwrite, int &err_code);
+bool find_folder_cover_art(
+    const std::filesystem::path &file_or_dir,
+    std::vector<uint8_t> &out_bytes,
+    std::string &out_filename,
+    std::string &out_mime
+);
 
 } // namespace zlaf

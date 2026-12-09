@@ -135,7 +135,60 @@ if(ZLAF_BUILD_CLI)
 endif()
 
 if(ZLAF_BUILD_GUI AND NOT ANDROID)
-    if(WIN32)
+    find_package(Qt6 COMPONENTS Widgets QUIET)
+    if(Qt6Widgets_FOUND)
+        set(ZLAF_QT_SOURCES
+            gui_qt/zlaf_qt_studio.cpp
+            gui_qt/zlaf_qt_widgets.cpp
+            gui_qt/zlaf_qt_media.cpp
+            gui_qt/zlaf_qt_pages.cpp
+            gui_qt/zlaf_qt_window.cpp
+            gui_qt/zlaf_qt_resources.qrc
+            gui_qt/zlaf_qt_styles.hpp
+            gui_qt/zlaf_qt_widgets.hpp
+            gui_qt/zlaf_qt_media.hpp
+            gui_qt/zlaf_qt_pages.hpp
+            gui_qt/zlaf_qt_window.hpp
+        )
+        if(WIN32)
+            add_executable(7ZLAF-Studio WIN32
+                ${ZLAF_QT_SOURCES}
+                gui_win32/zlaf_studio.rc
+                gui_win32/app.manifest
+            )
+            set_target_properties(7ZLAF-Studio PROPERTIES
+                AUTOMOC ON
+                AUTORCC ON
+                MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL"
+            )
+            target_compile_definitions(7ZLAF-Studio PRIVATE
+                ZLAF_USE_SHARED
+                NOMINMAX
+                WIN32_LEAN_AND_MEAN
+                _CRT_SECURE_NO_WARNINGS
+            )
+            target_include_directories(7ZLAF-Studio PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/include"
+                "${CMAKE_CURRENT_SOURCE_DIR}/gui_qt"
+            )
+            target_link_libraries(7ZLAF-Studio PRIVATE 7zlaf_core Qt6::Widgets dwmapi shell32 ole32 user32)
+            if(MSVC)
+                target_compile_options(7ZLAF-Studio PRIVATE /W4 /utf-8 /O2 /EHsc)
+            endif()
+        else()
+            add_executable(7zlaf-studio ${ZLAF_QT_SOURCES})
+            set_target_properties(7zlaf-studio PROPERTIES
+                AUTOMOC ON
+                AUTORCC ON
+            )
+            target_include_directories(7zlaf-studio PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/include"
+                "${CMAKE_CURRENT_SOURCE_DIR}/gui_qt"
+            )
+            target_link_libraries(7zlaf-studio PRIVATE 7zlaf_static Qt6::Widgets)
+            target_compile_options(7zlaf-studio PRIVATE -Wall -Wextra -O3)
+        endif()
+    elseif(WIN32)
         add_executable(7ZLAF-Studio WIN32
             gui_win32/zlaf_win32_studio.cpp
             gui_win32/zlaf_studio.rc
@@ -159,18 +212,6 @@ if(ZLAF_BUILD_GUI AND NOT ANDROID)
             target_compile_options(7ZLAF-Studio PRIVATE /W4 /utf-8 /O2 /EHsc)
         endif()
     endif()
-
-    find_package(Qt6 COMPONENTS Widgets QUIET)
-    if(Qt6Widgets_FOUND)
-        add_executable(7zlaf-studio-qt gui_qt/zlaf_qt_studio.cpp)
-        target_link_libraries(7zlaf-studio-qt PRIVATE 7zlaf_static Qt6::Widgets)
-        if(MSVC)
-            target_compile_definitions(7zlaf-studio-qt PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
-            target_compile_options(7zlaf-studio-qt PRIVATE /W4 /utf-8 /O2 /EHsc)
-        else()
-            target_compile_options(7zlaf-studio-qt PRIVATE -Wall -Wextra -O3)
-        endif()
-    endif()
 endif()
 
 if(ZLAF_BUILD_TESTS)
@@ -186,8 +227,7 @@ if(ZLAF_BUILD_TESTS)
     add_test(NAME test_lib7zlaf COMMAND test_lib7zlaf)
     if(TARGET 7ZLAF-Studio)
         add_test(NAME test_7zlaf_studio_gui COMMAND 7ZLAF-Studio --self-test)
-    endif()
-    if(TARGET 7zlaf-studio-qt)
-        add_test(NAME test_7zlaf_studio_qt COMMAND 7zlaf-studio-qt --self-test)
+    elseif(TARGET 7zlaf-studio)
+        add_test(NAME test_7zlaf_studio_gui COMMAND 7zlaf-studio --self-test)
     endif()
 endif()

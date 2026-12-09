@@ -1730,4 +1730,104 @@ ZLAF_API int zlaf_cd_rip_track(
     return ZLAF_OK;
 }
 
+ZLAF_API int zlaf_cd_drive_status(
+    const char *device,
+    int32_t *out_status,
+    char *err_out,
+    size_t err_cap
+) {
+    if (!device || !out_status) {
+        set_err(err_out, err_cap, "Invalid zlaf_cd_drive_status arguments.");
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    *out_status = ZLAF_CD_STATUS_NO_MEDIA;
+    OpticalHandle dev;
+    std::string err;
+    if (!open_optical_device(device, false, dev, err)) {
+        set_err(err_out, err_cap, err);
+        return ZLAF_ERR_IO;
+    }
+#ifdef _WIN32
+    static constexpr DWORD kIoctlStorageCheckVerify2 = 0x002D0800u;
+    DWORD br = 0;
+    if (DeviceIoControl(dev.h, kIoctlStorageCheckVerify2, nullptr, 0, nullptr, 0, &br, nullptr)) {
+        *out_status = ZLAF_CD_STATUS_DISC_READY;
+        return ZLAF_OK;
+    }
+    const DWORD code = GetLastError();
+    if (code == ERROR_NOT_READY || code == 1112u /* ERROR_NO_MEDIA_IN_DRIVE */) {
+        *out_status = ZLAF_CD_STATUS_NO_MEDIA;
+        return ZLAF_OK;
+    }
+    if (code == 1110u /* ERROR_MEDIA_CHANGED */) {
+        *out_status = ZLAF_CD_STATUS_PENDING;
+        return ZLAF_OK;
+    }
+    set_err(err_out, err_cap, "Optical drive check failed (WinError " + std::to_string(code) + ")");
+    return ZLAF_ERR_IO;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    static constexpr unsigned long kCdromDriveStatus = 0x5326u;
+    const int st = ::ioctl(dev.fd, kCdromDriveStatus, 0x7FFFFFFF);
+    if (st == 4) {
+        *out_status = ZLAF_CD_STATUS_DISC_READY;
+        return ZLAF_OK;
+    }
+    if (st == 3) {
+        *out_status = ZLAF_CD_STATUS_PENDING;
+        return ZLAF_OK;
+    }
+    if (st == 1 || st == 2) {
+        *out_status = ZLAF_CD_STATUS_NO_MEDIA;
+        return ZLAF_OK;
+    }
+    set_err(err_out, err_cap, "Optical drive status ioctl failed.");
+    return ZLAF_ERR_IO;
+#else
+    set_err(err_out, err_cap, "Optical drive status unsupported on this OS.");
+    return ZLAF_ERR_UNSUPPORTED;
+#endif
+}
+
+ZLAF_API int zlaf_cd_tray_control(
+    const char *device,
+    int32_t eject_tray,
+    char *err_out,
+    size_t err_cap
+) {
+    if (!device || !device[0]) {
+        set_err(err_out, err_cap, "Invalid optical drive device.");
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    OpticalHandle dev;
+    std::string err;
+    if (!open_optical_device(device, false, dev, err)) {
+        set_err(err_out, err_cap, err);
+        return ZLAF_ERR_IO;
+    }
+#ifdef _WIN32
+    static constexpr DWORD kIoctlStorageEjectMedia = 0x002D4808u;
+    static constexpr DWORD kIoctlStorageLoadMedia  = 0x002D480Cu;
+    DWORD br = 0;
+    const DWORD code_ioctl = eject_tray ? kIoctlStorageEjectMedia : kIoctlStorageLoadMedia;
+    if (!DeviceIoControl(dev.h, code_ioctl, nullptr, 0, nullptr, 0, &br, nullptr)) {
+        set_err(err_out, err_cap, "Optical tray IOCTL failed (WinError " + std::to_string(GetLastError()) + ")");
+        return ZLAF_ERR_IO;
+    }
+    return ZLAF_OK;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    static constexpr unsigned long kCdromLockDoor  = 0x5329u;
+    static constexpr unsigned long kCdromEject     = 0x5309u;
+    static constexpr unsigned long kCdromCloseTray = 0x5319u;
+    (void)::ioctl(dev.fd, kCdromLockDoor, 0);
+    if (::ioctl(dev.fd, eject_tray ? kCdromEject : kCdromCloseTray, 0) < 0) {
+        set_err(err_out, err_cap, std::string("Linux CDROM tray ioctl failed: ") + std::strerror(errno));
+        return ZLAF_ERR_IO;
+    }
+    return ZLAF_OK;
+#else
+    set_err(err_out, err_cap, "Optical tray control unsupported on this OS.");
+    return ZLAF_ERR_UNSUPPORTED;
+#endif
+}
+
 } // extern "C"

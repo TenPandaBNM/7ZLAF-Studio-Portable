@@ -520,4 +520,160 @@ bool write_file_bytes_atomic(
     return true;
 }
 
+bool find_folder_cover_art(
+    const std::filesystem::path &file_or_dir,
+    std::vector<uint8_t> &out_bytes,
+    std::string &out_filename,
+    std::string &out_mime
+) {
+    out_bytes.clear();
+    out_filename.clear();
+    out_mime.clear();
+
+    std::error_code ec;
+    std::filesystem::path folder;
+    std::string stem_low;
+    if (std::filesystem::is_directory(file_or_dir, ec)) {
+        folder = file_or_dir;
+    } else {
+        folder = file_or_dir.parent_path();
+        auto u8stem = file_or_dir.stem().u8string();
+        stem_low.assign(reinterpret_cast<const char *>(u8stem.data()), u8stem.size());
+        for (char &c : stem_low) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    if (folder.empty() || !std::filesystem::is_directory(folder, ec)) {
+        return false;
+    }
+
+    static constexpr std::array<std::string_view, 6> kImageExts = {
+        ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"
+    };
+    static constexpr std::array<std::string_view, 6> kCoverBases = {
+        "cover", "folder", "front", "album", "artwork", "thumb"
+    };
+
+    struct Entry {
+        std::string name_utf8;
+        std::filesystem::path full;
+    };
+    std::vector<Entry> entries;
+    for (const auto &de : std::filesystem::directory_iterator(folder, ec)) {
+        if (ec) break;
+        if (!de.is_regular_file(ec)) continue;
+        auto u8n = de.path().filename().u8string();
+        std::string n(reinterpret_cast<const char *>(u8n.data()), u8n.size());
+        entries.push_back(Entry{std::move(n), de.path()});
+    }
+    std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        return a.name_utf8 < b.name_utf8;
+    });
+
+    std::vector<std::filesystem::path> exact_hits;
+    std::vector<std::pair<int, std::filesystem::path>> named_hits;
+    std::vector<std::pair<uintmax_t, std::filesystem::path>> any_hits;
+
+    for (const auto &ent : entries) {
+        std::string low = ent.name_utf8;
+        for (char &c : low) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        size_t dot = low.rfind('.');
+        if (dot == std::string::npos) continue;
+        std::string base = low.substr(0, dot);
+        std::string ext = low.substr(dot);
+        if (std::find(kImageExts.begin(), kImageExts.end(), ext) == kImageExts.end()) {
+            continue;
+        }
+        if (!stem_low.empty() && base == stem_low) {
+            exact_hits.push_back(ent.full);
+        } else {
+            int rank = 99;
+            for (int i = 0; i < static_cast<int>(kCoverBases.size()); ++i) {
+                if (base == kCoverBases[static_cast<size_t>(i)] ||
+                    base.find(kCoverBases[static_cast<size_t>(i)]) != std::string::npos) {
+                    rank = i;
+                    break;
+                }
+            }
+            if (rank < 99) {
+                named_hits.emplace_back(rank, ent.full);
+            } else {
+                uintmax_t fsz = std::filesystem::file_size(ent.full, ec);
+                if (!ec && fsz > 0) {
+                    any_hits.emplace_back(fsz, ent.full);
+                }
+            }
+        }
+    }
+
+    std::filesystem::path chosen;
+    if (!exact_hits.empty()) {
+        chosen = exact_hits.front();
+    } else if (!named_hits.empty()) {
+        std::stable_sort(named_hits.begin(), named_hits.end(), [](const auto &a, const auto &b) {
+            return a.first < b.first;
+        });
+        chosen = named_hits.front().second;
+    } else if (!any_hits.empty()) {
+        std::stable_sort(any_hits.begin(), any_hits.end(), [](const auto &a, const auto &b) {
+            return a.first > b.first;
+        });
+        chosen = any_hits.front().second;
+    }
+
+    if (chosen.empty()) return false;
+    if (!read_file_bytes(chosen, out_bytes) || out_bytes.empty()) {
+        out_bytes.clear();
+        return false;
+    }
+    auto u8fn = chosen.filename().u8string();
+    out_filename.assign(reinterpret_cast<const char *>(u8fn.data()), u8fn.size());
+    out_mime = detect_image_mime(out_bytes.data(), out_bytes.size());
+    return true;
+}
+
 } // namespace zlaf
+
+extern "C" ZLAF_API int zlaf_find_folder_artwork(
+    const char *utf8_path_or_dir,
+    uint8_t **out_artwork,
+    size_t *out_artwork_len,
+    char *source_out,
+    size_t source_cap,
+    char *mime_out,
+    size_t mime_cap
+) {
+    if (!utf8_path_or_dir || !out_artwork || !out_artwork_len) {
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    *out_artwork = nullptr;
+    *out_artwork_len = 0;
+    if (source_out && source_cap > 0) source_out[0] = '\0';
+    if (mime_out && mime_cap > 0) mime_out[0] = '\0';
+
+    std::vector<uint8_t> art;
+    std::string fname;
+    std::string mime;
+    if (!zlaf::find_folder_cover_art(zlaf::path_from_utf8(utf8_path_or_dir), art, fname, mime) || art.empty()) {
+        return ZLAF_OK;
+    }
+    uint8_t *buf = static_cast<uint8_t *>(std::malloc(art.size()));
+    if (!buf) return ZLAF_ERR_OOM;
+    std::memcpy(buf, art.data(), art.size());
+    *out_artwork = buf;
+    *out_artwork_len = art.size();
+    if (source_out && source_cap > 0) {
+        std::string src = "Folder (" + fname + ")";
+        size_t n = std::min(source_cap - 1, src.size());
+        std::memcpy(source_out, src.data(), n);
+        source_out[n] = '\0';
+    }
+    if (mime_out && mime_cap > 0) {
+        size_t n = std::min(mime_cap - 1, mime.size());
+        std::memcpy(mime_out, mime.data(), n);
+        mime_out[n] = '\0';
+    }
+    return ZLAF_OK;
+}

@@ -89,6 +89,8 @@ typedef struct {
     uint8_t *artwork_data;   /* Decompressed raw image bytes; freed via zlaf_free_probe_info */
     size_t   artwork_len;
     char     artwork_mime[32];
+    char     mode_label[160];
+    char     artwork_source[64];
 } zlaf_probe_info_t;
 
 typedef struct {
@@ -467,6 +469,12 @@ enum {
     ZLAF_CD_OUT_7ZLAF = 1
 };
 
+enum {
+    ZLAF_CD_STATUS_NO_MEDIA   = 0,
+    ZLAF_CD_STATUS_PENDING    = 1,
+    ZLAF_CD_STATUS_DISC_READY = 2
+};
+
 typedef struct {
     int32_t track_number;
     int32_t start_lba;
@@ -536,6 +544,20 @@ ZLAF_API int zlaf_cd_list_drives(
     char out_drives[][64],
     size_t max_drives,
     size_t *out_count
+);
+
+ZLAF_API int zlaf_cd_drive_status(
+    const char *device,
+    int32_t *out_status,
+    char *err_out,
+    size_t err_cap
+);
+
+ZLAF_API int zlaf_cd_tray_control(
+    const char *device,
+    int32_t eject_tray, /* 1 = eject/open tray, 0 = close/load motorized tray */
+    char *err_out,
+    size_t err_cap
 );
 
 ZLAF_API int zlaf_cd_compute_musicbrainz_discid(
@@ -720,6 +742,17 @@ ZLAF_API int zlaf_lookup_musicbrainz_discid(
     zlaf_musicbrainz_release_t *out_release,
     char *err_out,
     size_t err_cap
+);
+
+/* 5. Sibling Folder Cover Artwork Discovery (cover/folder/front/album/artwork/thumb) */
+ZLAF_API int zlaf_find_folder_artwork(
+    const char *utf8_path_or_dir,
+    uint8_t **out_artwork,   /* Freed via zlaf_free_buffer */
+    size_t *out_artwork_len,
+    char *source_out,
+    size_t source_cap,
+    char *mime_out,
+    size_t mime_cap
 );
 
 #ifdef __cplusplus

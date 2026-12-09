@@ -74,6 +74,28 @@ def _find_tool(name: str, env: dict[str, str]) -> str | None:
     return None
 
 
+def _discover_windows_qt6_prefix(drive_root: Path) -> Path | None:
+    """Auto-discover Qt 6 MSVC x64 SDK on the workspace drive or C:\\Qt."""
+    for env_key in ("Qt6_DIR", "QT_ROOT_DIR", "CMAKE_PREFIX_PATH"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw:
+            cand = Path(raw.split(";")[0])
+            if (cand / "lib" / "cmake" / "Qt6" / "Qt6Config.cmake").is_file():
+                return cand
+            if (cand / "Qt6Config.cmake").is_file():
+                return cand.parent.parent.parent
+    for root in (drive_root / "Qt", Path(r"C:\Qt")):
+        if not root.is_dir():
+            continue
+        versions = sorted((p for p in root.iterdir() if p.is_dir() and p.name[:1].isdigit()), reverse=True)
+        for ver_dir in versions:
+            for arch_name in ("msvc2022_64", "msvc2019_64"):
+                cand = ver_dir / arch_name
+                if (cand / "lib" / "cmake" / "Qt6" / "Qt6Config.cmake").is_file():
+                    return cand
+    return None
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     source_dir = Path(__file__).resolve().parent
@@ -82,9 +104,13 @@ def main() -> None:
     args = parser.parse_args()
 
     env = os.environ.copy()
+    qt_prefix: Path | None = None
     if sys.platform == "win32":
         drive_anchor = Path(source_dir.anchor)
         _configure_windows_msvc_env(env, drive_anchor)
+        qt_prefix = _discover_windows_qt6_prefix(drive_anchor)
+        if qt_prefix is not None:
+            env["PATH"] = f"{qt_prefix / 'bin'};{env.get('PATH', '')}"
 
     cmake = _find_tool("cmake", env)
     if not cmake:
@@ -93,11 +119,34 @@ def main() -> None:
     ninja = _find_tool("ninja", env)
     build_dir = args.build_dir.resolve()
     cfg_cmd = [cmake, "-S", str(source_dir), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"]
+    if qt_prefix is not None:
+        cfg_cmd.append(f"-DCMAKE_PREFIX_PATH={qt_prefix.as_posix()}")
     if ninja:
         cfg_cmd.extend(["-G", "Ninja"])
 
     subprocess.run(cfg_cmd, env=env, check=True)
     subprocess.run([cmake, "--build", str(build_dir), "--config", "Release", "--parallel", "8"], env=env, check=True)
+
+    if sys.platform == "win32" and qt_prefix is not None:
+        studio_exe = build_dir / "7ZLAF-Studio.exe"
+        windeployqt = qt_prefix / "bin" / "windeployqt.exe"
+        if studio_exe.is_file() and windeployqt.is_file():
+            subprocess.run(
+                [
+                    str(windeployqt),
+                    "--release",
+                    "--no-translations",
+                    "--no-opengl-sw",
+                    "--no-system-d3d-compiler",
+                    str(studio_exe),
+                ],
+                env=env,
+                check=True,
+            )
+            offscreen_dll = qt_prefix / "plugins" / "platforms" / "qoffscreen.dll"
+            platforms_dst = build_dir / "platforms"
+            if offscreen_dll.is_file() and platforms_dst.is_dir():
+                shutil.copy2(offscreen_dll, platforms_dst / "qoffscreen.dll")
 
     if args.test:
         ctest = _find_tool("ctest", env) or str(Path(cmake).with_name("ctest.exe" if sys.platform == "win32" else "ctest"))

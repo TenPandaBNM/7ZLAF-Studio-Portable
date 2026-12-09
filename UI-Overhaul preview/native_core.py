@@ -87,6 +87,8 @@ class ZlafProbeInfoC(Structure):
         ("artwork_data", POINTER(c_uint8)),
         ("artwork_len", c_size_t),
         ("artwork_mime", c_char * 32),
+        ("mode_label", c_char * 160),
+        ("artwork_source", c_char * 64),
     ]
 
 
