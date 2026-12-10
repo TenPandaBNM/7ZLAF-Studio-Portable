@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -440,13 +441,18 @@ bool scsi_exec_os(
         uint32_t info;
     };
 
+    // Allocate 64-byte aligned transfer buffer so USB/SATA SG_IO scatter-gather DMA never rejects unaligned user pointers
+    std::vector<uint8_t> aligned_storage(std::max<size_t>(64, rx_len) + 64, 0);
+    const uintptr_t raw_addr = reinterpret_cast<uintptr_t>(aligned_storage.data());
+    uint8_t *aligned_ptr = reinterpret_cast<uint8_t*>((raw_addr + 63u) & ~static_cast<uintptr_t>(63u));
+
     SgIoHdr hdr{};
     hdr.interface_id = 'S';
     hdr.dxfer_direction = -3; // SG_DXFER_FROM_DEV
     hdr.cmd_len = cdb_len;
     hdr.mx_sb_len = 32;
     hdr.dxfer_len = static_cast<uint32_t>(rx_len);
-    hdr.dxferp = rx_buf;
+    hdr.dxferp = aligned_ptr;
     hdr.cmdp = cdb;
     hdr.sbp = out_sense;
     hdr.timeout = timeout_ms;
@@ -462,6 +468,9 @@ bool scsi_exec_os(
                      (hdr.status == 0x02 && (sense_key == 0 || sense_key == 1)));
     const size_t resid = (hdr.resid > 0) ? static_cast<size_t>(hdr.resid) : 0;
     out_actual_len = (rx_len > resid) ? (rx_len - resid) : 0;
+    if (out_actual_len > 0 && rx_buf != nullptr) {
+        std::memcpy(rx_buf, aligned_ptr, out_actual_len);
+    }
     return ok;
 #else
     (void)dev; (void)cdb; (void)cdb_len; (void)rx_buf; (void)rx_len; (void)timeout_ms;
@@ -496,6 +505,15 @@ int probe_mode_sense_2a(OpticalHandle& dev, std::string& note) {
     return -1;
 }
 
+bool is_zero_c2(const uint8_t c2[ZLAF_CD_C2_BYTES]) noexcept {
+    for (size_t i = 0; i < ZLAF_CD_C2_BYTES; ++i) {
+        if (c2[i] != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool read_sectors_c2_os(
     OpticalHandle& dev,
     int32_t lba,
@@ -503,8 +521,12 @@ bool read_sectors_c2_os(
     const zlaf_cd_c2_probe_t& cfg,
     uint8_t *out_audio, // n_sectors * 2352
     uint8_t *out_c2,    // n_sectors * 294
-    std::string& err_msg
+    std::string& err_msg,
+    int *out_sense_key = nullptr
 ) {
+    if (out_sense_key != nullptr) {
+        *out_sense_key = -1;
+    }
     if (n_sectors <= 0) {
         return true;
     }
@@ -532,12 +554,27 @@ bool read_sectors_c2_os(
     size_t actual = 0, sense_len = 0;
     std::string exec_err;
     const bool ok = scsi_exec_os(dev, cdb, 12, raw.data(), rx_len, 15000, actual, sense, sense_len, exec_err);
-    if (!ok || actual < rx_len) {
+    const int sk = (sense_len >= 3) ? (sense[2] & 0x0F) : -1;
+    if (out_sense_key != nullptr) {
+        *out_sense_key = sk;
+    }
+
+    // Some MMC drives return CHECK CONDITION with Sense Key 3 (MEDIUM ERROR, e.g. 3/11/05 or 3/11/06)
+    // alongside the complete 2646/2648-byte sector + populated C2 error pointer bitmap.
+    // Accept a single-sector MEDIUM ERROR transfer ONLY when the returned C2 bitmap is non-zero
+    // so multi-pass C2 stitching can attempt exact byte recovery (never treated as clean audio).
+    bool c2_medium_err_with_pointers = false;
+    if (!ok && actual == rx_len && n_sectors == 1 && sk == 0x03 &&
+        (cfg.c2_offset + ZLAF_CD_C2_BYTES <= stride) &&
+        !is_zero_c2(raw.data() + cfg.c2_offset)) {
+        c2_medium_err_with_pointers = true;
+    }
+
+    if ((!ok && !c2_medium_err_with_pointers) || actual < rx_len) {
         if (!exec_err.empty() && sense_len == 0) {
             err_msg = exec_err;
             return false;
         }
-        const int sk = (sense_len >= 3) ? (sense[2] & 0x0F) : -1;
         const int asc = (sense_len >= 13) ? sense[12] : 0;
         const int ascq = (sense_len >= 14) ? sense[13] : 0;
         char buf[192];
@@ -572,7 +609,61 @@ bool read_sectors_c2_os(
     return true;
 }
 
-bool probe_c2_on_handle(OpticalHandle& dev, int32_t test_lba, zlaf_cd_c2_probe_t& out) {
+struct CachedC2DeviceProfile {
+    std::string device;
+    zlaf_cd_c2_probe_t probe{};
+    int32_t max_batch_sectors{8};
+    bool valid{false};
+};
+
+std::mutex g_c2_cache_mutex;
+CachedC2DeviceProfile g_c2_cache;
+
+void remember_c2_device_profile(const char *device, const zlaf_cd_c2_probe_t& probe, int32_t max_batch) {
+    if (device == nullptr || device[0] == '\0' || !probe.supported) {
+        return;
+    }
+    std::lock_guard<std::mutex> lk(g_c2_cache_mutex);
+    g_c2_cache.device = device;
+    g_c2_cache.probe = probe;
+    g_c2_cache.max_batch_sectors = std::clamp<int32_t>(max_batch, 1, 8);
+    g_c2_cache.valid = true;
+}
+
+void invalidate_c2_device_profile(const char *device) {
+    std::lock_guard<std::mutex> lk(g_c2_cache_mutex);
+    if (device == nullptr || device[0] == '\0' || g_c2_cache.device == device) {
+        g_c2_cache = CachedC2DeviceProfile{};
+    }
+}
+
+bool get_cached_c2_device_profile(const char *device, zlaf_cd_c2_probe_t& out_probe, int32_t& out_max_batch) {
+    if (device == nullptr || device[0] == '\0') {
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(g_c2_cache_mutex);
+    if (!g_c2_cache.valid || g_c2_cache.device != device || !g_c2_cache.probe.supported) {
+        return false;
+    }
+    out_probe = g_c2_cache.probe;
+    out_max_batch = std::clamp<int32_t>(g_c2_cache.max_batch_sectors, 1, 8);
+    return true;
+}
+
+void lower_cached_c2_batch_to_single(const char *device) {
+    if (device == nullptr || device[0] == '\0') {
+        return;
+    }
+    std::lock_guard<std::mutex> lk(g_c2_cache_mutex);
+    if (g_c2_cache.valid && g_c2_cache.device == device) {
+        g_c2_cache.max_batch_sectors = 1;
+    }
+}
+
+bool probe_c2_on_handle(OpticalHandle& dev, int32_t test_lba, zlaf_cd_c2_probe_t& out, int32_t *out_recommended_batch = nullptr) {
+    if (out_recommended_batch != nullptr) {
+        *out_recommended_batch = 8;
+    }
     std::memset(&out, 0, sizeof(out));
     out.byte1 = 0x04;
     out.byte9 = 0x12;
@@ -603,42 +694,101 @@ bool probe_c2_on_handle(OpticalHandle& dev, int32_t test_lba, zlaf_cd_c2_probe_t
         {0x04, 0xFC, 2648, 2354, "0xFC (296B Blk+C2)"}
     };
 
+    const int32_t base_lba = std::max<int32_t>(0, test_lba);
+    // Probe base_lba first; if a physical medium error (Sense Key 3, e.g. 3/11/05 at Track 1 LBA 0)
+    // occurs or a prior aborted multi-sector SG_IO left a USB-SATA bridge stalled, flush with a
+    // discarded 1-sector raw CDDA read and also test interior offsets (+75, +150 sectors) so a
+    // scratched LBA 0 is not misdiagnosed as missing drive C2 support.
+    const int32_t probe_lbas[3] = {base_lba, base_lba + 75, base_lba + 150};
+
     uint8_t aud[ZLAF_CD_SECTOR_BYTES];
     uint8_t c2[ZLAF_CD_C2_BYTES];
-    std::string last_err;
-    for (const auto& v : kVariants) {
-        zlaf_cd_c2_probe_t cand{};
-        cand.byte1 = v.b1;
-        cand.byte9 = v.b9;
-        cand.sector_stride = v.stride;
-        cand.c2_offset = v.c2_off;
-        std::string err;
-        if (read_sectors_c2_os(dev, test_lba, 1, cand, aud, c2, err)) {
-            out.supported = 1;
-            out.byte1 = v.b1;
-            out.byte9 = v.b9;
-            out.sector_stride = v.stride;
-            out.c2_offset = v.c2_off;
-            copy_cstr(out.mode_label, sizeof(out.mode_label), v.label);
-#ifdef _WIN32
-            const char *tr = "Win32 SPTD";
-#else
-            const char *tr = "SG_IO";
-#endif
-            const std::string det = std::string("Active ") + tr + " " + v.label + " (" + ms_note + ")";
-            copy_cstr(out.detail, sizeof(out.detail), det.c_str());
-            return true;
+    std::string primary_err;
+    bool saw_medium_sense = false;
+
+    for (int li = 0; li < 3; ++li) {
+        if (li > 0 && !saw_medium_sense) {
+            break;
         }
-        last_err = err;
-        if (err.find("WinError 5") != std::string::npos || err.find("WinError 121") != std::string::npos) {
-            copy_cstr(out.detail, sizeof(out.detail), err.c_str());
-            return false;
+        if (li > 0) {
+            uint8_t flush_dummy[ZLAF_CD_SECTOR_BYTES];
+            std::string ignored;
+            read_sectors_raw_os(dev, probe_lbas[li], 1, flush_dummy, ignored);
+        }
+
+        for (size_t vi = 0; vi < (sizeof(kVariants) / sizeof(kVariants[0])); ++vi) {
+            const auto& v = kVariants[vi];
+            zlaf_cd_c2_probe_t cand{};
+            cand.byte1 = v.b1;
+            cand.byte9 = v.b9;
+            cand.sector_stride = v.stride;
+            cand.c2_offset = v.c2_off;
+            std::string err;
+            int sk = -1;
+            if (read_sectors_c2_os(dev, probe_lbas[li], 1, cand, aud, c2, err, &sk)) {
+                out.supported = 1;
+                out.byte1 = v.b1;
+                out.byte9 = v.b9;
+                out.sector_stride = v.stride;
+                out.c2_offset = v.c2_off;
+                copy_cstr(out.mode_label, sizeof(out.mode_label), v.label);
+
+                // Verify whether 4-sector multi-frame C2 DMA succeeds (~10.5 KiB < 32 KiB);
+                // many USB-SATA optical bridges pass 1-sector C2 reads but abort multi-sector
+                // non-512-aligned 2646B transfers with sense 3/11/05.
+                int32_t rec_batch = 8;
+                uint8_t m_aud[4 * ZLAF_CD_SECTOR_BYTES];
+                uint8_t m_c2[4 * ZLAF_CD_C2_BYTES];
+                std::string m_err;
+                if (!read_sectors_c2_os(dev, probe_lbas[li], 4, out, m_aud, m_c2, m_err)) {
+                    rec_batch = 1;
+                    // Flush any partial-DMA bridge state with a discarded 1-sector read
+                    uint8_t flush_dummy[ZLAF_CD_SECTOR_BYTES];
+                    std::string ignored;
+                    read_sectors_raw_os(dev, probe_lbas[li], 1, flush_dummy, ignored);
+                }
+                if (out_recommended_batch != nullptr) {
+                    *out_recommended_batch = rec_batch;
+                }
+
+#ifdef _WIN32
+                const char *tr = "Win32 SPTD";
+#else
+                const char *tr = "SG_IO";
+#endif
+                std::string det = std::string("Active ") + tr + " " + v.label;
+                if (rec_batch == 1) {
+                    det += " [1-sector USB/bridge safe mode]";
+                }
+                det += " (" + ms_note + ")";
+                copy_cstr(out.detail, sizeof(out.detail), det.c_str());
+                return true;
+            }
+            if (sk == 0x03) {
+                saw_medium_sense = true;
+            }
+            if (primary_err.empty()) {
+                primary_err = err;
+            }
+            if (err.find("WinError 5") != std::string::npos || err.find("WinError 121") != std::string::npos) {
+                copy_cstr(out.detail, sizeof(out.detail), err.c_str());
+                return false;
+            }
         }
     }
 
-    std::string det = "Drive/bridge rejected READ CD C2 (" + ms_note;
-    if (!last_err.empty()) {
-        det += "; last error: " + last_err;
+    uint8_t raw_probe[ZLAF_CD_SECTOR_BYTES];
+    std::string raw_err;
+    const bool raw_ok = read_sectors_raw_os(dev, base_lba, 1, raw_probe, raw_err);
+
+    std::string det;
+    if (!raw_ok && saw_medium_sense) {
+        det = "Unreadable disc medium at probe LBA " + std::to_string(base_lba) + " (" + ms_note;
+    } else {
+        det = "Drive/bridge rejected READ CD C2 (" + ms_note;
+    }
+    if (!primary_err.empty()) {
+        det += "; error: " + primary_err;
     }
     det += ")";
     copy_cstr(out.detail, sizeof(out.detail), det.c_str());
@@ -747,15 +897,6 @@ bool align_overlap_jitter(
 
     std::memcpy(out_aligned.data(), block_raw.data() + nom_byte, expected_bytes);
     return false;
-}
-
-bool is_zero_c2(const uint8_t c2[ZLAF_CD_C2_BYTES]) noexcept {
-    for (size_t i = 0; i < ZLAF_CD_C2_BYTES; ++i) {
-        if (c2[i] != 0) {
-            return false;
-        }
-    }
-    return true;
 }
 
 } // namespace
@@ -1096,7 +1237,12 @@ ZLAF_API int zlaf_cd_probe_c2(
         copy_cstr(out_probe->detail, sizeof(out_probe->detail), open_err.c_str());
         return ZLAF_OK;
     }
-    probe_c2_on_handle(dev, std::max<int32_t>(0, test_lba), *out_probe);
+    int32_t rec_batch = 8;
+    if (probe_c2_on_handle(dev, std::max<int32_t>(0, test_lba), *out_probe, &rec_batch)) {
+        remember_c2_device_profile(device, *out_probe, rec_batch);
+    } else {
+        invalidate_c2_device_profile(device);
+    }
     return ZLAF_OK;
 }
 
@@ -1275,17 +1421,87 @@ ZLAF_API int zlaf_cd_read_sectors_raw(
 
     if (use_c2 != 0) {
         zlaf_cd_c2_probe_t probe{};
-        if (!probe_c2_on_handle(dev, std::max<int32_t>(0, start_lba), probe)) {
-            const std::string msg = std::string("Direct CD C2 reads unavailable on ") + device + ": " +
-                                    probe.detail + " (no silent fallback; disable C2 in Settings > CD ripper).";
-            set_err(err_out, err_cap, msg);
-            return ZLAF_ERR_UNSUPPORTED;
+        int32_t max_batch = 8;
+        if (!get_cached_c2_device_profile(device, probe, max_batch)) {
+            if (!probe_c2_on_handle(dev, std::max<int32_t>(0, start_lba), probe, &max_batch)) {
+                const std::string msg = std::string("Direct CD C2 reads unavailable on ") + device + ": " +
+                                        probe.detail + " (no silent fallback; disable C2 in Settings > CD ripper).";
+                set_err(err_out, err_cap, msg);
+                return ZLAF_ERR_UNSUPPORTED;
+            }
+            remember_c2_device_profile(device, probe, max_batch);
         }
+
         std::vector<uint8_t> local_c2(static_cast<size_t>(sector_count) * ZLAF_CD_C2_BYTES, 0);
         uint8_t *c2_dst = (out_c2_optional != nullptr) ? out_c2_optional : local_c2.data();
-        if (!read_sectors_c2_os(dev, start_lba, sector_count, probe, out_pcm, c2_dst, err)) {
-            set_err(err_out, err_cap, err);
-            return ZLAF_ERR_IO;
+
+        int32_t off = 0;
+        while (off < sector_count) {
+            const int32_t step = std::min<int32_t>(max_batch, sector_count - off);
+            uint8_t *aud_ptr = out_pcm + static_cast<size_t>(off) * ZLAF_CD_SECTOR_BYTES;
+            uint8_t *c2_ptr  = c2_dst  + static_cast<size_t>(off) * ZLAF_CD_C2_BYTES;
+            if (read_sectors_c2_os(dev, start_lba + off, step, probe, aud_ptr, c2_ptr, err)) {
+                off += step;
+                continue;
+            }
+
+            if (step > 1) {
+                // Step down to 1-sector C2 transfers for USB-SATA bridges / slimline drives
+                // that reject multi-sector 2646B DMA (e.g. len=2656/42336, sense=3/11/05).
+                max_batch = 1;
+                lower_cached_c2_batch_to_single(device);
+                uint8_t flush_dummy[ZLAF_CD_SECTOR_BYTES];
+                std::string ignored;
+                read_sectors_raw_os(dev, start_lba + off, 1, flush_dummy, ignored);
+                continue;
+            }
+
+            // Single-sector retry once after seeking away to clear drive cache / bridge stall
+            defeat_drive_cache_os(dev, start_lba + off, start_lba + sector_count + 15000);
+            if (!read_sectors_c2_os(dev, start_lba + off, 1, probe, aud_ptr, c2_ptr, err)) {
+                set_err(err_out, err_cap, err);
+                return ZLAF_ERR_IO;
+            }
+            off += 1;
+        }
+
+        // Attempt up to 2 cache-defeating C2 stitch passes on any sector with non-zero C2 flags
+        for (int32_t j = 0; j < sector_count; ++j) {
+            uint8_t *sec_aud = out_pcm + static_cast<size_t>(j) * ZLAF_CD_SECTOR_BYTES;
+            uint8_t *sec_c2  = c2_dst  + static_cast<size_t>(j) * ZLAF_CD_C2_BYTES;
+            if (is_zero_c2(sec_c2)) {
+                continue;
+            }
+            std::vector<uint8_t> aud_passes(sec_aud, sec_aud + ZLAF_CD_SECTOR_BYTES);
+            std::vector<uint8_t> c2_passes(sec_c2, sec_c2 + ZLAF_CD_C2_BYTES);
+            size_t n_have = 1;
+            bool stitched_clean = false;
+            for (int r = 0; r < 2; ++r) {
+                defeat_drive_cache_os(dev, start_lba + j, start_lba + sector_count + 15000);
+                uint8_t ra[ZLAF_CD_SECTOR_BYTES];
+                uint8_t rc2[ZLAF_CD_C2_BYTES];
+                std::string rerr;
+                if (read_sectors_c2_os(dev, start_lba + j, 1, probe, ra, rc2, rerr)) {
+                    aud_passes.insert(aud_passes.end(), ra, ra + ZLAF_CD_SECTOR_BYTES);
+                    c2_passes.insert(c2_passes.end(), rc2, rc2 + ZLAF_CD_C2_BYTES);
+                    ++n_have;
+                    uint8_t merged[ZLAF_CD_SECTOR_BYTES];
+                    int32_t unres = 0, stitched = 0;
+                    zlaf_cd_assemble_sector_c2(aud_passes.data(), c2_passes.data(), n_have, merged, &unres, &stitched);
+                    if (unres == 0) {
+                        std::memcpy(sec_aud, merged, ZLAF_CD_SECTOR_BYTES);
+                        std::memset(sec_c2, 0, ZLAF_CD_C2_BYTES);
+                        stitched_clean = true;
+                        break;
+                    }
+                }
+            }
+            if (!stitched_clean && out_c2_optional == nullptr) {
+                char c2msg[160];
+                std::snprintf(c2msg, sizeof(c2msg), "Uncorrectable hardware C2 errors at LBA %d", static_cast<int>(start_lba + j));
+                set_err(err_out, err_cap, c2msg);
+                return ZLAF_ERR_IO;
+            }
         }
         return ZLAF_OK;
     }
@@ -1337,13 +1553,15 @@ ZLAF_API int zlaf_cd_rip_track(
     }
 
     zlaf_cd_c2_probe_t c2_cfg{};
+    int32_t c2_batch_limit = 8;
     if (use_c2) {
-        if (!probe_c2_on_handle(dev, std::max<int32_t>(0, start_lba), c2_cfg)) {
+        if (!probe_c2_on_handle(dev, std::max<int32_t>(0, start_lba), c2_cfg, &c2_batch_limit)) {
             const std::string msg = std::string("C2 pointer reads unavailable on ") + device + ": " +
                                     c2_cfg.detail + " (no silent fallback; disable C2 in Settings > CD ripper).";
             set_err(err_out, err_cap, msg);
             return ZLAF_ERR_UNSUPPORTED;
         }
+        remember_c2_device_profile(device, c2_cfg, c2_batch_limit);
     }
 
     const int32_t min_passes = use_c2
@@ -1372,6 +1590,8 @@ ZLAF_API int zlaf_cd_rip_track(
         return opts.cancel_flag != nullptr && (*opts.cancel_flag != 0);
     };
 
+    std::string last_sector_io_err;
+
     auto read_subchunked = [&](
         int32_t sub_lba,
         int32_t count,
@@ -1391,7 +1611,8 @@ ZLAF_API int zlaf_cd_rip_track(
             if (is_cancelled()) {
                 return false;
             }
-            const int32_t step = std::min<int32_t>(16, count - off);
+            const int32_t max_step = use_c2 ? c2_batch_limit : 16;
+            const int32_t step = std::min<int32_t>(max_step, count - off);
             std::string io_err;
             const bool ok = use_c2
                 ? read_sectors_c2_os(dev, sub_lba + off, step, c2_cfg, tmp_aud.data(), tmp_c2.data(), io_err)
@@ -1406,7 +1627,14 @@ ZLAF_API int zlaf_cd_rip_track(
                     }
                     out_valid[static_cast<size_t>(off + j)] = true;
                 }
-            } else if (step > 1 && !is_fast) {
+            } else if (step > 1 && (!is_fast || use_c2)) {
+                if (use_c2) {
+                    c2_batch_limit = 1;
+                    lower_cached_c2_batch_to_single(device);
+                    uint8_t flush_dummy[ZLAF_CD_SECTOR_BYTES];
+                    std::string ignored;
+                    read_sectors_raw_os(dev, sub_lba + off, 1, flush_dummy, ignored);
+                }
                 for (int32_t j = 0; j < step; ++j) {
                     if (is_cancelled()) {
                         return false;
@@ -1417,7 +1645,12 @@ ZLAF_API int zlaf_cd_rip_track(
                         : read_sectors_raw_os(dev, sub_lba + off + j, 1, out_sec[static_cast<size_t>(off + j)].data(), single_err);
                     total_reads += 1;
                     out_valid[static_cast<size_t>(off + j)] = ok1;
+                    if (!ok1 && !single_err.empty()) {
+                        last_sector_io_err = single_err;
+                    }
                 }
+            } else if (!ok && !io_err.empty()) {
+                last_sector_io_err = io_err;
             }
             off += step;
         }
@@ -1628,8 +1861,20 @@ ZLAF_API int zlaf_cd_rip_track(
 
             if (!resolved_ok[static_cast<size_t>(j)]) {
                 if (!opts.allow_concealment) {
-                    char em[256];
-                    std::snprintf(em, sizeof(em), "Unreadable CD sector at LBA %d (refusing to pad or conceal missing audio).", static_cast<int>(sec_lba));
+                    char em[384];
+                    if (!last_sector_io_err.empty()) {
+                        std::snprintf(
+                            em, sizeof(em),
+                            "Unreadable CD sector at LBA %d (%s; refusing to pad or conceal missing audio).",
+                            static_cast<int>(sec_lba), last_sector_io_err.c_str()
+                        );
+                    } else {
+                        std::snprintf(
+                            em, sizeof(em),
+                            "Unreadable CD sector at LBA %d (refusing to pad or conceal missing audio).",
+                            static_cast<int>(sec_lba)
+                        );
+                    }
                     set_err(err_out, err_cap, em);
                     return ZLAF_ERR_IO;
                 }

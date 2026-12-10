@@ -1552,6 +1552,44 @@ void test_ctdb_verify_and_gf16_rs_repair_offline() {
                   "0:12000;DROP", staged_paths, nullptr, 2, start_lbas,
                   nullptr, 0, 0, 1, nullptr, nullptr, nullptr, &res_bad_toc) == ZLAF_ERR_INVALID_ARG,
               "CTDB rejects malformed TOC string before network call");
+
+        /* Real-world CUETools XML hasparity="http://p.cuetools.net/<id>" S3 upgrade & evil-host rejection */
+        char s3_xml[1024];
+        std::snprintf(
+            s3_xml, sizeof(s3_xml),
+            "<?xml version=\"1.0\"?><ctdb><entry id=\"11982570\" crc32=\"%08X\" confidence=\"907\" "
+            "hasparity=\"http://p.cuetools.net/11982570\" npar=\"%d\" stride=\"%d\" "
+            "syndrome=\"%s\" trackcrcs=\"%08X %08X\" /></ctdb>",
+            master_dcrc, kNpar, kStride, syn_b64.c_str(), master_t1_crc, master_t2_crc);
+        zlaf_ctdb_result_t res_s3{};
+        CHECK(zlaf_ctdb_verify_and_repair_offline(
+                  s3_xml, std::strlen(s3_xml),
+                  parity_bytes.data(), parity_bytes.size(),
+                  staged_paths, nullptr, 2, start_lbas,
+                  nullptr, 0, 0,
+                  nullptr, nullptr, nullptr, &res_s3) == ZLAF_OK &&
+              res_s3.verified == 1 && res_s3.repaired == 1,
+              "CTDB parses real CUETools p.cuetools.net hasparity entry and repairs cleanly");
+
+        /* Restore damaged staged WAVs to test untrusted parity URL rejection when inline parity is omitted */
+        write_disc_to_staged(interior_damaged);
+        char evil_par_xml[1024];
+        std::snprintf(
+            evil_par_xml, sizeof(evil_par_xml),
+            "<?xml version=\"1.0\"?><ctdb><entry id=\"77\" crc32=\"%08X\" confidence=\"5\" "
+            "hasparity=\"https://evil.example.com/p.cuetools.net/77\" npar=\"%d\" stride=\"%d\" "
+            "syndrome=\"%s\" trackcrcs=\"%08X %08X\" /></ctdb>",
+            master_dcrc, kNpar, kStride, syn_b64.c_str(), master_t1_crc, master_t2_crc);
+        zlaf_ctdb_result_t res_evil{};
+        CHECK(zlaf_ctdb_verify_and_repair_offline(
+                  evil_par_xml, std::strlen(evil_par_xml),
+                  nullptr, 0,
+                  staged_paths, nullptr, 2, start_lbas,
+                  nullptr, 0, 0,
+                  nullptr, nullptr, nullptr, &res_evil) == ZLAF_ERR_VERIFY_FAILED &&
+              res_evil.verified == 0 &&
+              std::strstr(res_evil.detail, "No downloadable CTDB parity") != nullptr,
+              "CTDB rejects untrusted parity URL host outside db.cue.tools / s3.amazonaws.com/p.cuetools.net");
     }
 
     std::filesystem::remove_all(dir, ec);

@@ -617,7 +617,7 @@ DiscPage::DiscPage(
     auto *form = new QFormLayout();
     read_mode_ = new QComboBox();
     read_mode_->setObjectName(QStringLiteral("cdReadMode"));
-    read_mode_->addItem(QStringLiteral("Secure (re-read && verify sectors)"), QStringLiteral("secure"));
+    read_mode_->addItem(QStringLiteral("Secure (re-read & verify sectors)"), QStringLiteral("secure"));
     read_mode_->addItem(QStringLiteral("Fast / Burst (1-pass, no re-reads - not verified)"), QStringLiteral("fast"));
     if (settings_) {
         const QString saved_m = settings_->value(QStringLiteral("cd/read_mode"), QStringLiteral("secure")).toString();
@@ -1700,7 +1700,7 @@ void DiscPage::rip() {
                     if (fn && msg && msg[0]) (*fn)(QString::fromUtf8(msg));
                 };
 
-                progress(QStringLiteral("Querying CUETools Database (db.cuetools.net) for whole-disc verification..."));
+                progress(QStringLiteral("Querying CUETools Database (db.cue.tools) for whole-disc verification..."));
                 const QByteArray ctdb_toc_u8 = ctdb_toc.toUtf8();
                 zlaf_ctdb_result_t ctdb_res{};
                 const int ctdb_rc = zlaf_ctdb_verify_and_repair_disc(

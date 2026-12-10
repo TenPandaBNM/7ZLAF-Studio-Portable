@@ -75,7 +75,7 @@ inline constexpr std::array<ToggleSpec, 26> kLegacyToggles = {{
     {"CD ripper", "cd_use_c2_var", "C2 error pointers (Windows SPTD / Linux SG_IO)", false,
      "Probe optical drive C2 error pointers via Windows SCSI pass-through or Linux SG_IO; fail rather than silently downgrading if unsupported."},
     {"CD ripper", "cd_ctdb_var", "CTDB whole-disc verify and Reed-Solomon repair (online)", false,
-     "Stage all disc audio tracks, query CUETools DB (db.cuetools.net) over HTTPS to verify CRCs, and attempt GF(2^16) RS repair before publishing WAV or .7ZLAF tracks. Certificate failures stop verification."},
+     "Stage all disc audio tracks, query CUETools DB (db.cue.tools) over HTTPS to verify CRCs, and attempt GF(2^16) RS repair before publishing WAV or .7ZLAF tracks. Certificate failures stop verification."},
     {"CD ripper", "cd_embed_art_var", "Embed album art in ripped tracks", true,
      "Embed available artwork in ripped WAV or .7ZLAF tracks without changing audio."},
     {"CD ripper", "cd_savelog_var", "Save rip_log.txt", true,

@@ -66,7 +66,7 @@ int run_self_test(zlaf::qt::PreviewWindow &win) {
     win.resize(1200, 800);
     QApplication::processEvents();
 
-    /* Exercise all 8 Settings tabs */
+    /* Exercise all 8 Settings tabs and trial every control one-by-one */
     auto *sdlg = win.settings_dialog();
     auto *stabs = win.settings_tabs();
     if (!sdlg || !stabs || stabs->count() != 8) {
@@ -77,6 +77,82 @@ int run_self_test(zlaf::qt::PreviewWindow &win) {
     for (int t = 0; t < stabs->count(); ++t) {
         stabs->setCurrentIndex(t);
         QApplication::processEvents();
+    }
+
+    int toggled_checks = 0;
+    int cycled_combos = 0;
+    int nudged_sliders = 0;
+    for (int t = 0; t < stabs->count(); ++t) {
+        stabs->setCurrentIndex(t);
+        QApplication::processEvents();
+        QWidget *page = stabs->widget(t);
+        if (!page) continue;
+
+        const auto checks = page->findChildren<QCheckBox *>();
+        for (QCheckBox *chk : checks) {
+            if (!chk || !chk->isEnabled() || !chk->isVisible()) continue;
+            const bool was = chk->isChecked();
+            chk->setChecked(!was);
+            QApplication::processEvents();
+            chk->setChecked(was);
+            QApplication::processEvents();
+            ++toggled_checks;
+        }
+
+        const auto combos = page->findChildren<QComboBox *>();
+        for (QComboBox *cb : combos) {
+            if (!cb || !cb->isEnabled() || cb->count() <= 0) continue;
+            const int was = cb->currentIndex();
+            for (int i = 0; i < cb->count(); ++i) {
+                cb->setCurrentIndex(i);
+                QApplication::processEvents();
+            }
+            cb->setCurrentIndex(was >= 0 ? was : 0);
+            QApplication::processEvents();
+            ++cycled_combos;
+        }
+
+        const auto sliders = page->findChildren<QSlider *>();
+        for (QSlider *sl : sliders) {
+            if (!sl || !sl->isEnabled()) continue;
+            const int was = sl->value();
+            const int lo = sl->minimum();
+            const int hi = sl->maximum();
+            sl->setValue(lo);
+            QApplication::processEvents();
+            sl->setValue(hi);
+            QApplication::processEvents();
+            sl->setValue(was);
+            QApplication::processEvents();
+            ++nudged_sliders;
+        }
+    }
+
+    /* Safe System info Detect + Diagnostics clear (no Reset confirm) */
+    if (auto *detect = sdlg->findChild<QPushButton *>(QStringLiteral("detectSystemInfo"))) {
+        stabs->setCurrentIndex(stabs->count() - 1);
+        QApplication::processEvents();
+        detect->click();
+        for (int i = 0; i < 50; ++i) {
+            QApplication::processEvents();
+            QThread::msleep(20);
+        }
+    }
+    if (auto *clr = sdlg->findChild<QPushButton *>(QStringLiteral("clearDiagnosticsLog"))) {
+        clr->click();
+        QApplication::processEvents();
+    }
+
+    std::printf(
+        "SELF-TEST: settings controls exercised (checkboxes=%d combos=%d sliders=%d)\n",
+        toggled_checks,
+        cycled_combos,
+        nudged_sliders
+    );
+    std::fflush(stdout);
+    if (toggled_checks < 20) {
+        std::fprintf(stderr, "SELF-TEST FAILED: expected to toggle many Settings checkboxes, got %d\n", toggled_checks);
+        return 1;
     }
     sdlg->close();
 
@@ -405,7 +481,20 @@ int main(int argc, char *argv[]) {
     }
 
     if (self_test && !qEnvironmentVariableIsSet("QT_QPA_PLATFORM")) {
-        qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
+        bool allow_offscreen = true;
+#ifdef _WIN32
+        if (argc > 0 && argv[0] != nullptr) {
+            const QDir app_dir = QFileInfo(QString::fromLocal8Bit(argv[0])).absoluteDir();
+            if (QFileInfo::exists(app_dir.filePath(QStringLiteral("platforms/qwindows.dll"))) &&
+                !QFileInfo::exists(app_dir.filePath(QStringLiteral("platforms/qoffscreen.dll")))) {
+                // Installed MSI layout strips qoffscreen.dll; run self-test on native qwindows plugin.
+                allow_offscreen = false;
+            }
+        }
+#endif
+        if (allow_offscreen) {
+            qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
+        }
     }
     if (!prepare_linux_wayland_environment(argc, argv)) {
         return 2;

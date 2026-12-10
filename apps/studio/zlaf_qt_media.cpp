@@ -1197,16 +1197,17 @@ void MediaController::play_index(int index) {
                     sizeof(derr)
                 );
                 if (rrc == ZLAF_OK && use_c2) {
-                    for (uint8_t b : prime_c2) {
-                        if (b != 0) {
+                    for (size_t bi = 0; bi < prime_c2.size(); ++bi) {
+                        if (prime_c2[bi] != 0) {
                             rrc = ZLAF_ERR_IO;
-                            std::snprintf(derr, sizeof(derr), "C2 error pointer flagged on initial CD sector read");
+                            const int32_t flag_lba = item.start_lba + static_cast<int32_t>(bi / ZLAF_CD_C2_BYTES);
+                            std::snprintf(derr, sizeof(derr), "Unresolved hardware C2 error pointer at LBA %d", static_cast<int>(flag_lba));
                             break;
                         }
                     }
                 }
                 if (rrc != ZLAF_OK) {
-                    fail_release(QStringLiteral("Unrecoverable CD read error at LBA %1 (%2); direct CD playback stopped without error concealment.")
+                    fail_release(QStringLiteral("Unrecoverable CD read error near LBA %1 (%2); direct CD playback stopped without error concealment.")
                                      .arg(item.start_lba)
                                      .arg(QString::fromUtf8(derr)));
                     return;
@@ -1677,13 +1678,19 @@ bool MediaController::start_primed_cd_stream(const QueueItem &item, PrimedCdStre
                 );
                 if (rc == ZLAF_OK && use_c2) {
                     for (size_t bi = 0; bi < static_cast<size_t>(take_sec) * ZLAF_CD_C2_BYTES; ++bi) {
-                        if (c2_buf[bi] != 0) { rc = ZLAF_ERR_IO; break; }
+                        if (c2_buf[bi] != 0) {
+                            rc = ZLAF_ERR_IO;
+                            const int32_t flag_lba = start_lba + rel_sec + static_cast<int32_t>(bi / ZLAF_CD_C2_BYTES);
+                            std::snprintf(rerr, sizeof(rerr), "Unresolved hardware C2 error pointer at LBA %d", static_cast<int>(flag_lba));
+                            break;
+                        }
                     }
                 }
                 if (rc != ZLAF_OK) {
                     std::lock_guard<std::mutex> lk(pcm_mutex_);
-                    stream_fatal_error_ = std::string("Unrecoverable CD sector read error at LBA ") +
+                    stream_fatal_error_ = std::string("Unrecoverable CD sector read error near LBA ") +
                                           std::to_string(start_lba + rel_sec) +
+                                          (rerr[0] ? (std::string(" (") + rerr + ")") : std::string()) +
                                           "; direct CD playback stopped without concealment.";
                     stream_abort_.store(true);
                     break;

@@ -555,27 +555,68 @@ std::string validate_ctdb_parity_url(std::string_view raw_url) {
         if (ch <= 0x20u || ch == 0x7Fu) return {};
     }
 
-    std::string resolved;
-    if (s.size() > 8 && ascii_iequals(s.substr(0, 8), "https://")) {
-        resolved.assign(s.data(), s.size());
-    } else if (s.find("://") != std::string_view::npos || (s.size() >= 2 && s[0] == '/' && s[1] == '/')) {
-        // Reject cleartext http://, protocol-relative //, or any non-https scheme
+    auto has_dotdot_segment = [](std::string_view p) noexcept {
+        return p.find("..") != std::string_view::npos;
+    };
+
+    const bool is_https = (s.size() > 8 && ascii_iequals(s.substr(0, 8), "https://"));
+    const bool is_http  = (s.size() > 7 && ascii_iequals(s.substr(0, 7), "http://"));
+
+    if (is_https || is_http) {
+        const std::string_view rest = s.substr(is_https ? 8 : 7);
+        const size_t slash = rest.find_first_of("/?#");
+        if (slash == std::string_view::npos) return {};
+        const std::string_view auth = rest.substr(0, slash);
+        const std::string_view tail = rest.substr(slash);
+        if (auth.empty() || auth.find('@') != std::string_view::npos) return {};
+        if (tail.empty() || tail[0] != '/' || tail.size() < 2 || has_dotdot_segment(tail)) return {};
+
+        // CUETools XML (<entry hasparity="http://p.cuetools.net/<id>">) points to the
+        // AWS S3 static-website CNAME p.cuetools.net / p.cue.tools (port 80 only).
+        // Upgrade strictly to verified HTTPS on s3.amazonaws.com pinned to /p.cuetools.net/<key>.
+        if (ascii_iequals(auth, "p.cuetools.net") || ascii_iequals(auth, "p.cue.tools") ||
+            (is_https && (ascii_iequals(auth, "p.cuetools.net:443") || ascii_iequals(auth, "p.cue.tools:443"))) ||
+            (is_http  && (ascii_iequals(auth, "p.cuetools.net:80")  || ascii_iequals(auth, "p.cue.tools:80")))) {
+            if (tail.find_first_of("?#") != std::string_view::npos) return {};
+            return "https://s3.amazonaws.com/p.cuetools.net" + std::string(tail);
+        }
+
+        if (!is_https) {
+            // Reject cleartext http:// for all other hosts
+            return {};
+        }
+
+        if (ascii_iequals(auth, "s3.amazonaws.com") || ascii_iequals(auth, "s3.amazonaws.com:443")) {
+            constexpr std::string_view kBucketPrefix = "/p.cuetools.net/";
+            if (tail.size() <= kBucketPrefix.size() ||
+                !ascii_iequals(tail.substr(0, kBucketPrefix.size()), kBucketPrefix) ||
+                tail.find_first_of("?#") != std::string_view::npos) {
+                return {};
+            }
+            return "https://s3.amazonaws.com" + std::string(tail);
+        }
+
+        if (ascii_iequals(auth, "db.cue.tools") || ascii_iequals(auth, "db.cue.tools:443") ||
+            ascii_iequals(auth, "db.cuetools.net") || ascii_iequals(auth, "db.cuetools.net:443")) {
+            // Canonicalize legacy db.cuetools.net (removed from CN=cue.tools SANs) to db.cue.tools
+            return "https://db.cue.tools" + std::string(tail);
+        }
         return {};
-    } else if (s.front() == '/') {
-        resolved = "https://db.cuetools.net" + std::string(s);
-    } else {
-        if (s.find(':') < s.find('/')) return {};
-        resolved = "https://db.cuetools.net/" + std::string(s);
     }
 
-    const std::string_view rest = std::string_view(resolved).substr(8);
-    const size_t slash = rest.find_first_of("/?#");
-    const std::string_view auth = (slash == std::string_view::npos) ? rest : rest.substr(0, slash);
-    if (auth.find('@') != std::string_view::npos) return {};
-    if (!ascii_iequals(auth, "db.cuetools.net") && !ascii_iequals(auth, "db.cuetools.net:443")) {
+    if (s.find("://") != std::string_view::npos || (s.size() >= 2 && s[0] == '/' && s[1] == '/')) {
         return {};
     }
-    return resolved;
+
+    std::string rel_path;
+    if (s.front() == '/') {
+        rel_path.assign(s.data(), s.size());
+    } else {
+        if (s.find(':') < s.find('/')) return {};
+        rel_path = "/" + std::string(s);
+    }
+    if (rel_path.size() < 2 || has_dotdot_segment(rel_path)) return {};
+    return "https://db.cue.tools" + rel_path;
 }
 
 std::string xml_unescape_attr(std::string_view raw) {
@@ -1895,12 +1936,17 @@ int run_ctdb_engine(
         }
         uint32_t http_status = 0;
         std::string dl_err;
+        const char *parity_pinned_host =
+            (ent.parity_url.size() > 24 &&
+             ascii_iequals(std::string_view(ent.parity_url).substr(0, 25), "https://s3.amazonaws.com/"))
+                ? "s3.amazonaws.com"
+                : "db.cue.tools";
         const int dl_rc = zlaf::https_get_bytes(
             ent.parity_url.c_str(),
             "application/octet-stream, */*",
             15000,
             32u * 1024u * 1024u,
-            "db.cuetools.net",
+            parity_pinned_host,
             downloaded_parity,
             http_status,
             dl_err
@@ -2063,10 +2109,10 @@ ZLAF_API int zlaf_ctdb_verify_and_repair_disc(
 
     try {
         if (progress_cb) {
-            progress_cb("Querying CUETools Database (https://db.cuetools.net)...", progress_user);
+            progress_cb("Querying CUETools Database (https://db.cue.tools)...", progress_user);
         }
         const std::string url =
-            "https://db.cuetools.net/lookup2.php?version=3&ctdb=1&metadata=extensive&fuzzy=" +
+            "https://db.cue.tools/lookup2.php?version=3&ctdb=1&metadata=extensive&fuzzy=" +
             std::string(fuzzy ? "1" : "0") +
             "&toc=" + percent_encode_query_param(clean_toc);
 
@@ -2078,7 +2124,7 @@ ZLAF_API int zlaf_ctdb_verify_and_repair_disc(
             "application/xml, text/xml, */*",
             12000,
             4u * 1024u * 1024u,
-            "db.cuetools.net",
+            "db.cue.tools",
             xml_bytes,
             http_status,
             http_err
