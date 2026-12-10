@@ -14,7 +14,7 @@ Only the latest release of **7ZLAF-Studo-Portable** receives active security upd
 **Please do not report security vulnerabilities through public GitHub issues.**
 
 Instead, report them privately using GitHub's built-in security advisory tool:
-* **Report here:** [https://github.com/TenPandaBNM/7ZLAF-Studo-Portable/security/advisories/new](https://github.com/TenPandaBNM/7ZLAF-Studo-Portable/security/advisories/new)
+* **Report here:** [https://github.com/TenPandaBNM/7ZLAF-Studo-Portable/security/advisories/](https://github.com/TenPandaBNM/7ZLAF-Studo-Portable/security/advisories/)
 
 ### What to Include
 To help reproduce and resolve the issue quickly, please include:
