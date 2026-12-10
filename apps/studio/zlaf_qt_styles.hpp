@@ -5,9 +5,10 @@
 
 namespace zlaf::qt {
 
-inline constexpr const char *kPreviewVersion = "0.0.6.1-beta1-cpp";
+inline constexpr const char *kPreviewVersion = "0.0.6.1-beta2-cpp";
 
 inline constexpr const char *kPreviewChanges =
+    "0.0.6.1-beta2-cpp: CTDB queries use https://db.cue.tools with S3 parity downloads; Linux multi-sector C2 SG_IO hardened with aligned buffers and 1-sector step-down; MSI --self-test uses qwindows when qoffscreen is stripped (MSI ProductVersion 0.6.10).\n"
     "0.0.6.1-beta1-cpp: Native C11/C++23 Qt 6 desktop beta build powered in-process by lib7zlaf (0BSD liblzma + MIT lfreist/hwinfo), zero Python/PyInstaller/NumPy/Mutagen runtime, bit-perfect WASAPI/ALSA, hardware C2 optical engine, and 7ZART v1/v2/v3 lossless artwork restoration.\n"
     "0.0.6.0-rc1: Qt-only release candidate built from merged beta 7 over Tk-free Windows/Linux backends, retiring the legacy Tk/X11 classic UI with synchronized app, benchmark, MusicBrainz and installer version identity (MSI ProductVersion 0.6.8).\n"
     "Beta 7: exact Linux ALSA negotiation, V6 encoder provenance, and optical drive tray loading and readiness checks.\n"

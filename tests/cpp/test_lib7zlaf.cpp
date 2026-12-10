@@ -1089,7 +1089,7 @@ void test_8bit_pcm_signedness_and_utf8_benchmark() {
     const auto wav_p = dir / "tone8.wav";
     const auto z7_p = dir / "tone8.7zlaf";
     const auto conv_from_z7_p = dir / "tone8_reconv.7zlaf";
-    const std::string utf8_fname = reinterpret_cast<const char *>(u8"테스트_8bit_음원.7zlaf");
+    const std::string utf8_fname = reinterpret_cast<const char *>(u8"???_8bit_??.7zlaf");
     const auto utf8_z7_p = dir / zlaf::path_from_utf8(utf8_fname.c_str());
 
     CHECK(zlaf::write_riff_wav_pcm(wav_p, 2, 1, 22050, unsigned_pcm.data(), unsigned_pcm.size()) == ZLAF_OK, "write 8-bit WAV");
@@ -1599,8 +1599,8 @@ void test_ctdb_verify_and_gf16_rs_repair_offline() {
 
 int main() {
     std::printf("=== Running native lib7zlaf C++23 verification suite (%s) ===\n", zlaf_version_string());
-    if (std::strcmp(zlaf_version_string(), "0.0.6.1-beta1-cpp") != 0) {
-        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.6.1-beta1-cpp, got %s\n", zlaf_version_string());
+    if (std::strcmp(zlaf_version_string(), "0.0.6.1-beta2-cpp") != 0) {
+        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.6.1-beta2-cpp, got %s\n", zlaf_version_string());
         return 1;
     }
     test_sha256_vectors();

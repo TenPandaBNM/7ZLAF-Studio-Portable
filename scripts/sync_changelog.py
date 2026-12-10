@@ -56,6 +56,12 @@ def commit_dates_equivalent(left, right):
 
 
 PREVIEW_HISTORY = (
+    ("0.0.6.1-beta2-cpp", (
+        "Points CTDB rip verification at https://db.cue.tools with parity downloads from https://s3.amazonaws.com/p.cuetools.net/<id>.",
+        "Hardens Linux multi-sector C2 SG_IO reads with aligned buffers, an 8-sector cap, and 1-sector step-down on sense failures.",
+        "Lets MSI --self-test use the qwindows platform plugin when qoffscreen.dll is stripped from the installer payload.",
+        "Synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta2-cpp (MSI ProductVersion 0.6.10).",
+    )),
     ("0.0.6.1-beta1-cpp", (
         "Ports the full 0.0.6.0-rc1 Qt 6 Widgets desktop interface 1:1 to native C++23 over in-process C11/C++23 lib7zlaf (0BSD liblzma + MIT lfreist/hwinfo) with zero Python, PyInstaller, NumPy, SciPy, Mutagen, or Tcl/Tk runtime dependencies.",
         "Restores bit-exact 7ZART v3 Baseline/Progressive JPEG cover art, 7ZART v2 SubtractGreen planar cover art, sibling folder artwork fallback, and rich Cov-LPC [C-SIMD] format labels.",

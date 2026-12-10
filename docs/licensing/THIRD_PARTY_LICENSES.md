@@ -1,4 +1,4 @@
-# Third-party licence inventory (`0.0.6.1-beta1-cpp` & Android `0.0.0.3-a`)
+# Third-party licence inventory (`0.0.6.1-beta2-cpp` & Android `0.0.0.3-a`)
 
 Updated 2026-12-09 following the C11/C++23 desktop rewrite, Linux packaging cutover, removal of `legacy/linux_portable` and `legacy/archives`, and removal of `ffmpeg-kit-min` on Android. Complete upstream texts and SPDX manifests are staged directly into build outputs by `scripts/build.py`, `packaging/windows/build_msi.ps1`, `packaging/linux/build_linux_{flatpak,appimage}.sh`, and `android/app/src/main/assets/OPEN_SOURCE_LICENSES.txt`.
 
