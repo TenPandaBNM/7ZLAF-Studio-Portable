@@ -1,4 +1,4 @@
-param([string]$MsiPath = (Join-Path $PSScriptRoot 'dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi'))
+param([string]$MsiPath = (Join-Path $PSScriptRoot 'dist\7ZLAF-Studio-0.0.6.1-beta2-cpp-x64.msi'))
 $ErrorActionPreference = 'Stop'
 $installer = New-Object -ComObject WindowsInstaller.Installer
 $msi = [System.IO.Path]::GetFullPath($MsiPath)
@@ -100,8 +100,8 @@ function SimulateOptions([hashtable]$presetProps, [hashtable]$expectedProps) {
 
 $properties = @{}
 Rows 'SELECT `Property`, `Value` FROM `Property`' 2 | ForEach-Object { $properties[$_[0]] = $_[1] }
-Check ($properties['ProductName'] -eq '7ZLAF Studio 0.0.6.1-beta1-cpp') 'Incorrect installer product name'
-Check ($properties['ProductVersion'] -eq '0.6.9') 'Incorrect numeric MSI product version'
+Check ($properties['ProductName'] -eq '7ZLAF Studio 0.0.6.1-beta2-cpp') 'Incorrect installer product name'
+Check ($properties['ProductVersion'] -eq '0.6.10') 'Incorrect numeric MSI product version'
 Check ($properties['UpgradeCode'] -eq '{6C9F0F19-76AF-4B10-8AE5-14654E2CB56C}') 'Incorrect MSI UpgradeCode'
 Check ($properties['WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT'] -eq 'Launch 7ZLAF Studio') 'Missing ExitDialog Launch checkbox text'
 foreach ($secureProp in @(

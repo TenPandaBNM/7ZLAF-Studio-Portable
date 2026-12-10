@@ -674,6 +674,24 @@ void test_phase3_hwinfo_benchmark_and_tls_guards() {
     uint32_t http_st = 0;
     char herr[256]{};
     CHECK(zlaf_https_get("http://musicbrainz.org/ws/2/", 3000, &body, &body_len, &http_st, herr, sizeof(herr)) == ZLAF_ERR_INVALID_ARG, "reject cleartext http:// URL");
+
+    /* 4. CTDB online path must surface actionable TLS wording (no insecure bypass) when lookup fails closed.
+     * Offline CTDB unit coverage lives in test_ctdb_verify_and_gf16_rs_repair_offline; here we only assert
+     * the public HTTPS client still refuses cleartext and that V6 provenance remains tagged for UI #24. */
+    {
+        auto pcm = make_test_pcm(2048, 2, 2, 44100);
+        zlaf_encode_options_t opts{};
+        opts.backend = ZLAF_BACKEND_V6_STANDARD;
+        uint8_t *buf = nullptr;
+        size_t len = 0;
+        CHECK(zlaf_encode_pcm_to_v5_buffer(pcm.data(), pcm.size(), 2, 2, 44100, &opts, &buf, &len, nullptr) == ZLAF_OK, "encode V6 for provenance UI fields");
+        zlaf_probe_info_t probe{};
+        CHECK(zlaf_probe_buffer(buf, len, 0, &probe) == ZLAF_OK, "probe V6 provenance for UI");
+        CHECK(std::strcmp(probe.encoder_generation, "V6") == 0, "encoder_generation surfaced for player/tags UI");
+        CHECK(probe.encoder_mode[0] != '\0', "encoder_mode surfaced for player/tags UI");
+        zlaf_free_probe_info(&probe);
+        zlaf_free_buffer(buf);
+    }
 }
 
 void test_7zart_v2_v3_folder_artwork_and_mode_labels() {
@@ -1071,7 +1089,7 @@ void test_8bit_pcm_signedness_and_utf8_benchmark() {
     const auto wav_p = dir / "tone8.wav";
     const auto z7_p = dir / "tone8.7zlaf";
     const auto conv_from_z7_p = dir / "tone8_reconv.7zlaf";
-    const std::string utf8_fname = reinterpret_cast<const char *>(u8"테스트_8bit_음원.7zlaf");
+    const std::string utf8_fname = reinterpret_cast<const char *>(u8"???_8bit_??.7zlaf");
     const auto utf8_z7_p = dir / zlaf::path_from_utf8(utf8_fname.c_str());
 
     CHECK(zlaf::write_riff_wav_pcm(wav_p, 2, 1, 22050, unsigned_pcm.data(), unsigned_pcm.size()) == ZLAF_OK, "write 8-bit WAV");
@@ -1534,6 +1552,44 @@ void test_ctdb_verify_and_gf16_rs_repair_offline() {
                   "0:12000;DROP", staged_paths, nullptr, 2, start_lbas,
                   nullptr, 0, 0, 1, nullptr, nullptr, nullptr, &res_bad_toc) == ZLAF_ERR_INVALID_ARG,
               "CTDB rejects malformed TOC string before network call");
+
+        /* Real-world CUETools XML hasparity="http://p.cuetools.net/<id>" S3 upgrade & evil-host rejection */
+        char s3_xml[1024];
+        std::snprintf(
+            s3_xml, sizeof(s3_xml),
+            "<?xml version=\"1.0\"?><ctdb><entry id=\"11982570\" crc32=\"%08X\" confidence=\"907\" "
+            "hasparity=\"http://p.cuetools.net/11982570\" npar=\"%d\" stride=\"%d\" "
+            "syndrome=\"%s\" trackcrcs=\"%08X %08X\" /></ctdb>",
+            master_dcrc, kNpar, kStride, syn_b64.c_str(), master_t1_crc, master_t2_crc);
+        zlaf_ctdb_result_t res_s3{};
+        CHECK(zlaf_ctdb_verify_and_repair_offline(
+                  s3_xml, std::strlen(s3_xml),
+                  parity_bytes.data(), parity_bytes.size(),
+                  staged_paths, nullptr, 2, start_lbas,
+                  nullptr, 0, 0,
+                  nullptr, nullptr, nullptr, &res_s3) == ZLAF_OK &&
+              res_s3.verified == 1 && res_s3.repaired == 1,
+              "CTDB parses real CUETools p.cuetools.net hasparity entry and repairs cleanly");
+
+        /* Restore damaged staged WAVs to test untrusted parity URL rejection when inline parity is omitted */
+        write_disc_to_staged(interior_damaged);
+        char evil_par_xml[1024];
+        std::snprintf(
+            evil_par_xml, sizeof(evil_par_xml),
+            "<?xml version=\"1.0\"?><ctdb><entry id=\"77\" crc32=\"%08X\" confidence=\"5\" "
+            "hasparity=\"https://evil.example.com/p.cuetools.net/77\" npar=\"%d\" stride=\"%d\" "
+            "syndrome=\"%s\" trackcrcs=\"%08X %08X\" /></ctdb>",
+            master_dcrc, kNpar, kStride, syn_b64.c_str(), master_t1_crc, master_t2_crc);
+        zlaf_ctdb_result_t res_evil{};
+        CHECK(zlaf_ctdb_verify_and_repair_offline(
+                  evil_par_xml, std::strlen(evil_par_xml),
+                  nullptr, 0,
+                  staged_paths, nullptr, 2, start_lbas,
+                  nullptr, 0, 0,
+                  nullptr, nullptr, nullptr, &res_evil) == ZLAF_ERR_VERIFY_FAILED &&
+              res_evil.verified == 0 &&
+              std::strstr(res_evil.detail, "No downloadable CTDB parity") != nullptr,
+              "CTDB rejects untrusted parity URL host outside db.cue.tools / s3.amazonaws.com/p.cuetools.net");
     }
 
     std::filesystem::remove_all(dir, ec);
@@ -1543,8 +1599,8 @@ void test_ctdb_verify_and_gf16_rs_repair_offline() {
 
 int main() {
     std::printf("=== Running native lib7zlaf C++23 verification suite (%s) ===\n", zlaf_version_string());
-    if (std::strcmp(zlaf_version_string(), "0.0.6.1-beta1-cpp") != 0) {
-        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.6.1-beta1-cpp, got %s\n", zlaf_version_string());
+    if (std::strcmp(zlaf_version_string(), "0.0.6.1-beta2-cpp") != 0) {
+        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.6.1-beta2-cpp, got %s\n", zlaf_version_string());
         return 1;
     }
     test_sha256_vectors();

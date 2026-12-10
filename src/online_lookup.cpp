@@ -407,7 +407,7 @@ int https_get_bytes(
     }
 
     HINTERNET session = WinHttpOpen(
-        L"7ZLAF-Studio/0.0.6.1-beta1-cpp ( https://github.com/TenPanda )",
+        L"7ZLAF-Studio/0.0.6.1-beta2-cpp ( https://github.com/TenPanda )",
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,
@@ -596,7 +596,7 @@ int https_get_bytes(
     }
 
     capi.easy_setopt(curl, 10002 /* CURLOPT_URL */, https_url);
-    capi.easy_setopt(curl, 10018 /* CURLOPT_USERAGENT */, "7ZLAF-Studio/0.0.6.1-beta1-cpp ( https://github.com/TenPanda )");
+    capi.easy_setopt(curl, 10018 /* CURLOPT_USERAGENT */, "7ZLAF-Studio/0.0.6.1-beta2-cpp ( https://github.com/TenPanda )");
     capi.easy_setopt(curl, 52    /* CURLOPT_FOLLOWLOCATION */, 1L);
     capi.easy_setopt(curl, 68    /* CURLOPT_MAXREDIRS */, 5L);
     capi.easy_setopt(curl, 64    /* CURLOPT_SSL_VERIFYPEER */, 1L);
@@ -631,6 +631,10 @@ int https_get_bytes(
     if (crc != 0) {
         if (wctx.overflowed) {
             err_out = "HTTPS response exceeded safety byte cap.";
+        } else if (crc == 58 || crc == 60 || crc == 77 || crc == 83) {
+            // CURLE_SSL_CERTPROBLEM / PEER_FAILED_VERIFICATION|SSL_CACERT / SSL_CACERT_BADFILE / SSL_ISSUER_ERROR
+            err_out = "TLS certificate verification failed (libcurl code " + std::to_string(crc) +
+                      "; certificate checks were not bypassed).";
         } else {
             err_out = "HTTPS request failed (libcurl code " + std::to_string(crc) + "; TLS verification enforced).";
         }

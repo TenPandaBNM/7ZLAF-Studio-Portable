@@ -392,7 +392,10 @@ struct AlsaApi {
     int (*hw_set_access)(void *, void *, int){nullptr};
     int (*hw_set_format)(void *, void *, int){nullptr};
     int (*hw_set_channels)(void *, void *, unsigned int){nullptr};
+    int (*hw_set_rate)(void *, void *, unsigned int, int){nullptr};
     int (*hw_set_rate_near)(void *, void *, unsigned int *, int *){nullptr};
+    int (*hw_set_period_size_near)(void *, void *, unsigned long *, int *){nullptr};
+    int (*hw_set_buffer_size_near)(void *, void *, unsigned long *){nullptr};
     int (*hw_set_buffer_time_near)(void *, void *, unsigned int *, int *){nullptr};
     int (*hw_apply)(void *, void *){nullptr};
     int (*hw_get_rate)(const void *, unsigned int *, int *){nullptr};
@@ -426,7 +429,10 @@ struct AlsaApi {
             hw_set_access = reinterpret_cast<decltype(hw_set_access)>(sym("snd_pcm_hw_params_set_access"));
             hw_set_format = reinterpret_cast<decltype(hw_set_format)>(sym("snd_pcm_hw_params_set_format"));
             hw_set_channels = reinterpret_cast<decltype(hw_set_channels)>(sym("snd_pcm_hw_params_set_channels"));
+            hw_set_rate = reinterpret_cast<decltype(hw_set_rate)>(sym("snd_pcm_hw_params_set_rate"));
             hw_set_rate_near = reinterpret_cast<decltype(hw_set_rate_near)>(sym("snd_pcm_hw_params_set_rate_near"));
+            hw_set_period_size_near = reinterpret_cast<decltype(hw_set_period_size_near)>(sym("snd_pcm_hw_params_set_period_size_near"));
+            hw_set_buffer_size_near = reinterpret_cast<decltype(hw_set_buffer_size_near)>(sym("snd_pcm_hw_params_set_buffer_size_near"));
             hw_set_buffer_time_near = reinterpret_cast<decltype(hw_set_buffer_time_near)>(sym("snd_pcm_hw_params_set_buffer_time_near"));
             hw_apply = reinterpret_cast<decltype(hw_apply)>(sym("snd_pcm_hw_params"));
             hw_get_rate = reinterpret_cast<decltype(hw_get_rate)>(sym("snd_pcm_hw_params_get_rate"));
@@ -435,12 +441,147 @@ struct AlsaApi {
 
             loaded = pcm_open && pcm_close && pcm_prepare && pcm_writei && hw_malloc && hw_free &&
                      hw_any && hw_set_rate_resample && hw_set_access && hw_set_format &&
-                     hw_set_channels && hw_set_rate_near && hw_apply && hw_get_rate &&
+                     hw_set_channels && (hw_set_rate || hw_set_rate_near) && hw_apply && hw_get_rate &&
                      hw_get_channels && hw_get_format;
         });
         return loaded;
     }
 };
+
+struct AlsaFormatCand {
+    int fmt;
+    uint16_t cbytes;
+    uint16_t vbits;
+};
+
+std::vector<AlsaFormatCand> alsa_format_candidates(uint16_t sample_width) {
+    // Prefer exact ALSA enums: S24_3LE (packed 24), S24_LE (24-in-32 LSB), S32_LE.
+    if (sample_width <= 2) {
+        return {
+            {ZLAF_SND_PCM_FORMAT_S16_LE, 2, 16},
+            {ZLAF_SND_PCM_FORMAT_S24_3LE, 3, 24},
+            {ZLAF_SND_PCM_FORMAT_S24_LE, 4, 24},
+            {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 32}
+        };
+    }
+    if (sample_width == 3) {
+        return {
+            {ZLAF_SND_PCM_FORMAT_S24_3LE, 3, 24},
+            {ZLAF_SND_PCM_FORMAT_S24_LE, 4, 24},
+            {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 24}
+        };
+    }
+    return {
+        {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 32},
+        {ZLAF_SND_PCM_FORMAT_S24_LE, 4, 24}
+    };
+}
+
+bool alsa_apply_exact_rate_channels_format(
+    AlsaApi &alsa,
+    void *pcm,
+    void *hwp,
+    int fmt,
+    unsigned int sample_rate,
+    unsigned int channels
+) {
+    if (alsa.hw_any(pcm, hwp) < 0) return false;
+    if (alsa.hw_set_rate_resample(pcm, hwp, 0) < 0) return false;
+    if (alsa.hw_set_access(pcm, hwp, ZLAF_SND_PCM_ACCESS_RW_INTERLEAVED) < 0) return false;
+    if (alsa.hw_set_format(pcm, hwp, fmt) < 0) return false;
+    if (alsa.hw_set_channels(pcm, hwp, channels) < 0) return false;
+    if (alsa.hw_set_rate) {
+        return alsa.hw_set_rate(pcm, hwp, sample_rate, 0) >= 0;
+    }
+    unsigned int r = sample_rate;
+    int dir = 0;
+    return alsa.hw_set_rate_near(pcm, hwp, &r, &dir) >= 0 && r == sample_rate && dir == 0;
+}
+
+bool alsa_try_open_format(
+    AlsaApi &alsa,
+    void *pcm,
+    int fmt,
+    unsigned int sample_rate,
+    unsigned int channels,
+    unsigned int buffer_ms,
+    bool apply_buffering,
+    bool verify_applied
+) {
+    void *hwp = nullptr;
+    if (alsa.hw_malloc(&hwp) < 0 || hwp == nullptr) {
+        return false;
+    }
+    auto cleanup = [&]() { alsa.hw_free(hwp); };
+
+    auto try_with_buffering = [&](bool period_first) -> bool {
+        if (!alsa_apply_exact_rate_channels_format(alsa, pcm, hwp, fmt, sample_rate, channels)) {
+            return false;
+        }
+        if (!apply_buffering) {
+            return true;
+        }
+        const unsigned long min_buffer_frames =
+            static_cast<unsigned long>(std::max(1u, sample_rate) * std::max(20u, buffer_ms > 0 ? buffer_ms : 40u) / 1000u);
+        const unsigned long period_target = std::max<unsigned long>(64u, min_buffer_frames / 4u);
+
+        if (alsa.hw_set_period_size_near && alsa.hw_set_buffer_size_near) {
+            if (period_first) {
+                unsigned long period = period_target;
+                int pdir = 0;
+                if (alsa.hw_set_period_size_near(pcm, hwp, &period, &pdir) < 0) {
+                    return false;
+                }
+                unsigned long buffer_size = std::max(period * 3u, min_buffer_frames);
+                if (alsa.hw_set_buffer_size_near(pcm, hwp, &buffer_size) < 0) {
+                    return false;
+                }
+            } else {
+                unsigned long buffer_size = std::max(period_target * 3u, min_buffer_frames);
+                if (alsa.hw_set_buffer_size_near(pcm, hwp, &buffer_size) < 0) {
+                    return false;
+                }
+                unsigned long period = std::min(period_target, std::max<unsigned long>(1u, buffer_size / 2u));
+                int pdir = 0;
+                if (alsa.hw_set_period_size_near(pcm, hwp, &period, &pdir) < 0) {
+                    return false;
+                }
+            }
+            if (alsa.hw_apply(pcm, hwp) < 0) {
+                return false;
+            }
+        } else {
+            if (alsa.hw_set_buffer_time_near) {
+                unsigned int buf_us = std::max(20u, buffer_ms > 0 ? buffer_ms : 40u) * 1000u;
+                int bdir = 0;
+                alsa.hw_set_buffer_time_near(pcm, hwp, &buf_us, &bdir);
+            }
+            if (alsa.hw_apply(pcm, hwp) < 0) {
+                return false;
+            }
+        }
+        if (!verify_applied) {
+            return true;
+        }
+        unsigned int got_r = 0, got_ch = 0;
+        int got_dir = 0, got_fmt = -1;
+        alsa.hw_get_rate(hwp, &got_r, &got_dir);
+        alsa.hw_get_channels(hwp, &got_ch);
+        alsa.hw_get_format(hwp, &got_fmt);
+        return got_r == sample_rate && got_dir == 0 && got_ch == channels && got_fmt == fmt;
+    };
+
+    bool ok = false;
+    if (!apply_buffering) {
+        ok = alsa_apply_exact_rate_channels_format(alsa, pcm, hwp, fmt, sample_rate, channels);
+    } else if (try_with_buffering(true)) {
+        ok = true;
+    } else if (alsa.hw_set_period_size_near && alsa.hw_set_buffer_size_near && try_with_buffering(false)) {
+        ok = true;
+    }
+    cleanup();
+    return ok;
+}
 
 AlsaApi& alsa_api() {
     static AlsaApi api;
@@ -544,6 +685,8 @@ std::vector<zlaf_audio_device_info_t> enumerate_linux_devices() {
     }
 
     const auto cards = parse_proc_asound_cards();
+    std::vector<zlaf_audio_device_info_t> analog;
+    std::vector<zlaf_audio_device_info_t> hdmi;
     std::ifstream pcm_f("/proc/asound/pcm");
     std::string line;
     while (std::getline(pcm_f, line)) {
@@ -577,7 +720,6 @@ std::vector<zlaf_audio_device_info_t> enumerate_linux_devices() {
         while (!pcm_name.empty() && pcm_name.back() == ' ') pcm_name.pop_back();
 
         zlaf_audio_device_info_t d{};
-        d.index = idx++;
         std::string hw = "hw:CARD=" + card_id + ",DEV=" + std::to_string(dev_num);
         std::string disp = card_desc + " - " + pcm_name + " (" + hw + ")";
         copy_cstr(d.hw_id, sizeof(d.hw_id), hw.c_str());
@@ -585,11 +727,30 @@ std::vector<zlaf_audio_device_info_t> enumerate_linux_devices() {
         copy_cstr(d.host_api, sizeof(d.host_api), "ALSA Direct Hardware");
         d.default_sample_rate = 48000;
         d.max_output_channels = 8;
-        d.is_default_output = list.empty() ? 1 : 0;
+        d.is_default_output = 0;
         d.is_wasapi = 0;
         d.supports_exclusive_bitperfect = 1;
-        list.push_back(d);
+        const bool is_hdmi =
+            pcm_name.find("HDMI") != std::string::npos ||
+            pcm_name.find("hdmi") != std::string::npos ||
+            card_desc.find("HDMI") != std::string::npos ||
+            card_desc.find("hdmi") != std::string::npos;
+        (is_hdmi ? hdmi : analog).push_back(d);
     }
+
+    // Keep full inventory (analog + HDMI + USB). Prefer analog ahead of HDMI for ordering/default
+    // when Pulse/PipeWire shared route is unavailable — never filter to HDMI-only.
+    auto append_hw = [&](std::vector<zlaf_audio_device_info_t> &src) {
+        for (auto &d : src) {
+            d.index = idx++;
+            if (list.empty()) {
+                d.is_default_output = 1;
+            }
+            list.push_back(d);
+        }
+    };
+    append_hw(analog);
+    append_hw(hdmi);
 
     return list;
 }
@@ -740,6 +901,7 @@ ZLAF_API int zlaf_list_audio_output_devices(
 
         uint32_t mix_rate = 48000;
         uint16_t mix_ch = 2;
+        int32_t supports_exclusive = 0;
         IAudioClient *client = nullptr;
         if (SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client))) && client != nullptr) {
             WAVEFORMATEX *mix = nullptr;
@@ -748,6 +910,54 @@ ZLAF_API int zlaf_list_audio_output_devices(
                 mix_ch = mix->nChannels;
                 CoTaskMemFree(mix);
             }
+
+            // Probe exclusive capability honestly so shared-only hotplug (e.g. Bluetooth) can warn.
+            WAVEFORMATEXTENSIBLE wf{};
+            uint16_t cb = 0, vb = 0;
+            bool exclusive_forbidden = false;
+            auto probe_excl = [&](uint32_t rate, uint16_t ch, uint16_t width) -> bool {
+                std::vector<ExclusiveCandidate> cands;
+                if (width <= 2) {
+                    cands.push_back({2, 16, false});
+                    cands.push_back({2, 16, true});
+                    cands.push_back({4, 24, false});
+                    cands.push_back({3, 24, false});
+                    cands.push_back({4, 32, false});
+                } else if (width == 3) {
+                    cands.push_back({3, 24, false});
+                    cands.push_back({4, 24, false});
+                    cands.push_back({4, 32, false});
+                } else {
+                    cands.push_back({4, 32, false});
+                }
+                for (const auto &c : cands) {
+                    build_waveformat_pcm(wf, rate, ch, c.container_bytes, c.valid_bits, c.plain_wfex);
+                    const HRESULT hr = client->IsFormatSupported(
+                        AUDCLNT_SHAREMODE_EXCLUSIVE,
+                        reinterpret_cast<const WAVEFORMATEX *>(&wf),
+                        nullptr
+                    );
+                    if (hr == S_OK) {
+                        cb = c.container_bytes;
+                        vb = c.valid_bits;
+                        return true;
+                    }
+                    if (hr == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED) {
+                        exclusive_forbidden = true;
+                        return false;
+                    }
+                }
+                return false;
+            };
+            if (probe_excl(mix_rate, mix_ch, 2) ||
+                (!exclusive_forbidden && probe_excl(44100, 2, 2)) ||
+                (!exclusive_forbidden && probe_excl(48000, 2, 2))) {
+                supports_exclusive = 1;
+            } else {
+                supports_exclusive = 0;
+            }
+            (void)cb;
+            (void)vb;
             client->Release();
         }
 
@@ -760,7 +970,7 @@ ZLAF_API int zlaf_list_audio_output_devices(
         info.max_output_channels = mix_ch;
         info.is_default_output = (!default_id.empty() && id == default_id) ? 1 : 0;
         info.is_wasapi = 1;
-        info.supports_exclusive_bitperfect = 1;
+        info.supports_exclusive_bitperfect = supports_exclusive;
         ++valid;
         dev->Release();
     }
@@ -882,38 +1092,17 @@ ZLAF_API int zlaf_check_bitperfect_format(
         return ZLAF_ERR_IO;
     }
 
-    struct Cand { int fmt; uint16_t cbytes; uint16_t vbits; };
-    std::vector<Cand> cands;
-    if (sample_width <= 2) {
-        cands = {{ZLAF_SND_PCM_FORMAT_S16_LE, 2, 16}, {ZLAF_SND_PCM_FORMAT_S24_3LE, 3, 24}, {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 32}};
-    } else if (sample_width == 3) {
-        cands = {{ZLAF_SND_PCM_FORMAT_S24_3LE, 3, 24}, {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 24}};
-    } else {
-        cands = {{ZLAF_SND_PCM_FORMAT_S32_LE, 4, 32}};
-    }
-
+    const auto cands = alsa_format_candidates(sample_width);
     bool matched = false;
     uint16_t best_cb = 0;
     uint16_t best_vb = 0;
     for (const auto& c : cands) {
-        void *hwp = nullptr;
-        alsa.hw_malloc(&hwp);
-        alsa.hw_any(pcm, hwp);
-        if (alsa.hw_set_rate_resample(pcm, hwp, 0) >= 0 &&
-            alsa.hw_set_access(pcm, hwp, ZLAF_SND_PCM_ACCESS_RW_INTERLEAVED) >= 0 &&
-            alsa.hw_set_format(pcm, hwp, c.fmt) >= 0 &&
-            alsa.hw_set_channels(pcm, hwp, channels) >= 0) {
-            unsigned int r = sample_rate;
-            int dir = 0;
-            if (alsa.hw_set_rate_near(pcm, hwp, &r, &dir) >= 0 && r == sample_rate && dir == 0) {
-                matched = true;
-                best_cb = c.cbytes;
-                best_vb = c.vbits;
-                alsa.hw_free(hwp);
-                break;
-            }
+        if (alsa_try_open_format(alsa, pcm, c.fmt, sample_rate, channels, 0, false, false)) {
+            matched = true;
+            best_cb = c.cbytes;
+            best_vb = c.vbits;
+            break;
         }
-        alsa.hw_free(hwp);
     }
     alsa.pcm_close(pcm);
 
@@ -1319,52 +1508,21 @@ ZLAF_API int zlaf_audio_stream_open(
             return ZLAF_ERR_IO;
         }
 
-        struct Cand { int fmt; uint16_t cb; uint16_t vb; };
-        std::vector<Cand> cands;
-        if (cfg->sample_width <= 2) {
-            cands = {{ZLAF_SND_PCM_FORMAT_S16_LE, 2, 16}, {ZLAF_SND_PCM_FORMAT_S24_3LE, 3, 24}, {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 32}};
-        } else if (cfg->sample_width == 3) {
-            cands = {{ZLAF_SND_PCM_FORMAT_S24_3LE, 3, 24}, {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 24}};
-        } else {
-            cands = {{ZLAF_SND_PCM_FORMAT_S32_LE, 4, 32}};
-        }
-
+        const auto cands = alsa_format_candidates(cfg->sample_width);
         bool ok_hw = false;
         uint16_t cb = 0, vb = 0;
         int chosen_fmt = 0;
+        const unsigned int buffer_ms = (cfg->buffer_ms > 0) ? cfg->buffer_ms : 40u;
         for (const auto& c : cands) {
-            void *hwp = nullptr;
-            alsa.hw_malloc(&hwp);
-            alsa.hw_any(pcm, hwp);
-            unsigned int r = cfg->sample_rate;
-            int dir = 0;
-            unsigned int buf_us = ((cfg->buffer_ms > 0) ? cfg->buffer_ms : 40u) * 1000u;
-            int bdir = 0;
-            if (alsa.hw_set_rate_resample(pcm, hwp, 0) >= 0 &&
-                alsa.hw_set_access(pcm, hwp, ZLAF_SND_PCM_ACCESS_RW_INTERLEAVED) >= 0 &&
-                alsa.hw_set_format(pcm, hwp, c.fmt) >= 0 &&
-                alsa.hw_set_channels(pcm, hwp, cfg->channels) >= 0 &&
-                alsa.hw_set_rate_near(pcm, hwp, &r, &dir) >= 0 && r == cfg->sample_rate && dir == 0) {
-                if (alsa.hw_set_buffer_time_near) {
-                    alsa.hw_set_buffer_time_near(pcm, hwp, &buf_us, &bdir);
-                }
-                if (alsa.hw_apply(pcm, hwp) >= 0) {
-                    unsigned int got_r = 0, got_ch = 0;
-                    int got_dir = 0, got_fmt = -1;
-                    alsa.hw_get_rate(hwp, &got_r, &got_dir);
-                    alsa.hw_get_channels(hwp, &got_ch);
-                    alsa.hw_get_format(hwp, &got_fmt);
-                    if (got_r == cfg->sample_rate && got_dir == 0 && got_ch == cfg->channels && got_fmt == c.fmt) {
-                        ok_hw = true;
-                        cb = c.cb;
-                        vb = c.vb;
-                        chosen_fmt = c.fmt;
-                        alsa.hw_free(hwp);
-                        break;
-                    }
-                }
+            if (alsa_try_open_format(
+                    alsa, pcm, c.fmt, cfg->sample_rate, cfg->channels, buffer_ms, true, true
+                )) {
+                ok_hw = true;
+                cb = c.cbytes;
+                vb = c.vbits;
+                chosen_fmt = c.fmt;
+                break;
             }
-            alsa.hw_free(hwp);
         }
 
         if (!ok_hw) {

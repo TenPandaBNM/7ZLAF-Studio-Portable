@@ -81,6 +81,9 @@ struct TrackMetadataInfo {
     uint16_t sample_width = 0;
     double duration_sec = 0.0;
     QString mode_label;
+    QString encoder_generation;
+    QString encoder_backend;
+    QString encoder_mode;
     QMap<QString, QString> tags;
     QByteArray art_bytes;
     QString art_source;
@@ -270,6 +273,8 @@ private:
     std::atomic<bool> paused_{false};
     std::atomic<bool> stream_abort_{false};
     std::atomic<bool> stream_eof_{false};
+    std::atomic<bool> stop_requested_{false};
+    std::atomic<uint64_t> playback_generation_{0};
     std::atomic<uint64_t> played_frames_{0};
     std::atomic<int64_t> seek_target_frame_{-1};
 

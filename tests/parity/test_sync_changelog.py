@@ -6,10 +6,26 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from sync_changelog import extract_history, render_page
+from sync_changelog import (
+    commit_dates_equivalent,
+    extract_history,
+    normalize_commit_date,
+    render_page,
+)
 
 
 class ChangelogGenerationTests(unittest.TestCase):
+    def test_normalize_commit_date_maps_utc_offset_to_z(self):
+        self.assertEqual(normalize_commit_date("2026-12-01T01:22:49+00:00"), "2026-12-01T01:22:49Z")
+        self.assertEqual(normalize_commit_date("2026-12-01T01:22:49-00:00"), "2026-12-01T01:22:49Z")
+        self.assertEqual(normalize_commit_date("2026-12-01T01:22:49Z"), "2026-12-01T01:22:49Z")
+        self.assertEqual(normalize_commit_date("2026-12-01T02:22:49+01:00"), "2026-12-01T02:22:49+01:00")
+
+    def test_commit_dates_equivalent_treats_z_and_plus_zero_as_same(self):
+        self.assertTrue(commit_dates_equivalent("2026-12-01T01:22:49Z", "2026-12-01T01:22:49+00:00"))
+        self.assertTrue(commit_dates_equivalent("2026-12-01T01:22:49+00:00", "2026-12-01T01:22:49Z"))
+        self.assertTrue(commit_dates_equivalent("2026-12-01T02:22:49+01:00", "2026-12-01T01:22:49Z"))
+        self.assertFalse(commit_dates_equivalent("2026-12-01T01:22:49Z", "2026-12-01T01:22:50Z"))
     def test_extracts_data_without_executing_application(self):
         entry = {"version": "v1", "title": "First", "benchmark": "Original", "changes": ("One change",)}
         source = f'raise RuntimeError("Do not execute")\nclass Player:\n    CHANGELOG_DATA = ({entry!r},)\n'
@@ -47,7 +63,9 @@ class ChangelogGenerationTests(unittest.TestCase):
         self.assertIn("0.0.6.0 beta 6", page)
         self.assertIn("0.0.6.0 beta 7", page)
         self.assertIn("0.0.6.0-rc1", page)
+        self.assertIn("0.0.6.1-beta2-cpp", page)
         self.assertIn("0.0.6.1-beta1-cpp", page)
+        self.assertLess(page.index("0.0.6.1-beta2-cpp"), page.index("0.0.6.1-beta1-cpp"))
         self.assertLess(page.index("0.0.6.1-beta1-cpp"), page.index("0.0.6.0-rc1"))
         self.assertLess(page.index("0.0.6.0-rc1"), page.index("0.0.6.0 beta 7"))
         self.assertLess(page.index("0.0.6.0 beta 7"), page.index("0.0.6.0 beta 6"))

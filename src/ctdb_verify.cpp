@@ -49,6 +49,39 @@ inline bool is_cancelled(volatile int *cancel_flag) noexcept {
     return cancel_flag != nullptr && *cancel_flag != 0;
 }
 
+bool looks_like_tls_certificate_failure(std::string_view err) noexcept {
+    if (err.empty()) return false;
+    auto contains_ci = [](std::string_view hay, std::string_view needle) {
+        if (needle.empty() || hay.size() < needle.size()) return false;
+        for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
+            bool ok = true;
+            for (size_t j = 0; j < needle.size(); ++j) {
+                const char a = static_cast<char>(std::tolower(static_cast<unsigned char>(hay[i + j])));
+                const char b = static_cast<char>(std::tolower(static_cast<unsigned char>(needle[j])));
+                if (a != b) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) return true;
+        }
+        return false;
+    };
+    return contains_ci(err, "TLS certificate") ||
+           contains_ci(err, "certificate verification") ||
+           contains_ci(err, "secure failure") ||
+           contains_ci(err, "SSLCert") ||
+           contains_ci(err, "PEER_FAILED_VERIFICATION") ||
+           contains_ci(err, "SSL_CACERT");
+}
+
+constexpr const char kCtdbTlsCertFailureDetail[] =
+    "CTDB server TLS certificate validation failed. Its HTTPS identity could not be verified; "
+    "verification/repair was not performed and staged audio was not published. "
+    "Retry when the provider fixes HTTPS, or explicitly disable CTDB verify and RS repair "
+    "in Settings > CD ripper to create an unverified secure rip. "
+    "Certificate checks are not bypassed and no HTTP fallback is used.";
+
 std::string format_crc_hex(uint32_t crc) {
     char buf[16];
     std::snprintf(buf, sizeof(buf), "%08X", crc);
@@ -522,27 +555,68 @@ std::string validate_ctdb_parity_url(std::string_view raw_url) {
         if (ch <= 0x20u || ch == 0x7Fu) return {};
     }
 
-    std::string resolved;
-    if (s.size() > 8 && ascii_iequals(s.substr(0, 8), "https://")) {
-        resolved.assign(s.data(), s.size());
-    } else if (s.find("://") != std::string_view::npos || (s.size() >= 2 && s[0] == '/' && s[1] == '/')) {
-        // Reject cleartext http://, protocol-relative //, or any non-https scheme
+    auto has_dotdot_segment = [](std::string_view p) noexcept {
+        return p.find("..") != std::string_view::npos;
+    };
+
+    const bool is_https = (s.size() > 8 && ascii_iequals(s.substr(0, 8), "https://"));
+    const bool is_http  = (s.size() > 7 && ascii_iequals(s.substr(0, 7), "http://"));
+
+    if (is_https || is_http) {
+        const std::string_view rest = s.substr(is_https ? 8 : 7);
+        const size_t slash = rest.find_first_of("/?#");
+        if (slash == std::string_view::npos) return {};
+        const std::string_view auth = rest.substr(0, slash);
+        const std::string_view tail = rest.substr(slash);
+        if (auth.empty() || auth.find('@') != std::string_view::npos) return {};
+        if (tail.empty() || tail[0] != '/' || tail.size() < 2 || has_dotdot_segment(tail)) return {};
+
+        // CUETools XML (<entry hasparity="http://p.cuetools.net/<id>">) points to the
+        // AWS S3 static-website CNAME p.cuetools.net / p.cue.tools (port 80 only).
+        // Upgrade strictly to verified HTTPS on s3.amazonaws.com pinned to /p.cuetools.net/<key>.
+        if (ascii_iequals(auth, "p.cuetools.net") || ascii_iequals(auth, "p.cue.tools") ||
+            (is_https && (ascii_iequals(auth, "p.cuetools.net:443") || ascii_iequals(auth, "p.cue.tools:443"))) ||
+            (is_http  && (ascii_iequals(auth, "p.cuetools.net:80")  || ascii_iequals(auth, "p.cue.tools:80")))) {
+            if (tail.find_first_of("?#") != std::string_view::npos) return {};
+            return "https://s3.amazonaws.com/p.cuetools.net" + std::string(tail);
+        }
+
+        if (!is_https) {
+            // Reject cleartext http:// for all other hosts
+            return {};
+        }
+
+        if (ascii_iequals(auth, "s3.amazonaws.com") || ascii_iequals(auth, "s3.amazonaws.com:443")) {
+            constexpr std::string_view kBucketPrefix = "/p.cuetools.net/";
+            if (tail.size() <= kBucketPrefix.size() ||
+                !ascii_iequals(tail.substr(0, kBucketPrefix.size()), kBucketPrefix) ||
+                tail.find_first_of("?#") != std::string_view::npos) {
+                return {};
+            }
+            return "https://s3.amazonaws.com" + std::string(tail);
+        }
+
+        if (ascii_iequals(auth, "db.cue.tools") || ascii_iequals(auth, "db.cue.tools:443") ||
+            ascii_iequals(auth, "db.cuetools.net") || ascii_iequals(auth, "db.cuetools.net:443")) {
+            // Canonicalize legacy db.cuetools.net (removed from CN=cue.tools SANs) to db.cue.tools
+            return "https://db.cue.tools" + std::string(tail);
+        }
         return {};
-    } else if (s.front() == '/') {
-        resolved = "https://db.cuetools.net" + std::string(s);
-    } else {
-        if (s.find(':') < s.find('/')) return {};
-        resolved = "https://db.cuetools.net/" + std::string(s);
     }
 
-    const std::string_view rest = std::string_view(resolved).substr(8);
-    const size_t slash = rest.find_first_of("/?#");
-    const std::string_view auth = (slash == std::string_view::npos) ? rest : rest.substr(0, slash);
-    if (auth.find('@') != std::string_view::npos) return {};
-    if (!ascii_iequals(auth, "db.cuetools.net") && !ascii_iequals(auth, "db.cuetools.net:443")) {
+    if (s.find("://") != std::string_view::npos || (s.size() >= 2 && s[0] == '/' && s[1] == '/')) {
         return {};
     }
-    return resolved;
+
+    std::string rel_path;
+    if (s.front() == '/') {
+        rel_path.assign(s.data(), s.size());
+    } else {
+        if (s.find(':') < s.find('/')) return {};
+        rel_path = "/" + std::string(s);
+    }
+    if (rel_path.size() < 2 || has_dotdot_segment(rel_path)) return {};
+    return "https://db.cue.tools" + rel_path;
 }
 
 std::string xml_unescape_attr(std::string_view raw) {
@@ -1862,12 +1936,17 @@ int run_ctdb_engine(
         }
         uint32_t http_status = 0;
         std::string dl_err;
+        const char *parity_pinned_host =
+            (ent.parity_url.size() > 24 &&
+             ascii_iequals(std::string_view(ent.parity_url).substr(0, 25), "https://s3.amazonaws.com/"))
+                ? "s3.amazonaws.com"
+                : "db.cue.tools";
         const int dl_rc = zlaf::https_get_bytes(
             ent.parity_url.c_str(),
             "application/octet-stream, */*",
             15000,
             32u * 1024u * 1024u,
-            "db.cuetools.net",
+            parity_pinned_host,
             downloaded_parity,
             http_status,
             dl_err
@@ -2030,10 +2109,10 @@ ZLAF_API int zlaf_ctdb_verify_and_repair_disc(
 
     try {
         if (progress_cb) {
-            progress_cb("Querying CUETools Database (https://db.cuetools.net)...", progress_user);
+            progress_cb("Querying CUETools Database (https://db.cue.tools)...", progress_user);
         }
         const std::string url =
-            "https://db.cuetools.net/lookup2.php?version=3&ctdb=1&metadata=extensive&fuzzy=" +
+            "https://db.cue.tools/lookup2.php?version=3&ctdb=1&metadata=extensive&fuzzy=" +
             std::string(fuzzy ? "1" : "0") +
             "&toc=" + percent_encode_query_param(clean_toc);
 
@@ -2045,7 +2124,7 @@ ZLAF_API int zlaf_ctdb_verify_and_repair_disc(
             "application/xml, text/xml, */*",
             12000,
             4u * 1024u * 1024u,
-            "db.cuetools.net",
+            "db.cue.tools",
             xml_bytes,
             http_status,
             http_err
@@ -2056,7 +2135,11 @@ ZLAF_API int zlaf_ctdb_verify_and_repair_disc(
         }
         if (hrc != ZLAF_OK) {
             copy_cstr(out_result->status, sizeof(out_result->status), "CTDB Lookup Failed");
-            copy_cstr(out_result->detail, sizeof(out_result->detail), http_err);
+            if (looks_like_tls_certificate_failure(http_err)) {
+                copy_cstr(out_result->detail, sizeof(out_result->detail), kCtdbTlsCertFailureDetail);
+            } else {
+                copy_cstr(out_result->detail, sizeof(out_result->detail), http_err);
+            }
             return hrc;
         }
         if (http_status == 404 || (http_status == 200 && xml_bytes.empty())) {

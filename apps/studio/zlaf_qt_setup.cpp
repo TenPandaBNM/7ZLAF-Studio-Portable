@@ -140,7 +140,7 @@ LinuxFirstRunSetupDialog::LinuxFirstRunSetupDialog(
 
     /* Card 1: Default Rip & Conversion Output Folder */
     {
-        auto [card, vbox] = make_setup_card(QStringLiteral("1. Default Rip & Conversion Output Folder"));
+        auto [card, vbox] = make_setup_card(QStringLiteral("1. Default Rip && Conversion Output Folder"));
         auto *desc = new QLabel(QStringLiteral(
             "Choose where CD rips, single-track and batch .7ZLAF conversions, and edited metadata copies save by default. "
             "No existing folders or audio files are modified or deleted; input file browsing remains in your XDG Music folder."
@@ -171,7 +171,7 @@ LinuxFirstRunSetupDialog::LinuxFirstRunSetupDialog(
 
     /* Card 2: Appearance & Native Wayland Translucency */
     {
-        auto [card, vbox] = make_setup_card(QStringLiteral("2. Appearance & Wayland Compositor Style"));
+        auto [card, vbox] = make_setup_card(QStringLiteral("2. Appearance && Wayland Compositor Style"));
         auto *form = new QFormLayout();
         theme_combo_ = new QComboBox();
         theme_combo_->setObjectName(QStringLiteral("setupColorTheme"));
@@ -217,7 +217,7 @@ LinuxFirstRunSetupDialog::LinuxFirstRunSetupDialog(
 
     /* Card 3: Audio Output & Bit-Perfect ALSA Routing */
     {
-        auto [card, vbox] = make_setup_card(QStringLiteral("3. Audio Output & Bit-Perfect Hardware Policy"));
+        auto [card, vbox] = make_setup_card(QStringLiteral("3. Audio Output && Bit-Perfect Hardware Policy"));
         auto *dev_row = new QHBoxLayout();
         audio_device_combo_ = new QComboBox();
         audio_device_combo_->setObjectName(QStringLiteral("setupAudioDevice"));
@@ -250,7 +250,7 @@ LinuxFirstRunSetupDialog::LinuxFirstRunSetupDialog(
 
     /* Card 4: V6 Lossless Encoder & Optical CD Defaults */
     {
-        auto [card, vbox] = make_setup_card(QStringLiteral("4. V6 Lossless Encoder & Optical CD Defaults"));
+        auto [card, vbox] = make_setup_card(QStringLiteral("4. V6 Lossless Encoder && Optical CD Defaults"));
         auto *form = new QFormLayout();
         encoder_backend_combo_ = new QComboBox();
         encoder_backend_combo_->setObjectName(QStringLiteral("setupEncoderBackend"));
@@ -284,7 +284,7 @@ LinuxFirstRunSetupDialog::LinuxFirstRunSetupDialog(
 
     /* Card 5: Linux Desktop Launcher & .7ZLAF MIME Integration */
     {
-        auto [card, vbox] = make_setup_card(QStringLiteral("5. Desktop Launcher & .7ZLAF File Association"));
+        auto [card, vbox] = make_setup_card(QStringLiteral("5. Desktop Launcher && .7ZLAF File Association"));
         const bool in_flatpak = !qEnvironmentVariableIsEmpty("FLATPAK_ID");
         xdg_integration_checkbox_ = new QCheckBox(
             QStringLiteral("Install user application menu shortcut (.desktop) and .7ZLAF MIME association in ~/.local/share")

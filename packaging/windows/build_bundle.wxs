@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  WiX Burn bootstrapper: chains the official Microsoft Visual C++ 2015–2022
+  Redistributable (x64) before the per-user 7ZLAF Studio MSI.
+
+  The VC++ package is Microsoft redistributable code (Visual Studio REDIST list).
+  It remains under Microsoft's license terms — it is not relicensed under MIT.
+  Permanent="yes" so uninstalling 7ZLAF Studio does not remove the shared CRT.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Bundle Name="7ZLAF Studio 0.0.6.1-beta2-cpp"
+          Manufacturer="TenPandaBNM"
+          Version="0.6.10"
+          UpgradeCode="A7E4C2B1-9F38-4D6A-B1E0-2C8F5A91D473"
+          IconSourceFile="..\..\assets\7zlaf-studio.ico"
+          AboutUrl="https://github.com/TenPandaBNM/7ZLAF-Studio-Portable"
+          Compressed="yes">
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication
+        Theme="hyperlinkLicense"
+        LicenseUrl="https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/blob/master/LICENSE"
+        LogoFile="..\..\assets\7zlaf-studio.ico"
+        ShowVersion="yes" />
+    </BootstrapperApplication>
+
+    <!-- Detect unified VS 2015–2022 x64 runtime (Installed=1). -->
+    <util:RegistrySearch Id="FindVcRedistX64Installed"
+                         Variable="VcRedistX64Installed"
+                         Root="HKLM"
+                         Key="SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"
+                         Value="Installed"
+                         Result="value"
+                         Bitness="always64" />
+
+    <Chain DisableSystemRestore="no">
+      <ExePackage Id="VcRedistX64"
+                  DisplayName="Microsoft Visual C++ 2015–2022 Redistributable (x64)"
+                  SourceFile="!(bindpath.RedistDir)VC_redist.x64.exe"
+                  InstallArguments="/install /quiet /norestart"
+                  RepairArguments="/repair /quiet /norestart"
+                  PerMachine="yes"
+                  Permanent="yes"
+                  Vital="yes"
+                  DetectCondition="VcRedistX64Installed = &quot;1&quot;"
+                  Compressed="yes">
+        <ExitCode Value="0" Behavior="success" />
+        <ExitCode Value="1638" Behavior="success" />
+        <ExitCode Value="3010" Behavior="forceReboot" />
+      </ExePackage>
+
+      <MsiPackage Id="StudioMsi"
+                  DisplayName="7ZLAF Studio 0.0.6.1-beta2-cpp"
+                  SourceFile="!(bindpath.MsiDir)7ZLAF-Studio-0.0.6.1-beta2-cpp-x64.msi"
+                  Vital="yes"
+                  Compressed="yes"
+                  Visible="yes" />
+    </Chain>
+  </Bundle>
+</Wix>

@@ -117,7 +117,7 @@ void detect_os_memory(uint64_t &avail_out, uint64_t &total_out) {
 extern "C" {
 
 ZLAF_API const char *zlaf_version_string(void) {
-    return "0.0.6.1-beta1-cpp";
+    return "0.0.6.1-beta2-cpp";
 }
 
 ZLAF_API const char *zlaf_status_message(int status) {

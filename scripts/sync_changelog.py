@@ -2,6 +2,7 @@
 
 import argparse
 import ast
+from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 import re
@@ -10,7 +11,57 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
 
+
+def normalize_commit_date(date):
+    """Normalize Git ``%cI`` timestamps so UTC uses ``Z`` instead of ``+00:00``/``-00:00``.
+
+    Stored changelog snapshots historically use the ``Z`` suffix. Newer Git builds may emit
+    an equivalent aware offset (``+00:00``), which must compare equal to the stored form.
+    """
+    text = (date or "").strip()
+    if not text:
+        return text
+    if text.endswith(("+00:00", "-00:00")):
+        return f"{text[:-6]}Z"
+    if text.endswith("Z"):
+        return text
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return text
+    if parsed.tzinfo is None:
+        return text
+    if parsed.utcoffset() != timezone.utc.utcoffset(None):
+        return text
+    utc = parsed.astimezone(timezone.utc)
+    if utc.microsecond:
+        return utc.strftime("%Y-%m-%dT%H:%M:%S.%f").rstrip("0").rstrip(".") + "Z"
+    return utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def commit_dates_equivalent(left, right):
+    """Return True when two commit-date strings represent the same aware instant."""
+    normalized_left = normalize_commit_date(left)
+    normalized_right = normalize_commit_date(right)
+    if normalized_left == normalized_right:
+        return True
+    try:
+        left_dt = datetime.fromisoformat(normalized_left.replace("Z", "+00:00"))
+        right_dt = datetime.fromisoformat(normalized_right.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if left_dt.tzinfo is None or right_dt.tzinfo is None:
+        return False
+    return left_dt.astimezone(timezone.utc) == right_dt.astimezone(timezone.utc)
+
+
 PREVIEW_HISTORY = (
+    ("0.0.6.1-beta2-cpp", (
+        "Points CTDB rip verification at https://db.cue.tools with parity downloads from https://s3.amazonaws.com/p.cuetools.net/<id>.",
+        "Hardens Linux multi-sector C2 SG_IO reads with aligned buffers, an 8-sector cap, and 1-sector step-down on sense failures.",
+        "Lets MSI --self-test use the qwindows platform plugin when qoffscreen.dll is stripped from the installer payload.",
+        "Synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta2-cpp (MSI ProductVersion 0.6.10).",
+    )),
     ("0.0.6.1-beta1-cpp", (
         "Ports the full 0.0.6.0-rc1 Qt 6 Widgets desktop interface 1:1 to native C++23 over in-process C11/C++23 lib7zlaf (0BSD liblzma + MIT lfreist/hwinfo) with zero Python, PyInstaller, NumPy, SciPy, Mutagen, or Tcl/Tk runtime dependencies.",
         "Restores bit-exact 7ZART v3 Baseline/Progressive JPEG cover art, 7ZART v2 SubtractGreen planar cover art, sibling folder artwork fallback, and rich Cov-LPC [C-SIMD] format labels.",
@@ -161,7 +212,7 @@ def main():
     parser.add_argument("--check", action="store_true", help="Verify assets/full-changelog.html matches --ref without modifying disk")
     args = parser.parse_args()
     commit = git("rev-parse", "--verify", f"{args.ref}^{{commit}}").strip()
-    date = git("show", "-s", "--format=%cI", commit).strip()
+    date = normalize_commit_date(git("show", "-s", "--format=%cI", commit).strip())
     windows = extract_history(git_show_first(commit, WINDOWS_PLAYER_CANDIDATES))
     linux = extract_history(git_show_first(commit, LINUX_PLAYER_CANDIDATES))
     histories = [("Windows and Linux release history", windows)] if windows == linux else [("Windows release history", windows), ("Linux release history", linux)]
@@ -170,8 +221,19 @@ def main():
     if args.check:
         if not output.is_file():
             raise SystemExit(f"{output.name} is missing")
-        source_line_re = re.compile(r"<p>Master build source: [0-9a-f]{7,40}<br>Commit date: [^<]+</p>")
-        existing_norm = source_line_re.sub("<p>Master build source: SNAPSHOT</p>", output.read_text(encoding="utf-8").replace("\r\n", "\n"))
+        existing = output.read_text(encoding="utf-8").replace("\r\n", "\n")
+        source_line_re = re.compile(
+            r"<p>Master build source: (?P<commit>[0-9a-f]{7,40})<br>Commit date: (?P<date>[^<]+)</p>"
+        )
+        existing_match = source_line_re.search(existing)
+        rendered_match = source_line_re.search(rendered)
+        if existing_match and rendered_match:
+            if not commit_dates_equivalent(existing_match.group("date"), rendered_match.group("date")):
+                raise SystemExit(
+                    f"{output.name} commit date differs from {args.ref} ({commit}): "
+                    f"{existing_match.group('date')!r} vs {rendered_match.group('date')!r}"
+                )
+        existing_norm = source_line_re.sub("<p>Master build source: SNAPSHOT</p>", existing)
         rendered_norm = source_line_re.sub("<p>Master build source: SNAPSHOT</p>", rendered)
         if existing_norm != rendered_norm:
             raise SystemExit(f"{output.name} release notes are out of sync with {args.ref} ({commit}); re-run scripts/sync_changelog.py")

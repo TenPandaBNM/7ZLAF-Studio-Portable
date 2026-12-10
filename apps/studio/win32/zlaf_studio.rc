@@ -17,11 +17,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "7ZLAF Studio"
             VALUE "FileDescription", "7ZLAF Studio (Native C++23 Edition)"
-            VALUE "FileVersion", "0.0.6.1-beta1-cpp"
+            VALUE "FileVersion", "0.0.6.1-beta2-cpp"
             VALUE "InternalName", "7ZLAF-Studio"
             VALUE "OriginalFilename", "7ZLAF-Studio.exe"
             VALUE "ProductName", "7ZLAF Studio"
-            VALUE "ProductVersion", "0.0.6.1-beta1-cpp"
+            VALUE "ProductVersion", "0.0.6.1-beta2-cpp"
         END
     END
     BLOCK "VarFileInfo"

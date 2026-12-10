@@ -8,33 +8,27 @@ import unittest
 from unittest import mock
 
 
-SOURCE = Path(__file__).resolve().parent.parent.parent / "legacy" / "python_classic" / "windows" / "src" / "7zlaf_player.py"
-TREE = ast.parse(SOURCE.read_text(encoding="utf-8"))
-
-
-def load_function(name, namespace):
-    node = next(n for n in ast.walk(TREE) if isinstance(n, ast.FunctionDef) and n.name == name)
-    code = ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[]))
-    exec(compile(code, str(SOURCE), "exec"), namespace)
-    return namespace[name]
-
-
-class Value:
-    def __init__(self, value=""):
-        self.value = value
-
-    def get(self):
-        return self.value
-
-    def set(self, value):
-        self.value = value
-
-
+@unittest.skipUnless(sys.platform == "win32", "Windows installer preference tests are win32-only")
 class OutputDefaultTests(unittest.TestCase):
+    SOURCE = Path(__file__).resolve().parent.parent.parent / "legacy" / "python_classic" / "windows" / "src" / "7zlaf_player.py"
+    TREE = None
+
+    @classmethod
+    def setUpClass(cls):
+        if not cls.SOURCE.is_file():
+            raise unittest.SkipTest(f"Legacy Windows player source missing: {cls.SOURCE}")
+        cls.TREE = ast.parse(cls.SOURCE.read_text(encoding="utf-8"))
+
+    def load_function(self, name, namespace):
+        node = next(n for n in ast.walk(self.TREE) if isinstance(n, ast.FunctionDef) and n.name == name)
+        code = ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[]))
+        exec(compile(code, str(self.SOURCE), "exec"), namespace)
+        return namespace[name]
+
     def setUp(self):
         self.fallback = os.path.join("C:\\Users", "Example", "Music")
         self.warning = mock.Mock()
-        self.function = load_function("get_default_output_dir", {
+        self.function = self.load_function("get_default_output_dir", {
             "os": os, "re": re, "_warn_output_preference": self.warning,
             "get_user_music_dir": lambda: self.fallback,
         })
@@ -90,7 +84,7 @@ class OutputDefaultTests(unittest.TestCase):
         shell.SHGetFolderPathW.side_effect = resolve
         fake_ctypes = types.SimpleNamespace(create_unicode_buffer=ctypes.create_unicode_buffer,
                                             windll=types.SimpleNamespace(shell32=shell))
-        fn = load_function("get_user_music_dir", {"os": os, "ctypes": fake_ctypes})
+        fn = self.load_function("get_user_music_dir", {"os": os, "ctypes": fake_ctypes})
         self.assertEqual(fn(), "D:\\Redirected Music")
         shell.SHGetFolderPathW.assert_called_once()
         shell.SHGetFolderPathW.side_effect = None
@@ -98,7 +92,7 @@ class OutputDefaultTests(unittest.TestCase):
         self.assertEqual(fn(), os.path.join(os.path.expanduser("~"), "Music"))
 
     def test_cd_metadata_does_not_replace_manual_output(self):
-        fn = load_function("_on_discid_result", {
+        fn = self.load_function("_on_discid_result", {
             "os": os, "get_default_output_dir": lambda: "C:\\Default",
             "sanitize_filename": lambda text: text,
         })
@@ -116,12 +110,23 @@ class OutputDefaultTests(unittest.TestCase):
     def test_all_output_paths_use_preference_but_input_browsing_does_not(self):
         for name in ("_reset_cd_fields", "_on_discid_result", "_open_cd_manual_lookup", "_start_cd_rip",
                      "_reset_batch_fields", "_select_batch_input", "_start_batch_convert", "_start_encode", "_export_wav"):
-            node = next(n for n in ast.walk(TREE) if isinstance(n, ast.FunctionDef) and n.name == name)
+            node = next(n for n in ast.walk(self.TREE) if isinstance(n, ast.FunctionDef) and n.name == name)
             calls = [n.func.id for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
             with self.subTest(method=name):
                 self.assertIn("get_default_output_dir", calls)
-        node = next(n for n in ast.walk(TREE) if isinstance(n, ast.FunctionDef) and n.name == "_select_batch_input")
+        node = next(n for n in ast.walk(self.TREE) if isinstance(n, ast.FunctionDef) and n.name == "_select_batch_input")
         self.assertIn("get_user_music_dir", [n.func.id for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)])
+
+
+class Value:
+    def __init__(self, value=""):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def set(self, value):
+        self.value = value
 
 
 if __name__ == "__main__":

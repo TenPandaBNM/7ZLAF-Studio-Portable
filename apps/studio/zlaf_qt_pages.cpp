@@ -91,11 +91,20 @@ bool load_audio_disc_blocking(
 
     if (st != ZLAF_CD_STATUS_DISC_READY) {
         progress(QStringLiteral("Closing optical drive %1...").arg(device));
-        zlaf_cd_tray_control(dev_u8.constData(), 0 /* close tray */, derr, sizeof(derr));
+        derr[0] = '\0';
+        const int tray_rc = zlaf_cd_tray_control(dev_u8.constData(), 0 /* close / load tray */, derr, sizeof(derr));
+        if (tray_rc != ZLAF_OK) {
+            release_guard();
+            err_out = QStringLiteral(
+                          "Could not close the tray on %1 (%2). Close the tray manually, insert an audio CD, then retry Load/Scan."
+                      )
+                          .arg(device, derr[0] ? QString::fromUtf8(derr) : QString::fromUtf8(zlaf_status_message(tray_rc)));
+            return false;
+        }
     }
 
     progress(QStringLiteral("Waiting for an audio CD in %1...").arg(device));
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     QString last_toc_err;
     while (std::chrono::steady_clock::now() < deadline) {
         if (cancel.is_cancelled()) {
@@ -1691,7 +1700,7 @@ void DiscPage::rip() {
                     if (fn && msg && msg[0]) (*fn)(QString::fromUtf8(msg));
                 };
 
-                progress(QStringLiteral("Querying CUETools Database (db.cuetools.net) for whole-disc verification..."));
+                progress(QStringLiteral("Querying CUETools Database (db.cue.tools) for whole-disc verification..."));
                 const QByteArray ctdb_toc_u8 = ctdb_toc.toUtf8();
                 zlaf_ctdb_result_t ctdb_res{};
                 const int ctdb_rc = zlaf_ctdb_verify_and_repair_disc(
@@ -2513,10 +2522,14 @@ MetadataPage::MetadataPage(
     artist_ = new QLineEdit();
     album_ = new QLineEdit();
     year_ = new QLineEdit();
+    provenance_ = new QLabel(QStringLiteral("Not loaded"));
+    provenance_->setObjectName(QStringLiteral("metadataProvenance"));
+    provenance_->setWordWrap(true);
     form->addRow(QStringLiteral("Title"), title_);
     form->addRow(QStringLiteral("Artist"), artist_);
     form->addRow(QStringLiteral("Album"), album_);
     form->addRow(QStringLiteral("Year"), year_);
+    form->addRow(QStringLiteral("Encoder provenance"), provenance_);
     artwork_ = add_path_field(form, QStringLiteral("Replacement artwork (optional)"), [this]() { browse_artwork(); });
     layout->addLayout(form);
 
@@ -2587,6 +2600,22 @@ void MetadataPage::load_source(const QString &path) {
     artist_->setText(tmap.value(QStringLiteral("artist")));
     album_->setText(tmap.value(QStringLiteral("album")));
     year_->setText(tmap.value(QStringLiteral("year")));
+
+    QString gen = QString::fromUtf8(probe.encoder_generation).trimmed();
+    QString backend = QString::fromUtf8(probe.encoder_backend).trimmed();
+    QString mode = QString::fromUtf8(probe.encoder_mode).trimmed();
+    if (gen.isEmpty()) gen = tmap.value(QStringLiteral("encoder_generation")).trimmed();
+    if (backend.isEmpty()) backend = tmap.value(QStringLiteral("encoder_backend")).trimmed();
+    if (mode.isEmpty()) mode = tmap.value(QStringLiteral("encoder_mode")).trimmed();
+    if (!gen.isEmpty() || !backend.isEmpty() || !mode.isEmpty()) {
+        QStringList parts;
+        if (!gen.isEmpty()) parts << gen;
+        if (!mode.isEmpty()) parts << mode;
+        else if (!backend.isEmpty()) parts << backend;
+        provenance_->setText(parts.join(QStringLiteral(" · ")) + QStringLiteral(" (read-only; preserved on save)"));
+    } else {
+        provenance_->setText(QStringLiteral("Unmarked / classic container (no V6 encoder_generation tags)"));
+    }
 
     if (probe.artwork_len > 0) {
         art_status_->setText(QStringLiteral("Embedded artwork found (%1 bytes, %2) and kept unless replaced or removed.")

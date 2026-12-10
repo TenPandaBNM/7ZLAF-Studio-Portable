@@ -47,10 +47,10 @@
 
 namespace {
 
-constexpr wchar_t kAppVersion[] = L"0.0.6.1-beta1-cpp";
+constexpr wchar_t kAppVersion[] = L"0.0.6.1-beta2-cpp";
 
 constexpr const wchar_t *kAboutDisclosure =
-    L"7ZLAF Studio — Native C11/C++23 Edition (0.0.6.1-beta1-cpp)\r\n"
+    L"7ZLAF Studio — Native C11/C++23 Edition (0.0.6.1-beta2-cpp)\r\n"
     L"Zero-Python, Zero-Mutagen, Zero-NumPy native build linking lib7zlaf (0BSD liblzma) "
     L"and in-process lfreist/hwinfo (MIT).\r\n\r\n"
     L"AI Assistance Disclosure:\r\n"
@@ -705,7 +705,14 @@ bool play_queue_index(int idx) {
 
         std::wostringstream foss;
         foss << sr << L" Hz \u2022 " << (sw * 8) << L"-bit \u2022 " << ch << L" ch";
-        if (dec.info.encoder_mode[0]) {
+        if (dec.info.encoder_generation[0]) {
+            foss << L" \u2022 " << u8_to_w(dec.info.encoder_generation);
+            if (dec.info.encoder_mode[0]) {
+                foss << L" \u2022 " << u8_to_w(dec.info.encoder_mode);
+            } else if (dec.info.encoder_backend[0]) {
+                foss << L" \u2022 " << u8_to_w(dec.info.encoder_backend);
+            }
+        } else if (dec.info.encoder_mode[0]) {
             foss << L" \u2022 " << u8_to_w(dec.info.encoder_mode);
         } else if (dec.info.version > 0) {
             foss << L" \u2022 .7ZLAF v" << dec.info.version;
@@ -1325,9 +1332,12 @@ void refresh_audio_devices_inventory(bool prompt_on_new) {
             const std::string id(d.hw_id);
             if (std::find(g_app.known_device_ids.begin(), g_app.known_device_ids.end(), id) == g_app.known_device_ids.end()) {
                 const std::wstring wname = u8_to_w(d.name);
-                const std::wstring mode_hint = g_app.settings.exclusive_bitperfect
-                    ? L"WASAPI Exclusive (bit-perfect)"
-                    : L"WASAPI Shared (not bit-perfect)";
+                const std::wstring mode_hint =
+                    (g_app.settings.exclusive_bitperfect && d.supports_exclusive_bitperfect)
+                        ? L"WASAPI Exclusive (bit-perfect)"
+                        : (g_app.settings.exclusive_bitperfect
+                               ? L"currently in exclusive mode"
+                               : L"WASAPI Shared (not bit-perfect)");
                 const std::wstring prompt =
                     L"New audio output detected:\r\n" + wname +
                     L"\r\n\r\nSwitch playback output to this device (" + mode_hint + L")?";
@@ -1339,7 +1349,8 @@ void refresh_audio_devices_inventory(bool prompt_on_new) {
                     if (g_app.settings.exclusive_bitperfect && !d.supports_exclusive_bitperfect) {
                         MessageBoxW(
                             g_app.hwnd_main,
-                            L"Selected endpoint does not support WASAPI Exclusive bit-perfect mode. Kept current audio output and Exclusive mode unchanged.",
+                            L"Selected endpoint does not support WASAPI Exclusive bit-perfect mode. Kept current audio output and Exclusive mode unchanged; "
+                            L"disable Exclusive mode in Settings > Playback first to use shared output.",
                             L"Incompatible Exclusive Output",
                             MB_ICONWARNING | MB_OK
                         );

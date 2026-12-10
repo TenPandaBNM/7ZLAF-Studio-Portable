@@ -28,6 +28,7 @@
 #include <QStyleHints>
 #include <QSysInfo>
 #include <QThread>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -640,6 +641,14 @@ QWidget *PreviewWindow::build_queue_page() {
     queue_table_ = make_table({QStringLiteral("#"), QStringLiteral("File"), QStringLiteral("Artist"), QStringLiteral("Length")});
     queue_table_->setObjectName(QStringLiteral("queueTable"));
     queue_table_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    /* Stretch File; keep # / Length compact so Length does not eat leftover width. */
+    if (auto *hdr = queue_table_->horizontalHeader()) {
+        hdr->setStretchLastSection(false);
+        hdr->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        hdr->setSectionResizeMode(1, QHeaderView::Stretch);
+        hdr->setSectionResizeMode(2, QHeaderView::Interactive);
+        hdr->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    }
     box_layout->addWidget(queue_table_);
 
     auto *row = new QHBoxLayout();
@@ -1263,12 +1272,8 @@ void PreviewWindow::create_system_info_tab() {
 }
 
 void PreviewWindow::refresh_system_info() {
-    if (!startup_cd_polled_) {
-        startup_cd_polled_ = true;
-        if (disc_page_ && disc_page_->monitor_timer()->isActive()) {
-            disc_page_->poll_disc();
-        }
-    }
+    /* Hardware inventory runs only when the user clicks Detect / refresh.
+     * Startup CD poll is handled separately in showEvent. */
     if (system_info_worker_ != nullptr) return;
     system_info_refresh_->setEnabled(false);
     system_info_copy_->setEnabled(false);
@@ -1722,6 +1727,12 @@ void PreviewWindow::select_page_index(int index) {
 void PreviewWindow::showEvent(QShowEvent *event) {
     QMainWindow::showEvent(event);
     apply_native_appearance();
+    if (!startup_cd_polled_) {
+        startup_cd_polled_ = true;
+        if (disc_page_ && disc_page_->monitor_timer() && disc_page_->monitor_timer()->isActive()) {
+            disc_page_->poll_disc();
+        }
+    }
 #ifdef _WIN32
     if (!win_media_ && QGuiApplication::platformName() == QStringLiteral("windows")) {
         win_media_ = new WindowsMediaIntegration(this, media_);
@@ -1778,8 +1789,14 @@ void PreviewWindow::closeEvent(QCloseEvent *event) {
 
 void PreviewWindow::open_paths(const QStringList &raw_paths, bool autoplay) {
     QStringList valid;
-    for (const QString &p : raw_paths) {
-        if (!p.trimmed().isEmpty()) valid << QFileInfo(p).absoluteFilePath();
+    for (const QString &raw : raw_paths) {
+        QString p = raw.trimmed();
+        if (p.isEmpty()) continue;
+        if (p.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive)) {
+            const QUrl url(p);
+            if (url.isLocalFile()) p = url.toLocalFile();
+        }
+        if (!p.isEmpty()) valid << QFileInfo(p).absoluteFilePath();
     }
     if (valid.isEmpty()) return;
 
@@ -1970,9 +1987,21 @@ void PreviewWindow::display_track(const QueueItem &item, const TrackMetadataInfo
     set_labels(full_screen_player_);
 
     if (audio_format_) {
-        audio_format_->setText(QStringLiteral("%1 - %2 Hz")
-                                   .arg(meta.mode_label.isEmpty() ? QStringLiteral("Audio") : meta.mode_label)
-                                   .arg(meta.sample_rate));
+        QString format_badge;
+        if (!meta.encoder_generation.trimmed().isEmpty()) {
+            format_badge = meta.encoder_generation.trimmed();
+            const QString mode = !meta.encoder_mode.trimmed().isEmpty()
+                                     ? meta.encoder_mode.trimmed()
+                                     : meta.encoder_backend.trimmed();
+            if (!mode.isEmpty()) {
+                format_badge += QStringLiteral(" · ") + mode;
+            }
+        } else if (!meta.mode_label.trimmed().isEmpty()) {
+            format_badge = meta.mode_label.trimmed();
+        } else {
+            format_badge = QStringLiteral("Audio");
+        }
+        audio_format_->setText(QStringLiteral("%1 - %2 Hz").arg(format_badge).arg(meta.sample_rate));
     }
     apply_artwork_bytes(meta.art_bytes, true);
 
