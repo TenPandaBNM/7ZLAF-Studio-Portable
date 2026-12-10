@@ -865,6 +865,9 @@ TrackMetadataInfo inspect_audio_tags_and_art(const QString &path) {
             info.sample_width = probe.sample_width;
             info.duration_sec = probe.duration_sec;
             info.mode_label = QString::fromUtf8(probe.mode_label);
+            info.encoder_generation = QString::fromUtf8(probe.encoder_generation).trimmed();
+            info.encoder_backend = QString::fromUtf8(probe.encoder_backend).trimmed();
+            info.encoder_mode = QString::fromUtf8(probe.encoder_mode).trimmed();
             if (probe.tags_json && probe.tags_json_len > 0) {
                 const QJsonDocument doc = QJsonDocument::fromJson(QByteArray(probe.tags_json, static_cast<qsizetype>(probe.tags_json_len)));
                 if (doc.isObject()) {
@@ -875,6 +878,9 @@ TrackMetadataInfo inspect_audio_tags_and_art(const QString &path) {
                     }
                 }
             }
+            if (info.encoder_generation.isEmpty()) info.encoder_generation = info.tags.value(QStringLiteral("encoder_generation")).trimmed();
+            if (info.encoder_backend.isEmpty()) info.encoder_backend = info.tags.value(QStringLiteral("encoder_backend")).trimmed();
+            if (info.encoder_mode.isEmpty()) info.encoder_mode = info.tags.value(QStringLiteral("encoder_mode")).trimmed();
             if (probe.artwork_data && probe.artwork_len > 0) {
                 info.art_bytes = QByteArray(reinterpret_cast<const char *>(probe.artwork_data), static_cast<qsizetype>(probe.artwork_len));
                 info.art_source = QString::fromUtf8(probe.artwork_source[0] ? probe.artwork_source : "Embedded .7ZLAF");
@@ -973,11 +979,14 @@ void MediaController::run_job(
     auto err_holder = std::make_shared<QString>();
     auto cancelled_holder = std::make_shared<bool>(false);
 
-    QThread *th = QThread::create([this, token, err_holder, cancelled_holder, work = std::move(work)]() {
-        auto progress_fn = [this, token](const QString &msg) {
+    QThread *th = QThread::create([this, name, token, err_holder, cancelled_holder, work = std::move(work)]() {
+        auto progress_fn = [this, name, token](const QString &msg) {
             if (token->is_cancelled()) return;
-            QMetaObject::invokeMethod(this, [this, msg]() {
-                if (!closing_) emit status(msg);
+            QMetaObject::invokeMethod(this, [this, name, msg]() {
+                if (closing_) return;
+                /* Stop must keep "Playback stopped." — drop late DecodeTrack progress. */
+                if (name == QStringLiteral("DecodeTrack") && stop_requested_.load()) return;
+                emit status(msg);
             }, Qt::QueuedConnection);
         };
         try {
@@ -1018,6 +1027,8 @@ void MediaController::run_job(
         emit changed();
         if (closing_ || !th_guard) return;
         if (*cancelled_holder || token->is_cancelled()) {
+            /* Keep Stop's "Playback stopped." — do not replace with cancel wording. */
+            if (name == QStringLiteral("DecodeTrack") && stop_requested_.load()) return;
             if (name != QStringLiteral("DiscMonitor") && name != QStringLiteral("AutoCdLookup")) {
                 emit status(QStringLiteral("Operation cancelled. Previously completed output files are retained."));
             }
@@ -1080,6 +1091,8 @@ void MediaController::play_index(int index) {
     }
     stop_playback_stream();
     cancel_job(QStringLiteral("DecodeTrack"));
+    stop_requested_.store(false);
+    const uint64_t play_gen = playback_generation_.fetch_add(1) + 1;
 
     const QueueItem item = queue_->items[static_cast<size_t>(index)];
     current_index_ = index;
@@ -1205,12 +1218,23 @@ void MediaController::play_index(int index) {
                 primed->prime_pcm = std::move(prime_pcm);
                 primed->prime_sectors = prime_cnt;
             },
-            [this, item, index, primed]() {
+            [this, item, index, primed, play_gen]() {
+                if (stop_requested_.load() || playback_generation_.load() != play_gen) {
+                    if (!primed->claimed_device.isEmpty()) {
+                        release_optical_drive(primed->claimed_device, QStringLiteral("direct CD playback"));
+                        primed->claimed_device.clear();
+                    }
+                    return;
+                }
                 TrackMetadataInfo cd_meta;
                 QString err;
                 if (!start_primed_cd_stream(item, *primed, cd_meta, err)) {
                     emit job_failed(err);
                     emit changed();
+                    return;
+                }
+                if (stop_requested_.load() || playback_generation_.load() != play_gen) {
+                    stop_playback_stream();
                     return;
                 }
                 has_current_ = true;
@@ -1247,6 +1271,9 @@ void MediaController::play_index(int index) {
             decoded_meta->sample_width = dec.info.sample_width;
             decoded_meta->duration_sec = dec.info.duration_sec;
             decoded_meta->mode_label = QString::fromUtf8(dec.info.mode_label[0] ? dec.info.mode_label : "Audio");
+            decoded_meta->encoder_generation = QString::fromUtf8(dec.info.encoder_generation).trimmed();
+            decoded_meta->encoder_backend = QString::fromUtf8(dec.info.encoder_backend).trimmed();
+            decoded_meta->encoder_mode = QString::fromUtf8(dec.info.encoder_mode).trimmed();
             decoded_meta->tags[QStringLiteral("title")] = QFileInfo(item.file_path).completeBaseName();
             if (dec.info.tags_json && dec.info.tags_json_len > 0) {
                 const QJsonDocument doc = QJsonDocument::fromJson(QByteArray(dec.info.tags_json, static_cast<qsizetype>(dec.info.tags_json_len)));
@@ -1258,6 +1285,15 @@ void MediaController::play_index(int index) {
                     }
                 }
             }
+            if (decoded_meta->encoder_generation.isEmpty()) {
+                decoded_meta->encoder_generation = decoded_meta->tags.value(QStringLiteral("encoder_generation")).trimmed();
+            }
+            if (decoded_meta->encoder_backend.isEmpty()) {
+                decoded_meta->encoder_backend = decoded_meta->tags.value(QStringLiteral("encoder_backend")).trimmed();
+            }
+            if (decoded_meta->encoder_mode.isEmpty()) {
+                decoded_meta->encoder_mode = decoded_meta->tags.value(QStringLiteral("encoder_mode")).trimmed();
+            }
             if (dec.info.artwork_data && dec.info.artwork_len > 0) {
                 decoded_meta->art_bytes = QByteArray(reinterpret_cast<const char *>(dec.info.artwork_data), static_cast<qsizetype>(dec.info.artwork_len));
                 decoded_meta->art_source = QString::fromUtf8(dec.info.artwork_source);
@@ -1265,8 +1301,15 @@ void MediaController::play_index(int index) {
             decoded_pcm->assign(dec.pcm_data, dec.pcm_data + dec.pcm_len);
             zlaf_free_decoded_audio(&dec);
         },
-        [this, item, index, decoded_pcm, decoded_meta]() {
+        [this, item, index, decoded_pcm, decoded_meta, play_gen]() {
+            if (stop_requested_.load() || playback_generation_.load() != play_gen) {
+                return;
+            }
             if (!start_pcm_stream(item, *decoded_meta, std::move(*decoded_pcm))) {
+                return;
+            }
+            if (stop_requested_.load() || playback_generation_.load() != play_gen) {
+                stop_playback_stream();
                 return;
             }
             has_current_ = true;
@@ -1756,9 +1799,13 @@ void MediaController::toggle_play_pause() {
 
 void MediaController::stop() {
     const bool was_active = (audio_stream_ != nullptr) || has_job(QStringLiteral("DecodeTrack"));
+    stop_requested_.store(true);
+    playback_generation_.fetch_add(1);
     cancel_job(QStringLiteral("DecodeTrack"));
     stop_playback_stream();
     played_frames_.store(0);
+    /* Always clear status for play or decode-only Stop; generation/stop_requested
+     * keep late DecodeTrack finished/progress handlers from emitting "Playing …". */
     if (was_active) {
         emit status(QStringLiteral("Playback stopped."));
     }

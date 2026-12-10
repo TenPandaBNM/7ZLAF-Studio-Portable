@@ -296,6 +296,7 @@ private:
     QLineEdit *artist_ = nullptr;
     QLineEdit *album_ = nullptr;
     QLineEdit *year_ = nullptr;
+    QLabel *provenance_ = nullptr;
     QLineEdit *artwork_ = nullptr;
     QCheckBox *remove_art_ = nullptr;
     QLabel *art_status_ = nullptr;

@@ -674,6 +674,24 @@ void test_phase3_hwinfo_benchmark_and_tls_guards() {
     uint32_t http_st = 0;
     char herr[256]{};
     CHECK(zlaf_https_get("http://musicbrainz.org/ws/2/", 3000, &body, &body_len, &http_st, herr, sizeof(herr)) == ZLAF_ERR_INVALID_ARG, "reject cleartext http:// URL");
+
+    /* 4. CTDB online path must surface actionable TLS wording (no insecure bypass) when lookup fails closed.
+     * Offline CTDB unit coverage lives in test_ctdb_verify_and_gf16_rs_repair_offline; here we only assert
+     * the public HTTPS client still refuses cleartext and that V6 provenance remains tagged for UI #24. */
+    {
+        auto pcm = make_test_pcm(2048, 2, 2, 44100);
+        zlaf_encode_options_t opts{};
+        opts.backend = ZLAF_BACKEND_V6_STANDARD;
+        uint8_t *buf = nullptr;
+        size_t len = 0;
+        CHECK(zlaf_encode_pcm_to_v5_buffer(pcm.data(), pcm.size(), 2, 2, 44100, &opts, &buf, &len, nullptr) == ZLAF_OK, "encode V6 for provenance UI fields");
+        zlaf_probe_info_t probe{};
+        CHECK(zlaf_probe_buffer(buf, len, 0, &probe) == ZLAF_OK, "probe V6 provenance for UI");
+        CHECK(std::strcmp(probe.encoder_generation, "V6") == 0, "encoder_generation surfaced for player/tags UI");
+        CHECK(probe.encoder_mode[0] != '\0', "encoder_mode surfaced for player/tags UI");
+        zlaf_free_probe_info(&probe);
+        zlaf_free_buffer(buf);
+    }
 }
 
 void test_7zart_v2_v3_folder_artwork_and_mode_labels() {

@@ -17,6 +17,8 @@
 Keep `7ZLAF-Studio.exe`, `7zlaf_core.dll`, and the deployed Qt 6 DLL/plugin folders together when running portably.
 
 > **Runtime Prerequisite:** `7ZLAF-Studio.exe` (`/MD`) and the dynamically linked Qt 6 shared libraries require the **Microsoft Visual C++ 2015–2022 Redistributable (x64)** (`MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`) on clean Windows installations where the VC++ runtime is not already installed.
+>
+> Prefer the Burn **Setup.exe** bootstrapper (`build_setup.ps1`) for end users: it chains Microsoft's official `VC_redist.x64.exe` (unmodified, under Microsoft REDIST terms) before the per-user MSI. The standalone `.msi` remains available for machines that already have the runtime or for enterprise imaging.
 
 ---
 
@@ -29,9 +31,24 @@ With WiX CLI 5.0.2 installed, run from `packaging\windows`:
 wix extension add WixToolset.UI.wixext/5.0.2
 .\build_msi.ps1
 .\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi
+# Recommended end-user installer (MSI + VC++ redistributable chain):
+.\build_setup.ps1
 ```
 
-The default output is `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi` (`ProductName`: `7ZLAF Studio 0.0.6.1-beta1-cpp`, numeric `ProductVersion`: `0.6.9`, `UpgradeCode`: `6C9F0F19-76AF-4B10-8AE5-14654E2CB56C`). `build_msi.ps1` automatically detects portable `.NET` installations (such as `F:\dotnet`) as well as `C:\Program Files\dotnet` when invoking `wix.exe`.
+Outputs:
+- `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64.msi` — per-user MSI (`ProductName`: `7ZLAF Studio 0.0.6.1-beta1-cpp`, numeric `ProductVersion`: `0.6.9`, `UpgradeCode`: `6C9F0F19-76AF-4B10-8AE5-14654E2CB56C`)
+- `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta1-cpp-x64-Setup.exe` — Burn bootstrapper (`UpgradeCode`: `A7E4C2B1-9F38-4D6A-B1E0-2C8F5A91D473`) that installs `VC_redist.x64.exe` when missing, then the MSI
+
+### MSI UpgradeCode policy
+
+The per-user MSI keeps a **single** product `UpgradeCode` (`6C9F0F19-76AF-4B10-8AE5-14654E2CB56C`) for the entire `0.0.6.x` Windows installer line. Do **not** invent a second MSI `UpgradeCode` for beta builds.
+
+- Numeric MSI `ProductVersion` advances within that shared family (`0.6.0` … `0.6.9` for `0.0.6.1-beta1-cpp`). Windows Installer treats a higher `ProductVersion` with the same `UpgradeCode` as an in-place upgrade of older `0.6.x` installs (including earlier beta/RC packages).
+- Saved `HKCU\Software\TenPandaBNM\7ZLAFStudio` preferences and the per-user install location are preserved across those upgrades because they stay on one upgrade family.
+- The Burn `Setup.exe` bootstrapper uses a separate bundle `UpgradeCode` (`A7E4C2B1-9F38-4D6A-B1E0-2C8F5A91D473`) only for bootstrapper chaining; it is not a second MSI product identity and must not be copied into `build_msi.wxs`.
+- Introduce a new MSI `UpgradeCode` only if intentionally shipping a parallel, non-upgrading channel (for example a permanently side-by-side product). That is out of scope for the current beta line.
+
+`build_msi.ps1` / `build_setup.ps1` automatically detect portable `.NET` installations (such as `F:\dotnet`) as well as `C:\Program Files\dotnet` when invoking `wix.exe`. `build_setup.ps1` downloads `https://aka.ms/vs/17/release/vc_redist.x64.exe` into `build\redist\` on first run (Microsoft redistributable; not MIT).
 
 The interactive installer includes pages for `INSTALLFOLDER`, `OUTPUTFOLDER`, shortcuts & Windows shell/CLI integration (`InstallOptionsDlg`), initial Studio defaults (`StudioDefaultsDlg`), and an optional `"Launch 7ZLAF Studio"` checkbox on `ExitDialog`. Unattended installation supports all public properties:
 ```powershell

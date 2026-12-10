@@ -28,7 +28,7 @@ The player Load CD and ripper Load / scan audio CD actions close the selected tr
 
 ## Screenshots
 
-Captured from the v0.0.6.0-rc1 Qt app on Windows 11. Main pages are a maximised 1920×1009 window; the mini player is 320×640 and full screen is 1920×1080. No music files or CD were loaded. Appearance and available devices depend on your system.
+Captured from the v0.0.6.0-rc1 Qt app on Windows 11 (still current gallery assets; native `0.0.6.1-beta1-cpp` re-captures are outstanding — see [docs/screenshots/README.md](docs/screenshots/README.md)). Main pages are a maximised 1920×1009 window; the mini player is 320×640 and full screen is 1920×1080. No music files or CD were loaded. Appearance and available devices depend on your system.
 
 ### Music player
 

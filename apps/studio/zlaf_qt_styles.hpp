@@ -29,7 +29,7 @@ inline constexpr const char *kPreviewChanges =
     "Startup and on-demand system/GPU inventory with bundled MIT-licensed lfreist/hwinfo and native OS fallbacks.\n"
     "Responsive page scrolling and settings categories in wrapping tab rows.\n"
     "Shared window appearance and artwork glass background in full-screen preview.\n"
-    "Beta 3 completion: whole-disc CTDB v3 verify/RS repair, Windows SPTD & Linux SG_IO C2 pointers, non-concealing direct CD playback, shared MusicBrainz rate limiting, loop/shuffle/clear-queue controls, and live Appearance/Metadata/Diagnostics migration.";
+    "Beta 3 completion: whole-disc CTDB v3 verify/RS repair, Windows SPTD && Linux SG_IO C2 pointers, non-concealing direct CD playback, shared MusicBrainz rate limiting, loop/shuffle/clear-queue controls, and live Appearance/Metadata/Diagnostics migration.";
 
 inline constexpr const char *kAboutAiDisclosure =
     "7ZLAF Studio was developed with assistance from AI development and research tools "
@@ -70,7 +70,7 @@ inline constexpr std::array<ToggleSpec, 26> kLegacyToggles = {{
      "10-band software equalizer (bypassed during exclusive bit-perfect or direct CD DSP-bypass playback)."},
     {"Playback", "cd_auto_load_var", "Automatically load inserted CDs into player queue (never auto-play)", true,
      "Automatically load inserted audio CDs into the player queue in stopped state (never auto-plays). Turning this off leaves CD ripper disc detection and online metadata lookup active."},
-    {"Playback", "cd_bitperfect_var", "Direct CD DSP bypass (bypass volume & EQ)", true,
+    {"Playback", "cd_bitperfect_var", "Direct CD DSP bypass (bypass volume && EQ)", true,
      "Bypass software volume and EQ for direct CD playback. Hardware bit-perfect output also requires exclusive WASAPI or direct ALSA."},
     {"CD ripper", "cd_use_c2_var", "C2 error pointers (Windows SPTD / Linux SG_IO)", false,
      "Probe optical drive C2 error pointers via Windows SCSI pass-through or Linux SG_IO; fail rather than silently downgrading if unsupported."},

@@ -631,6 +631,10 @@ int https_get_bytes(
     if (crc != 0) {
         if (wctx.overflowed) {
             err_out = "HTTPS response exceeded safety byte cap.";
+        } else if (crc == 58 || crc == 60 || crc == 77 || crc == 83) {
+            // CURLE_SSL_CERTPROBLEM / PEER_FAILED_VERIFICATION|SSL_CACERT / SSL_CACERT_BADFILE / SSL_ISSUER_ERROR
+            err_out = "TLS certificate verification failed (libcurl code " + std::to_string(crc) +
+                      "; certificate checks were not bypassed).";
         } else {
             err_out = "HTTPS request failed (libcurl code " + std::to_string(crc) + "; TLS verification enforced).";
         }

@@ -27,9 +27,14 @@ packaged as `licenses/LICENSE.txt`).
    including Windows APIs (WASAPI, Media Foundation, WinHTTP, DXGI, SPTD,
    WinRT SMTC) and the Microsoft Visual C++ Redistributable, Linux Wayland,
    ALSA (`libasound.so.2`), PipeWire/PulseAudio, `libcurl`, and `SG_IO`, and
-   Android framework `MediaExtractor`, `MediaCodec`, and `AudioTrack` — are not
-   distributed as part of this repository and remain governed by their
-   respective operating-system and platform licences.
+   Android framework `MediaExtractor`, `MediaCodec`, and `AudioTrack` — remain
+   governed by their respective operating-system and platform licences and are
+   **not** relicensed under this project's MIT License. The optional Windows
+   Burn bootstrapper (`*-Setup.exe`) may redistribute Microsoft's official
+   Visual C++ 2015–2022 Redistributable (x64) installer unmodified under the
+   Visual Studio "Distributable Code" / REDIST terms applicable to licensed
+   Visual Studio / Build Tools users; that redistributable stays Microsoft
+   proprietary software.
 3. **Optional Online Metadata, Cover Art & Rip-Verification Services:**
    Opt-in HTTPS queries (disabled unless enabled or triggered by the user) talk
    to external third-party services: MusicBrainz (core metadata CC0; non-core

@@ -49,6 +49,39 @@ inline bool is_cancelled(volatile int *cancel_flag) noexcept {
     return cancel_flag != nullptr && *cancel_flag != 0;
 }
 
+bool looks_like_tls_certificate_failure(std::string_view err) noexcept {
+    if (err.empty()) return false;
+    auto contains_ci = [](std::string_view hay, std::string_view needle) {
+        if (needle.empty() || hay.size() < needle.size()) return false;
+        for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
+            bool ok = true;
+            for (size_t j = 0; j < needle.size(); ++j) {
+                const char a = static_cast<char>(std::tolower(static_cast<unsigned char>(hay[i + j])));
+                const char b = static_cast<char>(std::tolower(static_cast<unsigned char>(needle[j])));
+                if (a != b) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) return true;
+        }
+        return false;
+    };
+    return contains_ci(err, "TLS certificate") ||
+           contains_ci(err, "certificate verification") ||
+           contains_ci(err, "secure failure") ||
+           contains_ci(err, "SSLCert") ||
+           contains_ci(err, "PEER_FAILED_VERIFICATION") ||
+           contains_ci(err, "SSL_CACERT");
+}
+
+constexpr const char kCtdbTlsCertFailureDetail[] =
+    "CTDB server TLS certificate validation failed. Its HTTPS identity could not be verified; "
+    "verification/repair was not performed and staged audio was not published. "
+    "Retry when the provider fixes HTTPS, or explicitly disable CTDB verify and RS repair "
+    "in Settings > CD ripper to create an unverified secure rip. "
+    "Certificate checks are not bypassed and no HTTP fallback is used.";
+
 std::string format_crc_hex(uint32_t crc) {
     char buf[16];
     std::snprintf(buf, sizeof(buf), "%08X", crc);
@@ -2056,7 +2089,11 @@ ZLAF_API int zlaf_ctdb_verify_and_repair_disc(
         }
         if (hrc != ZLAF_OK) {
             copy_cstr(out_result->status, sizeof(out_result->status), "CTDB Lookup Failed");
-            copy_cstr(out_result->detail, sizeof(out_result->detail), http_err);
+            if (looks_like_tls_certificate_failure(http_err)) {
+                copy_cstr(out_result->detail, sizeof(out_result->detail), kCtdbTlsCertFailureDetail);
+            } else {
+                copy_cstr(out_result->detail, sizeof(out_result->detail), http_err);
+            }
             return hrc;
         }
         if (http_status == 404 || (http_status == 200 && xml_bytes.empty())) {

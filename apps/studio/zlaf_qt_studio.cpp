@@ -10,6 +10,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <QUrl>
 
 #include <cstdio>
 #include <cstdlib>
@@ -201,6 +202,7 @@ int run_self_test(zlaf::qt::PreviewWindow &win) {
             return 1;
         }
 
+#if defined(_WIN32)
         /* Exercise Windows MSI installer initial defaults seeding & non-overwrite of existing user preferences */
         QSettings msi_fresh_cfg(setup_tmp.filePath(QStringLiteral("msi_fresh.ini")), QSettings::IniFormat);
         const QString msi_out = QDir::cleanPath(setup_tmp.filePath(QStringLiteral("msi_rips")));
@@ -236,6 +238,9 @@ int run_self_test(zlaf::qt::PreviewWindow &win) {
             std::fprintf(stderr, "SELF-TEST FAILED: apply_windows_installer_initial_defaults overwrote pre-existing user preferences\n");
             return 1;
         }
+#else
+        std::printf("SELF-TEST: skipping Windows MSI installer QSettings seeding assertions on non-Windows\n");
+#endif
     }
 
     /* Exercise batch override_tags toggle gating on Batch Converter page */
@@ -435,8 +440,14 @@ int main(int argc, char *argv[]) {
 
     QStringList cli_paths;
     for (int i = 1; i < argc; ++i) {
-        const QString arg = QString::fromLocal8Bit(argv[i]);
-        if (!arg.startsWith(QLatin1Char('-')) && QFileInfo::exists(arg)) {
+        QString arg = QString::fromLocal8Bit(argv[i]).trimmed();
+        if (arg.startsWith(QLatin1Char('-'))) continue;
+        /* Desktop launchers (AppImage %F / some DEs) may pass file:// URIs. */
+        if (arg.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive)) {
+            const QUrl url(arg);
+            if (url.isLocalFile()) arg = url.toLocalFile();
+        }
+        if (!arg.isEmpty() && QFileInfo::exists(arg)) {
             cli_paths.push_back(arg);
         }
     }
@@ -455,6 +466,7 @@ int main(int argc, char *argv[]) {
             window.open_paths(cli_paths, true);
         });
     }
-    QTimer::singleShot(0, &window, &zlaf::qt::PreviewWindow::refresh_system_info);
+    /* Settings > System info stays "Not queried..." until the user clicks Detect.
+     * CD startup poll runs separately from PreviewWindow::showEvent. */
     return app.exec();
 }
