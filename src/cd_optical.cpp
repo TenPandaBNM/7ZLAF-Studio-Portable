@@ -842,11 +842,19 @@ ZLAF_API int zlaf_cd_compute_musicbrainz_discid(
         static_cast<unsigned>(last_track & 0xFF),
         static_cast<unsigned>(leadout_lba + 150)
     );
+    if (pos < 0 || static_cast<size_t>(pos) >= sizeof(hex_payload)) {
+        return ZLAF_ERR_INVALID_ARG;
+    }
     for (int trk = 1; trk <= 99; ++trk) {
         const uint32_t off = (track_lbas_100[trk] >= 0)
             ? static_cast<uint32_t>(track_lbas_100[trk] + 150)
             : 0u;
-        pos += std::snprintf(hex_payload + pos, sizeof(hex_payload) - static_cast<size_t>(pos), "%08X", off);
+        const size_t avail = sizeof(hex_payload) - static_cast<size_t>(pos);
+        const int written = std::snprintf(hex_payload + pos, avail, "%08X", off);
+        if (written < 0 || static_cast<size_t>(written) >= avail) {
+            return ZLAF_ERR_INVALID_ARG;
+        }
+        pos += written;
     }
 
     uint8_t digest[20];

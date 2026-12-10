@@ -594,6 +594,7 @@ class ServiceTests(unittest.TestCase):
         import subprocess
         import threading
         import urllib.error
+        from urllib.parse import urlparse
 
         expected_ua = "7ZLAF-Studio/0.0.6.0beta7 ( https://github.com/TenPandaBNM/7ZLAF-Studio-Portable )"
         self.assertEqual(self.core.MUSICBRAINZ_USER_AGENT, expected_ua)
@@ -666,7 +667,8 @@ class ServiceTests(unittest.TestCase):
         def ok_open(req, timeout=10):
             hdrs = {k.lower(): v for k, v in req.header_items()}
             captured_headers.append((req.full_url, hdrs))
-            if "coverartarchive.org" in req.full_url:
+            host = (urlparse(req.full_url).hostname or "").lower()
+            if host == "coverartarchive.org" or host.endswith(".coverartarchive.org"):
                 return _OkJsonResp(b"\xff\xd8\xff\xe0" + b"JFIF" + (b"\x00" * 512))
             payload = {
                 "releases": [
