@@ -43,6 +43,222 @@ std::string lower_ext(const std::filesystem::path &p) {
     return e;
 }
 
+struct CliRuntime {
+    bool quiet = false;
+    bool verbose = false;
+};
+
+CliRuntime g_cli;
+
+bool arg_is_help(int argc, char **argv, int from_index) {
+    for (int i = from_index; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--help" || a == "-h") return true;
+    }
+    return false;
+}
+
+void verbose_note(const char *msg) {
+    if (g_cli.verbose) std::fprintf(stderr, "note: %s\n", msg);
+}
+
+void fail_op(const char *summary, const char *detail, const char *hint = nullptr) {
+    std::fprintf(stderr, "Error: %s\n", summary);
+    if (detail && detail[0]) std::fprintf(stderr, "  %s\n", detail);
+    if (hint && hint[0]) std::fprintf(stderr, "  Hint: %s\n", hint);
+    else std::fprintf(stderr, "  Hint: run '7zlaf-cli <command> --help' for usage.\n");
+}
+
+void print_common_footer() {
+    std::printf(
+        "\nGlobal flags: -q, --quiet (suppress progress on stderr)  |  -v, --verbose (extra diagnostics on stderr)\n"
+        "Exit codes: 0 success | 1 usage or unknown command | 2 I/O or operation failure | 3 verify mismatch\n"
+        "Streams: command results on stdout; progress and diagnostics on stderr (use --quiet when scripting).\n"
+        "Paths: quote paths that contain spaces; on PowerShell prefer single-quoted paths. See docs/CLI.md.\n"
+        "Per-command help: 7zlaf-cli <command> --help\n"
+        "Shell completion: 7zlaf-cli completion bash | 7zlaf-cli completion powershell\n"
+    );
+}
+
+void print_completion_bash() {
+    std::printf(
+        R"ZLAF_BASH(# 7zlaf-cli bash completion — eval "$(7zlaf-cli completion bash)"
+_7zlaf_cli_completions() {
+    local cur prev words cword
+    _init_completion || return
+    local cmds="budget info encode decode convert verify benchmark tags-read tags-write devices spectrum play cd-drives cd-toc cd-rip hwinfo version licenses completion help"
+    local global_flags="-q --quiet -v --verbose -h --help"
+    if [[ $cword -eq 1 ]]; then
+        COMPREPLY=($(compgen -W "$cmds $global_flags" -- "$cur"))
+        return
+    fi
+    case "${words[1]}" in
+        encode|convert|cd-rip)
+            COMPREPLY=($(compgen -W "--backend --profile -f --overwrite --help -h --title --artist --album --year --artwork" -- "$cur"))
+            ;;
+        decode)
+            COMPREPLY=($(compgen -W "--threads --help -h" -- "$cur"))
+            ;;
+        verify)
+            COMPREPLY=($(compgen -W "--backend --profile --json --tamper --help -h" -- "$cur"))
+            ;;
+        tags-write)
+            COMPREPLY=($(compgen -W "--title --artist --album --year --genre --track --artwork --remove-artwork --help -h" -- "$cur"))
+            ;;
+        tags-read|info|spectrum|play|cd-toc)
+            COMPREPLY=($(compgen -W "--help -h" -- "$cur"))
+            ;;
+        play)
+            COMPREPLY=($(compgen -W "--device --exclusive --seconds --help -h" -- "$cur"))
+            ;;
+        benchmark)
+            COMPREPLY=($(compgen -W "--source --backend --profile --help -h" -- "$cur"))
+            ;;
+        cd-rip)
+            COMPREPLY=($(compgen -W "--fast --secure --paranoid --c2 --offset -f --overwrite --backend --help -h" -- "$cur"))
+            ;;
+        completion)
+            COMPREPLY=($(compgen -W "bash powershell pwsh" -- "$cur"))
+            ;;
+        *)
+            COMPREPLY=($(compgen -W "--help -h" -- "$cur"))
+            ;;
+    esac
+}
+complete -F _7zlaf_cli_completions 7zlaf-cli
+)ZLAF_BASH"
+    );
+}
+
+void print_completion_powershell() {
+    std::printf(
+        R"ZLAF_PS(# 7zlaf-cli PowerShell completion — dot-source this file or add to your profile.
+Register-ArgumentCompleter -Native -CommandName 7zlaf-cli -ScriptBlock {
+    param($wordToComplete, $commandAst, $cursorPosition)
+    $tokens = $commandAst.ToString() -split '\s+' | Where-Object { $_ }
+    $globalFlags = @('-q','--quiet','-v','--verbose','-h','--help')
+    $cmds = @(
+        'budget','info','encode','decode','convert','verify','benchmark',
+        'tags-read','tags-write','devices','spectrum','play',
+        'cd-drives','cd-toc','cd-rip','hwinfo','version','licenses','completion','help'
+    )
+  if ($tokens.Count -le 2 -and $tokens[0] -match '7zlaf') {
+        $cmds + $globalFlags | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object { [System.Management.Automation.CompletionResult]::new($_, $_, 'Parameter', $_) }
+        return
+    }
+    $sub = $tokens[1]
+    $flags = switch ($sub) {
+        'encode' { @('--backend','--profile','-f','--overwrite','--title','--artist','--album','--year','--artwork','--help','-h') }
+        'convert' { @('--backend','-f','--overwrite','--help','-h') }
+        'decode' { @('--threads','--help','-h') }
+        'verify' { @('--backend','--profile','--json','--tamper','--help','-h') }
+        'tags-write' { @('--title','--artist','--album','--year','--genre','--track','--artwork','--remove-artwork','--help','-h') }
+        'benchmark' { @('--source','--backend','--profile','--help','-h') }
+        'play' { @('--device','--exclusive','--seconds','--help','-h') }
+        'cd-rip' { @('--fast','--secure','--paranoid','--c2','--offset','--backend','-f','--overwrite','--help','-h') }
+        'completion' { @('bash','powershell','pwsh') }
+        default { @('--help','-h') }
+    }
+    $flags | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object { [System.Management.Automation.CompletionResult]::new($_, $_, 'Parameter', $_) }
+}
+)ZLAF_PS"
+    );
+}
+
+void print_encode_help() {
+    std::printf(
+        "7zlaf-cli encode — WAV PCM to .7ZLAF\n"
+        "Usage:\n"
+        "  7zlaf-cli encode <in.wav> <out.7zlaf> [options]\n"
+        "\nOptions:\n"
+        "  --backend <id>     v6_standard (default), v6_potato, v6_high, v6_experimental, classic\n"
+        "  --profile <name>   Fast | Aggressive | Insane (classic backend only)\n"
+        "  -f, --overwrite    Replace an existing output file\n"
+        "  --title, --artist, --album, --year   Embed tags\n"
+        "  --artwork <file>   Embed cover image (JPEG/PNG/WebP/GIF/BMP)\n"
+        "\nExamples:\n"
+        "  7zlaf-cli encode track.wav album.7zlaf\n"
+        "  7zlaf-cli encode \"C:\\My Music\\track.wav\" out.7zlaf --backend v6_high -f\n"
+        "  7zlaf-cli -q encode track.wav out.7zlaf --title \"Song\" --artist \"Band\"\n"
+    );
+    print_common_footer();
+}
+
+void print_decode_help() {
+    std::printf(
+        "7zlaf-cli decode — .7ZLAF to RIFF WAV\n"
+        "Usage:\n"
+        "  7zlaf-cli decode <in.7zlaf> <out.wav> [--threads N]\n"
+        "\nExamples:\n"
+        "  7zlaf-cli decode album.7zlaf restored.wav\n"
+        "  7zlaf-cli decode album.7zlaf restored.wav --threads 4\n"
+    );
+    print_common_footer();
+}
+
+void print_convert_help() {
+    std::printf(
+        "7zlaf-cli convert — decode any supported input and encode to .7ZLAF\n"
+        "Usage:\n"
+        "  7zlaf-cli convert <in.audio> <out.7zlaf> [--backend <id>] [-f]\n"
+        "\nExamples:\n"
+        "  7zlaf-cli convert track.flac track.7zlaf\n"
+        "  7zlaf-cli convert \"my track.m4a\" \"my track.7zlaf\" --backend classic -f\n"
+    );
+    print_common_footer();
+}
+
+void print_verify_help() {
+    std::printf(
+        "7zlaf-cli verify — bit-exact round-trip check (PCM -> .7ZLAF -> PCM, SHA-256)\n"
+        "Usage:\n"
+        "  7zlaf-cli verify <file|directory> [--backend <id>] [--profile P] [--json] [--tamper]\n"
+        "\nOptions:\n"
+        "  --json             One JSON object per file on stdout (for scripting)\n"
+        "  --tamper           Flip bits in the encoded stream and confirm detection\n"
+        "\nExit code 3 when round-trip is not bit-exact (stdout still reports details).\n"
+        "\nExamples:\n"
+        "  7zlaf-cli verify track.wav --tamper\n"
+        "  7zlaf-cli verify ./album_wavs --json -q\n"
+    );
+    print_common_footer();
+}
+
+void print_tags_read_help() {
+    std::printf(
+        "7zlaf-cli tags-read — print tags and stream info from a media file\n"
+        "Usage:\n"
+        "  7zlaf-cli tags-read <media_file>\n"
+        "\nExample:\n"
+        "  7zlaf-cli tags-read \"Artist - Title.flac\"\n"
+    );
+    print_common_footer();
+}
+
+void print_tags_write_help() {
+    std::printf(
+        "7zlaf-cli tags-write — update tags (and optional artwork) in place\n"
+        "Usage:\n"
+        "  7zlaf-cli tags-write <media_file> [--title T] [--artist A] [--album B]\n"
+        "                          [--year Y] [--genre G] [--track N]\n"
+        "                          [--artwork <img>] [--remove-artwork]\n"
+        "\nExample:\n"
+        "  7zlaf-cli tags-write track.flac --title \"New title\" --artist \"Band\"\n"
+    );
+    print_common_footer();
+}
+
+void print_benchmark_help() {
+    std::printf(
+        "7zlaf-cli benchmark — encoder throughput and verification run\n"
+        "Usage:\n"
+        "  7zlaf-cli benchmark [--source <audio_file>] [--backend <id>] [--profile P]\n"
+        "\nExample:\n"
+        "  7zlaf-cli benchmark --backend v6_standard --profile Fast\n"
+    );
+    print_common_footer();
+}
+
 /* Independent bit-exact round-trip check: source PCM -> .7ZLAF v5/V6 -> PCM, compared byte-for-byte and by SHA-256.
  * Optional tamper trials flip single bits inside the encoded stream and confirm the check notices. */
 int verify_one(const std::string &path_utf8, const char *backend, const char *profile, bool tamper, bool json) {
@@ -166,44 +382,65 @@ int verify_one(const std::string &path_utf8, const char *backend, const char *pr
     return bit_exact ? 0 : 3;
 }
 
+bool dispatch_command_help(const std::string &cmd) {
+    if (cmd == "encode") { print_encode_help(); return true; }
+    if (cmd == "decode") { print_decode_help(); return true; }
+    if (cmd == "convert") { print_convert_help(); return true; }
+    if (cmd == "verify") { print_verify_help(); return true; }
+    if (cmd == "tags-read") { print_tags_read_help(); return true; }
+    if (cmd == "tags-write") { print_tags_write_help(); return true; }
+    if (cmd == "benchmark") { print_benchmark_help(); return true; }
+    return false;
+}
+
 void print_usage() {
     std::printf(
         "7ZLAF Native CLI (%s) — C11/C++23 Zero-Python Engine\n"
-        "Usage:\n"
-        "  7zlaf-cli budget\n"
-        "  7zlaf-cli info <file.7zlaf>\n"
-        "  7zlaf-cli encode <in.wav> <out.7zlaf> [--backend <id>] [--profile Fast|Aggressive|Insane]\n"
-        "                   [--title T] [--artist A] [--album B] [--year Y] [--artwork <img_file>] [-f]\n"
-        "  7zlaf-cli decode <in.7zlaf> <out.wav> [--threads N]\n"
-        "  7zlaf-cli tags-read <media_file>\n"
-        "  7zlaf-cli tags-write <media_file> [--title T] [--artist A] [--album B] [--year Y]\n"
-        "                       [--genre G] [--track N] [--artwork <img_file>] [--remove-artwork]\n"
-        "  7zlaf-cli devices\n"
-        "  7zlaf-cli spectrum <file.7zlaf|file.wav>\n"
-        "  7zlaf-cli play <file.7zlaf|file.wav> [--device <hw_id>] [--exclusive] [--seconds N]\n"
-        "  7zlaf-cli cd-drives\n"
-        "  7zlaf-cli cd-toc <drive>\n"
-        "  7zlaf-cli cd-rip <drive> <track_num> <out.wav|out.7zlaf> [--fast|--secure|--paranoid]\n"
-        "                   [--c2] [--offset N] [--backend <id>] [-f]\n"
-        "  7zlaf-cli hwinfo\n"
-        "  7zlaf-cli convert <in.audio> <out.7zlaf> [--backend <id>] [-f]\n"
-        "  7zlaf-cli benchmark [--source <audio_file>] [--backend <id>] [--profile Fast|Aggressive|Insane]\n"
-        "  7zlaf-cli verify <file|dir> [--backend <id>] [--profile P] [--json] [--tamper]\n"
-        "                   Independent bit-exact round-trip check (PCM -> .7ZLAF -> PCM, byte + SHA-256)\n"
-        "  7zlaf-cli licenses            Show open-source licences and third-party notices\n"
-        "  7zlaf-cli version             Show version and licence summary\n"
-        "\nThird-party licences (0BSD, MIT, BSD-3-Clause, LGPL-3.0 Qt in the GUI): run '7zlaf-cli licenses'.\n",
+        "\nUsage: 7zlaf-cli [-q|--quiet] [-v|--verbose] <command> [args]\n"
+        "\nEncode / decode / verify:\n"
+        "  encode, decode, convert, verify, benchmark\n"
+        "Metadata:\n"
+        "  info, tags-read, tags-write\n"
+        "CD:\n"
+        "  cd-drives, cd-toc, cd-rip\n"
+        "Playback / analysis:\n"
+        "  devices, play, spectrum\n"
+        "System:\n"
+        "  budget, hwinfo\n"
+        "Other:\n"
+        "  version, licenses, completion, help\n",
         zlaf_version_string()
     );
+    print_common_footer();
+    std::printf("\nThird-party licences (0BSD, MIT, BSD-3-Clause, LGPL-3.0 Qt in the GUI): run '7zlaf-cli licenses'.\n");
 }
 
-void on_progress(const char *msg, void *) {
+void on_progress(const char *msg, void *user) {
+    const auto *rt = static_cast<const CliRuntime *>(user);
+    if (rt && rt->quiet) return;
     std::fprintf(stderr, "  %s\n", msg);
 }
 
 } // namespace
 
 int main(int argc, char **argv) {
+    std::vector<char *> fwd;
+    fwd.push_back(argv[0]);
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "-q" || a == "--quiet") {
+            g_cli.quiet = true;
+            continue;
+        }
+        if (a == "-v" || a == "--verbose") {
+            g_cli.verbose = true;
+            continue;
+        }
+        fwd.push_back(argv[i]);
+    }
+    argc = static_cast<int>(fwd.size());
+    argv = fwd.data();
+
     if (argc < 2) {
         print_usage();
         return 1;
@@ -221,6 +458,26 @@ int main(int argc, char **argv) {
     if (cmd == "help" || cmd == "--help" || cmd == "-h") {
         print_usage();
         return 0;
+    }
+    if (arg_is_help(argc, argv, 2) && dispatch_command_help(cmd)) {
+        return 0;
+    }
+    if (cmd == "completion" && argc >= 3) {
+        const std::string shell = argv[2];
+        if (shell == "bash") {
+            print_completion_bash();
+            return 0;
+        }
+        if (shell == "powershell" || shell == "pwsh") {
+            print_completion_powershell();
+            return 0;
+        }
+        fail_op("Unknown completion target", shell.c_str(), "Use: 7zlaf-cli completion bash | powershell");
+        return 1;
+    }
+    if (cmd == "completion") {
+        std::fprintf(stderr, "Usage: 7zlaf-cli completion bash | powershell\n");
+        return 1;
     }
 
     if (cmd == "budget") {
@@ -255,7 +512,7 @@ int main(int argc, char **argv) {
         zlaf_probe_info_t info{};
         int rc = zlaf_probe_file(argv[2], 1, &info);
         if (rc != ZLAF_OK) {
-            std::fprintf(stderr, "Error probing '%s': %s (%d)\n", argv[2], zlaf_status_message(rc), rc);
+            fail_op("Cannot read .7ZLAF file metadata", zlaf_status_message(rc), "Check the path and that the file is a valid .7ZLAF archive.");
             return 2;
         }
         std::printf(
@@ -288,6 +545,10 @@ int main(int argc, char **argv) {
     }
 
     if (cmd == "encode" && argc >= 4) {
+        if (arg_is_help(argc, argv, 2)) {
+            print_encode_help();
+            return 0;
+        }
         const char *in_wav = argv[2];
         const char *out_7z = argv[3];
         const char *backend = ZLAF_BACKEND_V6_STANDARD;
@@ -307,12 +568,13 @@ int main(int argc, char **argv) {
             else if (a == "--year" && i + 1 < argc) tags["year"] = argv[++i];
             else if (a == "--artwork" && i + 1 < argc) {
                 if (!zlaf::read_file_bytes(zlaf::path_from_utf8(argv[++i]), art)) {
-                    std::fprintf(stderr, "Failed to read artwork file.\n");
+                    fail_op("Cannot read artwork file", argv[i], "Check the image path exists and is readable.");
                     return 2;
                 }
             }
         }
 
+        verbose_note((std::string("encode backend=") + backend + " profile=" + profile).c_str());
         std::string tags_json = zlaf::serialize_flat_json_object(tags);
         zlaf_encode_options_t opts{};
         opts.backend = backend;
@@ -321,11 +583,15 @@ int main(int argc, char **argv) {
         opts.artwork_data = art.empty() ? nullptr : art.data();
         opts.artwork_len = art.size();
         opts.progress_cb = on_progress;
+        opts.progress_user_data = &g_cli;
 
         zlaf_encode_stats_t stats{};
         int rc = zlaf_encode_wav_to_v5_file(in_wav, out_7z, overwrite ? 1 : 0, &opts, &stats);
         if (rc != ZLAF_OK) {
-            std::fprintf(stderr, "Encode failed: %s (%d)\n", zlaf_status_message(rc), rc);
+            fail_op(
+                "Encode failed",
+                zlaf_status_message(rc),
+                "Input must be a PCM WAV; use -f to overwrite an existing output file, or pick another --backend.");
             return 2;
         }
         std::printf(
@@ -348,15 +614,20 @@ int main(int argc, char **argv) {
     }
 
     if (cmd == "decode" && argc >= 4) {
+        if (arg_is_help(argc, argv, 2)) {
+            print_decode_help();
+            return 0;
+        }
         int32_t threads = 0;
         for (int i = 4; i < argc; ++i) {
             if (std::strcmp(argv[i], "--threads") == 0 && i + 1 < argc) {
                 threads = std::atoi(argv[++i]);
             }
         }
+        verbose_note(threads > 0 ? (std::string("decode threads=") + std::to_string(threads)).c_str() : "decode threads=auto");
         int rc = zlaf_decode_file_to_wav(argv[2], argv[3], threads, nullptr);
         if (rc != ZLAF_OK) {
-            std::fprintf(stderr, "Decode failed: %s (%d)\n", zlaf_status_message(rc), rc);
+            fail_op("Decode failed", zlaf_status_message(rc), "Check the input is a valid .7ZLAF file and the output path is writable.");
             return 2;
         }
         std::printf("Decoded '%s' -> '%s'\n", argv[2], argv[3]);
@@ -364,10 +635,14 @@ int main(int argc, char **argv) {
     }
 
     if (cmd == "tags-read" && argc >= 3) {
+        if (arg_is_help(argc, argv, 2)) {
+            print_tags_read_help();
+            return 0;
+        }
         zlaf_media_tags_t t{};
         int rc = zlaf_read_media_tags(argv[2], &t);
         if (rc != ZLAF_OK) {
-            std::fprintf(stderr, "tags-read failed: %s (%d)\n", zlaf_status_message(rc), rc);
+            fail_op("tags-read failed", zlaf_status_message(rc), "Use a supported audio file or .7ZLAF with readable metadata.");
             return 2;
         }
         std::printf(
@@ -382,6 +657,10 @@ int main(int argc, char **argv) {
     }
 
     if (cmd == "tags-write" && argc >= 3) {
+        if (arg_is_help(argc, argv, 2)) {
+            print_tags_write_help();
+            return 0;
+        }
         zlaf_media_tags_t cur{};
         zlaf_read_media_tags(argv[2], &cur);
 
@@ -404,7 +683,7 @@ int main(int argc, char **argv) {
             else if (a == "--artwork" && i + 1 < argc) {
                 if (!zlaf::read_file_bytes(zlaf::path_from_utf8(argv[++i]), art)) {
                     zlaf_free_media_tags(&cur);
-                    std::fprintf(stderr, "Failed to read artwork file.\n");
+                    fail_op("Cannot read artwork file", argv[i], "Check the image path exists and is readable.");
                     return 2;
                 }
                 std::free(cur.artwork_data);
@@ -417,7 +696,7 @@ int main(int argc, char **argv) {
         int rc = zlaf_write_media_tags(argv[2], &cur, has_text ? 1 : 0, has_art ? 1 : 0, rm_art ? 1 : 0);
         zlaf_free_media_tags(&cur);
         if (rc != ZLAF_OK) {
-            std::fprintf(stderr, "tags-write failed: %s (%d)\n", zlaf_status_message(rc), rc);
+            fail_op("tags-write failed", zlaf_status_message(rc), "Ensure the file format supports tag updates and the path is writable.");
             return 2;
         }
         std::printf("Updated tags in '%s'.\n", argv[2]);
@@ -666,6 +945,7 @@ int main(int argc, char **argv) {
         ropts.encode_opts.backend = ZLAF_BACKEND_V6_STANDARD;
         ropts.encode_opts.classic_profile = "Fast";
         ropts.progress_cb = on_progress;
+        ropts.progress_user_data = &g_cli;
 
         std::string out_s = out_path;
         if (out_s.size() >= 6 && (out_s.substr(out_s.size() - 6) == ".7zlaf" || out_s.substr(out_s.size() - 6) == ".7ZLAF")) {
@@ -714,6 +994,10 @@ int main(int argc, char **argv) {
     }
 
     if (cmd == "verify" && argc >= 3) {
+        if (arg_is_help(argc, argv, 2)) {
+            print_verify_help();
+            return 0;
+        }
         const char *backend = ZLAF_BACKEND_V6_STANDARD;
         const char *profile = "Fast";
         bool json = false, tamper = false;
@@ -752,6 +1036,10 @@ int main(int argc, char **argv) {
     }
 
     if (cmd == "convert" && argc >= 4) {
+        if (arg_is_help(argc, argv, 2)) {
+            print_convert_help();
+            return 0;
+        }
         const char *in_p = argv[2];
         const char *out_p = argv[3];
         const char *backend = ZLAF_BACKEND_V6_STANDARD;
@@ -761,15 +1049,17 @@ int main(int argc, char **argv) {
             if (a == "-f" || a == "--overwrite") overwrite = true;
             else if (a == "--backend" && i + 1 < argc) backend = argv[++i];
         }
+        verbose_note((std::string("convert backend=") + backend).c_str());
         zlaf_encode_options_t opts{};
         opts.backend = backend;
         opts.classic_profile = "Fast";
         opts.progress_cb = on_progress;
+        opts.progress_user_data = &g_cli;
         zlaf_encode_stats_t st{};
         char err[256]{};
         int rc = zlaf_convert_any_audio_to_v5_file(in_p, out_p, overwrite ? 1 : 0, &opts, &st, err, sizeof(err));
         if (rc != ZLAF_OK) {
-            std::fprintf(stderr, "convert failed: %s\n", err[0] ? err : zlaf_status_message(rc));
+            fail_op("convert failed", err[0] ? err : zlaf_status_message(rc), "Use a supported input format, writable output path, and -f to overwrite.");
             return 2;
         }
         std::printf(
@@ -780,6 +1070,10 @@ int main(int argc, char **argv) {
     }
 
     if (cmd == "benchmark") {
+        if (arg_is_help(argc, argv, 2)) {
+            print_benchmark_help();
+            return 0;
+        }
         const char *src = nullptr;
         const char *backend = ZLAF_BACKEND_V6_STANDARD;
         const char *profile = "Fast";
@@ -789,16 +1083,18 @@ int main(int argc, char **argv) {
             else if (a == "--backend" && i + 1 < argc) backend = argv[++i];
             else if (a == "--profile" && i + 1 < argc) profile = argv[++i];
         }
+        verbose_note((std::string("benchmark backend=") + backend + " profile=" + profile).c_str());
         zlaf_benchmark_result_t res{};
-        int rc = zlaf_run_encoder_benchmark(src, backend, profile, 30.0, nullptr, on_progress, nullptr, &res);
+        int rc = zlaf_run_encoder_benchmark(src, backend, profile, 30.0, nullptr, on_progress, &g_cli, &res);
         if (rc != ZLAF_OK || !res.passed) {
-            std::fprintf(stderr, "benchmark failed: %s\n", res.error_message[0] ? res.error_message : zlaf_status_message(rc));
+            fail_op("benchmark failed", res.error_message[0] ? res.error_message : zlaf_status_message(rc), nullptr);
             return 2;
         }
         std::printf("%s\n", res.raw_log);
         return 0;
     }
 
+    fail_op("Unknown command", cmd.c_str(), "Run '7zlaf-cli --help' for the command list.");
     print_usage();
     return 1;
 }
