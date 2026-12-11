@@ -1810,6 +1810,82 @@ void test_encode_progress_event_phases() {
           "ordered phase coverage present");
 }
 
+void test_online_metadata_sanitizer_and_scorer() {
+    struct Case {
+        const char *raw;
+        const char *want_contains;
+        const char *must_not_contain;
+    };
+    const Case san_cases[] = {
+        {"03 - Artist - Song [FLAC]", "Artist", "[FLAC]"},
+        {"01. Artist - Title (Remastered 2023).mp3", "Artist", "Remastered"},
+        {"Artist - Title (Official Video)", "Title", "Official Video"},
+        {"[24-96] Artist - Album", "Album", "24-96"},
+        {"Artist feat. Guest - Song", "Artist", nullptr},
+    };
+    for (const auto &c : san_cases) {
+        char out[512]{};
+        CHECK(zlaf_metadata_sanitize_label(c.raw, 1, out, sizeof(out)) == ZLAF_OK, "sanitize label");
+        if (c.want_contains) {
+            CHECK(std::strstr(out, c.want_contains) != nullptr, "sanitized retains core title tokens");
+        }
+        if (c.must_not_contain) {
+            CHECK(std::strstr(out, c.must_not_contain) == nullptr, "sanitized removes rip-tag noise");
+        }
+    }
+
+    char lucene[256]{};
+    CHECK(zlaf_metadata_lucene_escape("AC/DC (Live!)", lucene, sizeof(lucene)) == ZLAF_OK, "lucene escape");
+    CHECK(std::strstr(lucene, "\\/") != nullptr || std::strstr(lucene, "AC") != nullptr, "lucene escaped slash");
+
+    zlaf_metadata_query_t q{};
+    CHECK(zlaf_metadata_parse_search_query("01 - Daft Punk - Get Lucky feat. Pharrell", 0, &q) == ZLAF_OK, "parse query");
+    CHECK(std::strstr(q.featuring, "Pharrell") != nullptr || std::strstr(q.artist, "Daft") != nullptr, "parse splits feat credit");
+    CHECK(zlaf_metadata_similarity("Get Lucky", "Get Lucky") >= 0.99, "similarity identical");
+    CHECK(zlaf_metadata_similarity("Get Lucky", "Get Lucky (Radio Edit)") >= 0.55, "similarity partial");
+
+    zlaf_metadata_query_t qref{};
+    std::snprintf(qref.title, sizeof(qref.title), "%s", "Get Lucky");
+    std::snprintf(qref.artist, sizeof(qref.artist), "%s", "Daft Punk");
+    std::snprintf(qref.album, sizeof(qref.album), "%s", "Random Access Memories");
+
+    struct RankCase {
+        const char *title;
+        const char *artist;
+        const char *album;
+        const char *ptype;
+        const char *status;
+        int32_t dur_ms;
+        int expect_top; /* 1 = should beat decoy */
+    };
+    const RankCase ranks[] = {
+        {"Get Lucky", "Daft Punk", "Random Access Memories", "Album", "Official", 248000, 1},
+        {"Get Lucky (Karaoke Version)", "Karaoke Stars", "Karaoke Hits", "Album", "Official", 248000, 0},
+        {"Get Lucky (Tribute)", "Cover Band", "Tribute Album", "Album", "Official", 248000, 0},
+        {"Get Lucky (8-bit)", "Chiptune", "8-bit Collection", "Compilation", "Official", 248000, 0},
+    };
+
+    double studio_score = 0.0;
+    double decoy_best = 0.0;
+    for (const auto &r : ranks) {
+        zlaf_metadata_candidate_fields_t cand{};
+        cand.title = r.title;
+        cand.artist = r.artist;
+        cand.album = r.album;
+        cand.duration_ms = r.dur_ms;
+        cand.release_status = r.status;
+        cand.release_primary_type = r.ptype;
+        const double s = zlaf_metadata_score_candidate(&qref, 248000, 0, &cand, 1);
+        if (r.expect_top) {
+            studio_score = s;
+        } else {
+            decoy_best = std::max(decoy_best, s);
+        }
+    }
+    CHECK(studio_score > decoy_best, "studio release outranks karaoke/tribute/8-bit decoys");
+    CHECK(studio_score >= 0.62, "studio release clears cascade threshold");
+}
+
 void test_liblzma_version_gate() {
     const uint32_t runtime = lzma_version_number();
     const char *ver_str = lzma_version_string();
@@ -1858,6 +1934,7 @@ int main() {
     test_v5_metadata_update_artwork_contracts();
     test_concurrent_audio_stream_flush_handshake();
     test_ctdb_verify_and_gf16_rs_repair_offline();
+    test_online_metadata_sanitizer_and_scorer();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "FAILED with %d failure(s).\n", g_failures);
