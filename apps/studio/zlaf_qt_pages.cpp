@@ -2245,18 +2245,21 @@ void ConversionPage::refresh_encoder_notice() {
 }
 
 void ConversionPage::update_buttons() {
-    if (!isVisible()) return;
     const bool busy = media_->has_job(QStringLiteral("Task"));
-    const auto spec = get_encoder_backend_spec(selected_encoder_backend());
-    const bool prof_en = !busy && spec.supports_profile_selection;
-    setEnabledIfChanged(profile_, prof_en);
-    setEnabledIfChanged(profile_label_, prof_en);
+    /* Override checkbox lives in Settings; keep artist/album/year enablement in sync even
+     * when Batch Converter is hidden so Settings toggles and self-tests take effect. */
     if (batch_) {
         const bool ov_en = !busy && override_tags_ && override_tags_->isChecked();
         setEnabledIfChanged(artist_edit_, ov_en);
         setEnabledIfChanged(album_edit_, ov_en);
         setEnabledIfChanged(year_edit_, ov_en);
-    } else {
+    }
+    if (!isVisible()) return;
+    const auto spec = get_encoder_backend_spec(selected_encoder_backend());
+    const bool prof_en = !busy && spec.supports_profile_selection;
+    setEnabledIfChanged(profile_, prof_en);
+    setEnabledIfChanged(profile_label_, prof_en);
+    if (!batch_) {
         if (title_edit_) setEnabledIfChanged(title_edit_, !busy);
         setEnabledIfChanged(artist_edit_, !busy);
         setEnabledIfChanged(album_edit_, !busy);
