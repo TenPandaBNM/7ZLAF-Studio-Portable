@@ -27,7 +27,7 @@ The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studi
   - `7zlaf-studio.ico`, `7zlaf-studio-icon.png`, `7zlaf-studio.svg`, `default-album-art.png`, and `full-changelog.html` (embedded into `7ZLAF-Studio` via Qt `AUTORCC`).
 - **`third_party/` — Pinned Native C/C++ Builders & License Notices**
   - `third_party/hwinfo/`: CMake builder for pinned `MIT` `lfreist/hwinfo` 2.0.0 + `PCI-IDS-LICENSE.txt`.
-  - `third_party/licenses/`: Tracked third-party license texts including `liblzma-COPYING.0BSD.txt` (`0BSD` license notice for Tukaani `liblzma` `v5.8.1`), `lfreist-hwinfo-MIT.txt`, `LGPL-3.0.txt`, `GPL-3.0.txt`, and `Qt6-LGPL-NOTICE.txt`.
+  - `third_party/licenses/`: Tracked third-party license texts including `liblzma-COPYING.0BSD.txt` (`0BSD` license notice for Tukaani `liblzma` `v5.8.5`), `lfreist-hwinfo-MIT.txt`, `LGPL-3.0.txt`, `GPL-3.0.txt`, and `Qt6-LGPL-NOTICE.txt`.
 - **`scripts/` — Build & Maintenance Tooling**
   - `scripts/build.py`: Cross-platform CMake + Ninja + `hwinfo` + `windeployqt` builder and CTest runner.
   - `scripts/sync_changelog.py`: Offline `assets/full-changelog.html` generator.
@@ -124,7 +124,7 @@ Worker budgets query in-process `lfreist/hwinfo` logical CPUs (with OS fallback)
 | Component | License | Linkage in `7ZLAF-Studio` (`0.0.6.1-beta2-cpp`) |
 |---|---|---|
 | `lib7zlaf` (`7zlaf_core` + `gui_qt`) | First-party project code | In-process C11/C++23 (`7zlaf_core.dll` / `7zlaf_static`) |
-| Tukaani `liblzma` (`v5.8.1`, `third_party/licenses/liblzma-COPYING.0BSD.txt`) | `0BSD` (Zero-Clause BSD) | Statically compiled into `7zlaf_core` |
+| Tukaani `liblzma` (`v5.8.5`, `third_party/licenses/liblzma-COPYING.0BSD.txt`) | `0BSD` (Zero-Clause BSD) | Statically compiled into `7zlaf_core` |
 | `lfreist/hwinfo` 2.0.0 + PCI IDs | `MIT` + `BSD-3-Clause` | Statically linked into `7zlaf_core` |
 | Qt 6.8 (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg`) | `LGPL-3.0-only` / `LGPL-3.0-or-later` | Dynamically linked shared libraries (excludes GPL-only `Qt6VirtualKeyboard`) |
 | Windows / Linux OS APIs (WASAPI, Media Foundation, WinHTTP, DXGI, ALSA) | System runtime | Dynamic OS system interfaces |

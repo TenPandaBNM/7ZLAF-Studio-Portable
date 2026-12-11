@@ -40,7 +40,7 @@ if(NOT ZLAF_LZMA_TARGET)
     FetchContent_Declare(
         xz_liblzma
         GIT_REPOSITORY https://github.com/tukaani-project/xz.git
-        GIT_TAG v5.8.1
+        GIT_TAG v5.8.5
         GIT_SHALLOW TRUE
     )
     FetchContent_MakeAvailable(xz_liblzma)

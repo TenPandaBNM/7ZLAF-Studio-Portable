@@ -14,7 +14,7 @@ ZLAF_API const char *zlaf_license_notice(void) {
         "and third-party online metadata or cover art remain governed by their own terms listed below.\n"
         "\n"
         "Third-party components in this build:\n"
-        "- XZ Utils liblzma 5.8.1 (statically linked) - 0BSD (Zero-Clause BSD).\n"
+        "- XZ Utils liblzma 5.8.5 (statically linked) - 0BSD (Zero-Clause BSD).\n"
         "- lfreist/hwinfo 2.0.0 (statically linked) - MIT License.\n"
         "- PCI ID database (embedded data) - BSD-3-Clause option.\n"
         "- Qt 6 (Core, Gui, Widgets, Network, Svg and standard plugins; dynamically linked, unmodified) - "

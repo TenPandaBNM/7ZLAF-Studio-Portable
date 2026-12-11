@@ -62,7 +62,7 @@ bundled alongside each release package (`licenses/` on Windows,
 
 1. Desktop Native Core & CLI (`7zlaf_core`, `7ZLAF-Studio`, `7zlaf-cli`)
 ------------------------------------------------------------------------
-- **Tukaani `liblzma` (`v5.8.1`)** — Zero-Clause BSD (`0BSD`).
+- **Tukaani `liblzma` (`v5.8.5`)** — Zero-Clause BSD (`0BSD`).
   Statically compiled into `lib7zlaf` for `.7ZLAF` v1–v5 and `7ZART` LZMA2
   streams. Full text: `licenses/liblzma-COPYING.0BSD.txt`.
 - **`lfreist/hwinfo` (`2.0.0`) & PCI ID Database** — `MIT` and `BSD-3-Clause`
