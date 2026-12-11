@@ -64,7 +64,7 @@ PREVIEW_HISTORY = (
     )),
     ("0.0.6.1-beta2-cpp", (
         "Bumps FetchContent liblzma from v5.8.1 to v5.8.5 with build.py cache purge/--refresh-deps and test_lib7zlaf version gates.",
-        "Targets Qt 6.12.1 packaging (Windows MSI / Flatpak org.kde.Platform 6.12 / AppImage aqtinstall) with LGPL notice refresh.",
+        "Recommends the latest available Qt 6 for packaging (Windows MSI / Flatpak org.kde.Platform / AppImage aqtinstall) with LGPL notice refresh.",
         "Adds Diagnostics verbose telemetry and ZLAF Logs export under applicationDirPath with read-only fallback.",
         "Decouples spectrum visualizer FFT from the transport tick (PreciseTimer pacing) and syncs V5/V6 encoder UI chrome to Settings.",
         "Elevates Android 7ZLAF Player to 0.0.0.4-a with loop/shuffle/volume/EQ/spectrum, Settings, SAF tag writer, and opt-in HTTPS lookup.",

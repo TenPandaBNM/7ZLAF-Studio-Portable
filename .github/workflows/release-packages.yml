@@ -73,25 +73,34 @@ jobs:
             file \
             curl
 
-      - name: Install Qt 6.12.1 via aqtinstall
+      - name: Install latest available Qt 6 via aqtinstall
         if: ${{ inputs.reuse_artifact_run_id == '' }}
         run: |
           set -euo pipefail
           python3 -m pip install --user 'aqtinstall>=3.1'
           AQT_ROOT="$RUNNER_TEMP/Qt"
-          # Qt 6.12.1: Wayland client and Svg are in qtbase; only optional modules need -m (no qtwayland/qtsvg).
-          python3 -m aqt install-qt linux desktop 6.12.1 linux_gcc_64 -O "$AQT_ROOT" -m qtimageformats
-          echo "CMAKE_PREFIX_PATH=$AQT_ROOT/6.12.1/gcc_64" >> "$GITHUB_ENV"
-          echo "PATH=$AQT_ROOT/6.12.1/gcc_64/bin:$PATH" >> "$GITHUB_ENV"
-          echo "ZLAF_AQT_QT_ROOT=$AQT_ROOT/6.12.1/gcc_64" >> "$GITHUB_ENV"
+          # Prefer the newest Qt 6 desktop listing on the mirrors; no hard patch pin.
+          QT_VER="$(python3 -m aqt list-qt linux desktop \
+            | tr ' ' '\n' | grep -E '^6\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+          test -n "$QT_VER"
+          echo "Selected Qt ${QT_VER} (latest listed for linux desktop)"
+          # Wayland client and Svg ship in qtbase for current Qt 6; only optional modules need -m.
+          python3 -m aqt install-qt linux desktop "$QT_VER" linux_gcc_64 -O "$AQT_ROOT" -m qtimageformats
+          QT_PREFIX="$(find "$AQT_ROOT" -type f -path '*/gcc_64/bin/qmake' | head -n 1 | xargs -r dirname | xargs -r dirname)"
+          if [[ -z "$QT_PREFIX" || ! -d "$QT_PREFIX" ]]; then
+            QT_PREFIX="$(echo "$AQT_ROOT"/*/gcc_64)"
+          fi
+          test -d "$QT_PREFIX"
+          echo "CMAKE_PREFIX_PATH=$QT_PREFIX" >> "$GITHUB_ENV"
+          echo "PATH=$QT_PREFIX/bin:$PATH" >> "$GITHUB_ENV"
+          echo "ZLAF_AQT_QT_ROOT=$QT_PREFIX" >> "$GITHUB_ENV"
+          echo "ZLAF_AQT_QT_VERSION=$QT_VER" >> "$GITHUB_ENV"
 
       - name: Build native C11/C++23 Linux binaries & run CTest verification suite
         if: ${{ inputs.reuse_artifact_run_id == '' }}
-        env:
-          ZLAF_REQUIRE_QT_612: "ON"
         run: python3 scripts/build.py --test
 
-      - name: Stage LGPL-3.0 Qt 6.12.1 Wayland runtime & build Linux x86_64 AppImage
+      - name: Stage LGPL-3.0 Qt 6 Wayland runtime & build Linux x86_64 AppImage
         if: ${{ inputs.reuse_artifact_run_id == '' }}
         run: |
           set -euo pipefail

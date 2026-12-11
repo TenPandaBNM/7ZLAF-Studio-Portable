@@ -123,8 +123,7 @@ if (-not (Test-Path -LiteralPath $qwindowsStage -PathType Leaf)) {
 	$repoDrive = Split-Path -Qualifier $repoRoot
 	foreach ($qtRoot in @(
 		$(if ($env:QT_ROOT_DIR) { $env:QT_ROOT_DIR }),
-		$(if ($repoDrive) { Join-Path "$repoDrive\" 'Qt\6.12.1\msvc2022_64' }),
-		'F:\Qt\6.12.1\msvc2022_64',
+		$(if ($env:CMAKE_PREFIX_PATH) { ($env:CMAKE_PREFIX_PATH -split ';' | Select-Object -First 1) }),
 		$(if ($repoDrive) { Join-Path "$repoDrive\" 'Qt' }),
 		'F:\Qt',
 		'C:\Qt'

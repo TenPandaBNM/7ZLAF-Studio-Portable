@@ -2,8 +2,10 @@
 ===================================================================
 
 7ZLAF Studio dynamically links unmodified shared libraries from The Qt Company's
-Qt 6 C++ framework (version 6.12.1 on Windows x64 packaging target; org.kde.Platform
-6.12 / aqtinstall Qt 6.12.1 on Linux Wayland packaging):
+Qt 6 C++ framework. Packaging recommends the latest Qt 6 Widgets SDK available
+for each platform (Windows MSI / AppImage via aqtinstall or a local install;
+Linux Flatpak via Flathub `org.kde.Platform`). No hard Qt patch-version pin is
+enforced by the build:
 
   - Qt6Core
   - Qt6Gui
@@ -24,8 +26,8 @@ shared libraries (such as the Windows x64 MSI and Linux AppImages built with
 (`qtbase-*.spdx`, `qtimageformats-*.spdx`, `qtsvg-*.spdx`, and
 `qttranslations-*.spdx` when Qt translations are deployed) identifying
 third-party components embedded within those Qt 6 binaries; the Linux Flatpak
-uses the `org.kde.Platform//6.12` runtime and AppImage/CI builds target Qt 6.12.1
-via aqtinstall when not using the Flatpak runtime.
+uses the Flathub `org.kde.Platform` runtime, and AppImage/CI builds install the
+newest listed Qt 6 desktop toolchain via aqtinstall when not using Flatpak.
 
 2. Shared Library Replacement & Reverse-Engineering Allowance
 -------------------------------------------------------------
@@ -39,10 +41,11 @@ libraries.
 
 3. Corresponding Source Code for Qt 6
 -------------------------------------
-7ZLAF Studio packaging targets unmodified upstream Qt 6.12.1 binaries. Official
-Qt 6.12.1 source archives are published by The Qt Company at:
-  - https://download.qt.io/official_releases/qt/6.12/6.12.1/single/
+7ZLAF Studio packaging uses unmodified upstream Qt 6 binaries from The Qt Company
+(or the matching Flathub KDE Platform runtime on Flatpak). Official Qt 6 source
+archives are published by The Qt Company at:
+  - https://download.qt.io/official_releases/qt/
   - https://code.qt.io/cgit/qt/qt5.git/
 If you obtained a binary distribution of 7ZLAF Studio from a distributor, you may
-also request the exact corresponding Qt 6.12.1 library source code from that
-distributor under the terms of GNU LGPL version 3 Section 4.
+also request the corresponding Qt 6 library source for the version actually shipped
+in that build from that distributor under the terms of GNU LGPL version 3 Section 4.

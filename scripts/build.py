@@ -321,8 +321,6 @@ def main() -> None:
         cfg_cmd.append(f"-DCMAKE_PREFIX_PATH={qt_prefix.as_posix()}")
     elif env.get("CMAKE_PREFIX_PATH"):
         cfg_cmd.append(f"-DCMAKE_PREFIX_PATH={env['CMAKE_PREFIX_PATH']}")
-    if env.get("ZLAF_REQUIRE_QT_612", "").strip() in ("1", "ON", "on", "true", "TRUE"):
-        cfg_cmd.append("-DZLAF_REQUIRE_QT_612=ON")
     extra_cmake = env.get("ZLAF_CMAKE_ARGS", "").strip()
     if extra_cmake:
         cfg_cmd.extend(extra_cmake.split())

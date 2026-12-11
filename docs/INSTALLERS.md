@@ -15,7 +15,7 @@ Following `0.0.6.0-rc1`, Windows MSI, Linux Flatpak, and Linux AppImage installe
 
 ## Windows MSI (`0.0.6.1-rc2`, run from `packaging\windows\`)
 
-1. Install CMake >= 3.22, Ninja, Visual Studio 2022/2026 C++ build tools + Windows SDK, and official Qt 6.12+ MSVC x64 (`qtbase`, `qtimageformats`, `qtsvg`; auto-detected from `QT_ROOT_DIR`, `CMAKE_PREFIX_PATH`, `F:\Qt`, or `C:\Qt`).
+1. Install CMake >= 3.22, Ninja, Visual Studio 2022/2026 C++ build tools + Windows SDK, and an official Qt 6 MSVC x64 Widgets SDK (`qtbase`, `qtimageformats`, `qtsvg`; latest available recommended; auto-detected from `QT_ROOT_DIR`, `CMAKE_PREFIX_PATH`, `F:\Qt`, or `C:\Qt`).
 2. From the repository root, build and verify the native C11/C++23 + Qt 6 suite:
    ```powershell
    python scripts\build.py --test

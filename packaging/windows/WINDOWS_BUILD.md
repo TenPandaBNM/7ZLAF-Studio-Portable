@@ -2,7 +2,7 @@
 
 ## Primary Native C++23 Build (`CMakeLists.txt` + `scripts/build.py`)
 
-`0.0.6.1-rc2` compiles `7ZLAF Studio` directly to native x64 C11/C++23 binaries using MSVC, CMake >= 3.22, Ninja, and Qt 6.12+ (`qtbase`, `qtimageformats`, `qtsvg`), eliminating Python, PyInstaller, PySide6, NumPy, OpenBLAS, GPL Mutagen, PortAudio, and Tcl/Tk from the desktop runtime:
+`0.0.6.1-rc2` compiles `7ZLAF Studio` directly to native x64 C11/C++23 binaries using MSVC, CMake >= 3.22, Ninja, and a Qt 6 Widgets SDK (`qtbase`, `qtimageformats`, `qtsvg`; latest available recommended), eliminating Python, PyInstaller, PySide6, NumPy, OpenBLAS, GPL Mutagen, PortAudio, and Tcl/Tk from the desktop runtime:
 
 1. From the repository root, run:
    ```powershell
