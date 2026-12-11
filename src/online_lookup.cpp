@@ -916,21 +916,26 @@ void strip_leading_track_no(std::string &s) {
 
 bool rip_tag_content(std::string_view inner) noexcept {
     static constexpr std::string_view keys[] = {
-        "flac", "wav", "mp3", "320k", "24-96", "24bit", "16bit", "lossless",
+        "flac", "wav", "mp3", "320k", "24 96", "24bit", "16bit", "lossless",
         "official video", "remaster", "remastered", "hd", "hq", "digital download"
     };
-    std::string folded;
-    folded.reserve(inner.size());
-    for (unsigned char c : inner) {
-        if (c == '-' || c == '_' || ascii_isspace(c)) {
-            folded.push_back(' ');
-        } else {
-            folded.push_back(static_cast<char>(ascii_fold(c)));
+    auto fold_key = [](std::string_view in) {
+        std::string folded;
+        folded.reserve(in.size());
+        for (unsigned char c : in) {
+            if (c == '-' || c == '_' || ascii_isspace(c)) {
+                folded.push_back(' ');
+            } else {
+                folded.push_back(static_cast<char>(ascii_fold(c)));
+            }
         }
-    }
-    collapse_ws(folded);
+        collapse_ws(folded);
+        return folded;
+    };
+    const std::string folded = fold_key(inner);
     for (const std::string_view key : keys) {
-        if (folded == key || contains_ascii_ci(folded, key)) {
+        const std::string k = fold_key(key);
+        if (folded == k || contains_ascii_ci(folded, k)) {
             return true;
         }
     }
@@ -985,8 +990,9 @@ std::string sanitize_metadata_label(std::string_view raw, bool treat_as_filename
     std::string s(raw);
     if (treat_as_filename) strip_extension(s);
     strip_leading_track_no(s);
-    fold_punctuation_utf8(s);
+    /* Strip [FLAC] / (Official Video) before punctuation folding destroys brackets. */
     strip_rip_tags(s);
+    fold_punctuation_utf8(s);
     collapse_ws(s);
     return s;
 }
@@ -1336,9 +1342,16 @@ ZLAF_API int zlaf_metadata_parse_search_query(
     }
 
     std::string main_artist(out->artist);
-  std::string feat;
+    std::string feat;
     zlaf::split_feat_credit(main_artist, feat);
     copy_cstr(out->artist, sizeof(out->artist), main_artist);
+    std::string main_title(out->title);
+    std::string feat_title;
+    zlaf::split_feat_credit(main_title, feat_title);
+    copy_cstr(out->title, sizeof(out->title), main_title);
+    if (!feat_title.empty() && feat.empty()) {
+        feat = std::move(feat_title);
+    }
     if (!feat.empty()) {
         copy_cstr(out->featuring, sizeof(out->featuring), feat);
     }
