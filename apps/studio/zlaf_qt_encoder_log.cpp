@@ -1,7 +1,5 @@
 #include "zlaf_qt_encoder_log.hpp"
 
-#include <QTextCursor>
-
 namespace zlaf::qt {
 
 namespace {
@@ -47,7 +45,8 @@ void EncoderLogSink::event_trampoline(const zlaf_encode_progress_event_t *event,
 }
 
 void EncoderLogSink::push_event(const zlaf_encode_progress_event_t *event) {
-    if (!event || event->struct_size < sizeof(uint32_t)) return;
+    /* Reject undersized events so we never read past the caller's POD layout. */
+    if (!event || event->struct_size < sizeof(zlaf_encode_progress_event_t)) return;
     EncoderLogEntry e;
     e.phase = event->phase;
     e.progress_01 = event->progress_01;
@@ -124,9 +123,7 @@ void EncoderLogSink::flush() {
     for (const EncoderLogEntry &e : batch) {
         const QString line = format_entry(e);
         if (edit_) {
-            QTextCursor cur = edit_->textCursor();
-            cur.movePosition(QTextCursor::End);
-            edit_->setTextCursor(cur);
+            /* appendPlainText already inserts at end; avoid setTextCursor focus/selection theft. */
             edit_->appendPlainText(line);
         }
         if (diag_) {

@@ -277,30 +277,47 @@ void PlaybackOutputSettingsWidget::update_controls() {
     const bool busy = media_->has_job(QStringLiteral("DecodeTrack")) ||
                       media_->has_job(QStringLiteral("OutputDevices")) ||
                       media_->is_closing();
-    if (exclusive_) exclusive_->setEnabled(!busy);
-    devices_->setEnabled(!busy);
-    refresh_->setEnabled(!busy);
+    if (exclusive_) setEnabledIfChanged(exclusive_, !busy);
+    setEnabledIfChanged(devices_, !busy);
+    setEnabledIfChanged(refresh_, !busy);
 }
 
 int PlaybackOutputSettingsWidget::set_device_inventory(const std::vector<AudioEndpointChoice> &devices) {
     inventory_ = devices;
     const QString previous = devices_->currentData().toString();
-    QSignalBlocker blocker(devices_);
-    devices_->clear();
-    devices_->addItem(QStringLiteral("System Default (Shared)"), QStringLiteral(""));
+    QStringList labels;
+    QVariantList keys;
+    labels << QStringLiteral("System Default (Shared)");
+    keys << QStringLiteral("");
     int count = 0;
     for (const auto &d : devices) {
         if (d.key.isEmpty()) continue;
         const QString lbl = d.host_api.isEmpty() ? d.name : QStringLiteral("%1 (%2)").arg(d.name, d.host_api);
-        devices_->addItem(lbl, d.key);
+        labels << lbl;
+        keys << d.key;
         ++count;
     }
-    int idx = devices_->findData(previous);
-    if (idx < 0 && !previous.isEmpty()) {
-        devices_->addItem(QStringLiteral("Unavailable: %1").arg(previous), previous);
-        idx = devices_->count() - 1;
+    if (!previous.isEmpty()) {
+        bool found = false;
+        for (const QVariant &k : keys) {
+            if (k.toString() == previous) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            labels << QStringLiteral("Unavailable: %1").arg(previous);
+            keys << previous;
+        }
     }
-    devices_->setCurrentIndex(std::max(0, idx));
+    if (!syncComboItemsIfChanged(devices_, labels, keys)) {
+        return count;
+    }
+    int idx = devices_->findData(previous);
+    if (idx >= 0) {
+        QSignalBlocker blocker(devices_);
+        devices_->setCurrentIndex(idx);
+    }
     update_controls();
     media_->set_output_Routing(devices_->currentData().toString(), devices_->currentText(), exclusive_ && exclusive_->isChecked());
     return count;

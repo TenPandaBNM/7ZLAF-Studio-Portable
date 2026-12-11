@@ -2386,10 +2386,12 @@ void MediaController::on_spectrum_tick() {
         }
         std::fill(spectrum_scratch_.begin(), spectrum_scratch_.begin() + scratch_samples, 0.0f);
 
-        const size_t file_start = ideal_start < 0 ? 0 : static_cast<size_t>(ideal_start);
+        /* Clamp start into [0, total_f]; never subtract when file_start >= total_f (size_t underflow / OOB). */
+        const size_t file_start = ideal_start < 0 ? 0 : std::min(static_cast<size_t>(ideal_start), total_f);
         const size_t scratch_off = ideal_start < 0 ? static_cast<size_t>(-ideal_start) : 0;
         const size_t max_copy = (scratch_off < win_frames) ? (win_frames - scratch_off) : 0;
-        const size_t file_frames = std::min(max_copy, total_f - file_start);
+        const size_t available = total_f - file_start;
+        const size_t file_frames = std::min(max_copy, available);
         if (file_frames == 0) return;
 
         const uint8_t *base = active_pcm_.data() + file_start * frame_bytes;

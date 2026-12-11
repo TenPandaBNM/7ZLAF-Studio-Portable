@@ -29,14 +29,15 @@ void MetadataHydrator::bump_generation() {
 bool MetadataHydrator::upgrade_field(HydratedField &field, const QString &value, MetaProvenance rank) {
     const QString v = value.trimmed();
     if (v.isEmpty()) return false;
-    if (field.rank == MetaProvenance::UserEdited) return false;
-    if (static_cast<int>(rank) < static_cast<int>(field.rank)) return false;
-    if (static_cast<int>(rank) > static_cast<int>(field.rank) || field.value.isEmpty()) {
-        field.value = v;
-        field.rank = rank;
-        return true;
+    /* UserEdited accepts further UserEdited updates (live typing) but never auto sources. */
+    if (field.rank == MetaProvenance::UserEdited && rank != MetaProvenance::UserEdited) {
+        return false;
     }
-    return false;
+    if (static_cast<int>(rank) < static_cast<int>(field.rank)) return false;
+    if (field.value == v && field.rank == rank) return false;
+    field.value = v;
+    field.rank = rank;
+    return true;
 }
 
 bool MetadataHydrator::upgrade_art(
@@ -46,9 +47,12 @@ bool MetadataHydrator::upgrade_art(
     MetaProvenance rank
 ) {
     if (bytes.isEmpty()) return false;
-    if (art.rank == MetaProvenance::UserEdited) return false;
+    if (art.rank == MetaProvenance::UserEdited && rank != MetaProvenance::UserEdited) return false;
     if (static_cast<int>(rank) < static_cast<int>(art.rank)) return false;
-    if (static_cast<int>(rank) == static_cast<int>(art.rank) && !art.bytes.isEmpty()) return false;
+    if (static_cast<int>(rank) == static_cast<int>(art.rank) && !art.bytes.isEmpty() &&
+        rank != MetaProvenance::UserEdited) {
+        return false;
+    }
     art.bytes = bytes;
     art.source = source;
     art.rank = rank;

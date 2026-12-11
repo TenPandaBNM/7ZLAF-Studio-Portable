@@ -11,10 +11,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <map>
 #include <new>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -1473,8 +1475,13 @@ ZLAF_API int zlaf_decode_7zart_file(
     int32_t *height_out
 ) {
     if (!utf8_path) return ZLAF_ERR_INVALID_ARG;
+    const auto path = zlaf::path_from_utf8(utf8_path);
+    std::error_code ec;
+    const auto sz = std::filesystem::file_size(path, ec);
+    if (ec) return ZLAF_ERR_IO;
+    if (sz == 0 || sz > (32ull * 1024ull * 1024ull)) return ZLAF_ERR_INVALID_ARG;
     std::vector<uint8_t> raw;
-    if (!zlaf::read_file_bytes(zlaf::path_from_utf8(utf8_path), raw)) return ZLAF_ERR_IO;
+    if (!zlaf::read_file_bytes(path, raw)) return ZLAF_ERR_IO;
     return zlaf_decode_7zart_buffer(
         raw.data(), raw.size(), out_pixels, out_len, mime_out, mime_cap, width_out, height_out
     );
