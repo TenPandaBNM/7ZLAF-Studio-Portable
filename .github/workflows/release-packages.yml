@@ -138,7 +138,8 @@ jobs:
               base="$(basename "$resolved")"
               case "$base" in
                 libicu*.so*|libdouble-conversion.so*|libb2.so*|libmd4c.so*|libpcre2-16.so*|libjpeg.so*|libwebp*.so*|libsharpyuv.so*|libpng16.so*|libxkbcommon.so*)
-                  cp -aL "$resolved" "$QT_STAGE/lib/$base"
+                  dest="$QT_STAGE/lib/$base"
+                  [[ "$resolved" -ef "$dest" ]] || cp -aL "$resolved" "$dest"
                   ;;
               esac
             done < <(
