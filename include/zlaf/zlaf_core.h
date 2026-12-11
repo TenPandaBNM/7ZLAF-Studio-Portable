@@ -53,6 +53,87 @@ enum {
 
 typedef void (*zlaf_progress_cb)(const char *message, void *user_data);
 
+/* Exhaustive real-time encoder telemetry (ABI-safe; keep zlaf_progress_cb intact). */
+typedef enum {
+    ZLAF_PHASE_PROBE = 0,
+    ZLAF_PHASE_CONFIG = 1,
+    ZLAF_PHASE_METADATA_ART = 2,
+    ZLAF_PHASE_STREAM = 3,
+    ZLAF_PHASE_VERIFY = 4,
+    ZLAF_PHASE_PUBLISH = 5,
+    ZLAF_PHASE_WARN = 6
+} zlaf_encode_phase_t;
+
+typedef struct zlaf_encode_progress_event {
+    uint32_t struct_size; /* Always sizeof(zlaf_encode_progress_event_t) at emit time */
+    zlaf_encode_phase_t phase;
+    float progress_01; /* 0..1 within job; STREAM updates throttled >= 75 ms + 100% */
+    char message[256]; /* Human-readable stage line (owned by callee for callback duration) */
+
+    /* Probe */
+    char source_path[512];
+    int32_t cd_track_number; /* 0 if N/A */
+    char container_codec[64];
+    char source_codec[64];
+    uint64_t input_file_size;
+    uint32_t sample_rate;
+    uint16_t bits_per_sample;
+    uint16_t channels;
+    char channel_layout[32];
+    uint64_t total_pcm_frames;
+    uint64_t duration_ms;
+    char decode_backend[64];
+
+    /* Config */
+    char container_version[16]; /* "V5" / "V6" */
+    char provenance_mode[96];
+    char profile_generation[64]; /* Potato/Standard/High/Experimental/classic */
+    int32_t worker_threads;
+    int32_t lzma_level;
+    uint32_t dict_size_bytes;
+    int32_t lzma_lc;
+    int32_t lzma_lp;
+    int32_t lzma_pb;
+    char match_finder[32];
+    char filter_chain[96];
+    uint32_t chunk_bytes;
+    char staging_tmp_path[512];
+
+    /* Metadata & artwork */
+    int32_t tag_count;
+    char tags_summary[512]; /* Compact key=value;… summary */
+    char artwork_mode[32]; /* embedded_7zart | sidecar_7zart_file | none */
+    char artwork_source[48]; /* embedded | folder | online | user */
+    char art_codec[32];
+    int32_t art_width;
+    int32_t art_height;
+    uint64_t art_encoded_bytes;
+    char sidecar_filename[160];
+    uint64_t header_bytes;
+    uint64_t metadata_bytes;
+    uint64_t art_offset;
+
+    /* Live stream / verify / publish */
+    uint64_t pcm_frames_done;
+    uint64_t pcm_bytes_read;
+    uint64_t compressed_bytes_written;
+    double compression_ratio; /* compressed / raw_pcm */
+    double bitrate_kbps;
+    double throughput_mb_s;
+    double realtime_x;
+    uint64_t stage_elapsed_ms;
+    uint64_t cumulative_elapsed_ms;
+    uint32_t pcm_crc32;
+    char payload_sha256_hex[65];
+    int32_t temp_flush_ok;
+    int32_t atomic_rename_ok;
+} zlaf_encode_progress_event_t;
+
+typedef void (*zlaf_encode_progress_event_cb)(
+    const zlaf_encode_progress_event_t *event,
+    void *user_data
+);
+
 typedef struct {
     char     backend_id[32];
     char     mode_label[64];
@@ -119,9 +200,43 @@ typedef struct {
     const uint8_t   *artwork_data;         /* Optional raw JPEG/PNG/WebP/GIF/BMP bytes */
     size_t           artwork_len;
     volatile int    *cancel_flag;          /* Optional cancellation flag (*cancel_flag != 0 aborts) */
-    zlaf_progress_cb progress_cb;
+    zlaf_progress_cb progress_cb;          /* Legacy free-text stages; keep ABI intact */
     void            *progress_user_data;
+    /* Optional structured telemetry (may be NULL). Independent of progress_cb. */
+    zlaf_encode_progress_event_cb event_cb;
+    void            *event_user_data;
+    /* Sidecar cover art (#7): when non-NULL basename, omit embedded 7ZART and record art_file. */
+    const char      *art_file;             /* Validated basename e.g. "cover.7zart"; NULL = embed */
+    const char      *source_path;          /* Optional probe context for telemetry */
+    int32_t          cd_track_number;      /* Optional; 0 = N/A */
 } zlaf_encode_options_t;
+
+/* Path / art_file helpers (#7 / #8) */
+ZLAF_API int zlaf_validate_art_filename(const char *basename);
+ZLAF_API int zlaf_sanitize_path_component(
+    const char *utf8_in,
+    char *utf8_out,
+    size_t out_cap
+);
+ZLAF_API int zlaf_decode_7zart_buffer(
+    const uint8_t *data,
+    size_t len,
+    uint8_t **out_pixels,
+    size_t *out_len,
+    char *mime_out,
+    size_t mime_cap,
+    int32_t *width_out,
+    int32_t *height_out
+);
+ZLAF_API int zlaf_decode_7zart_file(
+    const char *utf8_path,
+    uint8_t **out_pixels,
+    size_t *out_len,
+    char *mime_out,
+    size_t mime_cap,
+    int32_t *width_out,
+    int32_t *height_out
+);
 
 typedef struct {
     char                 backend_id[32];
@@ -819,10 +934,58 @@ typedef struct {
     char    track_titles[99][256];
 } zlaf_musicbrainz_release_t;
 
+/* Online metadata sanitizer / Lucene escape / deterministic ranking (#5) */
+typedef struct {
+    char title[512];
+    char artist[512];
+    char album[512];
+    char featuring[256];
+    int32_t wants_live; /* 1 when query/title hints request a live recording */
+} zlaf_metadata_query_t;
+
+typedef struct {
+    const char *title;
+    const char *artist;
+    const char *album;
+    int32_t duration_ms;              /* <0 if unknown */
+    int32_t track_number;             /* <=0 if unknown */
+    const char *release_status;       /* e.g. Official */
+    const char *release_primary_type; /* Album, Single, Compilation, … */
+    const char *secondary_types;      /* space-separated secondary types */
+} zlaf_metadata_candidate_fields_t;
+
+ZLAF_API const char *zlaf_studio_user_agent(void);
+ZLAF_API int zlaf_metadata_sanitize_label(const char *raw_utf8, int treat_as_filename, char *out, size_t out_cap);
+ZLAF_API int zlaf_metadata_lucene_escape(const char *plain_utf8, char *out, size_t out_cap);
+ZLAF_API int zlaf_metadata_parse_search_query(
+    const char *query_utf8,
+    int is_album_entity,
+    zlaf_metadata_query_t *out
+);
+ZLAF_API double zlaf_metadata_similarity(const char *a_utf8, const char *b_utf8);
+ZLAF_API double zlaf_metadata_score_candidate(
+    const zlaf_metadata_query_t *query,
+    int32_t query_duration_ms,
+    int32_t query_track_number,
+    const zlaf_metadata_candidate_fields_t *candidate,
+    int any_official_album_candidate
+);
+
 ZLAF_API int zlaf_https_get(
     const char *https_url,
     uint32_t timeout_ms,
     uint8_t **out_body,      /* Freed via zlaf_free_buffer */
+    size_t *out_len,
+    uint32_t *out_http_status,
+    char *err_out,
+    size_t err_cap
+);
+
+/** MusicBrainz / Cover Art Archive: 1100 ms spacing + HTTP 503 backoff (jittered 1.5 s / 3.0 s). */
+ZLAF_API int zlaf_https_get_mb_caa(
+    const char *https_url,
+    uint32_t timeout_ms,
+    uint8_t **out_body,
     size_t *out_len,
     uint32_t *out_http_status,
     char *err_out,

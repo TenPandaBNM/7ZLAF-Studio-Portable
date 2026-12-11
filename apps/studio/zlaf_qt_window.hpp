@@ -189,6 +189,7 @@ private:
     QWidget *player_main_ = nullptr;
     QWidget *player_inspector_ = nullptr;
     QLabel *audio_format_ = nullptr;
+    QLabel *audio_metrics_ = nullptr;
     SpectrumPreview *main_spectrum_ = nullptr;
     SpectrumPreview *full_screen_spectrum_ = nullptr;
     QLabel *player_cd_art_ = nullptr;

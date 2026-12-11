@@ -199,7 +199,11 @@ private:
     std::optional<OnlineMetadataCandidate> disc_meta_result_;
     QByteArray disc_artwork_;
     QString detected_signature_;
+    QString last_toc_signature_;
     QString monitor_error_;
+    bool artist_user_dirty_ = false;
+    bool album_user_dirty_ = false;
+    bool year_user_dirty_ = false;
     int disc_epoch_ = 0;
     int metadata_generation_ = 0;
     QString metadata_source_ = QStringLiteral("none");
@@ -265,6 +269,10 @@ private:
     QPushButton *cancel_button_ = nullptr;
 
     QByteArray manual_artwork_bytes_;
+    bool title_user_dirty_ = false;
+    bool artist_user_dirty_ = false;
+    bool album_user_dirty_ = false;
+    bool year_user_dirty_ = false;
 };
 
 class MetadataPage : public QWidget {

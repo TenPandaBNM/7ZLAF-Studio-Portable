@@ -1,4 +1,5 @@
 #include "zlaf_qt_media.hpp"
+#include "zlaf_qt_track_readout.hpp"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -14,9 +15,11 @@
 #include <QThread>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QRegularExpression>
 
 #include <algorithm>
 #include <cmath>
+#include <climits>
 #include <cstdio>
 #include <cstring>
 
@@ -741,18 +744,154 @@ OnlineMetadataCandidate lookup_cd_disc_online(
     return {};
 }
 
+namespace {
+
+QString lucene_escape_qt(const QString &plain) {
+    char buf[1024]{};
+    const QByteArray u8 = plain.toUtf8();
+    if (zlaf_metadata_lucene_escape(u8.constData(), buf, sizeof(buf)) != ZLAF_OK) {
+        return plain;
+    }
+    return QString::fromUtf8(buf);
+}
+
+QString mb_pass_b_query(const QString &title, const QString &artist, bool is_album_entity) {
+    auto tokens = [](const QString &s) {
+        QStringList out;
+        for (const QString &part : s.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts)) {
+            const QString t = part.trimmed();
+            if (t.size() >= 2) out << lucene_escape_qt(t);
+        }
+        return out;
+    };
+    QStringList clauses;
+    const QStringList tt = tokens(title);
+    const QStringList at = tokens(artist);
+    if (!tt.isEmpty()) {
+        QStringList fld;
+        const QString prefix = is_album_entity ? QStringLiteral("release:") : QStringLiteral("recording:");
+        for (const QString &t : tt) fld << prefix + t;
+        clauses << (fld.size() == 1 ? fld.front() : QStringLiteral("(%1)").arg(fld.join(QStringLiteral(" AND "))));
+    }
+    if (!at.isEmpty()) {
+        QStringList ar;
+        for (const QString &t : at) ar << QStringLiteral("artist:") + t;
+        clauses << (ar.size() == 1 ? ar.front() : QStringLiteral("(%1)").arg(ar.join(QStringLiteral(" AND "))));
+    }
+    return clauses.join(QStringLiteral(" AND "));
+}
+
+bool candidate_dedup_key_exists(const std::vector<OnlineMetadataCandidate> &list, const OnlineMetadataCandidate &c) {
+    for (const auto &e : list) {
+        if (e.source.compare(c.source, Qt::CaseInsensitive) == 0 &&
+            e.artist.compare(c.artist, Qt::CaseInsensitive) == 0 &&
+            e.title.compare(c.title, Qt::CaseInsensitive) == 0 &&
+            e.album.compare(c.album, Qt::CaseInsensitive) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void score_and_sort_candidates(
+    std::vector<OnlineMetadataCandidate> &results,
+    const zlaf_metadata_query_t &qmeta,
+    const OnlineMetadataSearchHints &hints
+) {
+    const int32_t qdur = hints.duration_ms;
+    const int32_t qtrack = hints.track_number;
+    bool any_official_album = false;
+    for (const auto &c : results) {
+        if (c.release_status.compare(QStringLiteral("Official"), Qt::CaseInsensitive) == 0 &&
+            c.release_primary_type.compare(QStringLiteral("Album"), Qt::CaseInsensitive) == 0) {
+            any_official_album = true;
+            break;
+        }
+    }
+    for (auto &c : results) {
+        zlaf_metadata_candidate_fields_t fields{};
+        const QByteArray t = c.title.toUtf8();
+        const QByteArray a = c.artist.toUtf8();
+        const QByteArray al = c.album.toUtf8();
+        const QByteArray st = c.release_status.toUtf8();
+        const QByteArray pt = c.release_primary_type.toUtf8();
+        fields.title = t.constData();
+        fields.artist = a.constData();
+        fields.album = al.constData();
+        fields.duration_ms = c.duration_ms;
+        fields.track_number = c.track_number;
+        fields.release_status = st.isEmpty() ? nullptr : st.constData();
+        fields.release_primary_type = pt.isEmpty() ? nullptr : pt.constData();
+        c.score = zlaf_metadata_score_candidate(&qmeta, qdur, qtrack, &fields, any_official_album ? 1 : 0);
+    }
+    std::stable_sort(results.begin(), results.end(), [](const OnlineMetadataCandidate &x, const OnlineMetadataCandidate &y) {
+        return x.score > y.score;
+    });
+}
+
+QByteArray mb_caa_https_get(const QString &url, int timeout_ms, QString *err) {
+    uint8_t *body = nullptr;
+    size_t len = 0;
+    uint32_t status = 0;
+    char cerr[512]{};
+    const QByteArray u8 = url.toUtf8();
+    const int rc = zlaf_https_get_mb_caa(u8.constData(), static_cast<uint32_t>(timeout_ms), &body, &len, &status, cerr, sizeof(cerr));
+    if (rc != ZLAF_OK) {
+        if (err) *err = QString::fromUtf8(cerr);
+        return {};
+    }
+    QByteArray out(reinterpret_cast<const char *>(body), static_cast<int>(len));
+    zlaf_free_buffer(body);
+    if (status != 200) {
+        if (err) *err = QStringLiteral("HTTP %1").arg(status);
+        return {};
+    }
+    return out;
+}
+
+} // namespace
+
 std::vector<OnlineMetadataCandidate> search_online_metadata(
     const QString &query,
     const QString &mode,
     const QString &provider,
     const CdDiscToc *toc,
     CancellationToken &cancel,
-    const std::function<void(const QString &)> &progress
+    const std::function<void(const QString &)> &progress,
+    const OnlineMetadataSearchHints *hints_in
 ) {
     std::vector<OnlineMetadataCandidate> results;
     const QString prov = provider.trimmed().toLower();
     const QString q = query.trimmed();
     const bool is_album_entity = (mode == QStringLiteral("batch") || mode == QStringLiteral("album") || mode == QStringLiteral("cd"));
+    OnlineMetadataSearchHints hints = hints_in ? *hints_in : OnlineMetadataSearchHints{};
+
+    zlaf_metadata_query_t qmeta{};
+    {
+        const QByteArray qu8 = q.toUtf8();
+        zlaf_metadata_parse_search_query(qu8.constData(), is_album_entity ? 1 : 0, &qmeta);
+        if (!hints.title.isEmpty()) {
+            const QByteArray t = hints.title.toUtf8();
+            char clean[512]{};
+            if (zlaf_metadata_sanitize_label(t.constData(), 0, clean, sizeof(clean)) == ZLAF_OK) {
+                std::snprintf(qmeta.title, sizeof(qmeta.title), "%s", clean);
+            }
+        }
+        if (!hints.artist.isEmpty()) {
+            const QByteArray a = hints.artist.toUtf8();
+            char clean[512]{};
+            if (zlaf_metadata_sanitize_label(a.constData(), 0, clean, sizeof(clean)) == ZLAF_OK) {
+                std::snprintf(qmeta.artist, sizeof(qmeta.artist), "%s", clean);
+            }
+        }
+        if (!hints.album.isEmpty()) {
+            const QByteArray al = hints.album.toUtf8();
+            char clean[512]{};
+            if (zlaf_metadata_sanitize_label(al.constData(), 0, clean, sizeof(clean)) == ZLAF_OK) {
+                std::snprintf(qmeta.album, sizeof(qmeta.album), "%s", clean);
+            }
+        }
+    }
 
     if ((prov == QStringLiteral("cd_toc") || prov == QStringLiteral("cd_all")) && toc && !toc->tracks.empty()) {
         auto mb = lookup_cd_disc_online(*toc, cancel, progress);
@@ -761,16 +900,23 @@ std::vector<OnlineMetadataCandidate> search_online_metadata(
         }
     }
 
-    if ((prov == QStringLiteral("itunes") || prov == QStringLiteral("cd_all")) && !q.isEmpty() && !cancel.is_cancelled()) {
+    auto push_unique = [&](OnlineMetadataCandidate c) {
+        if (candidate_dedup_key_exists(results, c)) return;
+        results.push_back(std::move(c));
+    };
+
+    auto fetch_itunes = [&](const QString &term) {
+        if (term.isEmpty() || cancel.is_cancelled()) return;
         if (progress) {
-            progress(QStringLiteral("Searching iTunes (%1) for '%2'...").arg(is_album_entity ? QStringLiteral("album") : QStringLiteral("song"), q));
+            progress(QStringLiteral("Searching iTunes (%1) for '%2'...")
+                         .arg(is_album_entity ? QStringLiteral("album") : QStringLiteral("song"), term));
         }
         QUrl url(QStringLiteral("https://itunes.apple.com/search"));
         QUrlQuery uq;
-        uq.addQueryItem(QStringLiteral("term"), q);
+        uq.addQueryItem(QStringLiteral("term"), term);
         uq.addQueryItem(QStringLiteral("media"), QStringLiteral("music"));
         uq.addQueryItem(QStringLiteral("entity"), is_album_entity ? QStringLiteral("album") : QStringLiteral("song"));
-        uq.addQueryItem(QStringLiteral("limit"), QStringLiteral("12"));
+        uq.addQueryItem(QStringLiteral("limit"), QStringLiteral("15"));
         url.setQuery(uq);
         QString err;
         const QByteArray raw = https_get_bytes(url.toString(QUrl::FullyEncoded), 10000, &err);
@@ -778,88 +924,173 @@ std::vector<OnlineMetadataCandidate> search_online_metadata(
             throw std::runtime_error(err.toStdString());
         }
         const QJsonDocument doc = QJsonDocument::fromJson(raw);
-        if (doc.isObject()) {
-            const QJsonArray arr = doc.object().value(QStringLiteral("results")).toArray();
-            for (const QJsonValue &val : arr) {
-                const QJsonObject obj = val.toObject();
-                OnlineMetadataCandidate c;
-                c.source = QStringLiteral("iTunes");
-                c.artist = obj.value(QStringLiteral("artistName")).toString().trimmed();
-                c.album = obj.value(QStringLiteral("collectionName")).toString().trimmed();
-                c.title = obj.value(QStringLiteral("trackName")).toString().trimmed();
-                if (is_album_entity && c.title.isEmpty()) c.title = c.album;
-                const QString rel_date = obj.value(QStringLiteral("releaseDate")).toString().trimmed();
-                if (rel_date.size() >= 4) c.year = rel_date.left(4);
-                QString art100 = obj.value(QStringLiteral("artworkUrl100")).toString().trimmed();
-                if (!art100.isEmpty()) {
-                    QString hi = art100;
-                    hi.replace(QStringLiteral("100x100bb"), QStringLiteral("1200x1200bb"));
-                    QString mid = art100;
-                    mid.replace(QStringLiteral("100x100bb"), QStringLiteral("600x600bb"));
-                    c.art_urls << hi << mid << art100;
-                }
-                if (!c.artist.isEmpty() || !c.album.isEmpty() || !c.title.isEmpty()) {
-                    results.push_back(std::move(c));
-                }
+        if (!doc.isObject()) return;
+        const QJsonArray arr = doc.object().value(QStringLiteral("results")).toArray();
+        for (const QJsonValue &val : arr) {
+            const QJsonObject obj = val.toObject();
+            OnlineMetadataCandidate c;
+            c.source = QStringLiteral("iTunes");
+            c.artist = obj.value(QStringLiteral("artistName")).toString().trimmed();
+            c.album = obj.value(QStringLiteral("collectionName")).toString().trimmed();
+            c.title = obj.value(QStringLiteral("trackName")).toString().trimmed();
+            if (is_album_entity && c.title.isEmpty()) c.title = c.album;
+            const QString rel_date = obj.value(QStringLiteral("releaseDate")).toString().trimmed();
+            if (rel_date.size() >= 4) c.year = rel_date.left(4);
+            c.duration_ms = obj.value(QStringLiteral("trackTimeMillis")).toInt(-1);
+            c.track_number = obj.value(QStringLiteral("trackNumber")).toInt(0);
+            c.release_primary_type = QStringLiteral("Album");
+            c.release_status = QStringLiteral("Official");
+            QString art100 = obj.value(QStringLiteral("artworkUrl100")).toString().trimmed();
+            if (!art100.isEmpty()) {
+                QString hi = art100;
+                hi.replace(QStringLiteral("100x100bb"), QStringLiteral("1200x1200bb"));
+                QString mid = art100;
+                mid.replace(QStringLiteral("100x100bb"), QStringLiteral("600x600bb"));
+                c.art_urls << hi << mid << art100;
+            }
+            if (!c.artist.isEmpty() || !c.album.isEmpty() || !c.title.isEmpty()) {
+                push_unique(std::move(c));
             }
         }
-    }
+    };
 
-    if (prov == QStringLiteral("musicbrainz") && !q.isEmpty() && !cancel.is_cancelled()) {
-        if (progress) progress(QStringLiteral("Searching MusicBrainz for '%1'...").arg(q));
+    auto fetch_mb = [&](const QString &lucene_query, bool structured) {
+        if (lucene_query.isEmpty() || cancel.is_cancelled()) return;
+        if (progress) {
+            progress(QStringLiteral("Searching MusicBrainz (%1) for '%2'...")
+                         .arg(structured ? QStringLiteral("Pass A") : QStringLiteral("Pass B"), lucene_query));
+        }
         QUrl url(is_album_entity
                      ? QStringLiteral("https://musicbrainz.org/ws/2/release/")
                      : QStringLiteral("https://musicbrainz.org/ws/2/recording/"));
         QUrlQuery uq;
-        uq.addQueryItem(QStringLiteral("query"), q);
-        uq.addQueryItem(QStringLiteral("limit"), QStringLiteral("10"));
+        uq.addQueryItem(QStringLiteral("query"), lucene_query);
+        uq.addQueryItem(QStringLiteral("limit"), QStringLiteral("15"));
         uq.addQueryItem(QStringLiteral("fmt"), QStringLiteral("json"));
+        if (is_album_entity) {
+            uq.addQueryItem(QStringLiteral("inc"), QStringLiteral("artist-credits+release-groups"));
+        } else {
+            uq.addQueryItem(QStringLiteral("inc"), QStringLiteral("releases+artist-credits+release-groups"));
+        }
         url.setQuery(uq);
         QString err;
-        const QByteArray raw = https_get_bytes(url.toString(QUrl::FullyEncoded), 12000, &err);
-        if (raw.isEmpty() && !err.isEmpty()) {
-            throw std::runtime_error(err.toStdString());
+        const QByteArray raw = mb_caa_https_get(url.toString(QUrl::FullyEncoded), 12000, &err);
+        if (raw.isEmpty() && !err.isEmpty() && (prov == QStringLiteral("musicbrainz") || prov == QStringLiteral("cd_all"))) {
+            /* Soft-fail for cascade providers; hard-fail only for dedicated MB search. */
+            if (prov == QStringLiteral("musicbrainz")) throw std::runtime_error(err.toStdString());
+            return;
         }
         const QJsonDocument doc = QJsonDocument::fromJson(raw);
-        if (doc.isObject()) {
-            const QJsonArray arr = doc.object()
-                                       .value(is_album_entity ? QStringLiteral("releases") : QStringLiteral("recordings"))
-                                       .toArray();
-            for (const QJsonValue &val : arr) {
-                const QJsonObject obj = val.toObject();
-                OnlineMetadataCandidate c;
-                c.source = QStringLiteral("MusicBrainz");
-                const QJsonArray credits = obj.value(QStringLiteral("artist-credit")).toArray();
-                if (!credits.isEmpty()) {
-                    c.artist = credits.first().toObject().value(QStringLiteral("name")).toString().trimmed();
+        if (!doc.isObject()) return;
+        const QJsonArray arr = doc.object()
+                                   .value(is_album_entity ? QStringLiteral("releases") : QStringLiteral("recordings"))
+                                   .toArray();
+        for (const QJsonValue &val : arr) {
+            const QJsonObject obj = val.toObject();
+            OnlineMetadataCandidate c;
+            c.source = QStringLiteral("MusicBrainz");
+            const QJsonArray credits = obj.value(QStringLiteral("artist-credit")).toArray();
+            if (!credits.isEmpty()) {
+                QString ac;
+                for (const QJsonValue &cv : credits) {
+                    const QJsonObject co = cv.toObject();
+                    ac += co.value(QStringLiteral("name")).toString();
+                    ac += co.value(QStringLiteral("joinphrase")).toString();
                 }
-                if (is_album_entity) {
-                    c.album = obj.value(QStringLiteral("title")).toString().trimmed();
-                    c.title = c.album;
-                    const QString d = obj.value(QStringLiteral("date")).toString().trimmed();
+                c.artist = ac.trimmed();
+            }
+            if (is_album_entity) {
+                c.album = obj.value(QStringLiteral("title")).toString().trimmed();
+                c.title = c.album;
+                const QString d = obj.value(QStringLiteral("date")).toString().trimmed();
+                if (d.size() >= 4) c.year = d.left(4);
+                c.release_status = obj.value(QStringLiteral("status")).toString().trimmed();
+                const QJsonObject rg = obj.value(QStringLiteral("release-group")).toObject();
+                c.release_primary_type = rg.value(QStringLiteral("primary-type")).toString().trimmed();
+                const bool has_caa = obj.value(QStringLiteral("cover-art-archive")).toObject().value(QStringLiteral("artwork")).toBool(false);
+                const QString rid = obj.value(QStringLiteral("id")).toString().trimmed();
+                if (has_caa && !rid.isEmpty()) {
+                    c.art_urls << QStringLiteral("https://coverartarchive.org/release/%1/front-500").arg(rid);
+                }
+            } else {
+                c.title = obj.value(QStringLiteral("title")).toString().trimmed();
+                c.duration_ms = obj.value(QStringLiteral("length")).toInt(-1);
+                const QJsonArray rels = obj.value(QStringLiteral("releases")).toArray();
+                if (!rels.isEmpty()) {
+                    const QJsonObject r0 = rels.first().toObject();
+                    c.album = r0.value(QStringLiteral("title")).toString().trimmed();
+                    const QString d = r0.value(QStringLiteral("date")).toString().trimmed();
                     if (d.size() >= 4) c.year = d.left(4);
-                    const QString rid = obj.value(QStringLiteral("id")).toString().trimmed();
-                    if (!rid.isEmpty()) {
-                        c.art_urls << QStringLiteral("https://coverartarchive.org/release/%1/front").arg(rid);
+                    c.release_status = r0.value(QStringLiteral("status")).toString().trimmed();
+                    const QString rid = r0.value(QStringLiteral("id")).toString().trimmed();
+                    const bool has_caa = r0.value(QStringLiteral("cover-art-archive")).toObject().value(QStringLiteral("artwork")).toBool(false);
+                    if (has_caa && !rid.isEmpty()) {
+                        c.art_urls << QStringLiteral("https://coverartarchive.org/release/%1/front-500").arg(rid);
                     }
-                } else {
-                    c.title = obj.value(QStringLiteral("title")).toString().trimmed();
-                    const QJsonArray rels = obj.value(QStringLiteral("releases")).toArray();
-                    if (!rels.isEmpty()) {
-                        const QJsonObject r0 = rels.first().toObject();
-                        c.album = r0.value(QStringLiteral("title")).toString().trimmed();
-                        const QString d = r0.value(QStringLiteral("date")).toString().trimmed();
-                        if (d.size() >= 4) c.year = d.left(4);
-                        const QString rid = r0.value(QStringLiteral("id")).toString().trimmed();
-                        if (!rid.isEmpty()) {
-                            c.art_urls << QStringLiteral("https://coverartarchive.org/release/%1/front").arg(rid);
-                        }
-                    }
-                }
-                if (!c.artist.isEmpty() || !c.album.isEmpty() || !c.title.isEmpty()) {
-                    results.push_back(std::move(c));
                 }
             }
+            if (!c.artist.isEmpty() || !c.album.isEmpty() || !c.title.isEmpty()) {
+                push_unique(std::move(c));
+            }
+        }
+    };
+
+    const bool want_itunes = (prov == QStringLiteral("itunes") || prov == QStringLiteral("cd_all"));
+    const bool want_mb = prov == QStringLiteral("musicbrainz");
+
+    /* Pass A — structured fielded query */
+    if (!q.isEmpty() && !cancel.is_cancelled()) {
+        char esc_title[768]{};
+        char esc_artist[768]{};
+        char esc_album[768]{};
+        zlaf_metadata_lucene_escape(qmeta.title, esc_title, sizeof(esc_title));
+        zlaf_metadata_lucene_escape(qmeta.artist, esc_artist, sizeof(esc_artist));
+        zlaf_metadata_lucene_escape(qmeta.album, esc_album, sizeof(esc_album));
+        QString pass_a_mb;
+        if (is_album_entity) {
+            const char *release_field = esc_album[0] ? esc_album : esc_title;
+            if (release_field[0] && esc_artist[0]) {
+                pass_a_mb = QStringLiteral("release:\"%1\" AND artist:\"%2\"")
+                                .arg(QString::fromUtf8(release_field), QString::fromUtf8(esc_artist));
+            } else if (release_field[0]) {
+                pass_a_mb = QStringLiteral("release:\"%1\"").arg(QString::fromUtf8(release_field));
+            }
+        } else if (esc_title[0] && esc_artist[0]) {
+            pass_a_mb = QStringLiteral("recording:\"%1\" AND artist:\"%2\"").arg(QString::fromUtf8(esc_title), QString::fromUtf8(esc_artist));
+            if (esc_album[0]) {
+                pass_a_mb += QStringLiteral(" AND release:\"") + QString::fromUtf8(esc_album) + QLatin1Char('"');
+            }
+        } else if (esc_title[0]) {
+            pass_a_mb = QStringLiteral("recording:\"%1\"").arg(QString::fromUtf8(esc_title));
+        }
+        QString itunes_term = QString::fromUtf8(qmeta.artist);
+        if (!itunes_term.isEmpty()) itunes_term += QLatin1Char(' ');
+        itunes_term += QString::fromUtf8(is_album_entity && qmeta.album[0] ? qmeta.album : qmeta.title);
+        if (itunes_term.trimmed().isEmpty()) itunes_term = q;
+
+        if (want_itunes) fetch_itunes(itunes_term.trimmed());
+        if (want_mb) fetch_mb(pass_a_mb, true);
+        score_and_sort_candidates(results, qmeta, hints);
+
+        /* Pass B — fuzzy token fallback when best score < 0.62 */
+        const double best = results.empty() ? 0.0 : results.front().score;
+        if (best < 0.62 && !cancel.is_cancelled()) {
+            const QString fuzzy_title = QString::fromUtf8(is_album_entity && qmeta.album[0] ? qmeta.album : qmeta.title);
+            const QString fuzzy_artist = QString::fromUtf8(qmeta.artist);
+            if (want_itunes) {
+                QString it = fuzzy_artist;
+                if (!fuzzy_title.isEmpty()) {
+                    if (!it.isEmpty()) it += QLatin1Char(' ');
+                    it += fuzzy_title;
+                }
+                if (it.trimmed().isEmpty()) it = q;
+                fetch_itunes(it.trimmed());
+            }
+            if (want_mb) {
+                const QString pass_b = mb_pass_b_query(fuzzy_title, fuzzy_artist, is_album_entity);
+                if (!pass_b.isEmpty()) fetch_mb(pass_b, false);
+            }
+            score_and_sort_candidates(results, qmeta, hints);
         }
     }
 
@@ -884,6 +1115,13 @@ TrackMetadataInfo inspect_audio_tags_and_art(const QString &path) {
             info.encoder_generation = QString::fromUtf8(probe.encoder_generation).trimmed();
             info.encoder_backend = QString::fromUtf8(probe.encoder_backend).trimmed();
             info.encoder_mode = QString::fromUtf8(probe.encoder_mode).trimmed();
+            info.num_frames = probe.num_frames;
+            info.container_version_num = probe.version > 0 ? static_cast<uint32_t>(probe.version) : 0;
+            if (probe.version > 0) info.container_version = QStringLiteral("v%1").arg(probe.version);
+            if (info.encoder_generation.compare(QStringLiteral("V6"), Qt::CaseInsensitive) == 0) {
+                info.container_version = QStringLiteral("v6");
+            }
+            if (probe.sample_width > 0) info.bits_per_sample = static_cast<uint16_t>(probe.sample_width * 8);
             if (probe.tags_json && probe.tags_json_len > 0) {
                 const QJsonDocument doc = QJsonDocument::fromJson(QByteArray(probe.tags_json, static_cast<qsizetype>(probe.tags_json_len)));
                 if (doc.isObject()) {
@@ -915,12 +1153,42 @@ TrackMetadataInfo inspect_audio_tags_and_art(const QString &path) {
             info.sample_rate = mt.sample_rate;
             info.channels = mt.channels;
             info.sample_width = mt.bits_per_sample ? static_cast<uint16_t>((mt.bits_per_sample + 7) / 8) : 2;
+            info.bits_per_sample = mt.bits_per_sample ? mt.bits_per_sample : static_cast<uint16_t>(info.sample_width * 8);
             info.duration_sec = mt.duration_sec;
             if (mt.artwork_data && mt.artwork_len > 0) {
                 info.art_bytes = QByteArray(reinterpret_cast<const char *>(mt.artwork_data), static_cast<qsizetype>(mt.artwork_len));
                 info.art_source = QString::fromUtf8(mt.artwork_source[0] ? mt.artwork_source : "Embedded");
             }
             zlaf_free_media_tags(&mt);
+        }
+    }
+
+    if (info.art_bytes.isEmpty()) {
+        const QString art_file = info.tags.value(QStringLiteral("art_file")).trimmed();
+        if (!art_file.isEmpty()) {
+            const QByteArray art_u8 = art_file.toUtf8();
+            if (zlaf_validate_art_filename(art_u8.constData()) == ZLAF_OK) {
+                const QString sibling = QDir(fi.absolutePath()).filePath(art_file);
+                const QFileInfo sib_fi(sibling);
+                if (sib_fi.exists() &&
+                    QFileInfo(sib_fi.canonicalFilePath()).absolutePath() ==
+                        QFileInfo(fi.absolutePath()).canonicalFilePath()) {
+                    uint8_t *pix = nullptr;
+                    size_t pix_len = 0;
+                    char mime[32]{};
+                    int32_t w = 0, h = 0;
+                    const QByteArray path_u8 = sibling.toUtf8();
+                    if (zlaf_decode_7zart_file(path_u8.constData(), &pix, &pix_len, mime, sizeof(mime), &w, &h) ==
+                            ZLAF_OK &&
+                        pix && pix_len > 0) {
+                        info.art_bytes =
+                            QByteArray(reinterpret_cast<const char *>(pix), static_cast<qsizetype>(pix_len));
+                        info.art_source = QStringLiteral("Sidecar 7ZART: %1").arg(art_file);
+                        info.art_provenance = info.art_source;
+                        zlaf_free_buffer(pix);
+                    }
+                }
+            }
         }
     }
 
@@ -935,6 +1203,19 @@ TrackMetadataInfo inspect_audio_tags_and_art(const QString &path) {
             zlaf_free_buffer(fart);
         }
     }
+
+    if (!info.art_bytes.isEmpty()) {
+        if (info.art_orig_bytes == 0) info.art_orig_bytes = static_cast<uint64_t>(info.art_bytes.size());
+        const bool is_7zlaf_path = fi.suffix().compare(QStringLiteral("7zlaf"), Qt::CaseInsensitive) == 0;
+        if (info.art_stored_bytes == 0 && !is_7zlaf_path) {
+            info.art_stored_bytes = static_cast<uint64_t>(info.art_bytes.size());
+        }
+        if (info.art_codec.isEmpty() && info.art_source.contains(QStringLiteral("Folder"), Qt::CaseInsensitive)) {
+            info.art_codec = QStringLiteral("Folder");
+        }
+    }
+
+    enrich_track_file_metrics(info, path);
     return info;
 }
 
@@ -1312,6 +1593,19 @@ void MediaController::play_index(int index) {
             decoded_meta->encoder_generation = QString::fromUtf8(dec.info.encoder_generation).trimmed();
             decoded_meta->encoder_backend = QString::fromUtf8(dec.info.encoder_backend).trimmed();
             decoded_meta->encoder_mode = QString::fromUtf8(dec.info.encoder_mode).trimmed();
+            decoded_meta->num_frames = dec.info.num_frames;
+            decoded_meta->container_version_num =
+                dec.info.version > 0 ? static_cast<uint32_t>(dec.info.version) : 0;
+            if (dec.info.version > 0) {
+                decoded_meta->container_version = QStringLiteral("v%1").arg(dec.info.version);
+            }
+            if (decoded_meta->encoder_generation.compare(QStringLiteral("V6"), Qt::CaseInsensitive) == 0) {
+                decoded_meta->container_version = QStringLiteral("v6");
+            }
+            if (dec.info.sample_width > 0) {
+                decoded_meta->bits_per_sample = static_cast<uint16_t>(dec.info.sample_width * 8);
+            }
+            decoded_meta->raw_pcm_bytes = dec.pcm_len;
             decoded_meta->tags[QStringLiteral("title")] = QFileInfo(item.file_path).completeBaseName();
             if (dec.info.tags_json && dec.info.tags_json_len > 0) {
                 const QJsonDocument doc = QJsonDocument::fromJson(QByteArray(dec.info.tags_json, static_cast<qsizetype>(dec.info.tags_json_len)));
@@ -1337,6 +1631,7 @@ void MediaController::play_index(int index) {
                 decoded_meta->art_source = QString::fromUtf8(dec.info.artwork_source);
             }
             decoded_pcm->assign(dec.pcm_data, dec.pcm_data + dec.pcm_len);
+            enrich_track_file_metrics(*decoded_meta, item.file_path);
             zlaf_free_decoded_audio(&dec);
         },
         [this, item, index, decoded_pcm, decoded_meta, play_gen]() {
@@ -2075,18 +2370,33 @@ void MediaController::on_spectrum_tick() {
         std::lock_guard<std::mutex> lk(pcm_mutex_);
         const size_t total_f = frame_bytes ? active_pcm_.size() / frame_bytes : 0;
         if (total_f < 64) return;
-        size_t start_f = current_item_.is_cd_track
-                             ? 0
-                             : std::min<size_t>(static_cast<size_t>(played_frames_.load()), total_f - 64);
-        win_frames = std::min<size_t>(1024, total_f - start_f);
-        if (win_frames < 64) return;
+        sample_rate = current_meta_.sample_rate;
+        const int sr_scale = std::max(
+            1, static_cast<int>(std::lround(static_cast<double>(sample_rate) / 48000.0)));
+        win_frames = static_cast<size_t>(4096) * static_cast<size_t>(sr_scale);
+        const size_t playhead_f = static_cast<size_t>(played_frames_.load());
+        const size_t half_n = win_frames / 2;
+        const ptrdiff_t ideal_start = static_cast<ptrdiff_t>(playhead_f) - static_cast<ptrdiff_t>(half_n);
+
         const size_t scratch_samples = win_frames * ch;
         if (spectrum_scratch_.size() < scratch_samples) {
             spectrum_scratch_.resize(scratch_samples);
         }
-        const uint8_t *base = active_pcm_.data() + start_f * frame_bytes;
-        for (size_t i = 0; i < win_frames * ch; ++i) {
-            spectrum_scratch_[i] = static_cast<float>(read_pcm_norm(base + i * sw, sw));
+        std::fill(spectrum_scratch_.begin(), spectrum_scratch_.begin() + scratch_samples, 0.0f);
+
+        const size_t file_start = ideal_start < 0 ? 0 : static_cast<size_t>(ideal_start);
+        const size_t scratch_off = ideal_start < 0 ? static_cast<size_t>(-ideal_start) : 0;
+        const size_t max_copy = (scratch_off < win_frames) ? (win_frames - scratch_off) : 0;
+        const size_t file_frames = std::min(max_copy, total_f - file_start);
+        if (file_frames == 0) return;
+
+        const uint8_t *base = active_pcm_.data() + file_start * frame_bytes;
+        for (size_t t = 0; t < file_frames; ++t) {
+            const uint8_t *row = base + t * frame_bytes;
+            float *dst = spectrum_scratch_.data() + (scratch_off + t) * ch;
+            for (uint16_t c = 0; c < ch; ++c) {
+                dst[c] = static_cast<float>(read_pcm_norm(row + static_cast<size_t>(c) * sw, sw));
+            }
         }
     }
 

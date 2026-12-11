@@ -5,7 +5,13 @@ import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class QueueItem(val uri: Uri, val name: String, val artworkUri: Uri? = null)
+data class QueueItem(
+    val uri: Uri,
+    val name: String,
+    val artworkUri: Uri? = null,
+    val treeUri: Uri? = null,
+    val parentDocumentId: String? = null,
+)
 
 class QueueStore(context: Context) {
     private val prefs = context.getSharedPreferences("queue", Context.MODE_PRIVATE)
@@ -31,7 +37,9 @@ class QueueStore(context: Context) {
                             ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf(String::isNotBlank)
                             ?: "Track"
                         val artworkUri = item.optString("artworkUri").takeIf(String::isNotBlank)?.let(Uri::parse)
-                        add(QueueItem(uri, name, artworkUri))
+                        val treeUri = item.optString("treeUri").takeIf(String::isNotBlank)?.let(Uri::parse)
+                        val parentDocumentId = item.optString("parentDocumentId").takeIf(String::isNotBlank)
+                        add(QueueItem(uri, name, artworkUri, treeUri, parentDocumentId))
                     }
                     is String -> {
                         val uri = Uri.parse(item)
@@ -48,6 +56,8 @@ class QueueStore(context: Context) {
         items.forEach { item ->
             val entry = JSONObject().put("uri", item.uri.toString()).put("name", item.name)
             item.artworkUri?.let { entry.put("artworkUri", it.toString()) }
+            item.treeUri?.let { entry.put("treeUri", it.toString()) }
+            item.parentDocumentId?.let { entry.put("parentDocumentId", it) }
             array.put(entry)
         }
         prefs.edit()

@@ -79,20 +79,49 @@ struct OnlineMetadataCandidate {
     QStringList art_urls;
     QByteArray art_bytes;
     std::vector<CdTrackEntry> tracks;
+    double score = 0.0;
+    int32_t duration_ms = -1;
+    int32_t track_number = 0;
+    QString release_status;
+    QString release_primary_type;
+};
+
+/** Optional hints for deterministic ranking (duration, tags stronger than parsed query text). */
+struct OnlineMetadataSearchHints {
+    QString title;
+    QString artist;
+    QString album;
+    int track_number = 0;
+    int32_t duration_ms = -1;
 };
 
 struct TrackMetadataInfo {
     uint32_t sample_rate = 0;
     uint16_t channels = 0;
     uint16_t sample_width = 0;
+    uint16_t bits_per_sample = 0;
+    uint64_t num_frames = 0;
     double duration_sec = 0.0;
     QString mode_label;
     QString encoder_generation;
     QString encoder_backend;
     QString encoder_mode;
+    QString container_version;
+    uint32_t container_version_num = 0;
     QMap<QString, QString> tags;
     QByteArray art_bytes;
     QString art_source;
+    QString art_codec;
+    QString art_provenance;
+    uint64_t raw_pcm_bytes = 0;
+    uint64_t file_total_bytes = 0;
+    uint64_t compressed_audio_bytes = 0;
+    uint64_t metadata_art_bytes = 0;
+    uint64_t art_stored_bytes = 0;
+    uint64_t art_orig_bytes = 0;
+    double effective_kbps = 0.0;
+    double compression_ratio_pct = 0.0;
+    QString source_path;
 };
 
 struct QueueItem {
@@ -174,7 +203,8 @@ std::vector<OnlineMetadataCandidate> search_online_metadata(
     const QString &provider,
     const CdDiscToc *toc,
     CancellationToken &cancel,
-    const std::function<void(const QString &)> &progress
+    const std::function<void(const QString &)> &progress,
+    const OnlineMetadataSearchHints *hints = nullptr
 );
 QByteArray download_first_available_artwork(const QStringList &urls, CancellationToken &cancel);
 OnlineMetadataCandidate lookup_cd_disc_online(

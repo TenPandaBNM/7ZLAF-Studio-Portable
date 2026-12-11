@@ -90,7 +90,11 @@ class MainActivity : ComponentActivity() {
     private val openFiles =
         registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             val readable = uris.filter(::retainReadPermission)
-            appendToQueue(readable.map { QueueItem(it, getName(it)) })
+            appendToQueue(
+                readable.map { uri ->
+                    QueueItem(uri, getName(uri))
+                },
+            )
         }
 
     private val openTree =
@@ -147,7 +151,13 @@ class MainActivity : ComponentActivity() {
                         artwork,
                     )
                     retainReadPermission(uri)
-                    val tagged = QueueItem(uri, getName(uri), item.artworkUri)
+                    val tagged = QueueItem(
+                        uri,
+                        getName(uri),
+                        item.artworkUri,
+                        item.treeUri,
+                        item.parentDocumentId,
+                    )
                     queue[index] = tagged
                     queueStore.save(queue.toList())
                     service.replaceQueueItem(index, tagged)
@@ -435,6 +445,8 @@ class MainActivity : ComponentActivity() {
                     DocumentsContract.buildDocumentUriUsingTree(tree, file.id),
                     file.name,
                     artwork?.let { DocumentsContract.buildDocumentUriUsingTree(tree, it.id) },
+                    tree,
+                    directoryId,
                 )
             }
         }

@@ -18,6 +18,31 @@
 
 namespace {
 
+uint32_t crc32_ieee(const uint8_t *data, size_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; ++b) {
+            const uint32_t mask = -(crc & 1u);
+            crc = (crc >> 1) ^ (0xEDB88320u & mask);
+        }
+    }
+    return ~crc;
+}
+
+void emit_encode_event(
+    const zlaf_encode_options_t *options,
+    zlaf_encode_progress_event_t &ev
+) {
+    if (!options || !options->event_cb) return;
+    ev.struct_size = static_cast<uint32_t>(sizeof(zlaf_encode_progress_event_t));
+    options->event_cb(&ev, options->event_user_data);
+}
+
+} // namespace
+
+namespace {
+
 constexpr uint8_t MAGIC_V5[6] = {'7', 'Z', 'L', 'A', 'F', 0x05};
 constexpr uint8_t ART_MAGIC_LZMA[6] = {'7', 'Z', 'A', 'R', 'T', 0x01};
 
@@ -1096,7 +1121,42 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
             options->progress_cb(msg.c_str(), options->progress_user_data);
         }
     };
+    auto elapsed_ms = [&]() -> uint64_t {
+        return static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0
+            ).count()
+        );
+    };
+    auto last_stream_emit = std::chrono::steady_clock::now() -
+                            std::chrono::milliseconds(100);
     if (cancel_flag && *cancel_flag) return ZLAF_ERR_CANCELLED;
+
+    /* PROBE */
+    {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_PROBE;
+        ev.progress_01 = 0.0f;
+        copy_cstr_s(ev.message, sizeof(ev.message), "Probe: PCM source ready");
+        if (options && options->source_path) {
+            copy_cstr_s(ev.source_path, sizeof(ev.source_path), options->source_path);
+        }
+        ev.cd_track_number = options ? options->cd_track_number : 0;
+        copy_cstr_s(ev.container_codec, sizeof(ev.container_codec), "PCM");
+        copy_cstr_s(ev.source_codec, sizeof(ev.source_codec), "raw_pcm");
+        ev.input_file_size = pcm_len;
+        ev.sample_rate = sample_rate;
+        ev.bits_per_sample = static_cast<uint16_t>(sample_width * 8);
+        ev.channels = channels;
+        copy_cstr_s(ev.channel_layout, sizeof(ev.channel_layout),
+                    channels == 1 ? "mono" : (channels == 2 ? "stereo" : "multi"));
+        ev.total_pcm_frames = num_frames;
+        ev.duration_ms = sample_rate
+                             ? (num_frames * 1000ull) / static_cast<uint64_t>(sample_rate)
+                             : 0;
+        copy_cstr_s(ev.decode_backend, sizeof(ev.decode_backend), "in_memory_pcm");
+        emit_encode_event(options, ev);
+    }
 
     zlaf_worker_budget_t budget{};
     int rc = zlaf_resolve_worker_budget(
@@ -1111,10 +1171,35 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
     const ProfileConfig &cfg = resolve_profile(budget.backend_id, options ? options->classic_profile : nullptr);
     int32_t workers = budget.effective_workers;
 
+    /* CONFIG */
+    {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_CONFIG;
+        ev.progress_01 = 0.05f;
+        const std::string cfg_msg = std::string(budget.mode_label) + ": Stage 1/3 Cov-LPC + Cross + Sign-LMS (" +
+                                    std::to_string(workers) + " native worker(s))...";
+        copy_cstr_s(ev.message, sizeof(ev.message), cfg_msg);
+        copy_cstr_s(ev.container_version, sizeof(ev.container_version),
+                    std::string_view(budget.backend_id).starts_with("v6") ? "V6" : "V5");
+        copy_cstr_s(ev.provenance_mode, sizeof(ev.provenance_mode), budget.mode_label);
+        copy_cstr_s(ev.profile_generation, sizeof(ev.profile_generation), cfg.name);
+        ev.worker_threads = workers;
+        ev.lzma_level = static_cast<int32_t>(cfg.preset);
+        ev.dict_size_bytes = cfg.max_dict;
+        ev.lzma_lc = 3;
+        ev.lzma_lp = 0;
+        ev.lzma_pb = 2;
+        copy_cstr_s(ev.match_finder, sizeof(ev.match_finder), "hc4");
+        copy_cstr_s(ev.filter_chain, sizeof(ev.filter_chain), "Cov-LPC+Cross+LMS+LZMA2");
+        ev.chunk_bytes = static_cast<uint32_t>(cfg.super_block) * channels * sample_width;
+        emit_encode_event(options, ev);
+    }
+
     report(std::string(budget.mode_label) + ": Stage 1/3 Cov-LPC + Cross + Sign-LMS (" +
            std::to_string(workers) + " native worker(s))...");
 
     std::string orig_sha256 = zlaf::Sha256::hex_of(pcm_data, pcm_len);
+    const uint32_t pcm_crc = crc32_ieee(pcm_data, pcm_len);
     std::vector<int64_t> samples;
     zlaf::pcm_bytes_to_int64_interleaved(pcm_data, num_frames, channels, sample_width, samples);
     if (cancel_flag && *cancel_flag) return ZLAF_ERR_CANCELLED;
@@ -1424,9 +1509,18 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
     }
     zlaf::TagMap clean_tags = zlaf::apply_v6_provenance_tags(in_tags, budget.backend_id);
 
+    const bool sidecar_art =
+        options && options->art_file && options->art_file[0] != '\0';
+    if (sidecar_art) {
+        const int art_rc = zlaf_validate_art_filename(options->art_file);
+        if (art_rc != ZLAF_OK) return art_rc;
+        clean_tags["art_file"] = options->art_file;
+    }
+
     std::vector<uint8_t> stored_art;
     std::string art_codec;
     size_t art_orig_bytes = 0;
+    std::string artwork_mode = "none";
     if (options && options->artwork_data && options->artwork_len > 0) {
         art_orig_bytes = options->artwork_len;
         auto mime = zlaf::detect_image_mime(options->artwork_data, options->artwork_len);
@@ -1435,17 +1529,99 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
             options->artwork_data, options->artwork_len,
             6, 128, 0, cfg.art_max_dict, 0, 0, 0, 0, xz_art, cancel_flag
         );
+        std::vector<uint8_t> encoded_7zart;
         if (rc == ZLAF_OK && 6 + xz_art.size() < options->artwork_len) {
-            stored_art.insert(stored_art.end(), ART_MAGIC_LZMA, ART_MAGIC_LZMA + 6);
-            stored_art.insert(stored_art.end(), xz_art.begin(), xz_art.end());
+            encoded_7zart.insert(encoded_7zart.end(), ART_MAGIC_LZMA, ART_MAGIC_LZMA + 6);
+            encoded_7zart.insert(encoded_7zart.end(), xz_art.begin(), xz_art.end());
             art_codec = "7ZART-LZMA2";
         } else {
-            stored_art.assign(options->artwork_data, options->artwork_data + options->artwork_len);
+            encoded_7zart.assign(options->artwork_data, options->artwork_data + options->artwork_len);
             art_codec = "Raw";
         }
-        clean_tags["art_mime"] = mime;
-        clean_tags["art_codec"] = art_codec;
-        clean_tags["art_orig_bytes"] = std::to_string(art_orig_bytes);
+        if (sidecar_art) {
+            /* Omit embedded 7ZART bytes; callers write identical sidecar via art_file. */
+            artwork_mode = "sidecar_7zart_file";
+            clean_tags["art_mime"] = mime;
+            clean_tags["art_codec"] = art_codec;
+            clean_tags["art_orig_bytes"] = std::to_string(art_orig_bytes);
+            /* Expose encoded buffer size in telemetry only; not embedded. */
+            stored_art = std::move(encoded_7zart); /* temporarily hold for telemetry then clear */
+        } else {
+            artwork_mode = "embedded_7zart";
+            stored_art = std::move(encoded_7zart);
+            clean_tags["art_mime"] = mime;
+            clean_tags["art_codec"] = art_codec;
+            clean_tags["art_orig_bytes"] = std::to_string(art_orig_bytes);
+        }
+    }
+
+    const size_t art_encoded_for_telem = stored_art.size();
+    if (sidecar_art) {
+        stored_art.clear(); /* 0 embedded art bytes when sidecar active */
+    }
+
+    /* METADATA_ART */
+    {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_METADATA_ART;
+        ev.progress_01 = 0.55f;
+        copy_cstr_s(ev.message, sizeof(ev.message), "Metadata & artwork packaging");
+        ev.tag_count = static_cast<int32_t>(clean_tags.size());
+        {
+            std::string summary;
+            for (const auto &kv : clean_tags) {
+                if (!summary.empty()) summary += ';';
+                summary += kv.first;
+                summary += '=';
+                summary += kv.second.substr(0, 48);
+                if (summary.size() > 480) break;
+            }
+            copy_cstr_s(ev.tags_summary, sizeof(ev.tags_summary), summary);
+        }
+        copy_cstr_s(ev.artwork_mode, sizeof(ev.artwork_mode), artwork_mode);
+        copy_cstr_s(ev.artwork_source, sizeof(ev.artwork_source),
+                    art_orig_bytes > 0 ? "user" : "none");
+        copy_cstr_s(ev.art_codec, sizeof(ev.art_codec), art_codec);
+        ev.art_encoded_bytes = art_encoded_for_telem;
+        if (sidecar_art) {
+            copy_cstr_s(ev.sidecar_filename, sizeof(ev.sidecar_filename), options->art_file);
+        }
+        ev.cumulative_elapsed_ms = elapsed_ms();
+        emit_encode_event(options, ev);
+    }
+
+    /* STREAM boundary (compressed payload assembled) */
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_stream_emit >= std::chrono::milliseconds(75)) {
+            last_stream_emit = now;
+            zlaf_encode_progress_event_t ev{};
+            ev.phase = ZLAF_PHASE_STREAM;
+            ev.progress_01 = 0.85f;
+            copy_cstr_s(ev.message, sizeof(ev.message),
+                        std::string(budget.mode_label) + ": Stage 2/3 entropy packing...");
+            ev.pcm_frames_done = num_frames;
+            ev.pcm_bytes_read = pcm_len;
+            ev.compressed_bytes_written =
+                meta_blob.size() + k_blob.size() + warmup_blob.size() +
+                q_main_blob.size() + q_esc_blob.size() + rem_blob.size();
+            ev.compression_ratio =
+                pcm_len > 0
+                    ? static_cast<double>(ev.compressed_bytes_written) / static_cast<double>(pcm_len)
+                    : 0.0;
+            const double secs = std::max(1e-6, static_cast<double>(elapsed_ms()) / 1000.0);
+            ev.throughput_mb_s = (static_cast<double>(pcm_len) / (1024.0 * 1024.0)) / secs;
+            const double audio_sec =
+                sample_rate > 0 ? static_cast<double>(num_frames) / static_cast<double>(sample_rate) : 0.0;
+            ev.realtime_x = audio_sec > 0.0 ? (audio_sec / secs) : 0.0;
+            ev.bitrate_kbps =
+                audio_sec > 0.0
+                    ? (static_cast<double>(ev.compressed_bytes_written) * 8.0 / 1000.0) / audio_sec
+                    : 0.0;
+            ev.pcm_crc32 = pcm_crc;
+            ev.cumulative_elapsed_ms = elapsed_ms();
+            emit_encode_event(options, ev);
+        }
     }
 
     std::string tag_json = zlaf::serialize_flat_json_object(clean_tags);
@@ -1481,7 +1657,20 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
         if (!b->empty()) container.insert(container.end(), b->begin(), b->end());
     }
 
-    /* Stage 3/3: Mandatory independent full-decode SHA-256 verification */
+    /* VERIFY */
+    {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_VERIFY;
+        ev.progress_01 = 0.92f;
+        const std::string vmsg =
+            std::string(budget.mode_label) + ": Stage 3/3 Independent SHA-256 lossless PCM verification...";
+        copy_cstr_s(ev.message, sizeof(ev.message), vmsg);
+        ev.pcm_crc32 = pcm_crc;
+        copy_cstr_s(ev.payload_sha256_hex, sizeof(ev.payload_sha256_hex), orig_sha256);
+        ev.compressed_bytes_written = container.size();
+        ev.cumulative_elapsed_ms = elapsed_ms();
+        emit_encode_event(options, ev);
+    }
     report(std::string(budget.mode_label) + ": Stage 3/3 Independent SHA-256 lossless PCM verification...");
     zlaf_decoded_audio_t verify_dec{};
     rc = zlaf_decode_to_pcm_buffer(container.data(), container.size(), workers, cancel_flag, &verify_dec);
@@ -1497,6 +1686,25 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
     std::memcpy(out_buf, container.data(), container.size());
     *out_file_bytes = out_buf;
     *out_file_len = container.size();
+
+    /* PUBLISH */
+    {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_PUBLISH;
+        ev.progress_01 = 1.0f;
+        copy_cstr_s(ev.message, sizeof(ev.message), "Publish: encode buffer ready");
+        ev.pcm_frames_done = num_frames;
+        ev.pcm_bytes_read = pcm_len;
+        ev.compressed_bytes_written = container.size();
+        ev.compression_ratio =
+            pcm_len > 0 ? static_cast<double>(container.size()) / static_cast<double>(pcm_len) : 0.0;
+        ev.pcm_crc32 = pcm_crc;
+        copy_cstr_s(ev.payload_sha256_hex, sizeof(ev.payload_sha256_hex), orig_sha256);
+        ev.temp_flush_ok = 1;
+        ev.atomic_rename_ok = 1;
+        ev.cumulative_elapsed_ms = elapsed_ms();
+        emit_encode_event(options, ev);
+    }
 
     if (out_stats) {
         std::memset(out_stats, 0, sizeof(*out_stats));

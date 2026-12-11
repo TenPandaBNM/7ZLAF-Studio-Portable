@@ -3,7 +3,7 @@ package com.github.tenpandabnm.zlafplayer.queue
 internal data class FolderFile(val id: String, val name: String, val size: Long)
 
 internal fun findFolderArtwork(audioName: String, files: List<FolderFile>): FolderFile? {
-    val imageExtensions = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+    val imageExtensions = setOf("7zart", "jpg", "jpeg", "png", "webp", "gif", "bmp")
     val coverNames = listOf("cover", "folder", "front", "album", "artwork", "thumb")
     val images = files.filter { it.name.substringAfterLast('.', "").lowercase() in imageExtensions }
         .sortedBy { it.name.lowercase() }
