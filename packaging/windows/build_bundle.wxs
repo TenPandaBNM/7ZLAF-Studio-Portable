@@ -10,9 +10,9 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
-  <Bundle Name="7ZLAF Studio 0.0.6.1-beta3"
+  <Bundle Name="7ZLAF Studio 0.0.6.1-beta4"
           Manufacturer="TenPandaBNM"
-          Version="0.6.11"
+          Version="0.6.12"
           UpgradeCode="A7E4C2B1-9F38-4D6A-B1E0-2C8F5A91D473"
           IconSourceFile="..\..\assets\7zlaf-studio.ico"
           AboutUrl="https://github.com/TenPandaBNM/7ZLAF-Studio-Portable"
@@ -51,8 +51,8 @@
       </ExePackage>
 
       <MsiPackage Id="StudioMsi"
-                  DisplayName="7ZLAF Studio 0.0.6.1-beta3"
-                  SourceFile="!(bindpath.MsiDir)7ZLAF-Studio-0.0.6.1-beta3-x64.msi"
+                  DisplayName="7ZLAF Studio 0.0.6.1-beta4"
+                  SourceFile="!(bindpath.MsiDir)7ZLAF-Studio-0.0.6.1-beta4-x64.msi"
                   Vital="yes"
                   Compressed="yes"
                   Visible="yes" />

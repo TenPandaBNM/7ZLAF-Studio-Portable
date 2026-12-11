@@ -56,6 +56,10 @@ def commit_dates_equivalent(left, right):
 
 
 PREVIEW_HISTORY = (
+    ("0.0.6.1-beta4", (
+        "Studio Eight Fixes: UiRefreshGuard zero-invalidation polls, rate-scaled FFT spectrum with fractional low bands, ABI-safe encode progress events, Python-parity player readout, ranked online metadata search with MusicBrainz politeness, MetadataHydrator + art_file/.7ZART sidecar (desktop + Android), and CD ripper album subfolders.",
+        "Fourth C++ rewrite beta: synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta4 (MSI ProductVersion 0.6.12).",
+    )),
     ("0.0.6.1-beta3", (
         "Latest security patch for the native C++ rewrite (third beta of that rewrite) bumping synchronized application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta3 (MSI ProductVersion 0.6.11).",
     )),

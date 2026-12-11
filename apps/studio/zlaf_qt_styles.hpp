@@ -5,9 +5,10 @@
 
 namespace zlaf::qt {
 
-inline constexpr const char *kPreviewVersion = "0.0.6.1-beta3";
+inline constexpr const char *kPreviewVersion = "0.0.6.1-beta4";
 
 inline constexpr const char *kPreviewChanges =
+    "0.0.6.1-beta4: Studio Eight Fixes (UI refresh guard, rate-scaled spectrum, encode telemetry, ranked online search, art_file/.7ZART sidecar, CD album subfolders) plus fourth C++ rewrite beta identity sync (MSI ProductVersion 0.6.12).\n"
     "0.0.6.1-beta3: Latest security patch / third C++ rewrite beta; synchronizes app, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI identity (ProductVersion 0.6.11).\n"
     "0.0.6.1-beta2-cpp: liblzma 5.8.5 security pin + version gates; Qt 6.12.1 packaging target; Diagnostics verbose/ZLAF Logs; smoother visualizer; V5/V6 encoder UI sync; Android Player 0.0.0.4-a parity; CTDB via db.cue.tools; Linux C2 SG_IO hardened (MSI ProductVersion 0.6.10).\n"
     "0.0.6.1-beta1-cpp: Native C11/C++23 Qt 6 desktop beta build powered in-process by lib7zlaf (0BSD liblzma + MIT lfreist/hwinfo), zero Python/PyInstaller/NumPy/Mutagen runtime, bit-perfect WASAPI/ALSA, hardware C2 optical engine, and 7ZART v1/v2/v3 lossless artwork restoration.\n"

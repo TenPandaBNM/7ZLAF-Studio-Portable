@@ -1,7 +1,7 @@
 # .7ZLAF vs FLAC comparison
 
 **Corpus:** Flow Music stress-test track — A Minor Odyssey (16-bit, 48 kHz stereo, 2:59.6). **Generated:** 2026-12-09. **Machine:** Windows-11-10.0.26300-SP0 (AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD).
-**Tools:** 7ZLAF Native CLI (0.0.6.1-beta3); ffmpeg version N-129650-g2b5f17425f-20261208 Copyright (c) 2000-2026 the FFmpeg developers. `.7ZLAF` backends `v6_standard` (`V6 - Standard`) and `v6_experimental` (`V6 - Experimental (ALL THE THREADS)`).
+**Tools:** 7ZLAF Native CLI (0.0.6.1-beta4); ffmpeg version N-129650-g2b5f17425f-20261208 Copyright (c) 2000-2026 the FFmpeg developers. `.7ZLAF` backends `v6_standard` (`V6 - Standard`) and `v6_experimental` (`V6 - Experimental (ALL THE THREADS)`).
 
 Reproduce: `python scripts/compare_flac.py build/flow_corpus --out docs/benchmarks/flow`.
 

@@ -187,7 +187,7 @@ jobs:
           sha256sum *.AppImage *.flatpak > SHA256SUMS-linux.txt
           cp SHA256SUMS-linux.txt SHA256SUMS.txt
           if [[ -n "${MSI_SHA256:-}" ]]; then
-            printf '%s  7ZLAF-Studio-0.0.6.1-beta3-x64.msi\n' "${MSI_SHA256,,}" >> SHA256SUMS.txt
+            printf '%s  7ZLAF-Studio-0.0.6.1-beta4-x64.msi\n' "${MSI_SHA256,,}" >> SHA256SUMS.txt
           fi
           if [[ -n "${APK_SHA256:-}" ]]; then
             printf '%s  7ZLAF-Player-V0.0.0.4-a.apk\n' "${APK_SHA256,,}" >> SHA256SUMS.txt
@@ -230,19 +230,27 @@ jobs:
           APPIMAGE_SHA="$(sha256sum "packaging/linux/dist/$APPIMAGE_FILE" | awk '{print $1}')"
           FLATPAK_SHA="$(sha256sum "packaging/linux/dist/$FLATPAK_FILE" | awk '{print $1}')"
 
-          TITLE="7ZLAF Studio 0.0.6.1-beta3 | Latest Security Patch (C++ Rewrite) & GPL-Free Android Player"
+          TITLE="7ZLAF Studio 0.0.6.1-beta4 | Beta 4 — Studio Eight Fixes (C++ Rewrite) & GPL-Free Android Player"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES_FILE" <<EOF
-          ## 7ZLAF Studio \`0.0.6.1-beta3\` — Latest Security Patch
+          ## 7ZLAF Studio \`0.0.6.1-beta4\` — Beta 4 (Studio Eight Fixes)
 
-          **Latest security patch** for the native **C11/C++23 + Qt 6** rewrite line (\`0.0.6.1-beta3\`, MSI \`ProductVersion\` \`0.6.11\`). This is the third beta of that rewrite, published as GitHub **Latest** for the security-update ship — not a separate LTS cut from the older Python-era stable **v0.0.5.37**. Ships alongside the FFmpeg-free **7ZLAF Player for Android** (\`0.0.0.4-a\`).
+          **Beta 4** of the native **C11/C++23 + Qt 6** rewrite line (\`0.0.6.1-beta4\`, MSI \`ProductVersion\` \`0.6.12\`). Ships the **Studio Eight Fixes** from PR #46 on top of the beta3 security-update baseline, published as a GitHub pre-release — not a separate LTS cut from the older Python-era stable **v0.0.5.37**. Ships alongside the FFmpeg-free **7ZLAF Player for Android** (\`0.0.0.4-a\`).
+
+          ### Studio Eight Fixes (PR #46)
+          - **UI refresh guard:** \`UiRefreshGuard\` zero-invalidation polls to keep the desktop UI stable under load.
+          - **Spectrum:** rate-scaled FFT with fractional low bands and OOB guards.
+          - **Encode telemetry:** ABI-safe encode progress events and \`EncoderLogSink\` wiring.
+          - **Online search:** ranked metadata search with MusicBrainz politeness and rip-tag sanitizer improvements.
+          - **Sidecar artwork:** \`MetadataHydrator\` + \`art_file\` / \`.7ZART\` sidecar support (desktop + Android).
+          - **CD ripper:** album subfolder output organization.
 
           ### Highlights
           - **100% Native C11/C++23 Desktop Engine (\`lib7zlaf\`):** Replaces the Python / PyInstaller / PySide6 / NumPy / SciPy / OpenBLAS / GPL Mutagen / PortAudio / Tcl-Tk desktop runtime with an in-process C11/C++23 engine statically linking \`0BSD\` \`liblzma\` and \`MIT\` \`lfreist/hwinfo\` (\`2.0.0\`), paired with the 1:1 Qt 6 Widgets desktop UI (\`LGPL-3.0\` dynamic).
           - **V6 Multi-Core Lossless Codec & Benchmarks:** \`v6_standard\`, \`v6_potato\`, \`v6_high\`, \`v6_experimental\` (All Threads), and \`classic\` modes with mandatory independent SHA-256 PCM round-trip verification (\`7zlaf-cli verify --tamper\`), bit-exact \`7ZART\` v1/v2/v3 cover-art restoration, and published FLAC \`-5\`/\`-8\`/\`-12\` comparisons.
           - **Whole-Disc CTDB Verify & \`GF(2^16)\` Reed-Solomon Repair + Hardware Optical C2:** Native C++23 CUETools Database verification and \`GF(2^16)\` (\`0x1100B\`) syndrome repair, Win32 SPTD & Linux \`SG_IO\` hardware C2 error-pointer reads, motorized tray load, and strict-TLS MusicBrainz / Cover Art Archive / iTunes lookup.
           - **Bit-Perfect Hardware Audio & Desktop Integration:** Lock-free SPSC WASAPI Exclusive/Shared (Windows 11, with native taskbar thumbnail transport buttons & WinRT SMTC media keys) and Linux PipeWire/PulseAudio + Direct ALSA (\`hw:CARD=...,DEV=...\`, native Wayland only).
-          - **Full WiX v5 MSI Wizard & Linux First-Run Setup:** Per-user Windows x64 MSI (\`0.6.11\`, preserving \`UpgradeCode\` and saved settings), self-contained \`org.kde.Platform//6.11\` Linux x86_64 Flatpak, portable Linux x86_64 Wayland AppImage, and fresh-install Linux setup dialog.
+          - **Full WiX v5 MSI Wizard & Linux First-Run Setup:** Per-user Windows x64 MSI (\`0.6.12\`, preserving \`UpgradeCode\` and saved settings), self-contained \`org.kde.Platform//6.11\` Linux x86_64 Flatpak, portable Linux x86_64 Wayland AppImage, and fresh-install Linux setup dialog.
           - **GPL-Free Android Player (\`7ZLAF-Player-V0.0.0.4-a.apk\`):** Pure Kotlin/Jetpack Compose + \`0BSD\` XZ for Java + Android platform \`MediaExtractor\`/\`MediaCodec\` and \`UncompressedAudioReader\` with full in-app licence text viewer.
 
           ### Third-Party Licence Summary
@@ -255,7 +263,7 @@ jobs:
           EOF
 
           if [[ -n "${MSI_SHA256:-}" ]]; then
-            printf '| `7ZLAF-Studio-0.0.6.1-beta3-x64.msi` | Windows 10/11 x64 | `%s` |\n' "${MSI_SHA256,,}" >> "$NOTES_FILE"
+            printf '| `7ZLAF-Studio-0.0.6.1-beta4-x64.msi` | Windows 10/11 x64 | `%s` |\n' "${MSI_SHA256,,}" >> "$NOTES_FILE"
           fi
           printf '| `%s` | Linux x86_64 (Wayland AppImage) | `%s` |\n' "$APPIMAGE_FILE" "$APPIMAGE_SHA" >> "$NOTES_FILE"
           printf '| `%s` | Linux x86_64 (Flatpak `org.kde.Platform//6.11`) | `%s` |\n' "$FLATPAK_FILE" "$FLATPAK_SHA" >> "$NOTES_FILE"
