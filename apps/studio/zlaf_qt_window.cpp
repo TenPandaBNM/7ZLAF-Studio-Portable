@@ -73,6 +73,27 @@ PreviewWindow::PreviewWindow(QSettings *custom_settings, QWidget *parent)
         setAttribute(Qt::WA_TranslucentBackground);
     }
     setWindowTitle(QStringLiteral("7ZLAF Studio %1").arg(QString::fromLatin1(kPreviewVersion)));
+    // #region agent log
+    {
+        const QString payload = QStringLiteral(
+            "{\"sessionId\":\"361646\",\"hypothesisId\":\"A\",\"location\":\"zlaf_qt_window.cpp:ctor\","
+            "\"message\":\"studio_startup_version\",\"data\":{\"kPreviewVersion\":\"%1\",\"zlaf_version_string\":\"%2\","
+            "\"windowTitle\":\"%3\"},\"timestamp\":%4}\n")
+            .arg(QString::fromLatin1(kPreviewVersion),
+                 QString::fromUtf8(zlaf_version_string()),
+                 windowTitle(),
+                 QString::number(QDateTime::currentMSecsSinceEpoch()));
+        for (const QString &path : {
+                 QStringLiteral("F:/7ZLAF-Studio-Portable/.cursor/debug-361646.log"),
+                 QDir::home().filePath(QStringLiteral(".cursor-debug-361646.log")),
+             }) {
+            QFile f(path);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+                f.write(payload.toUtf8());
+            }
+        }
+    }
+    // #endregion
     resize(1200, 800);
 
     QIcon win_icon(QStringLiteral(":/assets/7zlaf-studio.ico"));

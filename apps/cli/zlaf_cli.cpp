@@ -215,6 +215,40 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (cmd == "version" || cmd == "--version") {
+        // #region agent log
+        {
+            const char *ver = zlaf_version_string();
+            const long long ts = static_cast<long long>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+                    .count());
+            char line[512];
+            std::snprintf(line, sizeof(line),
+                "{\"sessionId\":\"361646\",\"hypothesisId\":\"A\",\"location\":\"zlaf_cli.cpp:version\","
+                "\"message\":\"cli_version\",\"data\":{\"zlaf_version_string\":\"%s\"},\"timestamp\":%lld}\n",
+                ver ? ver : "", ts);
+            for (const char *path : {
+                     "F:/7ZLAF-Studio-Portable/.cursor/debug-361646.log",
+                     nullptr,
+                 }) {
+                if (!path) {
+                    break;
+                }
+                if (FILE *f = std::fopen(path, "a")) {
+                    std::fputs(line, f);
+                    std::fclose(f);
+                }
+            }
+            if (const char *home = std::getenv("HOME")) {
+                char home_path[512];
+                std::snprintf(home_path, sizeof(home_path), "%s/.cursor-debug-361646.log", home);
+                if (FILE *f = std::fopen(home_path, "a")) {
+                    std::fputs(line, f);
+                    std::fclose(f);
+                }
+            }
+        }
+        // #endregion
         std::printf("7ZLAF Native CLI (%s)\n\n%s", zlaf_version_string(), zlaf_license_notice());
         return 0;
     }
