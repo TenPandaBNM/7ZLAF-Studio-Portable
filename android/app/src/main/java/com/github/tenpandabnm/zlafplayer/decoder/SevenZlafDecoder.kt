@@ -44,13 +44,6 @@ object SevenZlafDecoder {
         if (need > cap) throw DecodeOutOfMemory()
     }
 
-    private fun u64(data: ByteArray, pos: Int): Long {
-        var v = 0L
-        for (i in 0 until 8) {
-            v = v or ((data[pos + i].toLong() and 0xff) shl (8 * i))
-        }
-        return v
-    }
     private class ResidueBuffer(
         private val longs: LongArray? = null,
         private val ints: IntArray? = null,
