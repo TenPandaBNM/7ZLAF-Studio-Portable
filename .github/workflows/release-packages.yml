@@ -79,7 +79,8 @@ jobs:
           set -euo pipefail
           python3 -m pip install --user 'aqtinstall>=3.1'
           AQT_ROOT="$RUNNER_TEMP/Qt"
-          python3 -m aqt install-qt linux desktop 6.12.1 linux_gcc_64 -O "$AQT_ROOT" -m qtwayland
+          # Qt 6.12.1 no longer ships a separate qtwayland aqt module; Wayland client is in qtbase.
+          python3 -m aqt install-qt linux desktop 6.12.1 linux_gcc_64 -O "$AQT_ROOT" -m qtimageformats qtsvg
           echo "CMAKE_PREFIX_PATH=$AQT_ROOT/6.12.1/gcc_64" >> "$GITHUB_ENV"
           echo "PATH=$AQT_ROOT/6.12.1/gcc_64/bin:$PATH" >> "$GITHUB_ENV"
           echo "ZLAF_AQT_QT_ROOT=$AQT_ROOT/6.12.1/gcc_64" >> "$GITHUB_ENV"
