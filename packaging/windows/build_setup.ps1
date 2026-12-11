@@ -78,7 +78,7 @@ if (-not $VcRedistPath) {
 $VcRedistPath = [System.IO.Path]::GetFullPath($VcRedistPath)
 
 if (-not (Test-Path -LiteralPath $VcRedistPath -PathType Leaf) -or ((Get-Item -LiteralPath $VcRedistPath).Length -lt 1MB)) {
-	Write-Host "Downloading Microsoft VC++ 2015–2022 Redistributable (x64) ..."
+	Write-Host "Downloading Microsoft VC++ 2015-2022 Redistributable (x64) ..."
 	Write-Host "  $VcRedistUrl"
 	Invoke-WebRequest -Uri $VcRedistUrl -OutFile $VcRedistPath -UseBasicParsing
 }
