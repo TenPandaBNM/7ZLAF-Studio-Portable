@@ -21,29 +21,6 @@ finish-args:
   - --filesystem=/run/media:ro
   - --filesystem=/media:ro
 modules:
-  # Pin Tukaani xz/liblzma v5.8.5 into /app (security-update floor; same as
-  # CMakeLists.txt FetchContent GIT_TAG / scripts/build.py). Do not link the
-  # org.kde.Sdk runtime's older system liblzma.
-  - name: xz-liblzma
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DCMAKE_BUILD_TYPE=Release
-      - -DBUILD_SHARED_LIBS=OFF
-      - -DXZ_DOC=OFF
-      - -DXZ_NLS=OFF
-      - -DXZ_TOOL_XZ=OFF
-      - -DXZ_TOOL_XZDEC=OFF
-      - -DXZ_TOOL_LZMADEC=OFF
-      - -DXZ_TOOL_LZMAINFO=OFF
-      - -DXZ_TOOL_SYMLINKS=OFF
-      - -DXZ_TOOL_SYMLINKS_LZMA=OFF
-      - -DBUILD_TESTING=OFF
-    sources:
-      - type: git
-        url: https://github.com/tukaani-project/xz.git
-        tag: v5.8.5
-        commit: 4ff438ec456af147cd881dc2e168c7d555ef5b51
-
   - name: lfreist-hwinfo
     buildsystem: cmake-ninja
     config-opts:
@@ -78,10 +55,13 @@ modules:
 
   - name: zlaf-studio
     buildsystem: cmake-ninja
+    # org.kde.Sdk ships liblzma 5.8.4; force FetchContent v5.8.5 (same as AppImage/MSI).
+    build-options:
+      build-args:
+        - --share=network
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
-      # Prefer /app xz-liblzma v5.8.5; CMakeLists refuses system liblzma < 5.8.5.
-      - -DZLAF_USE_SYSTEM_LZMA=ON
+      - -DZLAF_USE_SYSTEM_LZMA=OFF
       - -DZLAF_BUILD_TESTS=OFF
     post-install:
       - |
