@@ -1,5 +1,6 @@
 #include "zlaf_qt_track_readout.hpp"
 
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 

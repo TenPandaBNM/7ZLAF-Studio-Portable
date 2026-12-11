@@ -93,8 +93,17 @@ inline void setLabelTextIfChanged(QLabel *label, const QString &text) {
     label->setText(text);
 }
 
+/** Access protected QAbstractItemView editing state without subclassing every table. */
+class TableStateAccess : public QTableWidget {
+public:
+    using QTableWidget::state;
+    using QTableWidget::State;
+    using QTableWidget::EditingState;
+};
+
 inline bool table_is_editing(const QTableWidget *table) {
-    return table && table->state() == QAbstractItemView::EditingState;
+    if (!table) return false;
+    return static_cast<const TableStateAccess *>(table)->state() == TableStateAccess::EditingState;
 }
 
 } // namespace zlaf::qt

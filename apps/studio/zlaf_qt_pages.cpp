@@ -1,4 +1,5 @@
 #include "zlaf_qt_pages.hpp"
+#include "zlaf_qt_encoder_log.hpp"
 #include "zlaf_qt_hydrator.hpp"
 #include "zlaf_qt_ui_guard.hpp"
 
@@ -46,6 +47,14 @@ QString sanitize_filename_part(const QString &raw) {
         s.chop(1);
     }
     return s.trimmed();
+}
+
+void attach_encoder_log_events(zlaf_encode_options_t &opts, MediaController *media) {
+    if (!media) return;
+    EncoderLogSink *sink = media->encoder_log_sink();
+    if (!sink) return;
+    opts.event_cb = &EncoderLogSink::event_trampoline;
+    opts.event_user_data = sink;
 }
 
 QString cd_album_subfolder_name(const QString &album, const QString &disc_id, int disc_number, int disc_total) {
@@ -626,6 +635,7 @@ DiscPage::DiscPage(
     sync_cd_queue_(std::move(sync_cd_queue)),
     remove_cd_queue_(std::move(remove_cd_queue)),
     on_disc_state_changed_(std::move(on_disc_state_changed)) {
+    hydrator_ = new MetadataHydrator(this);
 
     auto *layout = new QVBoxLayout(this);
     auto *title = new QLabel(QStringLiteral("CD ripper"));
@@ -810,9 +820,27 @@ DiscPage::DiscPage(
     table_->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed | QAbstractItemView::SelectedClicked);
     layout->addWidget(table_, 1);
 
-    connect(artist_entry_, &QLineEdit::textEdited, this, [this](const QString &) { artist_user_dirty_ = true; });
-    connect(album_entry_, &QLineEdit::textEdited, this, [this](const QString &) { album_user_dirty_ = true; });
-    connect(year_entry_, &QLineEdit::textEdited, this, [this](const QString &) { year_user_dirty_ = true; });
+    connect(artist_entry_, &QLineEdit::textEdited, this, [this](const QString &v) {
+        artist_user_dirty_ = true;
+        if (hydrator_) {
+            MetadataHydrator::upgrade_field(hydrated_.artist, v, MetaProvenance::UserEdited);
+            hydrator_->mark_user_edited(hydrated_, false, true, false, false, false);
+        }
+    });
+    connect(album_entry_, &QLineEdit::textEdited, this, [this](const QString &v) {
+        album_user_dirty_ = true;
+        if (hydrator_) {
+            MetadataHydrator::upgrade_field(hydrated_.album, v, MetaProvenance::UserEdited);
+            hydrator_->mark_user_edited(hydrated_, false, false, true, false, false);
+        }
+    });
+    connect(year_entry_, &QLineEdit::textEdited, this, [this](const QString &v) {
+        year_user_dirty_ = true;
+        if (hydrator_) {
+            MetadataHydrator::upgrade_field(hydrated_.year, v, MetaProvenance::UserEdited);
+            hydrator_->mark_user_edited(hydrated_, false, false, false, true, false);
+        }
+    });
     connect(artist_entry_, &QLineEdit::textChanged, this, [this](const QString &) {
         if (!updating_metadata_ui_ && toc_) apply_inline_manual_edits();
     });
@@ -944,6 +972,11 @@ void DiscPage::clear_disc(const QString &device) {
     const QString target = !device.isEmpty() ? device : (toc_ ? toc_->device : QString());
     ++disc_epoch_;
     ++metadata_generation_;
+    if (hydrator_) {
+        const uint64_t gen = hydrator_->begin_session();
+        hydrated_ = HydratedTrackMeta{};
+        hydrated_.generation_id = gen;
+    }
     metadata_source_ = QStringLiteral("none");
     toc_.reset();
     disc_meta_result_.reset();
@@ -1029,6 +1062,22 @@ void DiscPage::apply_manual_metadata(const OnlineMetadataCandidate &cand, const 
     disc_meta_result_ = applied;
     disc_artwork_ = artwork;
 
+    if (hydrator_) {
+        const uint64_t gen = hydrator_->begin_session();
+        hydrated_ = HydratedTrackMeta{};
+        hydrated_.generation_id = gen;
+        hydrator_->merge_online(hydrated_, applied, artwork, gen);
+        hydrator_->mark_user_edited(hydrated_, true, true, true, true, !artwork.isEmpty());
+        applied.artist = hydrated_.artist.value;
+        applied.album = hydrated_.album.value;
+        applied.year = hydrated_.year.value;
+        if (!hydrated_.art.bytes.isEmpty()) {
+            disc_artwork_ = hydrated_.art.bytes;
+            applied.art_bytes = disc_artwork_;
+        }
+        disc_meta_result_ = applied;
+    }
+
     QStringList fields;
     if (!applied.artist.isEmpty()) fields << applied.artist;
     if (!applied.album.isEmpty()) fields << applied.album;
@@ -1089,6 +1138,11 @@ void DiscPage::disc_loaded(const CdDiscToc &toc, bool auto_queue) {
     last_toc_signature_ = toc.signature();
     disc_artwork_.clear();
     disc_meta_result_.reset();
+    if (hydrator_) {
+        const uint64_t gen = hydrator_->begin_session();
+        hydrated_ = HydratedTrackMeta{};
+        hydrated_.generation_id = gen;
+    }
     manual_search_->clear_results(QStringLiteral("New disc scanned; run Search online to choose a release."));
     artist_user_dirty_ = false;
     album_user_dirty_ = false;
@@ -1258,10 +1312,29 @@ void DiscPage::display_metadata(const CdDiscToc &toc, const OnlineMetadataCandid
     if (!toc_ || toc_->signature() != toc.signature()) return;
     if (source_kind == QStringLiteral("auto") && metadata_source_ == QStringLiteral("manual")) return;
 
+    OnlineMetadataCandidate applied = res;
+    if (hydrator_) {
+        const uint64_t gen = hydrator_->current_generation();
+        if (hydrated_.generation_id != gen) {
+            hydrated_ = HydratedTrackMeta{};
+            hydrated_.generation_id = gen;
+        }
+        if (!hydrator_->merge_online(hydrated_, res, res.art_bytes, gen) &&
+            hydrated_.artist.value.isEmpty() && hydrated_.album.value.isEmpty() && hydrated_.year.value.isEmpty()) {
+            /* Still allow UI refresh when ranks blocked upgrades but fields already match. */
+        }
+        applied.artist = hydrated_.artist.value;
+        applied.album = hydrated_.album.value;
+        applied.year = hydrated_.year.value;
+        if (!hydrated_.art.bytes.isEmpty()) {
+            applied.art_bytes = hydrated_.art.bytes;
+        }
+    }
+
     QStringList fields;
-    if (!res.artist.isEmpty()) fields << res.artist;
-    if (!res.album.isEmpty()) fields << res.album;
-    if (!res.year.isEmpty()) fields << res.year;
+    if (!applied.artist.isEmpty()) fields << applied.artist;
+    if (!applied.album.isEmpty()) fields << applied.album;
+    if (!applied.year.isEmpty()) fields << applied.year;
     setLabelTextIfChanged(disc_metadata_,
                           !fields.isEmpty() ? fields.join(QStringLiteral(" - "))
                                             : QStringLiteral("No album information returned"));
@@ -1271,14 +1344,14 @@ void DiscPage::display_metadata(const CdDiscToc &toc, const OnlineMetadataCandid
         return;
     }
 
-    disc_artwork_ = res.art_bytes;
-    disc_meta_result_ = res;
+    disc_artwork_ = applied.art_bytes;
+    disc_meta_result_ = applied;
     metadata_source_ = source_kind;
 
     updating_metadata_ui_ = true;
-    setTextIfCleanAndUnfocused(artist_entry_, res.artist, &artist_user_dirty_);
-    setTextIfCleanAndUnfocused(album_entry_, res.album, &album_user_dirty_);
-    setTextIfCleanAndUnfocused(year_entry_, res.year, &year_user_dirty_);
+    setTextIfCleanAndUnfocused(artist_entry_, applied.artist, &artist_user_dirty_);
+    setTextIfCleanAndUnfocused(album_entry_, applied.album, &album_user_dirty_);
+    setTextIfCleanAndUnfocused(year_entry_, applied.year, &year_user_dirty_);
     if (!table_is_editing(table_)) {
         for (size_t row = 0; row < toc.tracks.size(); ++row) {
             const QString ttl = (row < res.tracks.size()) ? res.tracks[row].title : QString();
@@ -1648,6 +1721,7 @@ void DiscPage::rip() {
                     }
                     eopts.cancel_flag = &cancel.c_flag;
                     eopts.cd_track_number = tr.track_number;
+                    attach_encoder_log_events(eopts, media_);
                     zlaf_encode_stats_t estats{};
                     const int erc = zlaf_encode_wav_to_v5_file(wav_u8.constData(), dst_u8.constData(), 0, &eopts, &estats);
                     QFile::remove(src_wav_path);
@@ -1973,6 +2047,7 @@ ConversionPage::ConversionPage(
     autoload_(autoload),
     online_missing_(online_missing),
     add_files_to_queue_(std::move(add_files_to_queue)) {
+    hydrator_ = new MetadataHydrator(this);
 
     auto *layout = new QVBoxLayout(this);
     auto *title = new QLabel(batch_ ? QStringLiteral("Batch album conversion") : QStringLiteral("Single-track conversion"));
@@ -2005,11 +2080,35 @@ ConversionPage::ConversionPage(
     year_edit_ = new QLineEdit();
     form->addRow(batch_ ? QStringLiteral("Year override") : QStringLiteral("Year override (optional)"), year_edit_);
     if (title_edit_) {
-        connect(title_edit_, &QLineEdit::textEdited, this, [this](const QString &) { title_user_dirty_ = true; });
+        connect(title_edit_, &QLineEdit::textEdited, this, [this](const QString &v) {
+            title_user_dirty_ = true;
+            if (hydrator_) {
+                MetadataHydrator::upgrade_field(hydrated_.title, v, MetaProvenance::UserEdited);
+                hydrator_->mark_user_edited(hydrated_, true, false, false, false, false);
+            }
+        });
     }
-    connect(artist_edit_, &QLineEdit::textEdited, this, [this](const QString &) { artist_user_dirty_ = true; });
-    connect(album_edit_, &QLineEdit::textEdited, this, [this](const QString &) { album_user_dirty_ = true; });
-    connect(year_edit_, &QLineEdit::textEdited, this, [this](const QString &) { year_user_dirty_ = true; });
+    connect(artist_edit_, &QLineEdit::textEdited, this, [this](const QString &v) {
+        artist_user_dirty_ = true;
+        if (hydrator_) {
+            MetadataHydrator::upgrade_field(hydrated_.artist, v, MetaProvenance::UserEdited);
+            hydrator_->mark_user_edited(hydrated_, false, true, false, false, false);
+        }
+    });
+    connect(album_edit_, &QLineEdit::textEdited, this, [this](const QString &v) {
+        album_user_dirty_ = true;
+        if (hydrator_) {
+            MetadataHydrator::upgrade_field(hydrated_.album, v, MetaProvenance::UserEdited);
+            hydrator_->mark_user_edited(hydrated_, false, false, true, false, false);
+        }
+    });
+    connect(year_edit_, &QLineEdit::textEdited, this, [this](const QString &v) {
+        year_user_dirty_ = true;
+        if (hydrator_) {
+            MetadataHydrator::upgrade_field(hydrated_.year, v, MetaProvenance::UserEdited);
+            hydrator_->mark_user_edited(hydrated_, false, false, false, true, false);
+        }
+    });
 
     if (batch_) {
         const bool ov_en = override_tags_ && override_tags_->isChecked();
@@ -2161,6 +2260,17 @@ void ConversionPage::browse_source() {
         if (output_->text().trimmed().isEmpty()) {
             output_->setText(QDir::toNativeSeparators(dir + QStringLiteral(" - 7ZLAF")));
         }
+        if (hydrator_) {
+            const uint64_t gen = hydrator_->begin_session();
+            hydrated_ = HydratedTrackMeta{};
+            hydrated_.generation_id = gen;
+            MetadataHydrator::upgrade_field(hydrated_.album, QFileInfo(dir).fileName(), MetaProvenance::FilenameHeuristic);
+            title_user_dirty_ = false;
+            artist_user_dirty_ = false;
+            album_user_dirty_ = false;
+            year_user_dirty_ = false;
+            setTextIfCleanAndUnfocused(album_edit_, hydrated_.album.value, &album_user_dirty_);
+        }
     } else {
         QStringList pats;
         for (const QString &ext : supported_audio_extensions()) {
@@ -2176,15 +2286,31 @@ void ConversionPage::browse_source() {
         source_->setText(QDir::toNativeSeparators(file));
         const QFileInfo fi(file);
         output_->setText(QDir::toNativeSeparators(fi.dir().filePath(fi.completeBaseName() + QStringLiteral(".7ZLAF"))));
-        const TrackMetadataInfo info = inspect_audio_tags_and_art(file);
         title_user_dirty_ = false;
         artist_user_dirty_ = false;
         album_user_dirty_ = false;
         year_user_dirty_ = false;
-        if (title_edit_) title_edit_->setText(info.tags.value(QStringLiteral("title")));
-        artist_edit_->setText(info.tags.value(QStringLiteral("artist")));
-        album_edit_->setText(info.tags.value(QStringLiteral("album")));
-        year_edit_->setText(info.tags.value(QStringLiteral("year")));
+        if (hydrator_) {
+            const uint64_t gen = hydrator_->begin_session();
+            hydrated_ = hydrator_->hydrate_from_local(file, gen);
+            if (title_edit_) title_edit_->setText(hydrated_.title.value);
+            artist_edit_->setText(hydrated_.artist.value);
+            album_edit_->setText(hydrated_.album.value);
+            year_edit_->setText(hydrated_.year.value);
+            if (!hydrated_.art.bytes.isEmpty()) {
+                manual_artwork_bytes_ = hydrated_.art.bytes;
+                artwork_edit_->clear();
+                artwork_status_->setText(QStringLiteral("Loaded artwork from %1 (%2 KB).")
+                                             .arg(hydrated_.art.source)
+                                             .arg(hydrated_.art.bytes.size() / 1024));
+            }
+        } else {
+            const TrackMetadataInfo info = inspect_audio_tags_and_art(file);
+            if (title_edit_) title_edit_->setText(info.tags.value(QStringLiteral("title")));
+            artist_edit_->setText(info.tags.value(QStringLiteral("artist")));
+            album_edit_->setText(info.tags.value(QStringLiteral("album")));
+            year_edit_->setText(info.tags.value(QStringLiteral("year")));
+        }
     }
 }
 
@@ -2216,6 +2342,9 @@ void ConversionPage::browse_artwork() {
     manual_artwork_bytes_.clear();
     artwork_edit_->setText(QDir::toNativeSeparators(f));
     artwork_status_->setText(QStringLiteral("Selected replacement artwork: %1").arg(QFileInfo(f).fileName()));
+    if (hydrator_) {
+        hydrator_->mark_user_edited(hydrated_, false, false, false, false, true);
+    }
 }
 
 void ConversionPage::lookup_missing_online() {
@@ -2234,6 +2363,7 @@ void ConversionPage::lookup_missing_online() {
     auto holder = std::make_shared<std::vector<OnlineMetadataCandidate>>();
     const QString mode = batch_ ? QStringLiteral("album") : QStringLiteral("single");
     const bool want_art = !embed_art_ || embed_art_->isChecked();
+    const uint64_t expected_gen = hydrator_ ? hydrator_->current_generation() : 0;
 
     media_->run_job(
         QStringLiteral("Task"),
@@ -2248,28 +2378,50 @@ void ConversionPage::lookup_missing_online() {
                 holder->front().art_bytes = download_first_available_artwork(holder->front().art_urls, cancel);
             }
         },
-        [this, holder]() {
+        [this, holder, expected_gen]() {
             if (holder->empty()) return;
+            if (hydrator_ && hydrator_->current_generation() != expected_gen) return;
             const auto &m = holder->front();
             if (batch_ && override_tags_ && (!m.artist.isEmpty() || !m.album.isEmpty() || !m.year.isEmpty())) {
                 override_tags_->setChecked(true);
             }
-            if (artist_edit_->text().trimmed().isEmpty() && !m.artist.isEmpty()) {
-                setTextIfCleanAndUnfocused(artist_edit_, m.artist, &artist_user_dirty_);
-            }
-            if (album_edit_->text().trimmed().isEmpty() && !m.album.isEmpty()) {
-                setTextIfCleanAndUnfocused(album_edit_, m.album, &album_user_dirty_);
-            }
-            if (year_edit_->text().trimmed().isEmpty() && !m.year.isEmpty()) {
-                setTextIfCleanAndUnfocused(year_edit_, m.year, &year_user_dirty_);
-            }
-            if (title_edit_ && title_edit_->text().trimmed().isEmpty() && !m.title.isEmpty()) {
-                setTextIfCleanAndUnfocused(title_edit_, m.title, &title_user_dirty_);
-            }
-            if (!m.art_bytes.isEmpty()) {
-                manual_artwork_bytes_ = m.art_bytes;
-                artwork_edit_->clear();
-                artwork_status_->setText(QStringLiteral("Online artwork loaded from %1 (%2 KB).").arg(m.source).arg(m.art_bytes.size() / 1024));
+            if (hydrator_) {
+                if (hydrated_.generation_id != expected_gen) {
+                    hydrated_ = HydratedTrackMeta{};
+                    hydrated_.generation_id = expected_gen;
+                }
+                hydrator_->merge_online(hydrated_, m, m.art_bytes, expected_gen);
+                setTextIfCleanAndUnfocused(artist_edit_, hydrated_.artist.value, &artist_user_dirty_);
+                setTextIfCleanAndUnfocused(album_edit_, hydrated_.album.value, &album_user_dirty_);
+                setTextIfCleanAndUnfocused(year_edit_, hydrated_.year.value, &year_user_dirty_);
+                if (title_edit_) {
+                    setTextIfCleanAndUnfocused(title_edit_, hydrated_.title.value, &title_user_dirty_);
+                }
+                if (!hydrated_.art.bytes.isEmpty() && manual_artwork_bytes_.isEmpty()) {
+                    manual_artwork_bytes_ = hydrated_.art.bytes;
+                    artwork_edit_->clear();
+                    artwork_status_->setText(QStringLiteral("Online artwork loaded from %1 (%2 KB).")
+                                                 .arg(m.source)
+                                                 .arg(hydrated_.art.bytes.size() / 1024));
+                }
+            } else {
+                if (artist_edit_->text().trimmed().isEmpty() && !m.artist.isEmpty()) {
+                    setTextIfCleanAndUnfocused(artist_edit_, m.artist, &artist_user_dirty_);
+                }
+                if (album_edit_->text().trimmed().isEmpty() && !m.album.isEmpty()) {
+                    setTextIfCleanAndUnfocused(album_edit_, m.album, &album_user_dirty_);
+                }
+                if (year_edit_->text().trimmed().isEmpty() && !m.year.isEmpty()) {
+                    setTextIfCleanAndUnfocused(year_edit_, m.year, &year_user_dirty_);
+                }
+                if (title_edit_ && title_edit_->text().trimmed().isEmpty() && !m.title.isEmpty()) {
+                    setTextIfCleanAndUnfocused(title_edit_, m.title, &title_user_dirty_);
+                }
+                if (!m.art_bytes.isEmpty()) {
+                    manual_artwork_bytes_ = m.art_bytes;
+                    artwork_edit_->clear();
+                    artwork_status_->setText(QStringLiteral("Online artwork loaded from %1 (%2 KB).").arg(m.source).arg(m.art_bytes.size() / 1024));
+                }
             }
             emit media_->status(QStringLiteral("Populated missing metadata from %1.").arg(m.source));
         }
@@ -2277,28 +2429,44 @@ void ConversionPage::lookup_missing_online() {
 }
 
 void ConversionPage::apply_manual_metadata(const OnlineMetadataCandidate &cand, const QByteArray &artwork) {
+    OnlineMetadataCandidate applied = cand;
+    if (hydrator_) {
+        const uint64_t gen = hydrator_->begin_session();
+        hydrated_ = HydratedTrackMeta{};
+        hydrated_.generation_id = gen;
+        hydrator_->merge_online(hydrated_, cand, artwork, gen);
+        hydrator_->mark_user_edited(hydrated_, true, true, true, true, !artwork.isEmpty());
+        applied.title = hydrated_.title.value;
+        applied.artist = hydrated_.artist.value;
+        applied.album = hydrated_.album.value;
+        applied.year = hydrated_.year.value;
+        if (!hydrated_.art.bytes.isEmpty()) {
+            applied.art_bytes = hydrated_.art.bytes;
+        }
+    }
     if (batch_) {
         if (override_tags_) override_tags_->setChecked(true);
-        artist_edit_->setText(cand.artist);
-        album_edit_->setText(cand.album);
-        year_edit_->setText(cand.year);
+        artist_edit_->setText(applied.artist);
+        album_edit_->setText(applied.album);
+        year_edit_->setText(applied.year);
         artist_user_dirty_ = false;
         album_user_dirty_ = false;
         year_user_dirty_ = false;
     } else {
-        if (title_edit_ && !cand.title.isEmpty()) title_edit_->setText(cand.title);
-        if (!cand.artist.isEmpty()) artist_edit_->setText(cand.artist);
-        if (!cand.album.isEmpty()) album_edit_->setText(cand.album);
-        if (!cand.year.isEmpty()) year_edit_->setText(cand.year);
+        if (title_edit_ && !applied.title.isEmpty()) title_edit_->setText(applied.title);
+        if (!applied.artist.isEmpty()) artist_edit_->setText(applied.artist);
+        if (!applied.album.isEmpty()) album_edit_->setText(applied.album);
+        if (!applied.year.isEmpty()) year_edit_->setText(applied.year);
         title_user_dirty_ = false;
         artist_user_dirty_ = false;
         album_user_dirty_ = false;
         year_user_dirty_ = false;
     }
-    if (!artwork.isEmpty()) {
-        manual_artwork_bytes_ = artwork;
+    const QByteArray art = !applied.art_bytes.isEmpty() ? applied.art_bytes : artwork;
+    if (!art.isEmpty()) {
+        manual_artwork_bytes_ = art;
         artwork_edit_->clear();
-        artwork_status_->setText(QStringLiteral("Applied manual search artwork from %1 (%2 KB).").arg(cand.source).arg(artwork.size() / 1024));
+        artwork_status_->setText(QStringLiteral("Applied manual search artwork from %1 (%2 KB).").arg(cand.source).arg(art.size() / 1024));
     }
     emit media_->status(QStringLiteral("Applied manual metadata from %1.").arg(cand.source));
 }
@@ -2397,16 +2565,7 @@ void ConversionPage::start_encode() {
                 opts.progress_cb = c_prog;
                 opts.progress_user_data = const_cast<void *>(static_cast<const void *>(&progress));
                 opts.source_path = src_u8.constData();
-                auto event_prog = [](const zlaf_encode_progress_event_t *ev, void *ud) {
-                    auto *fn = static_cast<const std::function<void(const QString &)> *>(ud);
-                    if (!fn || !ev) return;
-                    (*fn)(QStringLiteral("[%1 %2%] %3")
-                              .arg(static_cast<int>(ev->phase))
-                              .arg(static_cast<int>(ev->progress_01 * 100.0f + 0.5f))
-                              .arg(QString::fromUtf8(ev->message)));
-                };
-                opts.event_cb = event_prog;
-                opts.event_user_data = const_cast<void *>(static_cast<const void *>(&progress));
+                attach_encoder_log_events(opts, media_);
 
                 zlaf_encode_stats_t stats{};
                 char cerr[512]{};
@@ -2666,6 +2825,7 @@ void ConversionPage::start_encode() {
                     opts.art_file = art_file_u8.constData();
                 }
                 opts.cancel_flag = &cancel.c_flag;
+                attach_encoder_log_events(opts, media_);
 
                 zlaf_encode_stats_t stats{};
                 char cerr[512]{};

@@ -1,4 +1,5 @@
 #include "zlaf_qt_window.hpp"
+#include "zlaf_qt_encoder_log.hpp"
 #include "zlaf_qt_track_readout.hpp"
 #include "zlaf_qt_styles.hpp"
 #include "zlaf_qt_ui_guard.hpp"
@@ -33,6 +34,7 @@
 #include <QStyleHints>
 #include <QSysInfo>
 #include <QTemporaryFile>
+#include <QTextCursor>
 #include <QTextDocument>
 #include <QThread>
 #include <QUrl>
@@ -53,6 +55,11 @@ PreviewWindow::PreviewWindow(QSettings *custom_settings, QWidget *parent)
 
     set_active_studio_settings(settings_);
     media_ = new MediaController(&audio_queue_, this);
+    if (media_->encoder_log_sink()) {
+        media_->encoder_log_sink()->set_diagnostics_sink([this](const QString &line) {
+            append_diagnostic(QStringLiteral("encoder"), line, QStringLiteral("INFO"), true);
+        });
+    }
     const QString plat = QApplication::platformName().toLower();
     wayland_opacity_ = plat.startsWith(QStringLiteral("wayland"));
     opacity_supported_ = wayland_opacity_ ||
@@ -1266,6 +1273,21 @@ QToolButton *PreviewWindow::create_settings_button() {
         diagnostics_terminal_->document()->setMaximumBlockCount(5000);
     }
     diag_layout->addWidget(diagnostics_terminal_, 1);
+
+    auto *enc_log_label = new QLabel(QStringLiteral("Encoder telemetry (25 Hz ring buffer)"));
+    enc_log_label->setObjectName(QStringLiteral("encoderLogLabel"));
+    diag_layout->addWidget(enc_log_label);
+    encoder_log_view_ = new QPlainTextEdit();
+    encoder_log_view_->setObjectName(QStringLiteral("encoderLogView"));
+    encoder_log_view_->setReadOnly(true);
+    encoder_log_view_->setMaximumBlockCount(5000);
+    encoder_log_view_->setMinimumHeight(120);
+    encoder_log_view_->setPlaceholderText(QStringLiteral("Structured encode progress events appear here during Single / Batch / CD encode jobs."));
+    diag_layout->addWidget(encoder_log_view_, 1);
+    if (media_->encoder_log_sink()) {
+        media_->encoder_log_sink()->set_output(encoder_log_view_);
+    }
+
     refresh_diagnostics_views();
     if (diagnostics_verbose_enabled()) {
         emit_diagnostics_environment_banner();
@@ -2508,6 +2530,13 @@ void PreviewWindow::export_diagnostics_now() {
 }
 
 void PreviewWindow::append_diagnostic(const QString &category, const QString &message, const QString &level, bool verbose_only) {
+    static const QMap<QString, QString> kCatLabels = {
+        {QStringLiteral("player"), QStringLiteral("Player")},
+        {QStringLiteral("cd"), QStringLiteral("CD")},
+        {QStringLiteral("batch"), QStringLiteral("Batch")},
+        {QStringLiteral("encoder"), QStringLiteral("Encoder")},
+        {QStringLiteral("changelog"), QStringLiteral("Changelog")}
+    };
     const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
     constexpr qsizetype kMaxEntries = 5000;
     if (diagnostic_entries_.size() >= kMaxEntries) {
@@ -2518,12 +2547,44 @@ void PreviewWindow::append_diagnostic(const QString &category, const QString &me
     if (diagnostics_export_enabled()) {
         append_diagnostic_line_to_export(line);
     }
-    refresh_diagnostics_views();
+    const QString formatted = QStringLiteral("%1 [%2] [%3] %4")
+                                  .arg(stamp, level, kCatLabels.value(category, category), message);
+    append_diagnostic_line_to_terminal(formatted, verbose_only);
+
+    if (shared_diagnostics_bar_) {
+        const bool verbose = diagnostics_verbose_enabled();
+        if (!(verbose_only && !verbose)) {
+            const QString tkey = QStringLiteral("terminal_%1_all").arg(category);
+            if (auto *chk = placeholder_toggles_.value(tkey); chk && chk->isChecked()) {
+                shared_diagnostics_bar_->setText(
+                    QStringLiteral("[%1] [%2] %3").arg(stamp, kCatLabels.value(category, category), message)
+                );
+                shared_diagnostics_bar_->setVisible(true);
+            }
+        }
+    }
+}
+
+void PreviewWindow::append_diagnostic_line_to_terminal(const QString &formatted_line, bool verbose_only) {
+    if (!diagnostics_terminal_) return;
+    if (verbose_only && !diagnostics_verbose_enabled()) return;
+    QTextCursor cur = diagnostics_terminal_->textCursor();
+    const bool was_empty = diagnostics_terminal_->document() && diagnostics_terminal_->document()->isEmpty();
+    if (was_empty || diagnostics_terminal_->toPlainText() == QStringLiteral("No diagnostic events recorded yet.")) {
+        diagnostics_terminal_->setPlainText(formatted_line);
+        return;
+    }
+    cur.movePosition(QTextCursor::End);
+    diagnostics_terminal_->setTextCursor(cur);
+    diagnostics_terminal_->insertPlainText(QLatin1Char('\n') + formatted_line);
 }
 
 void PreviewWindow::clear_diagnostics_log() {
     diagnostic_entries_.clear();
     diagnostics_banner_emitted_ = false;
+    if (media_ && media_->encoder_log_sink()) {
+        media_->encoder_log_sink()->clear();
+    }
     refresh_diagnostics_views();
 }
 

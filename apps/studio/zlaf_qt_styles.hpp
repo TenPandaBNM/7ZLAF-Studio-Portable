@@ -51,7 +51,7 @@ struct ToggleSpec {
     const char *tooltip;
 };
 
-inline constexpr std::array<ToggleSpec, 28> kLegacyToggles = {{
+inline constexpr std::array<ToggleSpec, 31> kLegacyToggles = {{
     {"Appearance", "aero_theme_var", "Windows 7 theme (Win7)", true,
      "Use glossy Windows 7 Aero gradients on bars and panels; uncheck for flat modern chrome."},
     {"Appearance", "aero_art_bg_var", "Artwork background (Art BG)", true,

@@ -17,6 +17,7 @@
 #include <QSlider>
 #include <QStackedWidget>
 #include <QTableWidget>
+#include <QPlainTextEdit>
 #include <QTextBrowser>
 #include <QToolButton>
 
@@ -141,6 +142,7 @@ private:
     bool diagnostics_export_enabled() const;
     QString infer_diagnostic_category(const QString &message) const;
     void refresh_diagnostics_views();
+    void append_diagnostic_line_to_terminal(const QString &formatted_line, bool verbose_only);
     void clear_diagnostics_log();
     void report_media_status(const QString &message);
     void report_media_error(const QString &message);
@@ -252,6 +254,7 @@ private:
     EncoderBenchmarkPanel *encoder_benchmark_ = nullptr;
 
     QTextBrowser *diagnostics_terminal_ = nullptr;
+    QPlainTextEdit *encoder_log_view_ = nullptr;
     QPushButton *export_diagnostics_button_ = nullptr;
     QString diagnostics_export_dir_;
     QString diagnostics_session_stamp_;

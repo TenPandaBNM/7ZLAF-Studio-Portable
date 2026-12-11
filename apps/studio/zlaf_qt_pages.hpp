@@ -1,5 +1,6 @@
 #pragma once
 
+#include "zlaf_qt_hydrator.hpp"
 #include "zlaf_qt_media.hpp"
 
 #include <QCheckBox>
@@ -208,6 +209,8 @@ private:
     int metadata_generation_ = 0;
     QString metadata_source_ = QStringLiteral("none");
     bool updating_metadata_ui_ = false;
+    MetadataHydrator *hydrator_ = nullptr;
+    HydratedTrackMeta hydrated_;
 };
 
 class ConversionPage : public QWidget {
@@ -273,6 +276,8 @@ private:
     bool artist_user_dirty_ = false;
     bool album_user_dirty_ = false;
     bool year_user_dirty_ = false;
+    MetadataHydrator *hydrator_ = nullptr;
+    HydratedTrackMeta hydrated_;
 };
 
 class MetadataPage : public QWidget {

@@ -22,6 +22,8 @@
 
 namespace zlaf::qt {
 
+class EncoderLogSink;
+
 QString default_music_folder();
 QString default_output_folder(QSettings *settings = nullptr);
 void set_active_studio_settings(QSettings *settings);
@@ -276,6 +278,9 @@ public:
     /** When false, spectrum FFT work and timer are paused (e.g. visualizer not on screen). */
     void set_spectrum_visualizer_wanted(bool wanted);
 
+    /** GUI-thread 25 Hz encoder telemetry sink shared by Single/Batch/CD encode jobs. */
+    EncoderLogSink *encoder_log_sink() const { return encoder_log_; }
+
 signals:
     void changed();
     void status(const QString &message);
@@ -298,6 +303,7 @@ private:
     };
 
     AudioQueue *queue_ = nullptr;
+    EncoderLogSink *encoder_log_ = nullptr;
     QMap<QString, ActiveJob> jobs_;
     QSet<QThread *> active_threads_;
     QMap<QThread *, std::shared_ptr<CancellationToken>> thread_tokens_;

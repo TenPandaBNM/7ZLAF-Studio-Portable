@@ -1,4 +1,5 @@
 #include "zlaf_qt_media.hpp"
+#include "zlaf_qt_encoder_log.hpp"
 #include "zlaf_qt_track_readout.hpp"
 
 #include <QCoreApplication>
@@ -1234,6 +1235,7 @@ struct MediaController::PrimedCdStream {
 
 MediaController::MediaController(AudioQueue *queue, QObject *parent)
     : QObject(parent), queue_(queue) {
+    encoder_log_ = new EncoderLogSink(this);
     eq_gains_db_.fill(0);
     last_spectrum_levels_.fill(0);
     spectrum_scratch_.reserve(8192);
