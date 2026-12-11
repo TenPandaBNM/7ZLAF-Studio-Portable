@@ -159,6 +159,10 @@ def main() -> None:
         cfg_cmd.append(f"-DFETCHCONTENT_SOURCE_DIR_XZ_LIBLZMA={cached_xz.as_posix()}")
     if qt_prefix is not None:
         cfg_cmd.append(f"-DCMAKE_PREFIX_PATH={qt_prefix.as_posix()}")
+    elif env.get("CMAKE_PREFIX_PATH"):
+        cfg_cmd.append(f"-DCMAKE_PREFIX_PATH={env['CMAKE_PREFIX_PATH']}")
+    if env.get("ZLAF_REQUIRE_QT_612", "").strip() in ("1", "ON", "on", "true", "TRUE"):
+        cfg_cmd.append("-DZLAF_REQUIRE_QT_612=ON")
     if ninja:
         cfg_cmd.extend(["-G", "Ninja"])
 
