@@ -58,7 +58,7 @@ if [[ "${ZLAF_FLATPAK_DISABLE_ROFILES:-0}" == "1" ]] || ! command -v rofiles-fus
 fi
 flatpak-builder "${FB_ARGS[@]}" "$FLATPAK_BUILD" "$ROOT/linux-flatpak.yaml"
 
-OUTPUT="${ZLAF_FLATPAK_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.6.1-beta3-x86_64.flatpak}"
+OUTPUT="${ZLAF_FLATPAK_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.6.1-rc2-x86_64.flatpak}"
 mkdir -p "$(dirname "$OUTPUT")"
 flatpak build-bundle "$REPO" "$OUTPUT" "$APP_ID" "$BRANCH"
 flatpak build-update-repo "$REPO"

@@ -56,6 +56,9 @@ def commit_dates_equivalent(left, right):
 
 
 PREVIEW_HISTORY = (
+    ("0.0.6.1-rc2", (
+        "Renames the synchronized desktop release identity from 0.0.6.1-beta3 to 0.0.6.1-rc2 across app, lib7zlaf, benchmark, MusicBrainz User-Agent, Windows PE, and installer packaging (MSI ProductVersion 0.6.12).",
+    )),
     ("0.0.6.1-beta3", (
         "Security-update desktop pre-release bumping synchronized application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta3 (MSI ProductVersion 0.6.11).",
     )),
