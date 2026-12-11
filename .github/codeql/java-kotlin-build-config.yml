@@ -3,6 +3,8 @@ steps:
     with:
       distribution: temurin
       java-version: "21"
-  - uses: android-actions/setup-android@v3
+  - uses: android-actions/setup-android@v4
+    with:
+      packages: platform-tools
   - run: ./gradlew assembleDebug -x test --no-daemon
     working-directory: android
