@@ -213,7 +213,7 @@ foreach ($spdxMod in $spdxModules) {
 }
 
 if (-not $OutputPath) {
-	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.1-rc2-x64.msi'
+	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.1-beta3-x64.msi'
 }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)
 New-Item -ItemType Directory -Path (Split-Path -Parent $OutputPath) -Force | Out-Null

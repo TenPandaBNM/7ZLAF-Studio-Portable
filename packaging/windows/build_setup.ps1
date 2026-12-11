@@ -57,7 +57,7 @@ $balExt = Ensure-WixExtension 'WixToolset.BootstrapperApplications.wixext'
 $utilExt = Ensure-WixExtension 'WixToolset.Util.wixext'
 
 if (-not $MsiPath) {
-	$MsiPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.1-rc2-x64.msi'
+	$MsiPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.1-beta3-x64.msi'
 }
 $MsiPath = [System.IO.Path]::GetFullPath($MsiPath)
 
@@ -87,7 +87,7 @@ Write-Host ("VC_redist.x64.exe SHA256=" + $redistHash)
 Set-Content -LiteralPath (Join-Path $redistDir 'VC_redist.x64.exe.sha256') -Value $redistHash -Encoding ascii
 
 if (-not $OutputPath) {
-	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.1-rc2-x64-Setup.exe'
+	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.1-beta3-x64-Setup.exe'
 }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)
 New-Item -ItemType Directory -Path (Split-Path -Parent $OutputPath) -Force | Out-Null

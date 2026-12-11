@@ -1,4 +1,4 @@
-# Installer Builds (`0.0.6.1-rc2`)
+# Installer Builds (`0.0.6.1-beta3`)
 
 Starting in `0.0.6.1-beta2-cpp` (branch `7ZLAF-in-C-Major`), the primary desktop application is a 100% native C11/C++23 + Qt 6 Widgets executable (`apps/studio/`) linked in-process against `lib7zlaf` (`7zlaf_core.dll` / `lib7zlaf_core.so` from `include/` and `src/`), with zero Python, PyInstaller, PySide6, NumPy, SciPy, OpenBLAS, GPL Mutagen, PortAudio, or Tcl/Tk runtime dependencies:
 
@@ -13,7 +13,7 @@ Following `0.0.6.0-rc1`, Windows MSI, Linux Flatpak, and Linux AppImage installe
 
 ---
 
-## Windows MSI (`0.0.6.1-rc2`, run from `packaging\windows\`)
+## Windows MSI (`0.0.6.1-beta3`, run from `packaging\windows\`)
 
 1. Install CMake >= 3.22, Ninja, Visual Studio 2022/2026 C++ build tools + Windows SDK, and an official Qt 6 MSVC x64 Widgets SDK (`qtbase`, `qtimageformats`, `qtsvg`; latest available recommended; auto-detected from `QT_ROOT_DIR`, `CMAKE_PREFIX_PATH`, `F:\Qt`, or `C:\Qt`).
 2. From the repository root, build and verify the native C11/C++23 + Qt 6 suite:
@@ -25,10 +25,10 @@ Following `0.0.6.0-rc1`, Windows MSI, Linux Flatpak, and Linux AppImage installe
 4. From `packaging\windows\`, run:
    ```powershell
    .\build_msi.ps1
-   .\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.1-rc2-x64.msi
+   .\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.1-beta3-x64.msi
    ```
 
-The `0.0.6.1-rc2` MSI defaults to `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-rc2-x64.msi`, with display name `7ZLAF Studio 0.0.6.1-rc2` and numeric MSI `ProductVersion` `0.6.12` (`0.0.6.1-beta3` used `0.6.11`, `0.0.6.1-beta2-cpp` used `0.6.10`, `0.0.6.1-beta1-cpp` used `0.6.9`, `0.0.6.0-rc1` used `0.6.8`, beta 7 used `0.6.7`, beta 6 used `0.6.6`, beta 5 used `0.6.5`, beta 4 used `0.6.4`, beta 3 used `0.6.3`, the beta 2 media hotfix used `0.6.2`, original beta 2 used `0.6.1`, and beta 1 used `0.6.0`), preserving `UpgradeCode` `6C9F0F19-76AF-4B10-8AE5-14654E2CB56C` and `HKCU\Software\TenPandaBNM\7ZLAFStudio` preferences across upgrades.
+The `0.0.6.1-beta3` MSI defaults to `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta3-x64.msi`, with display name `7ZLAF Studio 0.0.6.1-beta3` and numeric MSI `ProductVersion` `0.6.11` (`0.0.6.1-beta2-cpp` used `0.6.10`, `0.0.6.1-beta1-cpp` used `0.6.9`, `0.0.6.0-rc1` used `0.6.8`, beta 7 used `0.6.7`, beta 6 used `0.6.6`, beta 5 used `0.6.5`, beta 4 used `0.6.4`, beta 3 used `0.6.3`, the beta 2 media hotfix used `0.6.2`, original beta 2 used `0.6.1`, and beta 1 used `0.6.0`), preserving `UpgradeCode` `6C9F0F19-76AF-4B10-8AE5-14654E2CB56C` and `HKCU\Software\TenPandaBNM\7ZLAFStudio` preferences across upgrades.
 
 ### Windows MSI Wizard Pages & Unattended `msiexec` Properties
 
@@ -53,7 +53,7 @@ See [packaging/windows/WINDOWS_BUILD.md](../packaging/windows/WINDOWS_BUILD.md).
 
 ---
 
-## Linux Native Wayland Build, Flatpak & AppImage (`0.0.6.1-rc2`)
+## Linux Native Wayland Build, Flatpak & AppImage (`0.0.6.1-beta3`)
 
 To compile the native C11/C++23 + Qt 6 Linux binaries (`build/7zlaf-studio` and `build/7zlaf-cli`) on x86_64 Linux:
 1. Install CMake >= 3.22, Ninja, GCC 14/15 or Clang 18+, Qt 6 Widgets + Wayland development packages (`qt6-base-dev`, `qt6-wayland`, `qt6-svg-dev`, `qt6-image-formats-plugins`), ALSA headers (`libasound2-dev`), and `libcurl` runtime (`libcurl4`).
@@ -64,4 +64,4 @@ To compile the native C11/C++23 + Qt 6 Linux binaries (`build/7zlaf-studio` and 
 
 Linux Qt builds target **native Wayland only** (`QT_QPA_PLATFORM=wayland` / `wayland-egl`, including `gamescope --expose-wayland`); X11 and XWayland (`xcb`) fallback is refused at startup. On a **fresh Linux install** (when `QSettings` has no prior keys and `setup/initial_setup_completed` is unset), `7zlaf-studio` opens the one-time **Initial Linux Setup** dialog (`apps/studio/zlaf_qt_setup.*`, also previewable manually via `--first-run-setup`) to configure the default rip/conversion output folder (`setup/default_output_dir`), Wayland color theme and client translucency, PipeWire/PulseAudio vs direct ALSA (`hw:CARD=...,DEV=...`) bit-perfect output, default V6 lossless encoder mode, CD auto-load and online HTTPS TOC lookup, and optional user `~/.local/share` `.desktop` + `.7ZLAF` MIME integration (auto-managed inside Flatpak when `FLATPAK_ID` is present). Existing Linux installations with saved `QSettings` keys skip the first-run dialog automatically on upgrade without overwriting user preferences.
 
-The `packaging/linux/build_linux_flatpak.sh` (targeting `org.kde.Platform` `6.12`; release builds compile against `org.kde.Sdk//6.12`) and `packaging/linux/build_linux_appimage.sh` scripts package the native C11/C++23 `build/7zlaf-studio` and `build/7zlaf-cli` binaries along with the project `LICENSE.txt` (MIT), `NOTICE.txt` caveats, and complete third-party license notices (`LGPL-3.0.txt`, `GPL-3.0.txt`, `Qt6-LGPL-NOTICE.txt`, `liblzma-COPYING.0BSD.txt`, `lfreist-hwinfo-MIT.txt`, `PCI-IDS-LICENSE.txt`, and `pci.ids-source.txt`) into `packaging/linux/dist/7ZLAF-Studio-0.0.6.1-rc2-x86_64.flatpak` and `packaging/linux/dist/7ZLAF-Studio-0.0.6.1-rc2-x86_64.AppImage`. Retired `legacy/linux_portable/` and `legacy/archives/` binary trees have been removed from the branch; see [docs/licensing/LICENSE_REVIEW.md](licensing/LICENSE_REVIEW.md).
+The `packaging/linux/build_linux_flatpak.sh` (targeting `org.kde.Platform` `6.12`; release builds compile against `org.kde.Sdk//6.12`) and `packaging/linux/build_linux_appimage.sh` scripts package the native C11/C++23 `build/7zlaf-studio` and `build/7zlaf-cli` binaries along with the project `LICENSE.txt` (MIT), `NOTICE.txt` caveats, and complete third-party license notices (`LGPL-3.0.txt`, `GPL-3.0.txt`, `Qt6-LGPL-NOTICE.txt`, `liblzma-COPYING.0BSD.txt`, `lfreist-hwinfo-MIT.txt`, `PCI-IDS-LICENSE.txt`, and `pci.ids-source.txt`) into `packaging/linux/dist/7ZLAF-Studio-0.0.6.1-beta3-x86_64.flatpak` and `packaging/linux/dist/7ZLAF-Studio-0.0.6.1-beta3-x86_64.AppImage`. Retired `legacy/linux_portable/` and `legacy/archives/` binary trees have been removed from the branch; see [docs/licensing/LICENSE_REVIEW.md](licensing/LICENSE_REVIEW.md).

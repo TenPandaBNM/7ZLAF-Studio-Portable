@@ -1,7 +1,7 @@
 # .7ZLAF vs FLAC comparison
 
 **Corpus:** Synthetic stress corpus (12 generated files, 30 s each, 16/24-bit, 44.1 kHz stereo). **Generated:** 2026-12-09. **Machine:** Windows-11-10.0.26300-SP0 (AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD).
-**Tools:** 7ZLAF Native CLI (0.0.6.1-rc2); ffmpeg version N-129650-g2b5f17425f-20261208 Copyright (c) 2000-2026 the FFmpeg developers. `.7ZLAF` backends `v6_standard` (`V6 - Standard`) and `v6_experimental` (`V6 - Experimental (ALL THE THREADS)`).
+**Tools:** 7ZLAF Native CLI (0.0.6.1-beta3); ffmpeg version N-129650-g2b5f17425f-20261208 Copyright (c) 2000-2026 the FFmpeg developers. `.7ZLAF` backends `v6_standard` (`V6 - Standard`) and `v6_experimental` (`V6 - Experimental (ALL THE THREADS)`).
 
 Reproduce: `python scripts/gen_stress_corpus.py --out build/stress_corpus` then `python scripts/compare_flac.py build/stress_corpus --out docs/benchmarks`.
 

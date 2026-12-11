@@ -5,11 +5,10 @@
 
 namespace zlaf::qt {
 
-inline constexpr const char *kPreviewVersion = "0.0.6.1-rc2";
+inline constexpr const char *kPreviewVersion = "0.0.6.1-beta3";
 
 inline constexpr const char *kPreviewChanges =
-    "0.0.6.1-rc2: Renames synchronized desktop identity from beta3 to rc2 (app, lib7zlaf, benchmark, MusicBrainz User-Agent, Windows PE/MSI ProductVersion 0.6.12).\n"
-    "0.0.6.1-beta3: Security-update desktop pre-release; synchronizes app, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI identity (ProductVersion 0.6.11).\n"
+    "0.0.6.1-beta3: Latest security patch / third C++ rewrite beta; synchronizes app, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI identity (ProductVersion 0.6.11).\n"
     "0.0.6.1-beta2-cpp: liblzma 5.8.5 security pin + version gates; Qt 6.12.1 packaging target; Diagnostics verbose/ZLAF Logs; smoother visualizer; V5/V6 encoder UI sync; Android Player 0.0.0.4-a parity; CTDB via db.cue.tools; Linux C2 SG_IO hardened (MSI ProductVersion 0.6.10).\n"
     "0.0.6.1-beta1-cpp: Native C11/C++23 Qt 6 desktop beta build powered in-process by lib7zlaf (0BSD liblzma + MIT lfreist/hwinfo), zero Python/PyInstaller/NumPy/Mutagen runtime, bit-perfect WASAPI/ALSA, hardware C2 optical engine, and 7ZART v1/v2/v3 lossless artwork restoration.\n"
     "0.0.6.0-rc1: Qt-only release candidate built from merged beta 7 over Tk-free Windows/Linux backends, retiring the legacy Tk/X11 classic UI with synchronized app, benchmark, MusicBrainz and installer version identity (MSI ProductVersion 0.6.8).\n"

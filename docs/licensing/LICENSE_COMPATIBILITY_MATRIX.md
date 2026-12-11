@@ -1,4 +1,4 @@
-# Project licence compatibility matrix (`0.0.6.1-rc2` post-remediation)
+# Project licence compatibility matrix (`0.0.6.1-beta3` post-remediation)
 
 **Updated:** 2026-12-09. Following the removal of GPL-2.0+ `Mutagen`, GPL-3.0 `Qt6VirtualKeyboard`, nonfree Linux `ffmpeg.bin`, and Android LGPLv3 `ffmpeg-kit-min` on `7ZLAF-in-C-Major`, the active third-party dependency stack consists solely of:
 - **Desktop (`7ZLAF-Studio` & `7zlaf-cli`):** `0BSD` (`liblzma`), `MIT` (`lfreist/hwinfo`), `BSD-3-Clause` (PCI IDs), and **dynamically linked** `LGPL-3.0` Qt 6 shared libraries (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg` & standard plugins).
