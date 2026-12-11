@@ -221,12 +221,12 @@ jobs:
           APPIMAGE_SHA="$(sha256sum "packaging/linux/dist/$APPIMAGE_FILE" | awk '{print $1}')"
           FLATPAK_SHA="$(sha256sum "packaging/linux/dist/$FLATPAK_FILE" | awk '{print $1}')"
 
-          TITLE="7ZLAF Studio 0.0.6.1-rc2 | Native C11/C++23 + Qt 6 Desktop & GPL-Free Android Player"
+          TITLE="7ZLAF Studio 0.0.6.1-rc2 | Latest Security Patch (C++ Rewrite) & GPL-Free Android Player"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES_FILE" <<EOF
-          ## 7ZLAF Studio \`0.0.6.1-rc2\` (Pre-Release)
+          ## 7ZLAF Studio \`0.0.6.1-rc2\` — Latest Security Patch
 
-          First native **C11/C++23 + Qt 6 Widgets** pre-release of **7ZLAF Studio** (\`0.0.6.1-rc2\`, MSI \`ProductVersion\` \`0.6.12\`) alongside the FFmpeg-free **7ZLAF Player for Android** (\`0.0.0.4-a\`).
+          **Latest security patch** for the native **C11/C++23 + Qt 6** rewrite line (\`0.0.6.1-rc2\`, MSI \`ProductVersion\` \`0.6.12\`). Technically this is the third beta of that rewrite (\`0.0.6.1-beta3\` renamed to \`rc2\`), published as GitHub **Latest** for the security-update ship — not a separate LTS cut from the older Python-era stable **v0.0.5.37**. Ships alongside the FFmpeg-free **7ZLAF Player for Android** (\`0.0.0.4-a\`).
 
           ### Highlights
           - **100% Native C11/C++23 Desktop Engine (\`lib7zlaf\`):** Replaces the Python / PyInstaller / PySide6 / NumPy / SciPy / OpenBLAS / GPL Mutagen / PortAudio / Tcl-Tk desktop runtime with an in-process C11/C++23 engine statically linking \`0BSD\` \`liblzma\` and \`MIT\` \`lfreist/hwinfo\` (\`2.0.0\`), paired with the 1:1 Qt 6 Widgets desktop UI (\`LGPL-3.0\` dynamic).

@@ -17,10 +17,25 @@ find_package(Threads REQUIRED)
 include(GNUInstallDirs)
 
 set(ZLAF_LZMA_TARGET "")
+# Security floor: desktop AppImage/MSI FetchContent and Flatpak /app module
+# must ship liblzma >= 5.8.5 (matches tests/cpp/test_lib7zlaf.cpp gate).
+set(ZLAF_MIN_LZMA_VERSION "5.8.5")
 if(ZLAF_USE_SYSTEM_LZMA)
     find_package(LibLZMA QUIET)
     if(LibLZMA_FOUND)
-        set(ZLAF_LZMA_TARGET LibLZMA::LibLZMA)
+        if(NOT DEFINED LibLZMA_VERSION)
+            message(WARNING
+                "System liblzma found but version unknown; falling back to FetchContent "
+                "xz ${ZLAF_MIN_LZMA_VERSION} so the security floor cannot be skipped.")
+        elseif(LibLZMA_VERSION VERSION_LESS ZLAF_MIN_LZMA_VERSION)
+            message(FATAL_ERROR
+                "System liblzma ${LibLZMA_VERSION} is older than required ${ZLAF_MIN_LZMA_VERSION}. "
+                "Upgrade the system package or configure with -DZLAF_USE_SYSTEM_LZMA=OFF "
+                "to FetchContent xz ${ZLAF_MIN_LZMA_VERSION}.")
+        else()
+            set(ZLAF_LZMA_TARGET LibLZMA::LibLZMA)
+            message(STATUS "Using system liblzma ${LibLZMA_VERSION} (>= ${ZLAF_MIN_LZMA_VERSION})")
+        endif()
     endif()
 endif()
 

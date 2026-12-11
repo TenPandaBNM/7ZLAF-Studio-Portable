@@ -57,10 +57,10 @@ def commit_dates_equivalent(left, right):
 
 PREVIEW_HISTORY = (
     ("0.0.6.1-rc2", (
-        "Renames the synchronized desktop release identity from 0.0.6.1-beta3 to 0.0.6.1-rc2 across app, lib7zlaf, benchmark, MusicBrainz User-Agent, Windows PE, and installer packaging (MSI ProductVersion 0.6.12).",
+        "Latest security patch for the native C++ rewrite: renames the synchronized desktop release identity from 0.0.6.1-beta3 (third C++ rewrite beta) to 0.0.6.1-rc2 across app, lib7zlaf, benchmark, MusicBrainz User-Agent, Windows PE, and installer packaging (MSI ProductVersion 0.6.12).",
     )),
     ("0.0.6.1-beta3", (
-        "Security-update desktop pre-release bumping synchronized application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta3 (MSI ProductVersion 0.6.11).",
+        "Security-update desktop pre-release (third beta of the C++ rewrite) bumping synchronized application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta3 (MSI ProductVersion 0.6.11); later renamed to 0.0.6.1-rc2 as the published Latest security patch.",
     )),
     ("0.0.6.1-beta2-cpp", (
         "Bumps FetchContent liblzma from v5.8.1 to v5.8.5 with build.py cache purge/--refresh-deps and test_lib7zlaf version gates.",
