@@ -329,6 +329,10 @@ elseif(UNIX AND NOT APPLE AND NOT ANDROID)
         DESTINATION "${CMAKE_INSTALL_DATADIR}/applications"
     )
     install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/flatpak/com.github.TenPandaBNM.ZLAFStudio.appdata.xml"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/metainfo"
+    )
+    install(FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/flatpak/com.github.TenPandaBNM.ZLAFStudio.xml"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/mime/packages"
     )

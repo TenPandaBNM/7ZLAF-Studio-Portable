@@ -26,6 +26,7 @@ THIRD_PARTY_LIC_DIR="$REPO_ROOT/third_party/licenses"
 for req in \
   "$ROOT/flatpak/zlaf-studio-launcher" \
   "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.desktop" \
+  "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.appdata.xml" \
   "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.xml" \
   "$REPO_ROOT/LICENSE" \
   "$REPO_ROOT/NOTICE" \

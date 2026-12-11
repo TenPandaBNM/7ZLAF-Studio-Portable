@@ -75,6 +75,7 @@ modules:
         [ -f /app/share/zlaf-studio/full-changelog.html ] || install -Dm644 "$src_root/assets/full-changelog.html" /app/share/zlaf-studio/full-changelog.html
         [ -f /app/share/zlaf-studio/default-album-art.png ] || install -Dm644 "$src_root/assets/default-album-art.png" /app/share/zlaf-studio/default-album-art.png
         [ -f /app/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop ] || install -Dm644 "$src_root/packaging/linux/flatpak/com.github.TenPandaBNM.ZLAFStudio.desktop" /app/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop
+        [ -f /app/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.appdata.xml ] || install -Dm644 "$src_root/packaging/linux/flatpak/com.github.TenPandaBNM.ZLAFStudio.appdata.xml" /app/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.appdata.xml
         [ -f /app/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml ] || install -Dm644 "$src_root/packaging/linux/flatpak/com.github.TenPandaBNM.ZLAFStudio.xml" /app/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml
         install -Dm644 "$src_root/assets/7zlaf-studio-icon-512.png" /app/share/icons/hicolor/512x512/apps/com.github.TenPandaBNM.ZLAFStudio.png
         install -Dm644 "$src_root/assets/7zlaf-studio-icon-512.png" /app/share/icons/hicolor/512x512/mimetypes/com.github.TenPandaBNM.ZLAFStudio.png
@@ -84,13 +85,14 @@ modules:
           [ -f "$lic_dest/$lic" ] || install -Dm644 "$src_root/third_party/licenses/$lic" "$lic_dest/$lic"
         done
         [ -f "$lic_dest/PCI-IDS-LICENSE.txt" ] || install -Dm644 "$src_root/third_party/hwinfo/PCI-IDS-LICENSE.txt" "$lic_dest/PCI-IDS-LICENSE.txt"
-        sed -i 's/\r$//' /app/bin/zlaf-studio /app/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop /app/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml
+        sed -i 's/\r$//' /app/bin/zlaf-studio /app/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop /app/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.appdata.xml /app/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml
         test -x /app/bin/7zlaf-studio
         test -x /app/bin/7zlaf-cli
         test -x /app/bin/zlaf-studio
         test -f /app/share/zlaf-studio/full-changelog.html
         test -f /app/share/zlaf-studio/default-album-art.png
         test -f /app/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop
+        test -f /app/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.appdata.xml
         test -f /app/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml
         test -f /app/share/icons/hicolor/512x512/apps/com.github.TenPandaBNM.ZLAFStudio.png
         for lic in LICENSE.txt NOTICE.txt liblzma-COPYING.0BSD.txt LGPL-3.0.txt GPL-3.0.txt Qt6-LGPL-NOTICE.txt lfreist-hwinfo-MIT.txt PCI-IDS-LICENSE.txt pci.ids-source.txt; do

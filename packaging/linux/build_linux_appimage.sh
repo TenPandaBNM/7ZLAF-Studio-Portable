@@ -40,6 +40,7 @@ for file in \
   "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" \
   "$REPO_ROOT/assets/full-changelog.html" \
   "$REPO_ROOT/assets/default-album-art.png" \
+  "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.appdata.xml" \
   "$REPO_ROOT/LICENSE" \
   "$REPO_ROOT/NOTICE" \
   "$THIRD_PARTY_LIC_DIR/liblzma-COPYING.0BSD.txt" \
@@ -63,6 +64,7 @@ mkdir -p \
   "$APPDIR/usr/bin" \
   "$APPDIR/usr/share/zlaf-studio" \
   "$APPDIR/usr/share/applications" \
+  "$APPDIR/usr/share/metainfo" \
   "$APPDIR/usr/share/mime/packages" \
   "$APPDIR/usr/share/icons/hicolor/512x512/apps" \
   "$APPDIR/usr/share/licenses/7zlaf-studio"
@@ -75,11 +77,14 @@ install -Dm644 "$REPO_ROOT/assets/default-album-art.png" "$APPDIR/usr/share/zlaf
 install -Dm755 "$ROOT/appimage/AppRun" "$APPDIR/AppRun"
 install -Dm644 "$ROOT/appimage/7zlaf-studio-preview.desktop" "$APPDIR/com.github.TenPandaBNM.ZLAFStudio.desktop"
 install -Dm644 "$ROOT/appimage/7zlaf-studio-preview.desktop" "$APPDIR/usr/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop"
+install -Dm644 "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.appdata.xml" \
+  "$APPDIR/usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.appdata.xml"
 install -Dm644 "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.xml" "$APPDIR/usr/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml"
 sed -i 's/\r$//' \
   "$APPDIR/AppRun" \
   "$APPDIR/com.github.TenPandaBNM.ZLAFStudio.desktop" \
   "$APPDIR/usr/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop" \
+  "$APPDIR/usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.appdata.xml" \
   "$APPDIR/usr/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml"
 install -Dm644 "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" "$APPDIR/7zlaf-studio.png"
 install -Dm644 "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" "$APPDIR/usr/share/icons/hicolor/512x512/apps/7zlaf-studio.png"

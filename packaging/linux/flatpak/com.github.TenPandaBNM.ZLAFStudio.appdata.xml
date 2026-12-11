@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: CC0-1.0
+  AppStream upstream metainfo for 7ZLAF Studio (AppImage / Flatpak).
+  Installed as usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.appdata.xml
+-->
+<component type="desktop-application">
+  <id>com.github.TenPandaBNM.ZLAFStudio</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>7ZLAF Studio</name>
+  <summary>Lossless .7ZLAF audio player, V6 encoder and CD ripper</summary>
+  <description>
+    <p>
+      7ZLAF Studio is a native Wayland desktop music player, audio CD ripper, and
+      lossless audio encoder built around the custom .7ZLAF format. It combines a
+      playlist, spectrum visualizer, equalizer, album-art and tag tools, and
+      single-track and album-folder conversion in one application.
+    </p>
+    <p>
+      The application runs the native C++23 Qt 6 desktop UI with an in-process
+      lib7zlaf engine for .7ZLAF v1–v5 decode, V6 CPU/RAM-bounded encoding,
+      multi-format tagging, and hardware C2 optical ripping. Linux builds enforce
+      native Wayland only (including gamescope --expose-wayland).
+    </p>
+  </description>
+  <launchable type="desktop-id">com.github.TenPandaBNM.ZLAFStudio.desktop</launchable>
+  <provides>
+    <binary>7zlaf-studio</binary>
+    <binary>7zlaf-cli</binary>
+    <mediatype>application/x-7zlaf</mediatype>
+  </provides>
+  <url type="homepage">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable</url>
+  <url type="bugtracker">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/issues</url>
+  <url type="vcs-browser">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable</url>
+  <developer id="com.github.TenPandaBNM">
+    <name>TenPandaBNM</name>
+  </developer>
+  <icon type="stock">com.github.TenPandaBNM.ZLAFStudio</icon>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Player</category>
+    <category>Recorder</category>
+  </categories>
+  <keywords>
+    <keyword>audio</keyword>
+    <keyword>lossless</keyword>
+    <keyword>player</keyword>
+    <keyword>ripper</keyword>
+    <keyword>encoder</keyword>
+    <keyword>7zlaf</keyword>
+    <keyword>cd</keyword>
+  </keywords>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Music player</caption>
+      <image>https://raw.githubusercontent.com/TenPandaBNM/7ZLAF-Studio-Portable/master/docs/screenshots/rc1-win11-music-player.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>CD ripper</caption>
+      <image>https://raw.githubusercontent.com/TenPandaBNM/7ZLAF-Studio-Portable/master/docs/screenshots/rc1-win11-cd-ripper.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Batch album conversion</caption>
+      <image>https://raw.githubusercontent.com/TenPandaBNM/7ZLAF-Studio-Portable/master/docs/screenshots/rc1-win11-batch-converter.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Metadata editor</caption>
+      <image>https://raw.githubusercontent.com/TenPandaBNM/7ZLAF-Studio-Portable/master/docs/screenshots/rc1-win11-metadata.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="0.0.6.1-beta4" date="2026-12-11">
+      <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1-beta4</url>
+      <description>
+        <p>
+          Beta 4 security-update ship of the native C++23 rewrite: synchronized
+          0.0.6.1-beta4 identity across Studio, CLI, MSI, Flatpak and AppImage,
+          with native Wayland-only Linux packaging.
+        </p>
+      </description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+</component>
