@@ -43,6 +43,12 @@ EncoderBackendSpec get_encoder_backend_spec(const QString &id_or_alias);
 QString normalize_encoder_backend_id(const QString &raw, bool *was_invalid = nullptr, QString *warning_out = nullptr);
 QString resolve_effective_encoder_profile(const QString &backend_id, const QString &ui_profile);
 QString format_encoder_budget_notice(const QString &backend_id);
+/** True when the selected encoder is a V6 provenance backend (container remains .7ZLAF v5 on disk). */
+bool is_v6_encoder_backend(const QString &backend_id);
+/** Marketing / settings label for the active encoder generation (V5 vs V6). */
+QString encoder_generation_ui_label(const QString &backend_id);
+/** Container format string for encoder-target copy (.7ZLAF v5 container; V6 is provenance only). */
+QString encoder_container_ui_label(const QString &backend_id);
 
 struct CdTrackEntry {
     int track_number = 1;
@@ -237,6 +243,9 @@ public:
     QString selected_device_key() const { std::lock_guard<std::mutex> lk(dsp_mutex_); return device_key_; }
     QString last_output_status() const { return last_output_status_; }
 
+    /** When false, spectrum FFT work and timer are paused (e.g. visualizer not on screen). */
+    void set_spectrum_visualizer_wanted(bool wanted);
+
 signals:
     void changed();
     void status(const QString &message);
@@ -250,6 +259,7 @@ private:
     bool start_pcm_stream(const QueueItem &item, const TrackMetadataInfo &meta, std::vector<uint8_t> &&pcm);
     bool start_primed_cd_stream(const QueueItem &item, PrimedCdStream &primed, TrackMetadataInfo &meta_out, QString &err_out);
     void on_tick();
+    void on_spectrum_tick();
     int choose_next_index(int delta, bool auto_advance) const;
 
     struct ActiveJob {
@@ -287,6 +297,11 @@ private:
     QString claimed_cd_device_;
 
     QTimer *tick_timer_ = nullptr;
+    QTimer *spectrum_timer_ = nullptr;
+    std::atomic<bool> spectrum_visualizer_wanted_{false};
+    std::vector<float> spectrum_scratch_;
+    std::array<int, 15> last_spectrum_levels_{};
+    void sync_spectrum_timer_running();
 
     /* Routing & DSP options (guarded by dsp_mutex_ across GUI and feeder threads) */
     mutable std::mutex dsp_mutex_;

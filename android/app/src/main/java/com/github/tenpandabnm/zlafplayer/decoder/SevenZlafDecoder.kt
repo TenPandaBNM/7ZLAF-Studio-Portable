@@ -1,15 +1,56 @@
 package com.github.tenpandabnm.zlafplayer.decoder
 
-import org.json.JSONObject
 import org.tukaani.xz.XZInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.stream.IntStream
 
 object SevenZlafDecoder {
+    private const val RAM_CAP_NUMERATOR = 4L
+    private const val RAM_CAP_DENOMINATOR = 5L
+    private const val DECODER_WORKING_OVERHEAD_BYTES = 64L * 1024L * 1024L
+
+    private fun physicalRamBytes(): Long {
+        return try {
+            val meminfo = File("/proc/meminfo").readText()
+            val match = Regex("MemTotal:\\s+(\\d+)\\s+kB").find(meminfo) ?: return 0L
+            match.groupValues[1].toLong() * 1024L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    private fun decoderRamCapBytes(): Long {
+        val total = physicalRamBytes()
+        if (total <= 0L) return 0L
+        return (total / RAM_CAP_DENOMINATOR) * RAM_CAP_NUMERATOR
+    }
+
+    private fun estimatedPcmBytes(channels: Int, sampleWidth: Int, numFrames: Long): Long {
+        if (channels <= 0 || sampleWidth <= 0 || numFrames <= 0L) return 0L
+        val frameBytes = channels.toLong() * sampleWidth.toLong()
+        return frameBytes * numFrames
+    }
+
+    private fun ensureDecodeRamBudget(channels: Int, sampleWidth: Int, numFrames: Long) {
+        val cap = decoderRamCapBytes()
+        if (cap <= 0L) return
+        val pcm = estimatedPcmBytes(channels, sampleWidth, numFrames)
+        val need = pcm + DECODER_WORKING_OVERHEAD_BYTES
+        if (need > cap) throw DecodeOutOfMemory()
+    }
+
+    private fun u64(data: ByteArray, pos: Int): Long {
+        var v = 0L
+        for (i in 0 until 8) {
+            v = v or ((data[pos + i].toLong() and 0xff) shl (8 * i))
+        }
+        return v
+    }
     private class ResidueBuffer(
         private val longs: LongArray? = null,
         private val ints: IntArray? = null,
@@ -24,6 +65,12 @@ object SevenZlafDecoder {
     fun decode(data: ByteArray, cancelled: AtomicBoolean = AtomicBoolean(false)): DecodedAudio {
         if (cancelled.get()) throw DecodeCancelled()
         if (data.size < 6) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+        if (data.size >= 22) {
+            val channels = u16(data, 6)
+            val sampleWidth = u16(data, 8)
+            val numFrames = u64(data, 14)
+            ensureDecodeRamBudget(channels, sampleWidth, numFrames)
+        }
         val magic = data.copyOfRange(0, 6)
         val version = when {
             magic.contentEquals(byteArrayOf(0x37,0x5a,0x4c,0x41,0x46,0x01)) -> 1
@@ -683,18 +730,7 @@ object SevenZlafDecoder {
     }
 
     private fun parseTags(raw: ByteArray): Map<String, Any?> =
-        try {
-            val obj = JSONObject(raw.toString(Charsets.UTF_8))
-            val result = mutableMapOf<String, Any?>()
-            val keys = obj.keys()
-            while (keys.hasNext()) {
-                val key = keys.next()
-                result[key] = obj.opt(key)
-            }
-            result
-        } catch (_: Exception) {
-            emptyMap()
-        }
+        FlatTagJson.parse(raw).mapValues { it.value as Any? }
 }
 
 object SevenZlafProbe {

@@ -74,6 +74,51 @@ def _find_tool(name: str, env: dict[str, str]) -> str | None:
     return None
 
 
+def _windows_pe_file_version(path: Path) -> str | None:
+    if sys.platform != "win32" or not path.is_file():
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        ver = ctypes.windll.version  # type: ignore[attr-defined]
+        size = ver.GetFileVersionInfoSizeW(str(path), None)
+        if not size:
+            return None
+        buf = ctypes.create_string_buffer(size)
+        if not ver.GetFileVersionInfoW(str(path), 0, size, buf):
+            return None
+        value_ptr = ctypes.c_void_p()
+        value_len = wintypes.UINT()
+        if not ver.VerQueryValueW(buf, r"\\", ctypes.byref(value_ptr), ctypes.byref(value_len)):
+            return None
+        fixed = ctypes.cast(value_ptr, ctypes.POINTER(ctypes.c_uint32 * (value_len.value // 4))).contents
+        ms = fixed[2]
+        ls = fixed[3]
+        return f"{ms >> 16}.{(ms >> 0) & 0xFFFF}.{(ls >> 16)}.{ls & 0xFFFF}"
+    except OSError:
+        return None
+
+
+def _verify_windows_qt_deploy(build_dir: Path) -> None:
+    core = build_dir / "Qt6Core.dll"
+    qwindows = build_dir / "platforms" / "qwindows.dll"
+    if not core.is_file():
+        return
+    if not qwindows.is_file():
+        raise SystemExit(
+            "[build.py] platforms/qwindows.dll missing after windeployqt. "
+            "Delete build/platforms and re-run scripts/build.py so the Windows GUI plugin is deployed."
+        )
+    core_ver = _windows_pe_file_version(core)
+    win_ver = _windows_pe_file_version(qwindows)
+    if core_ver and win_ver and core_ver != win_ver:
+        raise SystemExit(
+            f"[build.py] Qt deploy mismatch: Qt6Core.dll is {core_ver} but platforms/qwindows.dll is {win_ver}. "
+            "Re-run windeployqt against the same Qt prefix (or delete build/platforms and rebuild)."
+        )
+
+
 def _discover_windows_qt6_prefix(drive_root: Path) -> Path | None:
     """Auto-discover Qt 6 MSVC x64 SDK on the workspace drive or C:\\Qt."""
     for env_key in ("Qt6_DIR", "QT_ROOT_DIR", "CMAKE_PREFIX_PATH"):
@@ -121,11 +166,120 @@ def ensure_hwinfo(source_dir: Path, build_dir: Path, env: dict[str, str]) -> Pat
     return hw_prebuilt
 
 
+# Must match CMakeLists.txt FetchContent GIT_TAG for xz_liblzma.
+ZLAF_REQUIRED_XZ_TAG = "v5.8.5"
+
+
+def _xz_src_candidates(build_dir: Path) -> list[Path]:
+    deps = build_dir / "_deps"
+    return [
+        deps / "xz_liblzma-src",
+        deps / "xz-src",
+    ]
+
+
+def _read_lzma_version_h(src_dir: Path) -> tuple[int, int, int] | None:
+    version_h = src_dir / "src" / "liblzma" / "api" / "lzma" / "version.h"
+    if not version_h.is_file():
+        return None
+    majors: dict[str, int] = {}
+    text = version_h.read_text(encoding="utf-8", errors="replace")
+    for key in ("LZMA_VERSION_MAJOR", "LZMA_VERSION_MINOR", "LZMA_VERSION_PATCH"):
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("#define") and key in line:
+                parts = line.split()
+                if len(parts) >= 3 and parts[1] == key:
+                    try:
+                        majors[key] = int(parts[2])
+                    except ValueError:
+                        return None
+                    break
+    if len(majors) != 3:
+        return None
+    return majors["LZMA_VERSION_MAJOR"], majors["LZMA_VERSION_MINOR"], majors["LZMA_VERSION_PATCH"]
+
+
+def _xz_cache_matches_required(src_dir: Path) -> bool:
+    if not (src_dir / "CMakeLists.txt").is_file():
+        return False
+    try:
+        describe = subprocess.run(
+            ["git", "-C", str(src_dir), "describe", "--tags", "--exact-match"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if describe.returncode == 0 and describe.stdout.strip() == ZLAF_REQUIRED_XZ_TAG:
+            return True
+    except OSError:
+        pass
+    ver = _read_lzma_version_h(src_dir)
+    if ver is None:
+        return False
+    major, minor, patch = ver
+    # Required tag v5.8.5 → (5, 8, 5)
+    return (major, minor, patch) == (5, 8, 5)
+
+
+def _purge_xz_fetchcontent(build_dir: Path) -> None:
+    """Remove FetchContent xz trees and related CMakeCache FETCHCONTENT_*_XZ entries."""
+    deps = build_dir / "_deps"
+    for name in (
+        "xz_liblzma-src",
+        "xz_liblzma-build",
+        "xz_liblzma-subbuild",
+        "xz-src",
+        "xz-build",
+        "xz-subbuild",
+    ):
+        path = deps / name
+        if path.exists():
+            shutil.rmtree(path, ignore_errors=True)
+    cache = build_dir / "CMakeCache.txt"
+    if cache.is_file():
+        # Drop only complete CACHE entries that mention xz FetchContent; never emit partial lines.
+        import re
+
+        text = cache.read_text(encoding="utf-8", errors="replace")
+        cleaned = re.sub(
+            r"(?im)^[^\n]*FETCHCONTENT[^\n]*XZ[^\n]*\n?",
+            "",
+            text,
+        )
+        if cleaned != text:
+            cache.write_text(cleaned, encoding="utf-8")
+
+
+def ensure_xz_fetchcontent(build_dir: Path, refresh: bool) -> None:
+    """Purge stale xz FetchContent trees when tag/version != v5.8.5 or --refresh-deps."""
+    if refresh:
+        print(f"[build.py] --refresh-deps: purging xz FetchContent under {build_dir / '_deps'}")
+        _purge_xz_fetchcontent(build_dir)
+        return
+    for src in _xz_src_candidates(build_dir):
+        if not src.is_dir():
+            continue
+        if _xz_cache_matches_required(src):
+            continue
+        print(
+            f"[build.py] stale xz cache at {src} (need {ZLAF_REQUIRED_XZ_TAG}); "
+            "purging xz FetchContent trees"
+        )
+        _purge_xz_fetchcontent(build_dir)
+        return
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     source_dir = Path(__file__).resolve().parent.parent
     parser.add_argument("--build-dir", type=Path, default=source_dir / "build")
     parser.add_argument("--test", action="store_true", help="Run CTest verification suite after building.")
+    parser.add_argument(
+        "--refresh-deps",
+        action="store_true",
+        help="Force purge FetchContent xz trees before configure (rebuild liblzma from GIT_TAG).",
+    )
     args = parser.parse_args()
 
     env = os.environ.copy()
@@ -152,13 +306,26 @@ def main() -> None:
     ninja = _find_tool("ninja", env)
     build_dir = args.build_dir.resolve()
     hwinfo_prebuilt = ensure_hwinfo(source_dir, build_dir, env)
+    ensure_xz_fetchcontent(build_dir, refresh=args.refresh_deps)
 
     cfg_cmd = [cmake, "-S", str(source_dir), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"]
-    cached_xz = build_dir / "_deps" / "xz_liblzma-src"
-    if (cached_xz / "CMakeLists.txt").is_file() and not (build_dir / "_deps" / "xz_liblzma-subbuild").is_dir():
+    cached_xz = None
+    for cand in _xz_src_candidates(build_dir):
+        if (cand / "CMakeLists.txt").is_file() and _xz_cache_matches_required(cand):
+            cached_xz = cand
+            break
+    subbuild = build_dir / "_deps" / "xz_liblzma-subbuild"
+    if cached_xz is not None and not subbuild.is_dir():
         cfg_cmd.append(f"-DFETCHCONTENT_SOURCE_DIR_XZ_LIBLZMA={cached_xz.as_posix()}")
     if qt_prefix is not None:
         cfg_cmd.append(f"-DCMAKE_PREFIX_PATH={qt_prefix.as_posix()}")
+    elif env.get("CMAKE_PREFIX_PATH"):
+        cfg_cmd.append(f"-DCMAKE_PREFIX_PATH={env['CMAKE_PREFIX_PATH']}")
+    if env.get("ZLAF_REQUIRE_QT_612", "").strip() in ("1", "ON", "on", "true", "TRUE"):
+        cfg_cmd.append("-DZLAF_REQUIRE_QT_612=ON")
+    extra_cmake = env.get("ZLAF_CMAKE_ARGS", "").strip()
+    if extra_cmake:
+        cfg_cmd.extend(extra_cmake.split())
     if ninja:
         cfg_cmd.extend(["-G", "Ninja"])
 
@@ -190,6 +357,15 @@ def main() -> None:
             platforms_dst = build_dir / "platforms"
             if offscreen_dll.is_file() and platforms_dst.is_dir():
                 shutil.copy2(offscreen_dll, platforms_dst / "qoffscreen.dll")
+                core_ver = _windows_pe_file_version(build_dir / "Qt6Core.dll")
+                off_ver = _windows_pe_file_version(platforms_dst / "qoffscreen.dll")
+                if core_ver and off_ver and core_ver != off_ver:
+                    (platforms_dst / "qoffscreen.dll").unlink(missing_ok=True)
+                    print(
+                        f"[build.py] removed mismatched platforms/qoffscreen.dll ({off_ver}) "
+                        f"after deploy (Qt6Core.dll is {core_ver})"
+                    )
+            _verify_windows_qt_deploy(build_dir)
 
     # Stage third-party license notices alongside build outputs (and Qt SPDX SBOMs when Qt SDK is present)
     lic_dst = build_dir / "licenses"

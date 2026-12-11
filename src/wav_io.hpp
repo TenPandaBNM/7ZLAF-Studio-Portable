@@ -15,6 +15,9 @@ struct WavPcmData {
     std::vector<uint8_t> pcm;
 };
 
+/** Read fmt/data headers only; does not load PCM samples (for RAM budget checks). */
+int probe_riff_wav_pcm(const std::filesystem::path &path, WavPcmData &out);
+
 int read_riff_wav_pcm(const std::filesystem::path &path, WavPcmData &out);
 
 int write_riff_wav_pcm(

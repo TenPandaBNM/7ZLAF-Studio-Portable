@@ -3,6 +3,7 @@
 #include "zlaf/zlaf_core.h"
 
 #include <cstring>
+#include <fstream>
 
 namespace zlaf {
 
@@ -37,6 +38,88 @@ inline void wr_u32_le(std::vector<uint8_t> &buf, uint32_t v) {
 }
 
 } // namespace
+
+int probe_riff_wav_pcm(const std::filesystem::path &path, WavPcmData &out) {
+    out = WavPcmData{};
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return ZLAF_ERR_IO;
+
+    char riff[4]{};
+    uint32_t riff_sz = 0;
+    char wave[4]{};
+    f.read(riff, 4);
+    f.read(reinterpret_cast<char *>(&riff_sz), 4);
+    f.read(wave, 4);
+    if (!f || std::memcmp(riff, "RIFF", 4) != 0 || std::memcmp(wave, "WAVE", 4) != 0) {
+        return ZLAF_ERR_UNSUPPORTED;
+    }
+
+    bool have_fmt = false;
+    uint16_t eff_tag = 0, ch = 0, block_align = 0, bits = 0;
+    uint32_t sr = 0;
+
+    while (f) {
+        char cid[4]{};
+        uint32_t csize = 0;
+        f.read(cid, 4);
+        f.read(reinterpret_cast<char *>(&csize), 4);
+        if (!f) break;
+
+        if (std::memcmp(cid, "fmt ", 4) == 0) {
+            if (csize < 16) return ZLAF_ERR_CORRUPT;
+            uint16_t fmt_tag = 0;
+            f.read(reinterpret_cast<char *>(&fmt_tag), 2);
+            f.read(reinterpret_cast<char *>(&ch), 2);
+            f.read(reinterpret_cast<char *>(&sr), 4);
+            f.seekg(4, std::ios::cur);
+            f.read(reinterpret_cast<char *>(&block_align), 2);
+            f.read(reinterpret_cast<char *>(&bits), 2);
+            eff_tag = fmt_tag;
+            if (fmt_tag == 0xFFFEu) {
+                if (csize < 40) return ZLAF_ERR_CORRUPT;
+                f.seekg(8, std::ios::cur);
+                char subfmt[16]{};
+                f.read(subfmt, 16);
+                if (std::memcmp(subfmt, WAV_SUBFORMAT_PCM, 16) == 0) {
+                    eff_tag = 1;
+                }
+                const uint32_t consumed = 40u;
+                if (csize > consumed) {
+                    f.seekg(static_cast<std::streamoff>(csize - consumed), std::ios::cur);
+                }
+            } else {
+                const uint32_t remain = (csize > 16u) ? (csize - 16u) : 0u;
+                if (remain > 0) {
+                    f.seekg(static_cast<std::streamoff>(remain), std::ios::cur);
+                }
+            }
+            have_fmt = true;
+        } else if (std::memcmp(cid, "data", 4) == 0) {
+            if (!have_fmt) return ZLAF_ERR_CORRUPT;
+            if (eff_tag != 1 || ch == 0 || sr == 0 ||
+                (bits != 8 && bits != 16 && bits != 24 && bits != 32)) {
+                return ZLAF_ERR_UNSUPPORTED;
+            }
+            const uint16_t sw = static_cast<uint16_t>(bits / 8);
+            const uint16_t fb = static_cast<uint16_t>(ch * sw);
+            if (block_align != fb || csize == 0 || (csize % fb) != 0) {
+                return ZLAF_ERR_CORRUPT;
+            }
+            out.channels = ch;
+            out.sample_width = sw;
+            out.sample_rate = sr;
+            out.num_frames = csize / fb;
+            return ZLAF_OK;
+        } else {
+            const uint32_t pad = csize & 1u;
+            f.seekg(static_cast<std::streamoff>(csize) + static_cast<std::streamoff>(pad), std::ios::cur);
+        }
+        if (!f && !f.eof()) {
+            return ZLAF_ERR_IO;
+        }
+    }
+    return ZLAF_ERR_CORRUPT;
+}
 
 int read_riff_wav_pcm(const std::filesystem::path &path, WavPcmData &out) {
     std::vector<uint8_t> raw;

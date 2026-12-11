@@ -126,6 +126,15 @@ class StandardAudioDecoder(private val context: Context) {
             retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
                 ?.takeIf { it.isNotBlank() && !tagsOut.containsKey("artist") }
                 ?.let { tagsOut["artist"] = it }
+            for ((key, tag) in listOf(
+                "album" to MediaMetadataRetriever.METADATA_KEY_ALBUM,
+                "year" to MediaMetadataRetriever.METADATA_KEY_YEAR,
+                "genre" to MediaMetadataRetriever.METADATA_KEY_GENRE,
+            )) {
+                retriever.extractMetadata(tag)
+                    ?.takeIf { it.isNotBlank() && !tagsOut.containsKey(key) }
+                    ?.let { tagsOut[key] = it }
+            }
             retriever.embeddedPicture?.takeIf { it.isNotEmpty() }
         } catch (_: Exception) {
             null

@@ -23,6 +23,10 @@ if (-not (Test-Path -LiteralPath $coreDll -PathType Leaf)) {
 if (-not (Test-Path -LiteralPath $qtWidgets -PathType Leaf)) {
 	throw "Deployed Qt6Widgets.dll missing in $AppDir. Run 'python scripts\build.py' so windeployqt stages Qt 6."
 }
+$qwindowsApp = Join-Path $AppDir 'platforms\qwindows.dll'
+if (-not (Test-Path -LiteralPath $qwindowsApp -PathType Leaf)) {
+	throw "Deployed platforms\qwindows.dll missing in $AppDir. Run 'python scripts\build.py' (windeployqt) before building the MSI."
+}
 
 $changelogSrc = Join-Path $repoRoot 'assets\full-changelog.html'
 $defaultArtSrc = Join-Path $repoRoot 'assets\default-album-art.png'
@@ -110,9 +114,44 @@ foreach ($pluginDir in @('generic', 'iconengines', 'imageformats', 'networkinfor
 		Copy-Item -LiteralPath $srcPlugin -Destination (Join-Path $stageDir $pluginDir) -Recurse
 	}
 }
+$qwindowsStage = Join-Path $stageDir 'platforms\qwindows.dll'
+if (-not (Test-Path -LiteralPath $qwindowsStage -PathType Leaf)) {
+	New-Item -ItemType Directory -Path (Join-Path $stageDir 'platforms') -Force | Out-Null
+	Copy-Item -LiteralPath $qwindowsApp -Destination $qwindowsStage
+}
+if (-not (Test-Path -LiteralPath $qwindowsStage -PathType Leaf)) {
+	$repoDrive = Split-Path -Qualifier $repoRoot
+	foreach ($qtRoot in @(
+		$(if ($env:QT_ROOT_DIR) { $env:QT_ROOT_DIR }),
+		$(if ($repoDrive) { Join-Path "$repoDrive\" 'Qt\6.12.1\msvc2022_64' }),
+		'F:\Qt\6.12.1\msvc2022_64',
+		$(if ($repoDrive) { Join-Path "$repoDrive\" 'Qt' }),
+		'F:\Qt',
+		'C:\Qt'
+	)) {
+		if (-not $qtRoot) { continue }
+		$qtCand = Join-Path $qtRoot 'plugins\platforms\qwindows.dll'
+		if (-not (Test-Path -LiteralPath $qtCand -PathType Leaf)) {
+			$found = Get-ChildItem -LiteralPath $qtRoot -Recurse -Filter 'qwindows.dll' -ErrorAction SilentlyContinue |
+				Where-Object { $_.FullName -match 'plugins[\\/]platforms[\\/]qwindows\.dll$' } |
+				Select-Object -First 1
+			if ($found) { $qtCand = $found.FullName }
+		}
+		if (Test-Path -LiteralPath $qtCand -PathType Leaf) {
+			Copy-Item -LiteralPath $qtCand -Destination $qwindowsStage
+			break
+		}
+	}
+}
+if (-not (Test-Path -LiteralPath $qwindowsStage -PathType Leaf)) {
+	throw "MSI stage is missing platforms\qwindows.dll after copying from $AppDir and Qt SDK. GUI installs cannot start without it."
+}
 $offscreenCand = Join-Path $stageDir 'platforms\qoffscreen.dll'
 if (Test-Path -LiteralPath $offscreenCand -PathType Leaf) {
 	Remove-Item -LiteralPath $offscreenCand -Force
+}
+if (Test-Path -LiteralPath $offscreenCand -PathType Leaf) {
+	throw 'Failed to strip platforms\qoffscreen.dll from MSI stage; only qwindows must ship for end users.'
 }
 
 Copy-Item -LiteralPath $changelogSrc -Destination (Join-Path $stageDir 'full-changelog.html')
@@ -175,7 +214,7 @@ foreach ($spdxMod in $spdxModules) {
 }
 
 if (-not $OutputPath) {
-	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.1-beta2-cpp-x64.msi'
+	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.1-beta3-x64.msi'
 }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)
 New-Item -ItemType Directory -Path (Split-Path -Parent $OutputPath) -Force | Out-Null

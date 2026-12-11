@@ -381,6 +381,24 @@ def scan_android_gradle() -> list[dict[str, str]]:
     return rows
 
 
+def validate_windows_msi_stage_platforms(stage_dir: Path) -> list[str]:
+    """Return human-readable errors when staged MSI payload cannot run a Windows GUI."""
+    errors: list[str] = []
+    if not stage_dir.is_dir():
+        return errors
+    platforms = stage_dir / "platforms"
+    qwindows = platforms / "qwindows.dll"
+    qoffscreen = platforms / "qoffscreen.dll"
+    if not qwindows.is_file():
+        errors.append(f"Missing required Qt platform plugin: {qwindows.relative_to(stage_dir).as_posix()}")
+    if qoffscreen.is_file() and not qwindows.is_file():
+        errors.append(
+            "platforms/qoffscreen.dll is present without qwindows.dll "
+            "(stripping offscreen for MSI must happen only after qwindows is staged)"
+        )
+    return errors
+
+
 def scan_windows_msi_stage(stage_dir: Path | None = None, root_dir: Path | None = None) -> list[dict[str, str]]:
     if stage_dir is None:
         stage_dir = ROOT / "packaging" / "windows" / "build" / "msi-stage"
@@ -421,7 +439,7 @@ def scan_windows_msi_stage(stage_dir: Path | None = None, root_dir: Path | None 
             evidence.append("First-party C11/C++23 binary; static 0BSD liblzma + MIT lfreist/hwinfo (notices in licenses/)")
         elif is_pe and stem.startswith(QT_LGPL_DLL_PREFIXES):
             status = "verified-lgpl-3.0-dynamic-qt6"
-            evidence.append("Qt 6.8.3 dynamic shared library/plugin under LGPL-3.0 (LGPL-3.0.txt, GPL-3.0.txt, Qt6-LGPL-NOTICE.txt & SPDX staged)")
+            evidence.append("Qt 6.12.1 dynamic shared library/plugin under LGPL-3.0 (LGPL-3.0.txt, GPL-3.0.txt, Qt6-LGPL-NOTICE.txt & SPDX staged)")
         elif is_lic:
             status = "bundled-license-or-spdx-notice"
         else:
@@ -465,7 +483,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--apk",
         type=Path,
-        default=ROOT / "android" / "dist" / "7ZLAF-Player-V0.0.0.3-a.apk",
+        default=ROOT / "android" / "dist" / "7ZLAF-Player-V0.0.0.4-a.apk",
         help="Path to built Android APK artifact",
     )
     parser.add_argument(
@@ -500,6 +518,11 @@ def main(argv: list[str] | None = None) -> None:
     apk_rows_rel = scan_apk_entries(apk_path, apk_rel_prefix)
     gradle_rows = scan_android_gradle()
     msi_rows = scan_windows_msi_stage(args.msi_stage)
+    stage_platform_errors = validate_windows_msi_stage_platforms(args.msi_stage)
+    if stage_platform_errors and not args.allow_missing:
+        for msg in stage_platform_errors:
+            print(f"ERROR: {msg}", file=sys.stderr)
+        raise SystemExit(1)
 
     write_csv(args.out_dir / "apk_audit.csv", AUDIT_COLUMNS, apk_rows_short)
     write_csv(args.out_dir / "android_audit.csv", AUDIT_COLUMNS, gradle_rows + apk_rows_rel)

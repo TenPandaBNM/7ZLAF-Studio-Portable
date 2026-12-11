@@ -56,7 +56,15 @@ def commit_dates_equivalent(left, right):
 
 
 PREVIEW_HISTORY = (
+    ("0.0.6.1-beta3", (
+        "Security-update desktop pre-release bumping synchronized application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta3 (MSI ProductVersion 0.6.11).",
+    )),
     ("0.0.6.1-beta2-cpp", (
+        "Bumps FetchContent liblzma from v5.8.1 to v5.8.5 with build.py cache purge/--refresh-deps and test_lib7zlaf version gates.",
+        "Targets Qt 6.12.1 packaging (Windows MSI / Flatpak org.kde.Platform 6.12 / AppImage aqtinstall) with LGPL notice refresh.",
+        "Adds Diagnostics verbose telemetry and ZLAF Logs export under applicationDirPath with read-only fallback.",
+        "Decouples spectrum visualizer FFT from the transport tick (PreciseTimer pacing) and syncs V5/V6 encoder UI chrome to Settings.",
+        "Elevates Android 7ZLAF Player to 0.0.0.4-a with loop/shuffle/volume/EQ/spectrum, Settings, SAF tag writer, and opt-in HTTPS lookup.",
         "Points CTDB rip verification at https://db.cue.tools with parity downloads from https://s3.amazonaws.com/p.cuetools.net/<id>.",
         "Hardens Linux multi-sector C2 SG_IO reads with aligned buffers, an 8-sector cap, and 1-sector step-down on sense failures.",
         "Lets MSI --self-test use the qwindows platform plugin when qoffscreen.dll is stripped from the installer payload.",

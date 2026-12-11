@@ -8,6 +8,7 @@
 #include <QKeySequence>
 #include <QLinearGradient>
 #include <QOperatingSystemVersion>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
@@ -337,7 +338,11 @@ SpectrumPreview::SpectrumPreview(QWidget *parent) : QWidget(parent) {
     setMinimumSize(240, 126);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     setAccessibleName(QStringLiteral("Audio spectrum visualizer"));
+    setAttribute(Qt::WA_OpaquePaintEvent);
+    setAttribute(Qt::WA_NoSystemBackground);
     heights_.fill(0);
+    bar_brush_ = QColor("#91bde0");
+    bg_brush_ = QColor("#07121e");
 }
 
 QSize SpectrumPreview::sizeHint() const { return QSize(640, 126); }
@@ -350,9 +355,10 @@ void SpectrumPreview::set_levels(const std::array<int, 15> &levels) {
     }
 }
 
-void SpectrumPreview::paintEvent(QPaintEvent * /*event*/) {
+void SpectrumPreview::paintEvent(QPaintEvent *event) {
     QPainter painter(this);
-    painter.fillRect(rect(), QColor("#07121e"));
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    painter.fillRect(event ? event->rect() : rect(), bg_brush_);
     constexpr int padding = 12;
     constexpr int gap = 4;
     const int n = static_cast<int>(heights_.size());
@@ -361,9 +367,9 @@ void SpectrumPreview::paintEvent(QPaintEvent * /*event*/) {
     for (int i = 0; i < n; ++i) {
         const qreal x = padding + i * (bar_w + gap);
         const int bar_h = (usable * std::clamp(heights_[static_cast<size_t>(i)], 0, 100)) / 100;
-        for (int y = height() - padding - 3; y > height() - padding - bar_h; y -= 4) {
-            painter.fillRect(QRectF(x, y, bar_w, 3), QColor("#91bde0"));
-        }
+        if (bar_h <= 0) continue;
+        const int top = height() - padding - bar_h;
+        painter.fillRect(QRectF(x, top, bar_w, bar_h), bar_brush_);
     }
 }
 

@@ -103,7 +103,7 @@ def _make_valid_png_bytes() -> bytes:
 
 class NativeCMajorParityTests(unittest.TestCase):
     def test_native_version_and_v6_labels(self):
-        self.assertEqual(native_version(), "0.0.6.1-beta2-cpp")
+        self.assertEqual(native_version(), "0.0.6.1-beta3")
         expected = {
             ENCODER_BACKEND_V6_STANDARD: "V6 - Standard (8 Threads mode)",
             ENCODER_BACKEND_V6_POTATO: "V6 - Potato (1 Thread Mode)",

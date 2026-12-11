@@ -23,6 +23,8 @@ data class ProbeInfo(
 
 class DecodeCancelled : Exception("Decode cancelled")
 
+class DecodeOutOfMemory : Exception("Decoder RAM budget exceeded")
+
 object DecodeConstants {
     const val INVALID_HEADER = "Invalid file: unrecognized .7ZLAF header."
 }

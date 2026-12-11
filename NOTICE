@@ -62,7 +62,7 @@ bundled alongside each release package (`licenses/` on Windows,
 
 1. Desktop Native Core & CLI (`7zlaf_core`, `7ZLAF-Studio`, `7zlaf-cli`)
 ------------------------------------------------------------------------
-- **Tukaani `liblzma` (`v5.8.1`)** — Zero-Clause BSD (`0BSD`).
+- **Tukaani `liblzma` (`v5.8.5`)** — Zero-Clause BSD (`0BSD`).
   Statically compiled into `lib7zlaf` for `.7ZLAF` v1–v5 and `7ZART` LZMA2
   streams. Full text: `licenses/liblzma-COPYING.0BSD.txt`.
 - **`lfreist/hwinfo` (`2.0.0`) & PCI ID Database** — `MIT` and `BSD-3-Clause`
@@ -88,11 +88,11 @@ bundled alongside each release package (`licenses/` on Windows,
   `licenses/qtsvg-*.spdx`, and `licenses/qttranslations-*.spdx` when Qt
   translations are deployed) covering FreeType, HarfBuzz, PCRE2, zlib, libpng,
   libjpeg-turbo, libwebp, and libtiff embedded within those Qt binaries. The
-  Linux Flatpak uses the shared `org.kde.Platform//6.8` runtime and default
+  Linux Flatpak uses the shared `org.kde.Platform//6.12` runtime and default
   host-Qt AppImages dynamically link the host distribution's installed Qt 6
   packages.
 
-3. 7ZLAF Player for Android (`android/`, `7ZLAF-Player-V0.0.0.3-a.apk`)
+3. 7ZLAF Player for Android (`android/`, `7ZLAF-Player-V0.0.0.4-a.apk`)
 -----------------------------------------------------------------------
 - **First-party Kotlin/Compose code & vector artwork** — `MIT` (`LICENSE`).
 - **XZ for Java (`org.tukaani:xz:1.12`)** — Zero-Clause BSD (`0BSD`) / Public Domain.

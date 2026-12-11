@@ -2,7 +2,8 @@
 ===================================================================
 
 7ZLAF Studio dynamically links unmodified shared libraries from The Qt Company's
-Qt 6 C++ framework (version 6.8.3 on Windows x64; system/runtime Qt 6 on Linux Wayland):
+Qt 6 C++ framework (version 6.12.1 on Windows x64 packaging target; org.kde.Platform
+6.12 / aqtinstall Qt 6.12.1 on Linux Wayland packaging):
 
   - Qt6Core
   - Qt6Gui
@@ -23,8 +24,8 @@ shared libraries (such as the Windows x64 MSI and Linux AppImages built with
 (`qtbase-*.spdx`, `qtimageformats-*.spdx`, `qtsvg-*.spdx`, and
 `qttranslations-*.spdx` when Qt translations are deployed) identifying
 third-party components embedded within those Qt 6 binaries; the Linux Flatpak
-uses the `org.kde.Platform//6.8` runtime and default host-Qt AppImages link the
-host distribution's installed Qt 6 packages.
+uses the `org.kde.Platform//6.12` runtime and AppImage/CI builds target Qt 6.12.1
+via aqtinstall when not using the Flatpak runtime.
 
 2. Shared Library Replacement & Reverse-Engineering Allowance
 -------------------------------------------------------------
@@ -38,10 +39,10 @@ libraries.
 
 3. Corresponding Source Code for Qt 6
 -------------------------------------
-7ZLAF Studio uses unmodified upstream Qt 6.8.3 binaries. Official Qt 6.8.3 source
-archives are published by The Qt Company at:
-  - https://download.qt.io/official_releases/qt/6.8/6.8.3/single/
+7ZLAF Studio packaging targets unmodified upstream Qt 6.12.1 binaries. Official
+Qt 6.12.1 source archives are published by The Qt Company at:
+  - https://download.qt.io/official_releases/qt/6.12/6.12.1/single/
   - https://code.qt.io/cgit/qt/qt5.git/
 If you obtained a binary distribution of 7ZLAF Studio from a distributor, you may
-also request the exact corresponding Qt 6.8.3 library source code from that
+also request the exact corresponding Qt 6.12.1 library source code from that
 distributor under the terms of GNU LGPL version 3 Section 4.
