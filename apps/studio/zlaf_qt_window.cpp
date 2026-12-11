@@ -1,5 +1,8 @@
 #include "zlaf_qt_window.hpp"
+#include "zlaf_qt_encoder_log.hpp"
+#include "zlaf_qt_track_readout.hpp"
 #include "zlaf_qt_styles.hpp"
+#include "zlaf_qt_ui_guard.hpp"
 #ifdef _WIN32
 #include "zlaf_qt_win_media.hpp"
 #endif
@@ -31,6 +34,7 @@
 #include <QStyleHints>
 #include <QSysInfo>
 #include <QTemporaryFile>
+#include <QTextCursor>
 #include <QTextDocument>
 #include <QThread>
 #include <QUrl>
@@ -51,6 +55,11 @@ PreviewWindow::PreviewWindow(QSettings *custom_settings, QWidget *parent)
 
     set_active_studio_settings(settings_);
     media_ = new MediaController(&audio_queue_, this);
+    if (media_->encoder_log_sink()) {
+        media_->encoder_log_sink()->set_diagnostics_sink([this](const QString &line) {
+            append_diagnostic(QStringLiteral("encoder"), line, QStringLiteral("INFO"), true);
+        });
+    }
     const QString plat = QApplication::platformName().toLower();
     wayland_opacity_ = plat.startsWith(QStringLiteral("wayland"));
     opacity_supported_ = wayland_opacity_ ||
@@ -450,6 +459,12 @@ QWidget *PreviewWindow::build_player_page() {
     audio_format_->setTextFormat(Qt::PlainText);
     audio_format_->setWordWrap(true);
     details->addWidget(audio_format_);
+
+    audio_metrics_ = new QLabel();
+    audio_metrics_->setTextFormat(Qt::PlainText);
+    audio_metrics_->setWordWrap(true);
+    audio_metrics_->setObjectName(QStringLiteral("audioMetrics"));
+    details->addWidget(audio_metrics_);
 
     auto *audio_actions = new QHBoxLayout();
     auto *add_files_btn = new QPushButton(QStringLiteral("Add audio files"));
@@ -1079,6 +1094,11 @@ QToolButton *PreviewWindow::create_settings_button() {
         else if (key == QStringLiteral("cd_use_c2_var")) s_key = QStringLiteral("cd/use_c2");
         else if (key == QStringLiteral("verbose_logging_var")) s_key = QStringLiteral("diagnostics/verbose_logging");
         else if (key == QStringLiteral("export_logs_var")) s_key = QStringLiteral("diagnostics/export_logs");
+        else if (key == QStringLiteral("sidecar_cover_art_var") ||
+                 key == QStringLiteral("batch_sidecar_cover_art_var") ||
+                 key == QStringLiteral("cd_sidecar_cover_art_var")) {
+            s_key = QStringLiteral("conversion/sidecar_cover_art");
+        }
 
         chk->setChecked(settings_->value(s_key, ts.default_val).toBool());
 
@@ -1106,6 +1126,21 @@ QToolButton *PreviewWindow::create_settings_button() {
                             : QStringLiteral("Auto-export logs enabled (%1).").arg(diagnostics_export_dir_)
                     );
                 }
+            });
+        } else if (key == QStringLiteral("sidecar_cover_art_var") ||
+                   key == QStringLiteral("batch_sidecar_cover_art_var") ||
+                   key == QStringLiteral("cd_sidecar_cover_art_var")) {
+            connect(chk, &QCheckBox::toggled, this, [this, key](bool on) {
+                settings_->setValue(QStringLiteral("conversion/sidecar_cover_art"), on);
+                /* Keep the three surface toggles synchronized. */
+                for (const char *k : {"sidecar_cover_art_var", "batch_sidecar_cover_art_var", "cd_sidecar_cover_art_var"}) {
+                    if (auto *peer = placeholder_toggles_.value(QString::fromLatin1(k))) {
+                        if (peer->objectName() == key) continue;
+                        QSignalBlocker b(peer);
+                        peer->setChecked(on);
+                    }
+                }
+                save_placeholder_settings();
             });
         } else if (key != QStringLiteral("exclusive_var") && key != QStringLiteral("eq_on_var")) {
             connect(chk, &QCheckBox::toggled, this, [this](bool) { save_placeholder_settings(); });
@@ -1238,6 +1273,21 @@ QToolButton *PreviewWindow::create_settings_button() {
         diagnostics_terminal_->document()->setMaximumBlockCount(5000);
     }
     diag_layout->addWidget(diagnostics_terminal_, 1);
+
+    auto *enc_log_label = new QLabel(QStringLiteral("Encoder telemetry (25 Hz ring buffer)"));
+    enc_log_label->setObjectName(QStringLiteral("encoderLogLabel"));
+    diag_layout->addWidget(enc_log_label);
+    encoder_log_view_ = new QPlainTextEdit();
+    encoder_log_view_->setObjectName(QStringLiteral("encoderLogView"));
+    encoder_log_view_->setReadOnly(true);
+    encoder_log_view_->setMaximumBlockCount(5000);
+    encoder_log_view_->setMinimumHeight(120);
+    encoder_log_view_->setPlaceholderText(QStringLiteral("Structured encode progress events appear here during Single / Batch / CD encode jobs."));
+    diag_layout->addWidget(encoder_log_view_, 1);
+    if (media_->encoder_log_sink()) {
+        media_->encoder_log_sink()->set_output(encoder_log_view_);
+    }
+
     refresh_diagnostics_views();
     if (diagnostics_verbose_enabled()) {
         emit_diagnostics_environment_banner();
@@ -1711,10 +1761,10 @@ void PreviewWindow::update_theme() {
     if (dark) style += QString::fromLatin1(kStyleDark);
     if (!aero_win7) style += QString::fromLatin1(dark ? kStyleFlatDark : kStyleFlatLight);
     if (wayland_opacity_) style += QStringLiteral("\nQMainWindow#previewWindow { background: transparent; }");
-    setStyleSheet(style);
+    setStyleSheetIfChanged(this, style);
 
     for (auto *link : findChildren<QLabel *>(QStringLiteral("fullChangelogLink"))) {
-        link->setText(changelog_link_html(dark));
+        setLabelTextIfChanged(link, changelog_link_html(dark));
     }
     for (auto *bg : findChildren<GlassBackground *>()) {
         bg->set_dark(dark);
@@ -2083,22 +2133,28 @@ void PreviewWindow::display_track(const QueueItem &item, const TrackMetadataInfo
     set_labels(mini_player_);
     set_labels(full_screen_player_);
 
+    TrackMetadataInfo readout_meta = meta;
+    finalize_track_derived_metrics(readout_meta);
+    const bool is_7zlaf =
+        !item.is_cd_track &&
+        QFileInfo(item.file_path).suffix().compare(QStringLiteral("7zlaf"), Qt::CaseInsensitive) == 0;
     if (audio_format_) {
-        QString format_badge;
-        if (!meta.encoder_generation.trimmed().isEmpty()) {
-            format_badge = meta.encoder_generation.trimmed();
-            const QString mode = !meta.encoder_mode.trimmed().isEmpty()
-                                     ? meta.encoder_mode.trimmed()
-                                     : meta.encoder_backend.trimmed();
-            if (!mode.isEmpty()) {
-                format_badge += QStringLiteral(" · ") + mode;
-            }
-        } else if (!meta.mode_label.trimmed().isEmpty()) {
-            format_badge = meta.mode_label.trimmed();
+        QString codec_line;
+        if (item.is_cd_track) {
+            codec_line = join_middle_dots(
+                {meta.mode_label.trimmed().isEmpty() ? QStringLiteral("Audio CD (16-bit)") : meta.mode_label.trimmed(),
+                 QStringLiteral("44.1 kHz / 16-bit / Stereo")});
         } else {
-            format_badge = QStringLiteral("Audio");
+            codec_line = format_track_codec_line(readout_meta, is_7zlaf);
         }
-        audio_format_->setText(QStringLiteral("%1 - %2 Hz").arg(format_badge).arg(meta.sample_rate));
+        audio_format_->setText(codec_line.isEmpty() ? QStringLiteral("Audio") : codec_line);
+    }
+    if (audio_metrics_) {
+        if (item.is_cd_track) {
+            audio_metrics_->clear();
+        } else {
+            audio_metrics_->setText(format_track_size_metrics(readout_meta));
+        }
     }
     apply_artwork_bytes(meta.art_bytes, true);
 
@@ -2133,6 +2189,7 @@ void PreviewWindow::refresh_playback() {
             reset_labels(mini_player_);
             reset_labels(full_screen_player_);
             if (audio_format_) audio_format_->setText(QStringLiteral("Select a queued track to play"));
+            if (audio_metrics_) audio_metrics_->clear();
             apply_artwork_bytes({}, false);
         } else if (last_selected_queue_row_ >= 0 && last_selected_queue_row_ < static_cast<int>(audio_queue_.items.size())) {
             const QueueItem &sel = audio_queue_.items[static_cast<size_t>(last_selected_queue_row_)];
@@ -2170,16 +2227,16 @@ void PreviewWindow::refresh_playback() {
             QSignalBlocker b(tc.progress);
             tc.progress->setRange(0, std::max(1, dur_i));
             tc.progress->setValue(std::clamp(pos_i, 0, std::max(1, dur_i)));
-            tc.progress->setEnabled(media_->has_loaded_track() && dur_i > 0);
+            setEnabledIfChanged(tc.progress, media_->has_loaded_track() && dur_i > 0);
         }
         seeking_guard_ = false;
 
         tc.time->setText(time_txt);
         tc.play->setText(active ? QStringLiteral("\u2161") : QStringLiteral("\u25B6"));
-        tc.play->setEnabled(has_q || media_->has_loaded_track());
-        tc.stop->setEnabled(active || media_->is_paused());
-        tc.previous->setEnabled(has_q);
-        tc.next->setEnabled(has_q);
+        setEnabledIfChanged(tc.play, has_q || media_->has_loaded_track());
+        setEnabledIfChanged(tc.stop, active || media_->is_paused());
+        setEnabledIfChanged(tc.previous, has_q);
+        setEnabledIfChanged(tc.next, has_q);
 
         {
             QSignalBlocker b(tc.shuffle);
@@ -2206,7 +2263,7 @@ void PreviewWindow::refresh_playback() {
             tc.volume->setValue(static_cast<int>(std::lround(media_->volume() * 100.0)));
             const bool cd_bp = media_->has_loaded_track() && media_->current_item().is_cd_track && media_->cd_dsp_bypass();
             const bool bypassed = media_->exclusive_enabled() || cd_bp;
-            tc.volume->setEnabled(!bypassed);
+            setEnabledIfChanged(tc.volume, !bypassed);
             tc.volume->setToolTip(media_->exclusive_enabled()
                                       ? QStringLiteral("Bypassed for bit-perfect output")
                                       : (cd_bp ? QStringLiteral("Bypassed for direct CD DSP-bypass mode")
@@ -2214,7 +2271,7 @@ void PreviewWindow::refresh_playback() {
         }
     }
     if (clear_player_queue_button_) {
-        clear_player_queue_button_->setEnabled(has_q);
+        setEnabledIfChanged(clear_player_queue_button_, has_q);
     }
     update_spectrum_processing_demand();
 }
@@ -2227,23 +2284,21 @@ void PreviewWindow::refresh_player_cd_panel() {
     for (int i = 0; i < src_combo->count(); ++i) drives << src_combo->itemText(i);
     const QString cur_drive = src_combo->currentText();
 
-    {
-        QSignalBlocker b(player_cd_drives_);
-        QStringList existing;
-        for (int i = 0; i < player_cd_drives_->count(); ++i) existing << player_cd_drives_->itemText(i);
-        if (existing != drives) {
-            player_cd_drives_->clear();
-            player_cd_drives_->addItems(drives);
-        }
-        if (!cur_drive.isEmpty()) {
-            const int idx = player_cd_drives_->findText(cur_drive);
-            if (idx >= 0) player_cd_drives_->setCurrentIndex(idx);
+    syncComboItemsIfChanged(player_cd_drives_, drives);
+    if (!cur_drive.isEmpty()) {
+        const int idx = player_cd_drives_->findText(cur_drive);
+        if (idx >= 0 && player_cd_drives_->currentIndex() != idx) {
+            QSignalBlocker b(player_cd_drives_);
+            player_cd_drives_->setCurrentIndex(idx);
         }
     }
-    player_cd_drives_->setEnabled(!busy && !drives.isEmpty());
+    setEnabledIfChanged(player_cd_drives_, !busy && !drives.isEmpty());
     for (auto *btn : player_cd_buttons_) {
-        if (btn->objectName() == QStringLiteral("refreshPlayerCdDrives")) btn->setEnabled(!busy);
-        else btn->setEnabled(!busy && !cur_drive.isEmpty());
+        if (btn->objectName() == QStringLiteral("refreshPlayerCdDrives")) {
+            setEnabledIfChanged(btn, !busy);
+        } else {
+            setEnabledIfChanged(btn, !busy && !cur_drive.isEmpty());
+        }
     }
 
     const QByteArray &art = disc_page_->disc_artwork();
@@ -2475,6 +2530,13 @@ void PreviewWindow::export_diagnostics_now() {
 }
 
 void PreviewWindow::append_diagnostic(const QString &category, const QString &message, const QString &level, bool verbose_only) {
+    static const QMap<QString, QString> kCatLabels = {
+        {QStringLiteral("player"), QStringLiteral("Player")},
+        {QStringLiteral("cd"), QStringLiteral("CD")},
+        {QStringLiteral("batch"), QStringLiteral("Batch")},
+        {QStringLiteral("encoder"), QStringLiteral("Encoder")},
+        {QStringLiteral("changelog"), QStringLiteral("Changelog")}
+    };
     const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
     constexpr qsizetype kMaxEntries = 5000;
     if (diagnostic_entries_.size() >= kMaxEntries) {
@@ -2485,12 +2547,44 @@ void PreviewWindow::append_diagnostic(const QString &category, const QString &me
     if (diagnostics_export_enabled()) {
         append_diagnostic_line_to_export(line);
     }
-    refresh_diagnostics_views();
+    const QString formatted = QStringLiteral("%1 [%2] [%3] %4")
+                                  .arg(stamp, level, kCatLabels.value(category, category), message);
+    append_diagnostic_line_to_terminal(formatted, verbose_only);
+
+    if (shared_diagnostics_bar_) {
+        const bool verbose = diagnostics_verbose_enabled();
+        if (!(verbose_only && !verbose)) {
+            const QString tkey = QStringLiteral("terminal_%1_all").arg(category);
+            if (auto *chk = placeholder_toggles_.value(tkey); chk && chk->isChecked()) {
+                shared_diagnostics_bar_->setText(
+                    QStringLiteral("[%1] [%2] %3").arg(stamp, kCatLabels.value(category, category), message)
+                );
+                shared_diagnostics_bar_->setVisible(true);
+            }
+        }
+    }
+}
+
+void PreviewWindow::append_diagnostic_line_to_terminal(const QString &formatted_line, bool verbose_only) {
+    if (!diagnostics_terminal_) return;
+    if (verbose_only && !diagnostics_verbose_enabled()) return;
+    QTextCursor cur = diagnostics_terminal_->textCursor();
+    const bool was_empty = diagnostics_terminal_->document() && diagnostics_terminal_->document()->isEmpty();
+    if (was_empty || diagnostics_terminal_->toPlainText() == QStringLiteral("No diagnostic events recorded yet.")) {
+        diagnostics_terminal_->setPlainText(formatted_line);
+        return;
+    }
+    cur.movePosition(QTextCursor::End);
+    diagnostics_terminal_->setTextCursor(cur);
+    diagnostics_terminal_->insertPlainText(QLatin1Char('\n') + formatted_line);
 }
 
 void PreviewWindow::clear_diagnostics_log() {
     diagnostic_entries_.clear();
     diagnostics_banner_emitted_ = false;
+    if (media_ && media_->encoder_log_sink()) {
+        media_->encoder_log_sink()->clear();
+    }
     refresh_diagnostics_views();
 }
 

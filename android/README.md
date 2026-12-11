@@ -47,5 +47,16 @@ first-party decoder with `org.tukaani:xz` (0BSD); uncompressed WAV/AIFF/CAF use
 `UncompressedAudioReader`; compressed standard formats use Android platform
 `MediaExtractor` and `MediaCodec` (zero FFmpeg / copyleft runtime dependencies).
 
-Playback uses an `AudioTrack` stream with mono and stereo PCM. Folder artwork
-prefers embedded tags, then a matching image in the same directory.
+Playback uses an `AudioTrack` stream with mono and stereo PCM. Cover art
+precedence is embedded `7ZART` in the track, then the validated `art_file`
+sidecar (for example `cover.7zart`) in the same folder, then folder heuristics
+(`cover.7zart`, `cover.jpg`, stem-matched images, and similar names discovered
+during a folder-tree scan).
+
+**SAF scope:** Opening a **folder** (`Open document tree`) retains tree access
+so the player can list sibling files and decode external `.7zart` sidecars.
+Opening **individual files** (`Open document`) keeps read access only to those
+files; without a persisted tree URI the app cannot read sibling `art_file`
+sidecars and will show the default placeholder unless artwork is embedded in
+the track. Missing folder permission never crashes playback—the resolver
+fails closed with a warning log and no cover image.

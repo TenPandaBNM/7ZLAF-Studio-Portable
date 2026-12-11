@@ -51,7 +51,7 @@ struct ToggleSpec {
     const char *tooltip;
 };
 
-inline constexpr std::array<ToggleSpec, 28> kLegacyToggles = {{
+inline constexpr std::array<ToggleSpec, 31> kLegacyToggles = {{
     {"Appearance", "aero_theme_var", "Windows 7 theme (Win7)", true,
      "Use glossy Windows 7 Aero gradients on bars and panels; uncheck for flat modern chrome."},
     {"Appearance", "aero_art_bg_var", "Artwork background (Art BG)", true,
@@ -88,8 +88,14 @@ inline constexpr std::array<ToggleSpec, 28> kLegacyToggles = {{
      "Add newly completed tracks to the player queue without starting playback."},
     {"Conversion", "embed_art_var", "Embed album art in .7ZLAF container (single track)", true,
      "Copy available artwork into converted files."},
+    {"Conversion", "sidecar_cover_art_var", "Save external .7ZART cover art file next to encoded tracks", false,
+     "Write cover.7zart beside outputs, set art_file metadata, and omit embedded 7ZART bytes when enabled."},
     {"Batch converter", "batch_embed_art_var", "Embed album art", true,
      "Copy available artwork into converted files."},
+    {"Batch converter", "batch_sidecar_cover_art_var", "Save external .7ZART cover art file next to encoded tracks", false,
+     "Write cover.7zart beside batch outputs with SHA dedupe across albums."},
+    {"CD ripper", "cd_sidecar_cover_art_var", "Save external .7ZART cover art file next to ripped tracks", false,
+     "Write cover.7zart into the album output folder and omit embedded art when enabled."},
     {"Batch converter", "batch_online_missing_var", "Auto-lookup missing tags/art", false,
      "Send track title and artist to iTunes to fill missing tags or artwork; requires a unique exact match."},
     {"Batch converter", "batch_autoload_var", "Load converted tracks in player", true,

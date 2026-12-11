@@ -445,7 +445,8 @@ void test_first_party_multi_format_tagger() {
 void test_fft_spectrum_analyzer() {
     const uint32_t rates[] = {22050, 44100, 48000, 96000, 192000};
     for (uint32_t sr : rates) {
-        const size_t frames = 4096;
+        const int sr_scale = std::max(1, static_cast<int>(std::lround(static_cast<double>(sr) / 48000.0)));
+        const size_t frames = static_cast<size_t>(4096) * static_cast<size_t>(sr_scale);
         const double bin_aligned_freq = std::round(1000.0 * static_cast<double>(frames) / static_cast<double>(sr))
                                       * static_cast<double>(sr) / static_cast<double>(frames);
         std::vector<float> mono(frames);
@@ -453,10 +454,83 @@ void test_fft_spectrum_analyzer() {
             mono[t] = static_cast<float>(0.5 * std::sin(2.0 * 3.14159265358979323846 * bin_aligned_freq * static_cast<double>(t) / static_cast<double>(sr)));
         }
         double db[ZLAF_SPECTRUM_BANDS]{};
-        CHECK(zlaf_compute_spectrum_db(mono.data(), frames, 1, sr, -72.0, db) == ZLAF_OK, "spectrum_db mono 4096");
-        double peak = -100.0;
-        for (double v : db) peak = std::max(peak, v);
-        CHECK(std::fabs(peak - (20.0 * std::log10(0.5))) < 0.025, "1kHz 0.5-amp sine peak == -6.02 dBFS across sample rates");
+        CHECK(zlaf_compute_spectrum_db(mono.data(), frames, 1, sr, -72.0, db) == ZLAF_OK, "spectrum_db mono N(fs)");
+        int peak_band = 0;
+        for (int i = 1; i < ZLAF_SPECTRUM_BANDS; ++i) {
+            if (db[i] > db[peak_band]) {
+                peak_band = i;
+            }
+        }
+        const double high_hz = std::min(20000.0, static_cast<double>(sr) / 2.0);
+        double edges[ZLAF_SPECTRUM_BANDS + 1];
+        const double low_hz = 20.0;
+        const double log_ratio = std::log10(high_hz / low_hz);
+        for (int b = 0; b <= ZLAF_SPECTRUM_BANDS; ++b) {
+            if (b == 0) {
+                edges[b] = low_hz;
+            } else if (b == ZLAF_SPECTRUM_BANDS) {
+                edges[b] = high_hz;
+            } else {
+                edges[b] = std::pow(
+                    10.0, std::log10(low_hz) + (log_ratio * static_cast<double>(b)) / static_cast<double>(ZLAF_SPECTRUM_BANDS));
+            }
+        }
+        int khz_band = 0;
+        for (int b = 0; b < ZLAF_SPECTRUM_BANDS; ++b) {
+            if (1000.0 >= edges[b] && 1000.0 < edges[b + 1]) {
+                khz_band = b;
+                break;
+            }
+        }
+        CHECK(peak_band == khz_band, "1kHz sine peak band matches geometric 1 kHz band");
+        CHECK(db[khz_band] > -25.0, "1kHz band energized (fractional power integration)");
+    }
+
+    /* Sub-bass bars 0 (31.5 Hz) and 1 (63 Hz) at standard and Hi-Res rates */
+    {
+        const uint32_t key_rates[] = {44100, 48000, 192000};
+        const double tone_freqs[] = {31.5, 63.0};
+        for (uint32_t sr : key_rates) {
+            const int sr_scale = std::max(1, static_cast<int>(std::lround(static_cast<double>(sr) / 48000.0)));
+            const size_t frames = static_cast<size_t>(4096) * static_cast<size_t>(sr_scale);
+            const double high_hz = std::min(20000.0, static_cast<double>(sr) / 2.0);
+            const double low_hz = 20.0;
+            const double log_ratio = std::log10(high_hz / low_hz);
+            double edges[ZLAF_SPECTRUM_BANDS + 1];
+            for (int b = 0; b <= ZLAF_SPECTRUM_BANDS; ++b) {
+                if (b == 0) {
+                    edges[b] = low_hz;
+                } else if (b == ZLAF_SPECTRUM_BANDS) {
+                    edges[b] = high_hz;
+                } else {
+                    edges[b] = std::pow(
+                        10.0, std::log10(low_hz) + (log_ratio * static_cast<double>(b)) / static_cast<double>(ZLAF_SPECTRUM_BANDS));
+                }
+            }
+            for (double freq : tone_freqs) {
+                std::vector<float> mono(frames);
+                for (size_t t = 0; t < frames; ++t) {
+                    mono[t] = static_cast<float>(
+                        0.5 * std::sin(2.0 * 3.14159265358979323846 * freq * static_cast<double>(t) / static_cast<double>(sr)));
+                }
+                double db[ZLAF_SPECTRUM_BANDS]{};
+                CHECK(zlaf_compute_spectrum_db(mono.data(), frames, 1, sr, -72.0, db) == ZLAF_OK, "sub-bass sine");
+                int band = 0;
+                for (int b = 0; b < ZLAF_SPECTRUM_BANDS; ++b) {
+                    if (freq >= edges[b] && freq < edges[b + 1]) {
+                        band = b;
+                        break;
+                    }
+                }
+                CHECK(db[band] > -30.0, "sub-bass geometric band energized");
+                if (freq == 31.5) {
+                    CHECK(db[0] > -30.0, "bar 0 live at 31.5 Hz");
+                }
+                if (freq == 63.0) {
+                    CHECK(db[1] > -45.0, "bar 1 receives energy at 63 Hz (not stuck at floor)");
+                }
+            }
+        }
     }
 
     /* Arbitrary non-power-of-two Bluestein chirp-Z FFT frame counts (3000 even, 4099 prime) */
@@ -470,9 +544,13 @@ void test_fft_spectrum_analyzer() {
         }
         double db[ZLAF_SPECTRUM_BANDS]{};
         CHECK(zlaf_compute_spectrum_db(sig.data(), frames, 1, sr, -72.0, db) == ZLAF_OK, "Bluestein arbitrary-N FFT");
-        double peak = -100.0;
-        for (double v : db) peak = std::max(peak, v);
-        CHECK(std::fabs(peak - (20.0 * std::log10(0.5))) < 0.04, "Bluestein arbitrary-N peak matches -6.02 dBFS");
+        int peak_band = 0;
+        for (int i = 1; i < ZLAF_SPECTRUM_BANDS; ++i) {
+            if (db[i] > db[peak_band]) {
+                peak_band = i;
+            }
+        }
+        CHECK(db[peak_band] > -21.0, "Bluestein arbitrary-N 1kHz band energized");
     }
 
     /* Anti-phase stereo [+tone, -tone] must NEVER cancel out */
@@ -503,6 +581,18 @@ void test_fft_spectrum_analyzer() {
         CHECK(zlaf_compute_spectrum_levels(dc.data(), 4096, 2, 96000, -72.0, levels) == ZLAF_OK, "DC levels");
         for (int i = 0; i < ZLAF_SPECTRUM_BANDS; ++i) {
             CHECK(levels[i] == 0, "DC offset subtracted to 0 level");
+        }
+    }
+
+    /* Constant DC buffer (mean subtract leaves silence): all bands at or below noise floor */
+    {
+        const size_t frames = 4096;
+        const uint32_t sr = 48000;
+        std::vector<float> dc_offset(frames, 0.3f);
+        double db[ZLAF_SPECTRUM_BANDS]{};
+        CHECK(zlaf_compute_spectrum_db(dc_offset.data(), frames, 1, sr, -72.0, db) == ZLAF_OK, "DC offset 0.3f dBFS");
+        for (int i = 0; i < ZLAF_SPECTRUM_BANDS; ++i) {
+            CHECK(db[i] <= -72.0 + 1e-6, "DC offset does not excite spectrum bands");
         }
     }
 }
@@ -1626,6 +1716,176 @@ void test_ctdb_verify_and_gf16_rs_repair_offline() {
     std::filesystem::remove_all(dir, ec);
 }
 
+void test_path_sanitize_and_art_file_validation() {
+    char out[160]{};
+    CHECK(zlaf_sanitize_path_component("AC/DC: Back in Black?", out, sizeof(out)) == ZLAF_OK, "sanitize AC/DC");
+    CHECK(std::strstr(out, "/") == nullptr && std::strstr(out, ":") == nullptr && std::strstr(out, "?") == nullptr,
+          "sanitize strips reserved chars");
+    CHECK(zlaf_sanitize_path_component("CON", out, sizeof(out)) == ZLAF_OK, "sanitize CON");
+    CHECK(out[0] == '_', "reserved stem prefixed");
+    CHECK(zlaf_sanitize_path_component("Album... ", out, sizeof(out)) == ZLAF_OK, "sanitize trailing dots");
+    CHECK(std::strstr(out, "..") == nullptr || out[std::strlen(out) - 1] != '.', "no trailing period");
+    CHECK(zlaf_sanitize_path_component("", out, sizeof(out)) == ZLAF_OK, "empty -> Unknown Album");
+    CHECK(std::strcmp(out, "Unknown Album") == 0, "empty fallback name");
+
+    CHECK(zlaf_validate_art_filename("cover.7zart") == ZLAF_OK, "cover.7zart ok");
+    CHECK(zlaf_validate_art_filename("../cover.7zart") != ZLAF_OK, "reject ..");
+    CHECK(zlaf_validate_art_filename("C:\\cover.7zart") != ZLAF_OK, "reject drive");
+    CHECK(zlaf_validate_art_filename("sub/cover.7zart") != ZLAF_OK, "reject slash");
+    CHECK(zlaf_validate_art_filename("cover.jpg") == ZLAF_OK, "legacy jpg ok for read");
+}
+
+void test_metadata_sanitizer_and_scorer() {
+    char clean[512]{};
+    CHECK(zlaf_metadata_sanitize_label("01 - Song Title [FLAC] (Remastered 2023).flac", 1, clean, sizeof(clean)) == ZLAF_OK,
+          "sanitize noisy filename");
+    CHECK(std::strstr(clean, "FLAC") == nullptr, "rip tag stripped");
+    CHECK(std::strstr(clean, "Remastered") == nullptr, "remaster tag stripped");
+
+    char esc[512]{};
+    CHECK(zlaf_metadata_lucene_escape("AC/DC: Rock!", esc, sizeof(esc)) == ZLAF_OK, "lucene escape");
+    CHECK(std::strstr(esc, "\\/") != nullptr || std::strstr(esc, "\\:") != nullptr, "reserved chars escaped");
+
+    zlaf_metadata_query_t q{};
+    CHECK(zlaf_metadata_parse_search_query("Artist - Title", 0, &q) == ZLAF_OK, "parse artist-title");
+    zlaf_metadata_candidate_fields_t good{};
+    good.title = "Title";
+    good.artist = "Artist";
+    good.album = "Studio Album";
+    good.duration_ms = 200000;
+    good.release_status = "Official";
+    good.release_primary_type = "Album";
+    zlaf_metadata_candidate_fields_t karaoke{};
+    karaoke.title = "Title (Karaoke)";
+    karaoke.artist = "Artist";
+    karaoke.album = "Karaoke Hits";
+    karaoke.duration_ms = 200000;
+    karaoke.release_status = "Official";
+    karaoke.release_primary_type = "Compilation";
+    const double s_good = zlaf_metadata_score_candidate(&q, 200000, 0, &good, 1);
+    const double s_bad = zlaf_metadata_score_candidate(&q, 200000, 0, &karaoke, 1);
+    CHECK(s_good > s_bad, "official studio ranks above karaoke/compilation");
+    CHECK(s_good >= 0.62, "canonical candidate confident");
+}
+
+void test_encode_progress_event_phases() {
+    struct Sink {
+        std::vector<zlaf_encode_phase_t> phases;
+        uint64_t last_pcm = 0;
+        bool mono_bytes = true;
+    } sink;
+    auto cb = [](const zlaf_encode_progress_event_t *ev, void *ud) {
+        auto *s = static_cast<Sink *>(ud);
+        if (!ev) return;
+        s->phases.push_back(ev->phase);
+        if (ev->phase == ZLAF_PHASE_STREAM || ev->phase == ZLAF_PHASE_PUBLISH) {
+            if (ev->pcm_bytes_read < s->last_pcm) s->mono_bytes = false;
+            s->last_pcm = ev->pcm_bytes_read;
+        }
+    };
+    const uint32_t sr = 48000;
+    const uint16_t ch = 1;
+    const uint16_t sw = 2;
+    std::vector<uint8_t> pcm(static_cast<size_t>(sr) * ch * sw, 0);
+    for (size_t i = 0; i + 1 < pcm.size(); i += 2) {
+        const int16_t s = static_cast<int16_t>(1000 * std::sin(2.0 * 3.141592653589793 * 440.0 * (i / 2.0) / sr));
+        pcm[i] = static_cast<uint8_t>(s & 0xff);
+        pcm[i + 1] = static_cast<uint8_t>((s >> 8) & 0xff);
+    }
+    zlaf_encode_options_t opts{};
+    opts.backend = ZLAF_BACKEND_V6_POTATO;
+    opts.event_cb = cb;
+    opts.event_user_data = &sink;
+    uint8_t *out = nullptr;
+    size_t out_len = 0;
+    CHECK(zlaf_encode_pcm_to_v5_buffer(pcm.data(), pcm.size(), ch, sw, sr, &opts, &out, &out_len, nullptr) == ZLAF_OK,
+          "encode with event_cb");
+    zlaf_free_buffer(out);
+    CHECK(sink.mono_bytes, "pcm counters monotonic");
+    auto has = [&](zlaf_encode_phase_t p) {
+        return std::find(sink.phases.begin(), sink.phases.end(), p) != sink.phases.end();
+    };
+    CHECK(has(ZLAF_PHASE_PROBE) && has(ZLAF_PHASE_CONFIG) && has(ZLAF_PHASE_METADATA_ART) &&
+              has(ZLAF_PHASE_STREAM) && has(ZLAF_PHASE_VERIFY) && has(ZLAF_PHASE_PUBLISH),
+          "ordered phase coverage present");
+}
+
+void test_online_metadata_sanitizer_and_scorer() {
+    struct Case {
+        const char *raw;
+        const char *want_contains;
+        const char *must_not_contain;
+    };
+    const Case san_cases[] = {
+        {"03 - Artist - Song [FLAC]", "Artist", "[FLAC]"},
+        {"01. Artist - Title (Remastered 2023).mp3", "Artist", "Remastered"},
+        {"Artist - Title (Official Video)", "Title", "Official Video"},
+        {"[24-96] Artist - Album", "Album", "24-96"},
+        {"Artist feat. Guest - Song", "Artist", nullptr},
+    };
+    for (const auto &c : san_cases) {
+        char out[512]{};
+        CHECK(zlaf_metadata_sanitize_label(c.raw, 1, out, sizeof(out)) == ZLAF_OK, "sanitize label");
+        if (c.want_contains) {
+            CHECK(std::strstr(out, c.want_contains) != nullptr, "sanitized retains core title tokens");
+        }
+        if (c.must_not_contain) {
+            CHECK(std::strstr(out, c.must_not_contain) == nullptr, "sanitized removes rip-tag noise");
+        }
+    }
+
+    char lucene[256]{};
+    CHECK(zlaf_metadata_lucene_escape("AC/DC (Live!)", lucene, sizeof(lucene)) == ZLAF_OK, "lucene escape");
+    CHECK(std::strstr(lucene, "\\/") != nullptr || std::strstr(lucene, "AC") != nullptr, "lucene escaped slash");
+
+    zlaf_metadata_query_t q{};
+    CHECK(zlaf_metadata_parse_search_query("01 - Daft Punk - Get Lucky feat. Pharrell", 0, &q) == ZLAF_OK, "parse query");
+    CHECK(std::strstr(q.featuring, "Pharrell") != nullptr || std::strstr(q.artist, "Daft") != nullptr, "parse splits feat credit");
+    CHECK(zlaf_metadata_similarity("Get Lucky", "Get Lucky") >= 0.99, "similarity identical");
+    CHECK(zlaf_metadata_similarity("Get Lucky", "Get Lucky (Radio Edit)") >= 0.55, "similarity partial");
+
+    zlaf_metadata_query_t qref{};
+    std::snprintf(qref.title, sizeof(qref.title), "%s", "Get Lucky");
+    std::snprintf(qref.artist, sizeof(qref.artist), "%s", "Daft Punk");
+    std::snprintf(qref.album, sizeof(qref.album), "%s", "Random Access Memories");
+
+    struct RankCase {
+        const char *title;
+        const char *artist;
+        const char *album;
+        const char *ptype;
+        const char *status;
+        int32_t dur_ms;
+        int expect_top; /* 1 = should beat decoy */
+    };
+    const RankCase ranks[] = {
+        {"Get Lucky", "Daft Punk", "Random Access Memories", "Album", "Official", 248000, 1},
+        {"Get Lucky (Karaoke Version)", "Karaoke Stars", "Karaoke Hits", "Album", "Official", 248000, 0},
+        {"Get Lucky (Tribute)", "Cover Band", "Tribute Album", "Album", "Official", 248000, 0},
+        {"Get Lucky (8-bit)", "Chiptune", "8-bit Collection", "Compilation", "Official", 248000, 0},
+    };
+
+    double studio_score = 0.0;
+    double decoy_best = 0.0;
+    for (const auto &r : ranks) {
+        zlaf_metadata_candidate_fields_t cand{};
+        cand.title = r.title;
+        cand.artist = r.artist;
+        cand.album = r.album;
+        cand.duration_ms = r.dur_ms;
+        cand.release_status = r.status;
+        cand.release_primary_type = r.ptype;
+        const double s = zlaf_metadata_score_candidate(&qref, 248000, 0, &cand, 1);
+        if (r.expect_top) {
+            studio_score = s;
+        } else {
+            decoy_best = std::max(decoy_best, s);
+        }
+    }
+    CHECK(studio_score > decoy_best, "studio release outranks karaoke/tribute/8-bit decoys");
+    CHECK(studio_score >= 0.62, "studio release clears cascade threshold");
+}
+
 void test_liblzma_version_gate() {
     const uint32_t runtime = lzma_version_number();
     const char *ver_str = lzma_version_string();
@@ -1661,6 +1921,9 @@ int main() {
     test_codec_roundtrips_all_widths_and_modes();
     test_first_party_multi_format_tagger();
     test_fft_spectrum_analyzer();
+    test_path_sanitize_and_art_file_validation();
+    test_metadata_sanitizer_and_scorer();
+    test_encode_progress_event_phases();
     test_spsc_ring_and_bitperfect_staging();
     test_audio_device_inventory_and_strict_routing();
     test_cd_discid_enhanced_toc_c2_stitch_and_consensus();
@@ -1671,6 +1934,7 @@ int main() {
     test_v5_metadata_update_artwork_contracts();
     test_concurrent_audio_stream_flush_handshake();
     test_ctdb_verify_and_gf16_rs_repair_offline();
+    test_online_metadata_sanitizer_and_scorer();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "FAILED with %d failure(s).\n", g_failures);

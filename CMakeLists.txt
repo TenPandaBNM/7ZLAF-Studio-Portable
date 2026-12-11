@@ -70,6 +70,7 @@ set(ZLAF_CORE_SOURCES
     src/wav_io.cpp
     src/zlaf_decoder.cpp
     src/zlaf_encoder.cpp
+    src/zlaf_path_util.cpp
     src/media_tags.cpp
     src/spectrum.cpp
     src/audio_ring.cpp
@@ -185,13 +186,20 @@ if(ZLAF_BUILD_GUI AND NOT ANDROID)
             apps/studio/zlaf_qt_studio.cpp
             apps/studio/zlaf_qt_widgets.cpp
             apps/studio/zlaf_qt_media.cpp
+            apps/studio/zlaf_qt_track_readout.cpp
             apps/studio/zlaf_qt_pages.cpp
             apps/studio/zlaf_qt_setup.cpp
             apps/studio/zlaf_qt_window.cpp
+            apps/studio/zlaf_qt_encoder_log.cpp
+            apps/studio/zlaf_qt_hydrator.cpp
             apps/studio/zlaf_qt_resources.qrc
             apps/studio/zlaf_qt_styles.hpp
+            apps/studio/zlaf_qt_ui_guard.hpp
+            apps/studio/zlaf_qt_encoder_log.hpp
+            apps/studio/zlaf_qt_hydrator.hpp
             apps/studio/zlaf_qt_widgets.hpp
             apps/studio/zlaf_qt_media.hpp
+            apps/studio/zlaf_qt_track_readout.hpp
             apps/studio/zlaf_qt_pages.hpp
             apps/studio/zlaf_qt_setup.hpp
             apps/studio/zlaf_qt_window.hpp

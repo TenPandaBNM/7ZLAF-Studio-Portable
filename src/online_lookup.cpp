@@ -1,14 +1,19 @@
 #include "zlaf/zlaf_core.h"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <random>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -68,6 +73,53 @@ bool extract_https_url_host(std::string_view url, std::string_view &out_host) no
         out_host = (colon == std::string_view::npos) ? authority : authority.substr(0, colon);
     }
     return !out_host.empty();
+}
+
+const char *studio_user_agent_cached() noexcept {
+    static std::once_flag once;
+    static std::string ua;
+    std::call_once(once, []() {
+        ua = std::string("7ZLAF-Studio/") + zlaf_version_string() + " ( https://github.com/TenPandaBNM )";
+    });
+    return ua.c_str();
+}
+
+bool is_musicbrainz_or_caa_host(std::string_view host) noexcept {
+    if (host.empty()) return false;
+    auto ieq = [](std::string_view a, std::string_view b) {
+        return ascii_iequals(a, b);
+    };
+    if (ieq(host, "musicbrainz.org") || ieq(host, "coverartarchive.org")) return true;
+    const std::string_view suffix_mb = ".musicbrainz.org";
+    const std::string_view suffix_caa = ".coverartarchive.org";
+    if (host.size() > suffix_mb.size() && ieq(host.substr(host.size() - suffix_mb.size()), suffix_mb)) return true;
+    if (host.size() > suffix_caa.size() && ieq(host.substr(host.size() - suffix_caa.size()), suffix_caa)) return true;
+    return false;
+}
+
+std::mutex g_mb_caa_rate_mutex;
+std::chrono::steady_clock::time_point g_mb_caa_next_allowed{};
+
+void mb_caa_rate_limit_wait() {
+    using clock = std::chrono::steady_clock;
+    const auto min_gap = std::chrono::milliseconds(1100);
+    std::chrono::steady_clock::time_point wake_at;
+    {
+        std::lock_guard<std::mutex> lock(g_mb_caa_rate_mutex);
+        const auto now = clock::now();
+        const auto slot = std::max(now, g_mb_caa_next_allowed);
+        g_mb_caa_next_allowed = slot + min_gap;
+        wake_at = slot;
+    }
+    if (clock::now() < wake_at) {
+        std::this_thread::sleep_until(wake_at);
+    }
+}
+
+uint32_t jitter_ms(uint32_t base_ms) {
+    thread_local std::mt19937 rng{std::random_device{}()};
+    std::uniform_int_distribution<int> dist(0, 200);
+    return base_ms + static_cast<uint32_t>(dist(rng));
 }
 
 bool validate_disc_id_and_encode(const char *raw_disc_id, std::string &out_encoded) {
@@ -353,6 +405,46 @@ int https_get_bytes(
     uint32_t timeout_ms,
     size_t max_bytes,
     const char *pinned_host,
+    const char *user_agent,
+    bool apply_mb_caa_rate_limit,
+    std::vector<uint8_t> &out_body,
+    uint32_t &out_http_status,
+    std::string &err_out
+);
+
+/* Compatibility overload for CTDB / callers that omit UA + MB rate-limit flags. */
+int https_get_bytes(
+    const char *https_url,
+    const char *accept_header,
+    uint32_t timeout_ms,
+    size_t max_bytes,
+    const char *pinned_host,
+    std::vector<uint8_t> &out_body,
+    uint32_t &out_http_status,
+    std::string &err_out
+) {
+    return https_get_bytes(
+        https_url,
+        accept_header,
+        timeout_ms,
+        max_bytes,
+        pinned_host,
+        nullptr,
+        false,
+        out_body,
+        out_http_status,
+        err_out
+    );
+}
+
+int https_get_bytes(
+    const char *https_url,
+    const char *accept_header,
+    uint32_t timeout_ms,
+    size_t max_bytes,
+    const char *pinned_host,
+    const char *user_agent,
+    bool apply_mb_caa_rate_limit,
     std::vector<uint8_t> &out_body,
     uint32_t &out_http_status,
     std::string &err_out
@@ -377,6 +469,11 @@ int https_get_bytes(
     if (pinned_host != nullptr && pinned_host[0] != '\0' && !ascii_iequals(req_host, pinned_host)) {
         err_out = std::string("Blocked unexpected HTTPS host (expected ") + pinned_host + ").";
         return ZLAF_ERR_INVALID_ARG;
+    }
+
+    const char *ua = (user_agent != nullptr && user_agent[0] != '\0') ? user_agent : studio_user_agent_cached();
+    if (apply_mb_caa_rate_limit && is_musicbrainz_or_caa_host(req_host)) {
+        mb_caa_rate_limit_wait();
     }
 
     if (timeout_ms == 0) {
@@ -406,8 +503,9 @@ int https_get_bytes(
         return ZLAF_ERR_INVALID_ARG;
     }
 
+    const std::wstring wua = utf8_to_wide(ua);
     HINTERNET session = WinHttpOpen(
-        L"7ZLAF-Studio/0.0.6.1-beta3 ( https://github.com/TenPanda )",
+        wua.c_str(),
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS,
@@ -445,7 +543,8 @@ int https_get_bytes(
     DWORD redir_policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
     WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redir_policy, sizeof(redir_policy));
 
-    const std::string hdr_utf8 = std::string("Accept: ") + eff_accept + "\r\n";
+    const std::string hdr_utf8 =
+        std::string("User-Agent: ") + ua + "\r\nAccept: " + eff_accept + "\r\n";
     const std::wstring hdr_wide = utf8_to_wide(hdr_utf8.c_str());
 
     BOOL ok = WinHttpSendRequest(
@@ -596,7 +695,7 @@ int https_get_bytes(
     }
 
     capi.easy_setopt(curl, 10002 /* CURLOPT_URL */, https_url);
-    capi.easy_setopt(curl, 10018 /* CURLOPT_USERAGENT */, "7ZLAF-Studio/0.0.6.1-beta3 ( https://github.com/TenPanda )");
+    capi.easy_setopt(curl, 10018 /* CURLOPT_USERAGENT */, ua);
     capi.easy_setopt(curl, 52    /* CURLOPT_FOLLOWLOCATION */, 1L);
     capi.easy_setopt(curl, 68    /* CURLOPT_MAXREDIRS */, 5L);
     capi.easy_setopt(curl, 64    /* CURLOPT_SSL_VERIFYPEER */, 1L);
@@ -653,9 +752,439 @@ int https_get_bytes(
 #else
     (void)eff_accept;
     (void)cap_bytes;
+    (void)ua;
     err_out = "HTTPS client is unavailable on this OS target.";
     return ZLAF_ERR_UNSUPPORTED;
 #endif
+}
+
+int https_get_mb_caa_with_retry(
+    const char *https_url,
+    const char *accept_header,
+    uint32_t timeout_ms,
+    size_t max_bytes,
+    const char *pinned_host,
+    std::vector<uint8_t> &out_body,
+    uint32_t &out_http_status,
+    std::string &err_out
+) {
+    static const uint32_t k_backoff_ms[] = {1500u, 3000u};
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        out_body.clear();
+        out_http_status = 0;
+        err_out.clear();
+        const int rc = https_get_bytes(
+            https_url,
+            accept_header,
+            timeout_ms,
+            max_bytes,
+            pinned_host,
+            nullptr,
+            true,
+            out_body,
+            out_http_status,
+            err_out
+        );
+        if (rc == ZLAF_OK && out_http_status >= 200u && out_http_status < 300u) {
+            return ZLAF_OK;
+        }
+        if (out_http_status != 503u || attempt >= 2) {
+            return (rc == ZLAF_OK) ? ZLAF_ERR_IO : rc;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(jitter_ms(k_backoff_ms[static_cast<size_t>(attempt)])));
+    }
+    return ZLAF_ERR_IO;
+}
+
+bool ascii_isspace(unsigned char c) noexcept {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+unsigned char ascii_fold(unsigned char c) noexcept {
+    if (c >= 'A' && c <= 'Z') return static_cast<unsigned char>(c - 'A' + 'a');
+    return c;
+}
+
+bool ascii_iequals_fold(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (ascii_fold(static_cast<unsigned char>(a[i])) != ascii_fold(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool contains_ascii_ci(std::string_view hay, std::string_view needle) noexcept {
+    if (needle.empty() || hay.size() < needle.size()) return false;
+    for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
+        if (ascii_iequals_fold(hay.substr(i, needle.size()), needle)) return true;
+    }
+    return false;
+}
+
+void fold_punctuation_utf8(std::string &s) {
+    static const char *const replacers[] = {
+        "\xe2\x80\x93", "\xe2\x80\x94", "\xe2\x80\x99", "\xe2\x80\x98", "\xe2\x80\x9c", "\xe2\x80\x9d",
+        "\xc2\xa0", "\xe2\x80\xa6"
+    };
+    for (const char *seq : replacers) {
+        const std::string_view sv(seq);
+        for (size_t pos = 0; (pos = s.find(sv, pos)) != std::string::npos; ) {
+            s.replace(pos, sv.size(), " ");
+            ++pos;
+        }
+    }
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        if (c == '_' || c == '.' || c == ',' || c == ';' || c == ':' || c == '!' || c == '?') {
+            out.push_back(' ');
+        } else if (c >= 0x20u && c != 0x7Fu) {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    s.swap(out);
+}
+
+void collapse_ws(std::string &s) {
+    size_t w = 0;
+    bool space = false;
+    for (size_t r = 0; r < s.size(); ++r) {
+        const unsigned char c = static_cast<unsigned char>(s[r]);
+        if (ascii_isspace(c)) {
+            if (!space && w > 0) {
+                s[w++] = ' ';
+                space = true;
+            }
+        } else {
+            s[w++] = static_cast<char>(c);
+            space = false;
+        }
+    }
+  while (w > 0 && s[w - 1] == ' ') --w;
+    s.resize(w);
+}
+
+void strip_extension(std::string &s) {
+    const size_t slash = s.find_last_of("/\\");
+    const size_t base = (slash == std::string::npos) ? 0 : slash + 1;
+    const size_t dot = s.find_last_of('.');
+    if (dot != std::string::npos && dot > base && dot + 1 < s.size()) {
+        bool ok_ext = true;
+        for (size_t i = dot + 1; i < s.size(); ++i) {
+            const unsigned char c = static_cast<unsigned char>(s[i]);
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) {
+                ok_ext = false;
+                break;
+            }
+        }
+        if (ok_ext && (s.size() - dot - 1) <= 8) {
+            s.resize(dot);
+        }
+    }
+}
+
+void strip_leading_track_no(std::string &s) {
+    size_t i = 0;
+    while (i < s.size() && ascii_isspace(static_cast<unsigned char>(s[i]))) ++i;
+    size_t j = i;
+    int digits = 0;
+    while (j < s.size() && digits < 3) {
+        const unsigned char c = static_cast<unsigned char>(s[j]);
+        if (c >= '0' && c <= '9') {
+            ++digits;
+            ++j;
+        } else {
+            break;
+        }
+    }
+    if (digits == 0) return;
+    while (j < s.size() && ascii_isspace(static_cast<unsigned char>(s[j]))) ++j;
+    if (j >= s.size()) return;
+    const char sep = s[j];
+    if (sep == '-' || sep == '.' || sep == '_') {
+        ++j;
+    } else if (sep == ')') {
+        ++j;
+    } else {
+        return;
+    }
+    while (j < s.size() && ascii_isspace(static_cast<unsigned char>(s[j]))) ++j;
+    s.erase(0, j);
+}
+
+bool rip_tag_content(std::string_view inner) noexcept {
+    static constexpr std::string_view keys[] = {
+        "flac", "wav", "mp3", "320k", "24 96", "24bit", "16bit", "lossless",
+        "official video", "remaster", "remastered", "hd", "hq", "digital download"
+    };
+    auto fold_key = [](std::string_view in) {
+        std::string folded;
+        folded.reserve(in.size());
+        for (unsigned char c : in) {
+            if (c == '-' || c == '_' || ascii_isspace(c)) {
+                folded.push_back(' ');
+            } else {
+                folded.push_back(static_cast<char>(ascii_fold(c)));
+            }
+        }
+        collapse_ws(folded);
+        return folded;
+    };
+    const std::string folded = fold_key(inner);
+    for (const std::string_view key : keys) {
+        const std::string k = fold_key(key);
+        if (folded == k || contains_ascii_ci(folded, k)) {
+            return true;
+        }
+    }
+    if (folded.size() >= 10 && contains_ascii_ci(folded, "remastered")) return true;
+    return false;
+}
+
+void strip_rip_tags(std::string &s) {
+    for (;;) {
+        bool changed = false;
+        for (size_t i = 0; i < s.size(); ++i) {
+            const char open = s[i];
+            if (open != '[' && open != '(') continue;
+            const char close = (open == '[') ? ']' : ')';
+            const size_t end = s.find(close, i + 1);
+            if (end == std::string::npos) continue;
+            const std::string_view inner(s.data() + i + 1, end - i - 1);
+            if (rip_tag_content(inner)) {
+                s.erase(i, end - i + 1);
+                changed = true;
+                break;
+            }
+        }
+        if (!changed) break;
+    }
+    collapse_ws(s);
+}
+
+void split_feat_credit(std::string &artist, std::string &featuring) {
+    static const char *const patterns[] = {" feat. ", " feat ", " ft. ", " ft "};
+    std::string lowered;
+    lowered.reserve(artist.size());
+    for (unsigned char c : artist) lowered.push_back(static_cast<char>(ascii_fold(c)));
+    size_t hit_at = std::string::npos;
+    size_t hit_len = 0;
+    for (const char *pat : patterns) {
+        const std::string_view p(pat);
+        const size_t pos = lowered.find(std::string(p));
+        if (pos != std::string::npos && (hit_at == std::string::npos || pos < hit_at)) {
+            hit_at = pos;
+            hit_len = p.size();
+        }
+    }
+    if (hit_at == std::string::npos) return;
+    featuring.assign(artist.substr(hit_at + hit_len));
+    collapse_ws(featuring);
+    artist.resize(hit_at);
+    collapse_ws(artist);
+}
+
+std::string sanitize_metadata_label(std::string_view raw, bool treat_as_filename) {
+    std::string s(raw);
+    if (treat_as_filename) strip_extension(s);
+    strip_leading_track_no(s);
+    /* Strip [FLAC] / (Official Video) before punctuation folding destroys brackets. */
+    strip_rip_tags(s);
+    fold_punctuation_utf8(s);
+    collapse_ws(s);
+    return s;
+}
+
+bool lucene_needs_escape(unsigned char c) noexcept {
+    switch (c) {
+        case '+': case '-': case '&': case '|': case '!': case '(': case ')':
+        case '{': case '}': case '[': case ']': case '^': case '"': case '~':
+        case '*': case '?': case ':': case '\\': case '/':
+            return true;
+        default:
+            return false;
+    }
+}
+
+std::string lucene_escape(std::string_view plain) {
+    std::string out;
+    out.reserve(plain.size() + 8);
+    for (size_t i = 0; i < plain.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(plain[i]);
+        if (i + 1 < plain.size() && c == '&' && plain[i + 1] == '&') {
+            out += "\\&\\&";
+            ++i;
+            continue;
+        }
+        if (i + 1 < plain.size() && c == '|' && plain[i + 1] == '|') {
+            out += "\\|\\|";
+            ++i;
+            continue;
+        }
+        if (lucene_needs_escape(c)) {
+            out.push_back('\\');
+        }
+        out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
+
+void trim_ascii(std::string &s) {
+    size_t b = 0;
+    while (b < s.size() && ascii_isspace(static_cast<unsigned char>(s[b]))) ++b;
+    size_t e = s.size();
+    while (e > b && ascii_isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+    if (b > 0 || e < s.size()) {
+        s = s.substr(b, e - b);
+    }
+}
+
+void split_query_artist_title(std::string &artist, std::string &title, std::string_view query) {
+    static const char *const seps[] = {" - ", " – ", " — ", " / "};
+    for (const char *sep : seps) {
+        const std::string_view needle(sep);
+        const size_t pos = query.find(needle);
+        if (pos != std::string::npos && pos > 0 && pos + needle.size() < query.size()) {
+            artist.assign(query.substr(0, pos));
+            title.assign(query.substr(pos + needle.size()));
+            trim_ascii(artist);
+            trim_ascii(title);
+            return;
+        }
+    }
+    title.assign(query);
+    trim_ascii(title);
+}
+
+std::vector<std::string> tokenize_ascii(std::string_view sv) {
+    std::vector<std::string> tokens;
+    std::string cur;
+    for (unsigned char c : sv) {
+        const unsigned char f = ascii_fold(c);
+        if (ascii_isspace(f) || f == '-') {
+            if (!cur.empty()) {
+                tokens.push_back(std::move(cur));
+                cur.clear();
+            }
+        } else if ((f >= 'a' && f <= 'z') || (f >= '0' && f <= '9')) {
+            cur.push_back(static_cast<char>(f));
+        }
+    }
+    if (!cur.empty()) tokens.push_back(std::move(cur));
+    return tokens;
+}
+
+double jaro_winkler(std::string_view a, std::string_view b) noexcept {
+    if (a.empty() && b.empty()) return 1.0;
+    if (a.empty() || b.empty()) return 0.0;
+    if (a == b) return 1.0;
+    const size_t alen = a.size();
+    const size_t blen = b.size();
+    const size_t match_dist = std::max(alen, blen) / 2 - (std::min(alen, blen) > 3 ? 0 : 1);
+    std::vector<char> a_match(alen, 0);
+    std::vector<char> b_match(blen, 0);
+    size_t matches = 0;
+    for (size_t i = 0; i < alen; ++i) {
+        const size_t start = (i > match_dist) ? i - match_dist : 0;
+        const size_t end = std::min(i + match_dist + 1, blen);
+        for (size_t j = start; j < end; ++j) {
+            if (b_match[j]) continue;
+            if (a[i] != b[j]) continue;
+            a_match[i] = 1;
+            b_match[j] = 1;
+            ++matches;
+            break;
+        }
+    }
+    if (matches == 0) return 0.0;
+    size_t t = 0;
+    size_t k = 0;
+    for (size_t i = 0; i < alen; ++i) {
+        if (!a_match[i]) continue;
+        while (!b_match[k]) ++k;
+        if (a[i] != b[k]) ++t;
+        ++k;
+    }
+    const double transpositions = static_cast<double>(t) / 2.0;
+    const double m = static_cast<double>(matches);
+    double jaro = (m / static_cast<double>(alen) + m / static_cast<double>(blen) +
+                   (m - transpositions) / m) /
+                  3.0;
+    size_t prefix = 0;
+    while (prefix < 4 && prefix < alen && prefix < blen && a[prefix] == b[prefix]) ++prefix;
+    jaro += static_cast<double>(prefix) * 0.1 * (1.0 - jaro);
+    return std::clamp(jaro, 0.0, 1.0);
+}
+
+double token_set_ratio(std::string_view a, std::string_view b) {
+    const auto ta = tokenize_ascii(a);
+    const auto tb = tokenize_ascii(b);
+    if (ta.empty() && tb.empty()) return 1.0;
+    if (ta.empty() || tb.empty()) return 0.0;
+    size_t inter = 0;
+    for (const auto &x : ta) {
+        for (const auto &y : tb) {
+            if (x == y) {
+                ++inter;
+                break;
+            }
+        }
+    }
+    return (2.0 * static_cast<double>(inter)) / static_cast<double>(ta.size() + tb.size());
+}
+
+std::string normalize_compare_key(std::string_view raw) {
+    std::string s = sanitize_metadata_label(raw, false);
+    fold_punctuation_utf8(s);
+    collapse_ws(s);
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        out.push_back(static_cast<char>(ascii_fold(c)));
+    }
+    return out;
+}
+
+double metadata_similarity(std::string_view a, std::string_view b) {
+    const std::string na = normalize_compare_key(a);
+    const std::string nb = normalize_compare_key(b);
+    if (na.empty() && nb.empty()) return 1.0;
+    const double ts = token_set_ratio(na, nb);
+    const double jw = jaro_winkler(na, nb);
+    return std::max(ts, jw);
+}
+
+bool query_wants_live(const zlaf_metadata_query_t *q) noexcept {
+    if (!q) return false;
+    if (q->wants_live) return true;
+    return contains_ascii_ci(q->title, "live") || contains_ascii_ci(q->album, "live");
+}
+
+bool candidate_has_unwanted_variant(std::string_view title, std::string_view album, bool wants_live) {
+    static constexpr std::string_view needles[] = {
+        "karaoke", "tribute", "instrumental", "8-bit", "8 bit", "ringtone"
+    };
+    const std::string hay = normalize_compare_key(std::string(title) + " " + std::string(album));
+    for (const std::string_view n : needles) {
+        if (contains_ascii_ci(hay, n)) return true;
+    }
+    const bool is_live = contains_ascii_ci(hay, "live");
+    return is_live && !wants_live;
+}
+
+int https_body_to_malloc(const std::vector<uint8_t> &body, uint8_t **out_body, size_t *out_len) {
+    if (out_body) *out_body = nullptr;
+    if (out_len) *out_len = 0;
+    if (!out_body || !out_len) return ZLAF_ERR_INVALID_ARG;
+    uint8_t *raw = static_cast<uint8_t *>(std::malloc(body.size() + 1));
+    if (!raw) return ZLAF_ERR_OOM;
+    if (!body.empty()) std::memcpy(raw, body.data(), body.size());
+    raw[body.size()] = 0;
+    *out_body = raw;
+    *out_len = body.size();
+    return ZLAF_OK;
 }
 
 } // namespace zlaf
@@ -689,6 +1218,8 @@ ZLAF_API int zlaf_https_get(
         timeout_ms,
         16u * 1024u * 1024u,
         nullptr,
+        nullptr,
+        false,
         body,
         status,
         err_msg
@@ -713,6 +1244,170 @@ ZLAF_API int zlaf_https_get(
     *out_body = raw;
     *out_len = body.size();
     return ZLAF_OK;
+}
+
+ZLAF_API int zlaf_https_get_mb_caa(
+    const char *https_url,
+    uint32_t timeout_ms,
+    uint8_t **out_body,
+    size_t *out_len,
+    uint32_t *out_http_status,
+    char *err_out,
+    size_t err_cap
+) {
+    if (out_body) *out_body = nullptr;
+    if (out_len) *out_len = 0;
+    if (out_http_status) *out_http_status = 0;
+
+    if (https_url == nullptr || out_body == nullptr || out_len == nullptr) {
+        set_err(err_out, err_cap, "Invalid HTTPS request arguments.");
+        return ZLAF_ERR_INVALID_ARG;
+    }
+
+    std::vector<uint8_t> body;
+    uint32_t status = 0;
+    std::string err_msg;
+    const int rc = zlaf::https_get_mb_caa_with_retry(
+        https_url,
+        "application/json, */*",
+        timeout_ms,
+        16u * 1024u * 1024u,
+        nullptr,
+        body,
+        status,
+        err_msg
+    );
+    if (out_http_status) {
+        *out_http_status = status;
+    }
+    if (rc != ZLAF_OK) {
+        set_err(err_out, err_cap, err_msg);
+        return rc;
+    }
+    const int alloc_rc = zlaf::https_body_to_malloc(body, out_body, out_len);
+    if (alloc_rc != ZLAF_OK) {
+        set_err(err_out, err_cap, "Out of memory allocating HTTPS response buffer.");
+        return alloc_rc;
+    }
+    return ZLAF_OK;
+}
+
+ZLAF_API const char *zlaf_studio_user_agent(void) {
+    return studio_user_agent_cached();
+}
+
+ZLAF_API int zlaf_metadata_sanitize_label(const char *raw_utf8, int treat_as_filename, char *out, size_t out_cap) {
+    if (!out || out_cap == 0) return ZLAF_ERR_INVALID_ARG;
+    out[0] = '\0';
+    if (!raw_utf8) return ZLAF_ERR_INVALID_ARG;
+    const std::string clean = zlaf::sanitize_metadata_label(raw_utf8, treat_as_filename != 0);
+    copy_cstr(out, out_cap, clean);
+    return ZLAF_OK;
+}
+
+ZLAF_API int zlaf_metadata_lucene_escape(const char *plain_utf8, char *out, size_t out_cap) {
+    if (!out || out_cap == 0) return ZLAF_ERR_INVALID_ARG;
+    out[0] = '\0';
+    if (!plain_utf8) return ZLAF_ERR_INVALID_ARG;
+    const std::string esc = zlaf::lucene_escape(plain_utf8);
+    copy_cstr(out, out_cap, esc);
+    return ZLAF_OK;
+}
+
+ZLAF_API int zlaf_metadata_parse_search_query(
+    const char *query_utf8,
+    int is_album_entity,
+    zlaf_metadata_query_t *out
+) {
+    if (!out) return ZLAF_ERR_INVALID_ARG;
+    std::memset(out, 0, sizeof(*out));
+    if (!query_utf8 || !query_utf8[0]) return ZLAF_OK;
+
+    const std::string cleaned = zlaf::sanitize_metadata_label(query_utf8, false);
+    std::string artist;
+    std::string title;
+    std::string featuring;
+    if (is_album_entity) {
+        zlaf::split_query_artist_title(artist, title, cleaned);
+        if (!artist.empty() && !title.empty()) {
+            copy_cstr(out->artist, sizeof(out->artist), artist);
+            copy_cstr(out->album, sizeof(out->album), title);
+        } else {
+            copy_cstr(out->album, sizeof(out->album), cleaned);
+        }
+    } else {
+        zlaf::split_query_artist_title(artist, title, cleaned);
+        copy_cstr(out->title, sizeof(out->title), title);
+        copy_cstr(out->artist, sizeof(out->artist), artist);
+    }
+
+    std::string main_artist(out->artist);
+    std::string feat;
+    zlaf::split_feat_credit(main_artist, feat);
+    copy_cstr(out->artist, sizeof(out->artist), main_artist);
+    std::string main_title(out->title);
+    std::string feat_title;
+    zlaf::split_feat_credit(main_title, feat_title);
+    copy_cstr(out->title, sizeof(out->title), main_title);
+    if (!feat_title.empty() && feat.empty()) {
+        feat = std::move(feat_title);
+    }
+    if (!feat.empty()) {
+        copy_cstr(out->featuring, sizeof(out->featuring), feat);
+    }
+
+    out->wants_live = (zlaf::contains_ascii_ci(out->title, "live") ||
+                       zlaf::contains_ascii_ci(out->album, "live"))
+                          ? 1
+                          : 0;
+    return ZLAF_OK;
+}
+
+ZLAF_API double zlaf_metadata_similarity(const char *a_utf8, const char *b_utf8) {
+    return zlaf::metadata_similarity(a_utf8 ? a_utf8 : "", b_utf8 ? b_utf8 : "");
+}
+
+ZLAF_API double zlaf_metadata_score_candidate(
+    const zlaf_metadata_query_t *query,
+    int32_t query_duration_ms,
+    int32_t query_track_number,
+    const zlaf_metadata_candidate_fields_t *candidate,
+    int any_official_album_candidate
+) {
+    if (!query || !candidate) return 0.0;
+    const char *ctitle = candidate->title ? candidate->title : "";
+    const char *cartist = candidate->artist ? candidate->artist : "";
+    const char *calbum = candidate->album ? candidate->album : "";
+    const double title_sim = zlaf::metadata_similarity(query->title, ctitle);
+    const double artist_sim = zlaf::metadata_similarity(query->artist, cartist);
+    double duration_sim = 0.0;
+    if (query_duration_ms > 0 && candidate->duration_ms > 0) {
+        const double dt = std::fabs(static_cast<double>(query_duration_ms - candidate->duration_ms));
+        duration_sim = std::max(0.0, 1.0 - dt / 15000.0);
+    }
+    double bonus = 0.0;
+    if (query->album[0] && calbum[0] && zlaf::metadata_similarity(query->album, calbum) >= 0.92) {
+        bonus += 0.05;
+    }
+    if (query_track_number > 0 && candidate->track_number > 0 && query_track_number == candidate->track_number) {
+        bonus += 0.05;
+    }
+    const char *status = candidate->release_status ? candidate->release_status : "";
+    const char *ptype = candidate->release_primary_type ? candidate->release_primary_type : "";
+    if (ptype[0] && zlaf::ascii_iequals_fold(ptype, "Album") &&
+        status[0] && zlaf::ascii_iequals_fold(status, "Official")) {
+        bonus += 0.05;
+    }
+    double penalty = 0.0;
+    if (zlaf::candidate_has_unwanted_variant(ctitle, calbum, zlaf::query_wants_live(query))) {
+        penalty += 0.35;
+    }
+    if (any_official_album_candidate && ptype[0] && zlaf::ascii_iequals_fold(ptype, "Compilation")) {
+        penalty += 0.15;
+    }
+    const double score =
+        0.35 * title_sim + 0.30 * artist_sim + 0.20 * duration_sim + bonus - penalty;
+    return std::clamp(score, 0.0, 1.0);
 }
 
 ZLAF_API int zlaf_lookup_musicbrainz_discid(
@@ -743,7 +1438,7 @@ ZLAF_API int zlaf_lookup_musicbrainz_discid(
     uint8_t *body = nullptr;
     size_t body_len = 0;
     uint32_t status = 0;
-    const int rc = zlaf_https_get(url.c_str(), 12000, &body, &body_len, &status, err_out, err_cap);
+    const int rc = zlaf_https_get_mb_caa(url.c_str(), 12000, &body, &body_len, &status, err_out, err_cap);
     if (rc != ZLAF_OK) {
         return rc;
     }

@@ -230,14 +230,7 @@ ZLAF_API int zlaf_compute_spectrum_db(
             rfft_magnitudes_two_channels(ch_bufs[c], nullptr, scale, magnitudes);
         }
     }
-
-    // Match numpy.fft.rfftfreq(frames, 1.0 / sample_rate) and numpy.geomspace(20.0, high_hz, 16).
-    std::vector<double> freqs(n_bins);
-    const double d = 1.0 / static_cast<double>(sample_rate);
-    const double freq_step = 1.0 / (static_cast<double>(frames) * d);
-    for (size_t k = 0; k < n_bins; ++k) {
-        freqs[k] = static_cast<double>(k) * freq_step;
-    }
+    magnitudes[0] = 0.0;
 
     double edges[ZLAF_SPECTRUM_BANDS + 1];
     const double log_ratio = std::log10(high_hz / low_hz);
@@ -251,18 +244,52 @@ ZLAF_API int zlaf_compute_spectrum_db(
         }
     }
 
-    const double min_linear = std::pow(10.0, floor_db / 20.0);
-    for (int b = 0; b < ZLAF_SPECTRUM_BANDS; ++b) {
-        const size_t start = static_cast<size_t>(std::lower_bound(freqs.begin(), freqs.end(), edges[b]) - freqs.begin());
-        const size_t end = static_cast<size_t>(std::lower_bound(freqs.begin(), freqs.end(), edges[b + 1]) - freqs.begin());
-        double band_peak = 0.0;
-        if (end > start && start < n_bins) {
-            const size_t hi = std::min(end, n_bins);
-            for (size_t k = start; k < hi; ++k) {
-                band_peak = std::max(band_peak, magnitudes[k]);
-            }
+    const double min_power = std::pow(10.0, floor_db / 10.0);
+    const double fs = static_cast<double>(sample_rate);
+    const double n_d = static_cast<double>(frames);
+
+    auto bin_power = [&](size_t k) -> double {
+        if (k == 0 || k >= n_bins) {
+            return 0.0;
         }
-        const double db = 20.0 * std::log10(std::max(band_peak, min_linear));
+        const double m = magnitudes[k];
+        return m * m;
+    };
+
+    for (int b = 0; b < ZLAF_SPECTRUM_BANDS; ++b) {
+        const double f_lo = edges[b];
+        const double f_hi = edges[b + 1];
+        double k_lo = std::max(1.0, f_lo * n_d / fs);
+        double k_hi = std::min(static_cast<double>(frames) / 2.0, f_hi * n_d / fs);
+        if (k_hi <= k_lo) {
+            out_db[b] = floor_db;
+            continue;
+        }
+
+        double band_power = 0.0;
+        const double span = k_hi - k_lo;
+        if (span < 1.0) {
+            const double k_c = 0.5 * (k_lo + k_hi);
+            const size_t k0 = static_cast<size_t>(std::max(1.0, std::floor(k_c)));
+            const size_t k1 = std::min(k0 + 1, n_bins - 1);
+            const double frac = k_c - static_cast<double>(k0);
+            band_power = (1.0 - frac) * bin_power(k0) + frac * bin_power(k1);
+        } else {
+            const size_t k_lo_i = static_cast<size_t>(std::floor(k_lo));
+            const size_t k_hi_i = static_cast<size_t>(std::floor(k_hi));
+            const double w_lo = 1.0 - (k_lo - static_cast<double>(k_lo_i));
+            const double w_hi = k_hi - static_cast<double>(k_hi_i);
+            band_power += w_lo * bin_power(k_lo_i);
+            for (size_t k = k_lo_i + 1; k < k_hi_i && k < n_bins; ++k) {
+                band_power += bin_power(k);
+            }
+            if (k_hi_i < n_bins) {
+                band_power += w_hi * bin_power(k_hi_i);
+            }
+            band_power /= span;
+        }
+
+        const double db = 10.0 * std::log10(std::max(band_power, min_power));
         out_db[b] = std::clamp(db, floor_db, 0.0);
     }
 

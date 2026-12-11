@@ -7,11 +7,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.provider.DocumentsContract
+import android.util.LruCache
 import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -24,6 +28,7 @@ import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.github.tenpandabnm.zlafplayer.R
+import com.github.tenpandabnm.zlafplayer.decoder.ArtworkDecoder
 import com.github.tenpandabnm.zlafplayer.decoder.DecodedAudio
 import com.github.tenpandabnm.zlafplayer.decoder.SevenZlafDecoder
 import com.github.tenpandabnm.zlafplayer.decoder.StandardAudioDecoder
@@ -31,6 +36,7 @@ import com.github.tenpandabnm.zlafplayer.decoder.isSevenZlafHeader
 import com.github.tenpandabnm.zlafplayer.prefs.PlayerPreferences
 import com.github.tenpandabnm.zlafplayer.queue.LoopMode
 import com.github.tenpandabnm.zlafplayer.queue.PlayOrder
+import com.github.tenpandabnm.zlafplayer.queue.ArtFileValidator
 import com.github.tenpandabnm.zlafplayer.queue.QueueItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -88,6 +94,20 @@ class ZlafMediaSessionService : MediaSessionService() {
     private val playOrder = PlayOrder()
     private val queue = mutableListOf<QueueItem>()
     private val prefetched = mutableMapOf<Int, DecodedAudio>()
+    private data class CachedSiblingArt(val bitmap: Bitmap, val displayBytes: ByteArray)
+
+    private val artSiblingCache = object : LruCache<String, CachedSiblingArt>(ART_SIBLING_CACHE_ENTRIES) {
+        override fun sizeOf(key: String, value: CachedSiblingArt): Int = 1
+
+        override fun entryRemoved(
+            evicted: Boolean,
+            key: String,
+            oldValue: CachedSiblingArt,
+            newValue: CachedSiblingArt?,
+        ) {
+            if (evicted && !oldValue.bitmap.isRecycled) oldValue.bitmap.recycle()
+        }
+    }
 
     private var session: MediaSession? = null
     private lateinit var player: ZlafPlayer
@@ -492,10 +512,11 @@ class ZlafMediaSessionService : MediaSessionService() {
         fun tag(key: String) = tags?.get(key)?.toString().orEmpty()
         val title = tag("title").ifBlank { item.name }
         val art = (decoded.metadata["art_bytes"] as? ByteArray)?.takeIf { it.isNotEmpty() }
+            ?: resolveArtFileFromTags(tag("art_file"), item, cancellation)
             ?: item.artworkUri?.let { uri ->
                 try {
                     if (cancellation.get()) return@let null
-                    readDocument(uri)
+                    readArtworkPayload(uri, cancellation, item.name)
                 } catch (error: IOException) {
                     Log.w(TAG, "Unable to read folder artwork", error)
                     null
@@ -588,6 +609,98 @@ class ZlafMediaSessionService : MediaSessionService() {
         prefetchJob = null
         prefetchIndex = -1
         prefetched.clear()
+    }
+
+    private suspend fun resolveArtFileFromTags(
+        artFile: String,
+        item: QueueItem,
+        cancellation: AtomicBoolean,
+    ): ByteArray? {
+        val basename = artFile.trim()
+        if (basename.isEmpty() || !ArtFileValidator.isValidBasename(basename)) return null
+        val treeUri = item.treeUri ?: return null
+        val parentDocumentId = item.parentDocumentId ?: return null
+        val cacheKey = "$parentDocumentId\u0000$basename"
+        artSiblingCache.get(cacheKey)?.let { return it.displayBytes }
+        try {
+            if (cancellation.get()) return null
+            val childId = findChildDocumentId(treeUri, parentDocumentId, basename) ?: return null
+            val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+            val raw = readDocumentBounded(childUri, MAX_SIDECAR_ART_BYTES, cancellation)
+            val displayBytes = decodeArtFilePayload(basename, raw)
+            val bitmap = BitmapFactory.decodeByteArray(displayBytes, 0, displayBytes.size) ?: return displayBytes
+            artSiblingCache.put(cacheKey, CachedSiblingArt(bitmap, displayBytes))
+            return displayBytes
+        } catch (error: SecurityException) {
+            Log.w(TAG, "Unable to access art_file sibling (missing folder tree permission?)", error)
+            return null
+        } catch (error: IOException) {
+            Log.w(TAG, "Unable to read art_file sibling", error)
+            return null
+        }
+    }
+
+    private fun findChildDocumentId(treeUri: Uri, parentDocumentId: String, basename: String): String? {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocumentId)
+        val cursor = contentResolver.query(
+            childrenUri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            ),
+            null,
+            null,
+            null,
+        ) ?: return null
+        cursor.use {
+            while (it.moveToNext()) {
+                val name = it.getString(1) ?: continue
+                if (name.equals(basename, ignoreCase = true)) return it.getString(0)
+            }
+        }
+        return null
+    }
+
+    private suspend fun readArtworkPayload(uri: Uri, cancellation: AtomicBoolean, hintName: String): ByteArray {
+        val raw = readDocumentBounded(uri, MAX_SIDECAR_ART_BYTES, cancellation)
+        return decodeArtFilePayload(hintName, raw)
+    }
+
+    private fun decodeArtFilePayload(hintName: String, raw: ByteArray): ByteArray =
+        if (is7zartPayload(raw) || hintName.endsWith(".7zart", ignoreCase = true)) {
+            ArtworkDecoder.decompressArtwork(raw)
+        } else {
+            raw
+        }
+
+    private fun is7zartPayload(data: ByteArray): Boolean =
+        data.size >= 5 &&
+            data[0] == 0x37.toByte() &&
+            data[1] == 0x5A.toByte() &&
+            data[2] == 0x41.toByte() &&
+            data[3] == 0x52.toByte() &&
+            data[4] == 0x54.toByte()
+
+    private suspend fun readDocumentBounded(uri: Uri, maxBytes: Int, cancellation: AtomicBoolean): ByteArray {
+        val resolver = contentResolver
+        return withContext(Dispatchers.IO) {
+            val input = resolver.openInputStream(uri) ?: throw IOException("Cannot open selected document")
+            input.use { stream ->
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                var total = 0
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    if (cancellation.get()) throw IOException("Cancelled")
+                    val count = stream.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (total > maxBytes) throw IOException("Artwork file exceeds size limit")
+                    output.write(buffer, 0, count)
+                }
+                output.toByteArray()
+            }
+        }
     }
 
     suspend fun readDocument(uri: Uri): ByteArray {
@@ -759,5 +872,7 @@ class ZlafMediaSessionService : MediaSessionService() {
     companion object {
         private const val TAG = "ZlafMediaSessionService"
         private const val NOTIFICATION_CHANNEL_ID = "7zlaf_playback"
+        private const val ART_SIBLING_CACHE_ENTRIES = 8
+        private const val MAX_SIDECAR_ART_BYTES = 32 * 1024 * 1024
     }
 }

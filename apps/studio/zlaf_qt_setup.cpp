@@ -1,5 +1,6 @@
 #include "zlaf_qt_setup.hpp"
 #include "zlaf_qt_styles.hpp"
+#include "zlaf_qt_ui_guard.hpp"
 #include "zlaf_qt_widgets.hpp"
 
 #include <QApplication>
@@ -354,7 +355,7 @@ void LinuxFirstRunSetupDialog::refresh_dialog_theme() {
     QString style = QString::fromLatin1(kStyleLight);
     if (dark) style += QString::fromLatin1(kStyleDark);
     if (!aero) style += QString::fromLatin1(dark ? kStyleFlatDark : kStyleFlatLight);
-    setStyleSheet(style);
+    setStyleSheetIfChanged(this, style);
 }
 
 void LinuxFirstRunSetupDialog::refresh_audio_endpoints() {
