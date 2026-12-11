@@ -16,9 +16,9 @@
 
 Keep `7ZLAF-Studio.exe`, `7zlaf_core.dll`, and the deployed Qt 6 DLL/plugin folders together when running portably.
 
-> **Runtime Prerequisite:** `7ZLAF-Studio.exe` (`/MD`) and the dynamically linked Qt 6 shared libraries require the **Microsoft Visual C++ 2015–2022 Redistributable (x64)** (`MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`) on clean Windows installations where the VC++ runtime is not already installed.
+> **Runtime Prerequisite:** `7ZLAF-Studio.exe` (`/MD`) and the dynamically linked Qt 6 shared libraries require the **Microsoft Visual C++ 2015–2022 Redistributable (x64)** (`MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`) on clean Windows installations where the VC++ runtime is not already installed. Document that redistributable as a prerequisite for MSI users (download from Microsoft: `https://aka.ms/vs/17/release/vc_redist.x64.exe`).
 >
-> Prefer the Burn **Setup.exe** bootstrapper (`build_setup.ps1`) for end users: it chains Microsoft's official `VC_redist.x64.exe` (unmodified, under Microsoft REDIST terms) before the per-user MSI. The standalone `.msi` remains available for machines that already have the runtime or for enterprise imaging.
+> **GitHub / end-user Windows releases ship the per-user `.msi` only.** Do not build, upload, or recommend the WiX Burn **Setup.exe** bootstrapper (`build_setup.ps1`) unless explicitly requested. `build_setup.ps1` remains in-tree for optional local use when someone asks for Burn chaining of `VC_redist.x64.exe` before the MSI.
 
 ---
 
@@ -31,13 +31,13 @@ With WiX CLI 5.0.2 installed, run from `packaging\windows`:
 wix extension add WixToolset.UI.wixext/5.0.2
 .\build_msi.ps1
 .\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.1-beta4-x64.msi
-# Recommended end-user installer (MSI + VC++ redistributable chain):
-.\build_setup.ps1
+# Optional Burn bootstrapper (MSI + VC++ redistributable chain) — only when explicitly requested:
+# .\build_setup.ps1
 ```
 
 Outputs:
-- `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta4-x64.msi` — per-user MSI (`ProductName`: `7ZLAF Studio 0.0.6.1-beta4`, numeric `ProductVersion`: `0.6.12`, `UpgradeCode`: `6C9F0F19-76AF-4B10-8AE5-14654E2CB56C`)
-- `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta4-x64-Setup.exe` — Burn bootstrapper (`UpgradeCode`: `A7E4C2B1-9F38-4D6A-B1E0-2C8F5A91D473`) that installs `VC_redist.x64.exe` when missing, then the MSI
+- `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta4-x64.msi` — **release asset** per-user MSI (`ProductName`: `7ZLAF Studio 0.0.6.1-beta4`, numeric `ProductVersion`: `0.6.12`, `UpgradeCode`: `6C9F0F19-76AF-4B10-8AE5-14654E2CB56C`)
+- `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta4-x64-Setup.exe` — optional Burn bootstrapper (`UpgradeCode`: `A7E4C2B1-9F38-4D6A-B1E0-2C8F5A91D473`); **not** uploaded to GitHub releases by default
 
 ### MSI UpgradeCode policy
 
