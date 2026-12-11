@@ -25,6 +25,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # PR self-test links Ubuntu apt Qt 6 dev packages; release MSI/Flatpak/AppImage builds use aqtinstall Qt 6.12.1 (see release-packages.yml / packaging docs).
       - name: Install native C++23 and Qt 6 build dependencies
         run: |
           sudo apt-get update

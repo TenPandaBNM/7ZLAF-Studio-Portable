@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
 BUILD_DIR_NATIVE="${ZLAF_BUILD_DIR:-$REPO_ROOT/build}"
-OUTPUT="${ZLAF_APPIMAGE_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.6.1-beta2-cpp-x86_64.AppImage}"
+OUTPUT="${ZLAF_APPIMAGE_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.6.1-beta3-x86_64.AppImage}"
 APPIMAGETOOL="${APPIMAGETOOL:-appimagetool}"
 
 if [[ "$(uname -m)" != x86_64 ]]; then

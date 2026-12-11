@@ -279,6 +279,8 @@ public:
 
     void load_source(const QString &path);
     void update_buttons();
+    /** Refresh editor chrome for the active Settings encoder generation (does not rewrite loaded-file provenance). */
+    void refresh_encoder_version_labels(const QString &backend_id);
 
 private:
     void browse_source();
@@ -290,6 +292,7 @@ private:
     QCheckBox *apply_tags_ = nullptr;
     QCheckBox *apply_art_ = nullptr;
 
+    QLabel *editor_title_ = nullptr;
     QLineEdit *source_ = nullptr;
     QLineEdit *output_ = nullptr;
     QLineEdit *title_ = nullptr;
@@ -315,6 +318,7 @@ public:
     );
 
     void update_buttons();
+    void refresh_encoder_version_labels(const QString &backend_id);
 
 private:
     void browse_audio();
@@ -332,6 +336,7 @@ private:
     QPushButton *browse_dir_btn_ = nullptr;
     QPushButton *run_btn_ = nullptr;
     QPushButton *cancel_btn_ = nullptr;
+    QLabel *desc_label_ = nullptr;
     QLabel *status_label_ = nullptr;
     QPlainTextEdit *report_view_ = nullptr;
 };

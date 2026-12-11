@@ -5,10 +5,11 @@
 
 namespace zlaf::qt {
 
-inline constexpr const char *kPreviewVersion = "0.0.6.1-beta2-cpp";
+inline constexpr const char *kPreviewVersion = "0.0.6.1-beta3";
 
 inline constexpr const char *kPreviewChanges =
-    "0.0.6.1-beta2-cpp: CTDB queries use https://db.cue.tools with S3 parity downloads; Linux multi-sector C2 SG_IO hardened with aligned buffers and 1-sector step-down; MSI --self-test uses qwindows when qoffscreen is stripped (MSI ProductVersion 0.6.10).\n"
+    "0.0.6.1-beta3: Security-update desktop pre-release; synchronizes app, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI identity (ProductVersion 0.6.11).\n"
+    "0.0.6.1-beta2-cpp: liblzma 5.8.5 security pin + version gates; Qt 6.12.1 packaging target; Diagnostics verbose/ZLAF Logs; smoother visualizer; V5/V6 encoder UI sync; Android Player 0.0.0.4-a parity; CTDB via db.cue.tools; Linux C2 SG_IO hardened (MSI ProductVersion 0.6.10).\n"
     "0.0.6.1-beta1-cpp: Native C11/C++23 Qt 6 desktop beta build powered in-process by lib7zlaf (0BSD liblzma + MIT lfreist/hwinfo), zero Python/PyInstaller/NumPy/Mutagen runtime, bit-perfect WASAPI/ALSA, hardware C2 optical engine, and 7ZART v1/v2/v3 lossless artwork restoration.\n"
     "0.0.6.0-rc1: Qt-only release candidate built from merged beta 7 over Tk-free Windows/Linux backends, retiring the legacy Tk/X11 classic UI with synchronized app, benchmark, MusicBrainz and installer version identity (MSI ProductVersion 0.6.8).\n"
     "Beta 7: exact Linux ALSA negotiation, V6 encoder provenance, and optical drive tray loading and readiness checks.\n"
@@ -50,7 +51,7 @@ struct ToggleSpec {
     const char *tooltip;
 };
 
-inline constexpr std::array<ToggleSpec, 26> kLegacyToggles = {{
+inline constexpr std::array<ToggleSpec, 28> kLegacyToggles = {{
     {"Appearance", "aero_theme_var", "Windows 7 theme (Win7)", true,
      "Use glossy Windows 7 Aero gradients on bars and panels; uncheck for flat modern chrome."},
     {"Appearance", "aero_art_bg_var", "Artwork background (Art BG)", true,
@@ -85,7 +86,7 @@ inline constexpr std::array<ToggleSpec, 26> kLegacyToggles = {{
      "Eject only after all tracks and the requested log are saved."},
     {"CD ripper", "cd_autoload_var", "Load ripped tracks in player", true,
      "Add newly completed tracks to the player queue without starting playback."},
-    {"Conversion", "embed_art_var", "Embed album art in .7ZLAF v5 (single track)", true,
+    {"Conversion", "embed_art_var", "Embed album art in .7ZLAF container (single track)", true,
      "Copy available artwork into converted files."},
     {"Batch converter", "batch_embed_art_var", "Embed album art", true,
      "Copy available artwork into converted files."},
@@ -108,7 +109,11 @@ inline constexpr std::array<ToggleSpec, 26> kLegacyToggles = {{
     {"Diagnostics", "terminal_encoder_all", "Encoder terminal: all tabs", false,
      "Pin live Single-track encoder and Metadata events to the cross-tab diagnostics bar."},
     {"Diagnostics", "terminal_changelog_all", "Change-log terminal: all tabs", true,
-     "Pin Change-log viewer events to the cross-tab diagnostics bar."}
+     "Pin Change-log viewer events to the cross-tab diagnostics bar."},
+    {"Diagnostics", "verbose_logging_var", "Verbose logging", false,
+     "Show full subsystem telemetry in the Diagnostics terminal (container headers, encode timings, audio negotiation)."},
+    {"Diagnostics", "export_logs_var", "Auto-export logs", false,
+     "Continuously append session diagnostics under applicationDirPath/ZLAF Logs (falls back if install is read-only)."}
 }};
 
 inline constexpr const char *kStyleLight = R"QSS(

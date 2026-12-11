@@ -4,10 +4,13 @@
 #include "wav_io.hpp"
 #include "xz_codec.hpp"
 
+#include <lzma.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -16,6 +19,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+/* Linked liblzma must be at least 5.8.5 stable (MAJOR*1e7 + MINOR*1e4 + PATCH*10 + STABILITY). */
+static_assert(LZMA_VERSION >= UINT32_C(50080052), "liblzma headers < 5.8.5");
 
 namespace {
 
@@ -149,6 +155,28 @@ void test_v6_worker_budgets_and_labels() {
 
     CHECK(zlaf_resolve_worker_budget("v6_standard", 16, 16, 200 * 1024 * 1024ULL, 1024 * 1024 * 1024ULL, 0, &b) == ZLAF_OK, "low RAM clamp");
     CHECK(b.effective_workers == 1 && b.clamped == 1, "clamped to 1 worker under low RAM");
+}
+
+void test_decoder_ram_budget_gate() {
+    constexpr uint64_t MIB = 1024ULL * 1024ULL;
+    auto pcm = make_test_pcm(4096, 2, 2, 44100);
+    zlaf_encode_options_t opts{};
+    opts.backend = ZLAF_BACKEND_V6_POTATO;
+    uint8_t *zbytes = nullptr;
+    size_t zlen = 0;
+    CHECK(
+        zlaf_encode_pcm_to_v5_buffer(pcm.data(), pcm.size(), 2, 2, 44100, &opts, &zbytes, &zlen, nullptr) == ZLAF_OK,
+        "encode tiny clip for decoder RAM budget test"
+    );
+
+    zlaf_test_override_os_memory(MIB, MIB);
+    CHECK(zlaf_decoder_ram_cap_bytes() == (MIB / 5ULL) * 4ULL, "80% RAM cap from override");
+    zlaf_decoded_audio_t dec{};
+    CHECK(zlaf_decode_to_pcm_buffer(zbytes, zlen, 1, nullptr, &dec) == ZLAF_ERR_OOM, "decode rejected under fake low total RAM");
+    zlaf_test_override_os_memory(0, 0);
+    CHECK(zlaf_decode_to_pcm_buffer(zbytes, zlen, 1, nullptr, &dec) == ZLAF_OK, "decode succeeds after clearing RAM override");
+    zlaf_free_decoded_audio(&dec);
+    zlaf_free_buffer(zbytes);
 }
 
 void test_codec_roundtrips_all_widths_and_modes() {
@@ -1089,7 +1117,10 @@ void test_8bit_pcm_signedness_and_utf8_benchmark() {
     const auto wav_p = dir / "tone8.wav";
     const auto z7_p = dir / "tone8.7zlaf";
     const auto conv_from_z7_p = dir / "tone8_reconv.7zlaf";
-    const std::string utf8_fname = reinterpret_cast<const char *>(u8"???_8bit_??.7zlaf");
+    /* "테스트_8bit_음원.7zlaf" as explicit UTF-8 octets (avoids source-encoding corruption to '?' which Windows rejects). */
+    static constexpr char kUtf8BenchName[] =
+        "\xed\x85\x8c\xec\x8a\xa4\xed\x8a\xb8_8bit_\xec\x9d\x8c\xec\x9b\x90.7zlaf";
+    const std::string utf8_fname(kUtf8BenchName);
     const auto utf8_z7_p = dir / zlaf::path_from_utf8(utf8_fname.c_str());
 
     CHECK(zlaf::write_riff_wav_pcm(wav_p, 2, 1, 22050, unsigned_pcm.data(), unsigned_pcm.size()) == ZLAF_OK, "write 8-bit WAV");
@@ -1595,16 +1626,38 @@ void test_ctdb_verify_and_gf16_rs_repair_offline() {
     std::filesystem::remove_all(dir, ec);
 }
 
+void test_liblzma_version_gate() {
+    const uint32_t runtime = lzma_version_number();
+    const char *ver_str = lzma_version_string();
+    std::printf("liblzma runtime: %s (lzma_version_number=%u, LZMA_VERSION=%u)\n",
+                ver_str ? ver_str : "(null)",
+                static_cast<unsigned>(runtime),
+                static_cast<unsigned>(LZMA_VERSION));
+    CHECK(runtime >= UINT32_C(50080052), "linked liblzma < 5.8.5 (lzma_version_number)");
+    CHECK(runtime == static_cast<uint32_t>(LZMA_VERSION), "liblzma header vs archive version skew");
+    CHECK(ver_str != nullptr && ver_str[0] != '\0', "lzma_version_string() empty");
+    /* Accept 5.8.5 or any newer 5.8.x / 5.9+ / 6.x string prefix parse. */
+    unsigned major = 0, minor = 0, patch = 0;
+    CHECK(std::sscanf(ver_str, "%u.%u.%u", &major, &minor, &patch) >= 2, "lzma_version_string() unparsable");
+    const bool ok_ver =
+        (major > 5) ||
+        (major == 5 && minor > 8) ||
+        (major == 5 && minor == 8 && patch >= 5);
+    CHECK(ok_ver, "lzma_version_string() reports older than 5.8.5");
+}
+
 } // namespace
 
 int main() {
     std::printf("=== Running native lib7zlaf C++23 verification suite (%s) ===\n", zlaf_version_string());
-    if (std::strcmp(zlaf_version_string(), "0.0.6.1-beta2-cpp") != 0) {
-        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.6.1-beta2-cpp, got %s\n", zlaf_version_string());
+    if (std::strcmp(zlaf_version_string(), "0.0.6.1-beta3") != 0) {
+        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.6.1-beta3, got %s\n", zlaf_version_string());
         return 1;
     }
+    test_liblzma_version_gate();
     test_sha256_vectors();
     test_v6_worker_budgets_and_labels();
+    test_decoder_ram_budget_gate();
     test_codec_roundtrips_all_widths_and_modes();
     test_first_party_multi_format_tagger();
     test_fft_spectrum_analyzer();

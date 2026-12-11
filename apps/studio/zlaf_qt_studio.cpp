@@ -17,7 +17,22 @@
 #include <cstring>
 #include <memory>
 
+#if defined(_WIN32)
+#include <Windows.h>
+#endif
+
 namespace {
+
+#if defined(_WIN32)
+void pin_windows_portable_dll_search(const char *argv0) {
+    if (argv0 == nullptr || argv0[0] == '\0') {
+        return;
+    }
+    const QString app_dir = QFileInfo(QString::fromLocal8Bit(argv0)).absolutePath();
+    const std::wstring wide = app_dir.toStdWString();
+    SetDllDirectoryW(wide.c_str());
+}
+#endif
 
 bool prepare_linux_wayland_environment(int argc, char *argv[]) {
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -464,6 +479,9 @@ int run_dump_screenshots(zlaf::qt::PreviewWindow &win, const QString &out_dir_pa
 } // namespace
 
 int main(int argc, char *argv[]) {
+#if defined(_WIN32)
+    pin_windows_portable_dll_search(argc > 0 ? argv[0] : nullptr);
+#endif
     bool self_test = false;
     bool force_first_run_setup = false;
     QString dump_dir;
@@ -485,9 +503,8 @@ int main(int argc, char *argv[]) {
 #ifdef _WIN32
         if (argc > 0 && argv[0] != nullptr) {
             const QDir app_dir = QFileInfo(QString::fromLocal8Bit(argv[0])).absoluteDir();
-            if (QFileInfo::exists(app_dir.filePath(QStringLiteral("platforms/qwindows.dll"))) &&
-                !QFileInfo::exists(app_dir.filePath(QStringLiteral("platforms/qoffscreen.dll")))) {
-                // Installed MSI layout strips qoffscreen.dll; run self-test on native qwindows plugin.
+            if (QFileInfo::exists(app_dir.filePath(QStringLiteral("platforms/qwindows.dll")))) {
+                // Prefer the deployed qwindows plugin so stale qoffscreen.dll cannot break --self-test.
                 allow_offscreen = false;
             }
         }

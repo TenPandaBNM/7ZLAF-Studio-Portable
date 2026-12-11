@@ -602,11 +602,11 @@ DiscPage::DiscPage(
     layout->addWidget(title);
 
     auto *notice = new QLabel(QStringLiteral(
-        "Scan an audio CD to rip selected tracks to WAV or .7ZLAF v5 (direct CD playback is available in Media Player). "
+        "Scan an audio CD to rip selected tracks to WAV or verified lossless .7ZLAF container (Settings > Conversion chooses V5/V6 encoder provenance; direct CD playback is available in Media Player). "
         "Secure mode (default) re-reads and verifies sectors; Fast / Burst mode reads in one pass with no redundant re-reads (unverified). "
         "C2 error-pointer reads use Windows SCSI pass-through or Linux SG_IO on compatible drives, and unrecoverable sector errors stop without concealment.\n"
         "Online disc lookup and CTDB verification/repair send disc TOC data to external providers when enabled in Settings. "
-        "Both WAV and .7ZLAF v5 rips apply resolved or manually edited track metadata, sanitized track filenames, and optional cover art."
+        "Both WAV and .7ZLAF rips apply resolved or manually edited track metadata, sanitized track filenames, and optional cover art."
     ));
     notice->setWordWrap(true);
     layout->addWidget(notice);
@@ -629,7 +629,7 @@ DiscPage::DiscPage(
     output_format_ = new QComboBox();
     output_format_->setObjectName(QStringLiteral("cdOutputFormat"));
     output_format_->addItem(QStringLiteral("WAV (uncompressed PCM)"), QStringLiteral("wav"));
-    output_format_->addItem(QStringLiteral(".7ZLAF v5 (verified lossless)"), QStringLiteral("7zlaf"));
+    output_format_->addItem(QStringLiteral(".7ZLAF (verified lossless container)"), QStringLiteral("7zlaf"));
     if (settings_) {
         const QString saved_f = settings_->value(QStringLiteral("cd/output_format"), QStringLiteral("wav")).toString();
         const int idx = output_format_->findData(saved_f);
@@ -853,10 +853,12 @@ void DiscPage::update_format_ui() {
     if (is_7z) {
         const auto spec = get_encoder_backend_spec(selected_encoder_backend());
         const QString eff = resolve_effective_encoder_profile(spec.id, profile_->currentText());
+        const QString gen = encoder_generation_ui_label(spec.id);
+        const QString container = encoder_container_ui_label(spec.id);
         format_notice_->setText(QStringLiteral(
-            "Output: verified lossless .7ZLAF v5 (%1 profile, %2 backend from Settings > Conversion). "
-            "Exact PCM SHA-256, resolved track metadata, and optional artwork are verified against the staged WAV before publishing; existing files are never overwritten.%3"
-        ).arg(eff, spec.short_label, read_clause));
+            "Output: verified lossless %1 with %2 encoder provenance (%3 profile, %4 backend from Settings > Conversion). "
+            "Exact PCM SHA-256, resolved track metadata, and optional artwork are verified against the staged WAV before publishing; existing files are never overwritten.%5"
+        ).arg(container, gen, eff, spec.short_label, read_clause));
     } else {
         format_notice_->setText(QStringLiteral(
             "Output: uncompressed 16-bit/44.1 kHz WAV with resolved ID3v2 track metadata and optional artwork. Existing files are never overwritten.%1"
@@ -2014,7 +2016,19 @@ QString ConversionPage::selected_encoder_backend() const {
 void ConversionPage::refresh_encoder_notice() {
     const QString bid = selected_encoder_backend();
     const QString budget = format_encoder_budget_notice(bid);
-    encoder_notice_->setText(budget + QStringLiteral(" Existing files are never overwritten.\nCancellation stops worker pools and cleans staging buffers promptly; completed files are retained."));
+    const QString gen = encoder_generation_ui_label(bid);
+    const QString container = encoder_container_ui_label(bid);
+    encoder_notice_->setText(
+        QStringLiteral("Active encoder generation: %1 (writes %2 container).\n")
+            .arg(gen, container) +
+        budget +
+        QStringLiteral(" Existing files are never overwritten.\nCancellation stops worker pools and cleans staging buffers promptly; completed files are retained.")
+    );
+    if (start_button_) {
+        start_button_->setToolTip(
+            QStringLiteral("Encode to %1 with %2 encoder provenance.").arg(container, gen)
+        );
+    }
     update_buttons();
 }
 
@@ -2074,6 +2088,7 @@ void ConversionPage::browse_source() {
 }
 
 void ConversionPage::browse_output() {
+    const QString container = encoder_container_ui_label(selected_encoder_backend());
     if (batch_) {
         const QString start_dir = output_->text().trimmed().isEmpty() ? default_output_folder() : output_->text().trimmed();
         const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Select output folder"), start_dir);
@@ -2081,7 +2096,7 @@ void ConversionPage::browse_output() {
     } else {
         const QString f = QFileDialog::getSaveFileName(
             this,
-            QStringLiteral("Save .7ZLAF v5 file"),
+            QStringLiteral("Save %1 file").arg(container),
             output_->text().trimmed().isEmpty() ? default_output_folder() : output_->text().trimmed(),
             QStringLiteral("7ZLAF Lossless Audio (*.7ZLAF *.7zlaf)")
         );
@@ -2498,6 +2513,22 @@ void ConversionPage::start_encode() {
 
 /* ================= MetadataPage (.7ZLAF v5 Non-Destructive Copy) ================= */
 
+void MetadataPage::refresh_encoder_version_labels(const QString &backend_id) {
+    const QString gen = encoder_generation_ui_label(backend_id);
+    const QString container = encoder_container_ui_label(backend_id);
+    if (editor_title_) {
+        editor_title_->setText(QStringLiteral("Metadata editor (%1 container; Settings encoder %2)")
+                                   .arg(container, gen));
+    }
+    if (save_button_) {
+        save_button_->setToolTip(
+            QStringLiteral("Write a verified new %1 copy. Loaded-file encoder provenance badges stay file-backed.")
+                .arg(container)
+        );
+    }
+}
+
+
 MetadataPage::MetadataPage(
     MediaController *media,
     QCheckBox *apply_tags,
@@ -2505,9 +2536,9 @@ MetadataPage::MetadataPage(
     QWidget *parent
 ) : QWidget(parent), media_(media), apply_tags_(apply_tags), apply_art_(apply_art) {
     auto *layout = new QVBoxLayout(this);
-    auto *title_lbl = new QLabel(QStringLiteral("Metadata editor (.7ZLAF v5)"));
-    title_lbl->setObjectName(QStringLiteral("title"));
-    layout->addWidget(title_lbl);
+    editor_title_ = new QLabel(QStringLiteral("Metadata editor"));
+    editor_title_->setObjectName(QStringLiteral("title"));
+    layout->addWidget(editor_title_);
 
     auto *notice = new QLabel(QStringLiteral(
         "Writes a verified new file; the source is never modified. Enable tags or artwork in Settings -> Metadata. Empty tag fields remove those tags."
@@ -2561,9 +2592,10 @@ void MetadataPage::update_buttons() {
 }
 
 void MetadataPage::browse_source() {
+    const QString container = encoder_container_ui_label(QString::fromLatin1(ZLAF_BACKEND_V6_STANDARD));
     const QString f = QFileDialog::getOpenFileName(
         this,
-        QStringLiteral("Open .7ZLAF v5 file"),
+        QStringLiteral("Open %1 file").arg(container),
         default_music_folder(),
         QStringLiteral("7ZLAF files (*.7ZLAF *.7zlaf)")
     );
@@ -2582,7 +2614,8 @@ void MetadataPage::load_source(const QString &path) {
     zlaf_probe_info_t probe{};
     if (zlaf_probe_file(u8.constData(), 1, &probe) != ZLAF_OK || probe.version != 5) {
         zlaf_free_probe_info(&probe);
-        emit media_->job_failed(QStringLiteral("Metadata editing supports valid .7ZLAF v5 files only."));
+        emit media_->job_failed(QStringLiteral("Metadata editing supports valid %1 files only.")
+                                    .arg(encoder_container_ui_label(QString::fromLatin1(ZLAF_BACKEND_V6_STANDARD))));
         return;
     }
 
@@ -2622,16 +2655,18 @@ void MetadataPage::load_source(const QString &path) {
                                  .arg(probe.artwork_len)
                                  .arg(QString::fromUtf8(probe.artwork_mime[0] ? probe.artwork_mime : "image")));
     } else {
-        art_status_->setText(QStringLiteral("No embedded artwork found in source .7ZLAF v5 file."));
+        art_status_->setText(QStringLiteral("No embedded artwork found in source %1 file.")
+                                 .arg(encoder_container_ui_label(QString::fromLatin1(ZLAF_BACKEND_V6_STANDARD))));
     }
     zlaf_free_probe_info(&probe);
     emit media_->status(QStringLiteral("Loaded metadata from %1.").arg(fi.fileName()));
 }
 
 void MetadataPage::browse_output() {
+    const QString container = encoder_container_ui_label(QString::fromLatin1(ZLAF_BACKEND_V6_STANDARD));
     const QString f = QFileDialog::getSaveFileName(
         this,
-        QStringLiteral("Save edited .7ZLAF v5 copy"),
+        QStringLiteral("Save edited %1 copy").arg(container),
         output_->text().trimmed().isEmpty() ? default_output_folder() : output_->text().trimmed(),
         QStringLiteral("7ZLAF files (*.7ZLAF *.7zlaf)")
     );
@@ -2740,7 +2775,8 @@ void MetadataPage::save_copy() {
             }
         },
         [this, dfi]() {
-            emit media_->status(QStringLiteral("Saved verified .7ZLAF v5 copy: %1").arg(dfi.fileName()));
+            emit media_->status(QStringLiteral("Saved verified %1 copy: %2")
+                                    .arg(encoder_container_ui_label(QString::fromLatin1(ZLAF_BACKEND_V6_STANDARD)), dfi.fileName()));
         }
     );
 }
@@ -2766,13 +2802,12 @@ EncoderBenchmarkPanel::EncoderBenchmarkPanel(
     heading->setObjectName(QStringLiteral("sectionTitle"));
     layout->addWidget(heading);
 
-    auto *desc = new QLabel(QStringLiteral(
-        "Measure real lossless .7ZLAF v5 encode throughput, compression ratio and independent decode SHA-256 "
-        "verification using the selected encoder backend above. Produces a 1-10 score from reference speed/compression "
-        "anchors and writes raw text + JSON logs locally (never uploaded)."
-    ));
-    desc->setWordWrap(true);
-    layout->addWidget(desc);
+    desc_label_ = new QLabel();
+    desc_label_->setWordWrap(true);
+    layout->addWidget(desc_label_);
+    refresh_encoder_version_labels(
+        get_backend_fn_ ? normalize_encoder_backend_id(get_backend_fn_()) : QString::fromLatin1(ZLAF_BACKEND_V6_STANDARD)
+    );
 
     auto *form = new QFormLayout();
     auto *src_row = new QHBoxLayout();
@@ -2839,6 +2874,17 @@ EncoderBenchmarkPanel::EncoderBenchmarkPanel(
 
     connect(media_, &MediaController::changed, this, &EncoderBenchmarkPanel::update_buttons);
     update_buttons();
+}
+
+void EncoderBenchmarkPanel::refresh_encoder_version_labels(const QString &backend_id) {
+    const QString container = encoder_container_ui_label(backend_id);
+    const QString gen = encoder_generation_ui_label(backend_id);
+    if (!desc_label_) return;
+    desc_label_->setText(QStringLiteral(
+        "Measure real lossless %1 encode throughput, compression ratio and independent decode SHA-256 "
+        "verification using the selected encoder backend above (%2 provenance). Produces a 1-10 score from reference speed/compression "
+        "anchors and writes raw text + JSON logs locally (never uploaded)."
+    ).arg(container, gen));
 }
 
 void EncoderBenchmarkPanel::update_buttons() {

@@ -9,6 +9,7 @@
 #include <QtGlobal>
 #include <QClipboard>
 #include <QCloseEvent>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -19,17 +20,23 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QResizeEvent>
+#include <QSaveFile>
 #include <QScreen>
 #include <QScrollArea>
 #include <QSet>
 #include <QShowEvent>
 #include <QSignalBlocker>
+#include <QStandardPaths>
 #include <QStatusBar>
 #include <QStyleHints>
 #include <QSysInfo>
+#include <QTemporaryFile>
+#include <QTextDocument>
 #include <QThread>
 #include <QUrl>
 #include <QVBoxLayout>
+
+#include <zlaf/zlaf_core.h>
 
 #include <algorithm>
 #include <cmath>
@@ -70,13 +77,11 @@ PreviewWindow::PreviewWindow(QSettings *custom_settings, QWidget *parent)
     connect(media_, &MediaController::changed, this, &PreviewWindow::refresh_playback);
     connect(media_, &MediaController::track_loaded, this, &PreviewWindow::display_track);
     connect(media_, &MediaController::spectrum_updated, this, [this](const std::array<int, 15> &levels) {
-        for (auto *vis : findChildren<SpectrumPreview *>()) {
-            if (vis->isVisible()) vis->set_levels(levels);
+        if (main_spectrum_ && main_spectrum_->isVisible()) {
+            main_spectrum_->set_levels(levels);
         }
-        if (full_screen_player_ && full_screen_player_->isVisible()) {
-            for (auto *vis : full_screen_player_->findChildren<SpectrumPreview *>()) {
-                vis->set_levels(levels);
-            }
+        if (full_screen_spectrum_ && full_screen_player_ && full_screen_player_->isVisible()) {
+            full_screen_spectrum_->set_levels(levels);
         }
     });
 
@@ -459,7 +464,7 @@ QWidget *PreviewWindow::build_player_page() {
 
     auto *artwork_btn = new QPushButton(QStringLiteral("Artwork && tags"));
     artwork_btn->setObjectName(QStringLiteral("openArtworkTags"));
-    artwork_btn->setToolTip(QStringLiteral("Open the Metadata editor for the current or selected .7ZLAF v5 file"));
+    artwork_btn->setToolTip(QStringLiteral("Open the Metadata editor for the current or selected .7ZLAF file"));
     connect(artwork_btn, &QPushButton::clicked, this, &PreviewWindow::open_artwork_and_tags);
     audio_actions->addWidget(artwork_btn);
     audio_actions->addStretch();
@@ -529,7 +534,8 @@ QWidget *PreviewWindow::build_player_page() {
     auto *vis_lbl = new QLabel(QStringLiteral("Visualizer"));
     vis_lbl->setObjectName(QStringLiteral("sectionTitle"));
     vis_layout->addWidget(vis_lbl);
-    vis_layout->addWidget(new SpectrumPreview());
+    main_spectrum_ = new SpectrumPreview();
+    vis_layout->addWidget(main_spectrum_);
     main_layout->addWidget(vis_box);
     main_layout->addStretch();
 
@@ -859,12 +865,12 @@ AppearanceDialog *PreviewWindow::create_full_screen_player() {
     artist->setAlignment(Qt::AlignCenter);
     stage_layout->addWidget(artist);
 
-    auto *vis = new SpectrumPreview();
-    vis->setMaximumSize(640, 126);
+    full_screen_spectrum_ = new SpectrumPreview();
+    full_screen_spectrum_->setMaximumSize(640, 126);
     auto *vis_row = new QHBoxLayout();
     vis_row->setContentsMargins(0, 0, 0, 0);
     vis_row->addStretch(1);
-    vis_row->addWidget(vis, 4);
+    vis_row->addWidget(full_screen_spectrum_, 4);
     vis_row->addStretch(1);
     stage_layout->addLayout(vis_row);
 
@@ -880,6 +886,7 @@ AppearanceDialog *PreviewWindow::create_full_screen_player() {
     scroll->setWidget(full_screen_glass_);
     layout->addWidget(scroll, 1);
     layout->addWidget(build_transport(false));
+    connect(dialog, &QDialog::finished, this, [this]() { update_spectrum_processing_demand(); });
     return dialog;
 }
 
@@ -889,6 +896,7 @@ void PreviewWindow::open_mini_player() {
     mini_player_->raise();
     mini_player_->activateWindow();
     mini_player_->setFocus();
+    update_spectrum_processing_demand();
 }
 
 void PreviewWindow::open_full_screen() {
@@ -899,6 +907,19 @@ void PreviewWindow::open_full_screen() {
     full_screen_player_->showFullScreen();
     full_screen_player_->raise();
     full_screen_player_->activateWindow();
+    update_spectrum_processing_demand();
+}
+
+void PreviewWindow::update_spectrum_processing_demand() {
+    if (!media_) return;
+    bool want = false;
+    if (navigation_ && navigation_->currentRow() == 0 && main_spectrum_ && main_spectrum_->isVisible()) {
+        want = true;
+    }
+    if (full_screen_player_ && full_screen_player_->isVisible() && full_screen_spectrum_ && full_screen_spectrum_->isVisible()) {
+        want = true;
+    }
+    media_->set_spectrum_visualizer_wanted(want);
 }
 
 QVBoxLayout *PreviewWindow::create_settings_tab(const QString &title) {
@@ -1056,11 +1077,36 @@ QToolButton *PreviewWindow::create_settings_button() {
         if (key == QStringLiteral("exclusive_var")) s_key = QStringLiteral("audio/exclusive");
         else if (key == QStringLiteral("eq_on_var")) s_key = QStringLiteral("audio/eq_enabled");
         else if (key == QStringLiteral("cd_use_c2_var")) s_key = QStringLiteral("cd/use_c2");
+        else if (key == QStringLiteral("verbose_logging_var")) s_key = QStringLiteral("diagnostics/verbose_logging");
+        else if (key == QStringLiteral("export_logs_var")) s_key = QStringLiteral("diagnostics/export_logs");
 
         chk->setChecked(settings_->value(s_key, ts.default_val).toBool());
 
         if (key == QStringLiteral("cd_use_c2_var")) {
             connect(chk, &QCheckBox::toggled, this, [this](bool) { save_cd_c2_setting(); });
+        } else if (key == QStringLiteral("verbose_logging_var")) {
+            connect(chk, &QCheckBox::toggled, this, [this](bool on) {
+                settings_->setValue(QStringLiteral("diagnostics/verbose_logging"), on);
+                if (on) {
+                    diagnostics_banner_emitted_ = false;
+                    emit_diagnostics_environment_banner();
+                }
+                refresh_diagnostics_views();
+            });
+        } else if (key == QStringLiteral("export_logs_var")) {
+            connect(chk, &QCheckBox::toggled, this, [this](bool on) {
+                settings_->setValue(QStringLiteral("diagnostics/export_logs"), on);
+                if (on) {
+                    bool fallback = false;
+                    diagnostics_export_dir_ = resolve_zlaf_logs_dir(&fallback);
+                    append_diagnostic(
+                        QStringLiteral("player"),
+                        fallback
+                            ? QStringLiteral("Auto-export logs enabled (install dir not writable; using %1).").arg(diagnostics_export_dir_)
+                            : QStringLiteral("Auto-export logs enabled (%1).").arg(diagnostics_export_dir_)
+                    );
+                }
+            });
         } else if (key != QStringLiteral("exclusive_var") && key != QStringLiteral("eq_on_var")) {
             connect(chk, &QCheckBox::toggled, this, [this](bool) { save_placeholder_settings(); });
         }
@@ -1154,6 +1200,7 @@ QToolButton *PreviewWindow::create_settings_button() {
     encoder_backend_note_->setWordWrap(true);
     conv_layout->addWidget(encoder_backend_note_);
     update_encoder_backend_note();
+    sync_encoder_version_ui();
     connect(encoder_backend_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { save_encoder_backend_setting(); });
 
     encoder_benchmark_ = new EncoderBenchmarkPanel(
@@ -1165,19 +1212,36 @@ QToolButton *PreviewWindow::create_settings_button() {
 
     /* Diagnostics Tab */
     QVBoxLayout *diag_layout = cat_layouts[QStringLiteral("Diagnostics")];
-    auto *diag_note = new QLabel(QStringLiteral("Live session diagnostics log. Enable any category above to pin its latest event across all tabs."));
+    auto *diag_note = new QLabel(QStringLiteral(
+        "Live session diagnostics log. Enable Verbose logging for subsystem telemetry. "
+        "Auto-export / Export now write under applicationDirPath/ZLAF Logs (CD rip_log.txt stays with album folders)."
+    ));
     diag_note->setWordWrap(true);
     diag_layout->addWidget(diag_note);
+    auto *diag_btn_row = new QHBoxLayout();
     auto *clr_diag = new QPushButton(QStringLiteral("Clear diagnostics log"));
     clr_diag->setObjectName(QStringLiteral("clearDiagnosticsLog"));
     connect(clr_diag, &QPushButton::clicked, this, &PreviewWindow::clear_diagnostics_log);
-    diag_layout->addWidget(clr_diag);
+    diag_btn_row->addWidget(clr_diag);
+    export_diagnostics_button_ = new QPushButton(QStringLiteral("Export now"));
+    export_diagnostics_button_->setObjectName(QStringLiteral("exportDiagnosticsNow"));
+    export_diagnostics_button_->setToolTip(QStringLiteral("Write an atomic snapshot of this session log under ZLAF Logs."));
+    connect(export_diagnostics_button_, &QPushButton::clicked, this, &PreviewWindow::export_diagnostics_now);
+    diag_btn_row->addWidget(export_diagnostics_button_);
+    diag_btn_row->addStretch();
+    diag_layout->addLayout(diag_btn_row);
 
     diagnostics_terminal_ = new QTextBrowser();
     diagnostics_terminal_->setObjectName(QStringLiteral("diagnosticsTerminal"));
     diagnostics_terminal_->setMinimumHeight(140);
+    if (diagnostics_terminal_->document()) {
+        diagnostics_terminal_->document()->setMaximumBlockCount(5000);
+    }
     diag_layout->addWidget(diagnostics_terminal_, 1);
     refresh_diagnostics_views();
+    if (diagnostics_verbose_enabled()) {
+        emit_diagnostics_environment_banner();
+    }
 
     for (auto it = cat_layouts.begin(); it != cat_layouts.end(); ++it) {
         if (it.key() != QStringLiteral("Diagnostics")) {
@@ -1310,14 +1374,39 @@ void PreviewWindow::update_encoder_backend_note() {
     encoder_backend_note_->setText(spec.description + QStringLiteral("\n\n") + format_encoder_budget_notice(spec.id));
 }
 
-void PreviewWindow::save_encoder_backend_setting() {
-    startup_settings_warning_.clear();
+void PreviewWindow::sync_encoder_version_ui() {
+    if (!encoder_backend_combo_) return;
     const QString bid = normalize_encoder_backend_id(encoder_backend_combo_->currentData().toString());
-    settings_->setValue(QStringLiteral("conversion/encoder_backend"), bid);
+    const QString gen = encoder_generation_ui_label(bid);
+    const QString container = encoder_container_ui_label(bid);
+    settings_->setValue(QStringLiteral("encoder/format_version"), gen);
+    if (encoder_backend_combo_) {
+        encoder_backend_combo_->setAccessibleName(
+            QStringLiteral("Encoder backend (%1, container %2)").arg(gen, container)
+        );
+    }
     update_encoder_backend_note();
     if (single_conversion_) single_conversion_->refresh_encoder_notice();
     if (batch_conversion_) batch_conversion_->refresh_encoder_notice();
     if (disc_page_) disc_page_->update_format_ui();
+    if (metadata_editor_) metadata_editor_->refresh_encoder_version_labels(bid);
+    if (encoder_benchmark_) encoder_benchmark_->refresh_encoder_version_labels(bid);
+    if (auto *art_btn = findChild<QPushButton *>(QStringLiteral("openArtworkTags"))) {
+        art_btn->setToolTip(QStringLiteral("Open the Metadata editor for the current or selected %1 file")
+                                .arg(container));
+    }
+    append_verbose_diagnostic(
+        QStringLiteral("encoder"),
+        QStringLiteral("Encoder UI synced to %1 (%2 container, backend %3)")
+            .arg(gen, container, bid)
+    );
+}
+
+void PreviewWindow::save_encoder_backend_setting() {
+    startup_settings_warning_.clear();
+    const QString bid = normalize_encoder_backend_id(encoder_backend_combo_->currentData().toString());
+    settings_->setValue(QStringLiteral("conversion/encoder_backend"), bid);
+    sync_encoder_version_ui();
     sync_settings();
 }
 
@@ -1341,7 +1430,9 @@ void PreviewWindow::save_placeholder_settings() {
     for (auto it = placeholder_toggles_.begin(); it != placeholder_toggles_.end(); ++it) {
         if (it.key() == QStringLiteral("eq_on_var") ||
             it.key() == QStringLiteral("cd_use_c2_var") ||
-            it.key() == QStringLiteral("exclusive_var")) {
+            it.key() == QStringLiteral("exclusive_var") ||
+            it.key() == QStringLiteral("verbose_logging_var") ||
+            it.key() == QStringLiteral("export_logs_var")) {
             continue;
         }
         settings_->setValue(QStringLiteral("placeholders/%1").arg(it.key()), it.value()->isChecked());
@@ -1722,6 +1813,7 @@ void PreviewWindow::select_page_index(int index) {
     for (size_t i = 0; i < tab_buttons_.size(); ++i) {
         tab_buttons_[i]->setChecked(static_cast<int>(i) == index);
     }
+    update_spectrum_processing_demand();
 }
 
 void PreviewWindow::showEvent(QShowEvent *event) {
@@ -1777,6 +1869,7 @@ void PreviewWindow::closeEvent(QCloseEvent *event) {
             return;
         }
     }
+    flush_diagnostics_export();
 #ifdef _WIN32
     if (win_media_) {
         win_media_->close();
@@ -1855,7 +1948,11 @@ void PreviewWindow::open_artwork_and_tags() {
     if (!cand_path.isEmpty() && cand_path.endsWith(QStringLiteral(".7zlaf"), Qt::CaseInsensitive)) {
         metadata_editor_->load_source(cand_path);
     } else {
-        report_media_status(QStringLiteral("Metadata editor opened. Select a .7ZLAF v5 file to inspect or save a verified copy."));
+        report_media_status(QStringLiteral("Metadata editor opened. Select a %1 file to inspect or save a verified copy.")
+                                .arg(encoder_container_ui_label(
+                                    encoder_backend_combo_
+                                        ? normalize_encoder_backend_id(encoder_backend_combo_->currentData().toString())
+                                        : QString::fromLatin1(ZLAF_BACKEND_V6_STANDARD))));
     }
 }
 
@@ -2119,6 +2216,7 @@ void PreviewWindow::refresh_playback() {
     if (clear_player_queue_button_) {
         clear_player_queue_button_->setEnabled(has_q);
     }
+    update_spectrum_processing_demand();
 }
 
 void PreviewWindow::refresh_player_cd_panel() {
@@ -2218,17 +2316,181 @@ QString PreviewWindow::infer_diagnostic_category(const QString &message) const {
     return QStringLiteral("player");
 }
 
-void PreviewWindow::append_diagnostic(const QString &category, const QString &message) {
-    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"));
-    if (diagnostic_entries_.size() >= 250) {
+bool PreviewWindow::diagnostics_verbose_enabled() const {
+    if (auto *chk = placeholder_toggles_.value(QStringLiteral("verbose_logging_var"))) {
+        return chk->isChecked();
+    }
+    return settings_ && settings_->value(QStringLiteral("diagnostics/verbose_logging"), false).toBool();
+}
+
+bool PreviewWindow::diagnostics_export_enabled() const {
+    if (auto *chk = placeholder_toggles_.value(QStringLiteral("export_logs_var"))) {
+        return chk->isChecked();
+    }
+    return settings_ && settings_->value(QStringLiteral("diagnostics/export_logs"), false).toBool();
+}
+
+QString PreviewWindow::resolve_zlaf_logs_dir(bool *used_fallback) const {
+    if (used_fallback) *used_fallback = false;
+    const QString preferred = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("ZLAF Logs"));
+    QDir pref_dir(preferred);
+    if (pref_dir.exists() || QDir().mkpath(preferred)) {
+        QTemporaryFile probe(preferred + QStringLiteral("/.zlaf_write_probe_XXXXXX"));
+        probe.setAutoRemove(true);
+        if (probe.open()) {
+            probe.write("ok");
+            probe.flush();
+            return preferred;
+        }
+    }
+    if (used_fallback) *used_fallback = true;
+    const QString fallback = QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
+                                 .filePath(QStringLiteral("ZLAF Logs"));
+    QDir().mkpath(fallback);
+    return fallback;
+}
+
+void PreviewWindow::emit_diagnostics_environment_banner() {
+    if (diagnostics_banner_emitted_ && diagnostics_verbose_enabled()) {
+        /* Allow re-emit when toggling verbose on; reset gate per toggle handler. */
+    }
+    diagnostics_banner_emitted_ = true;
+    QString encoder = QStringLiteral("V6");
+    if (encoder_backend_combo_) {
+        const QString id = encoder_backend_combo_->currentData().toString();
+        encoder = id.startsWith(QStringLiteral("v6"), Qt::CaseInsensitive) || id.contains(QStringLiteral("v6"))
+                      ? QStringLiteral("V6")
+                      : QStringLiteral("V5");
+        if (id.contains(QStringLiteral("classic"), Qt::CaseInsensitive) ||
+            id == QString::fromLatin1(ZLAF_BACKEND_CLASSIC)) {
+            encoder = QStringLiteral("V5");
+        }
+    }
+    const char *lzma = zlaf_lzma_version_string();
+    const QString banner = QStringLiteral(
+        "Environment | Studio %1 | OS %2 | Qt %3 (build %4) | liblzma %5 | encoder %6 | platform %7")
+        .arg(QString::fromLatin1(kPreviewVersion),
+             QSysInfo::prettyProductName(),
+             QString::fromLatin1(qVersion()),
+             QString::fromLatin1(QT_VERSION_STR),
+             QString::fromUtf8(lzma && lzma[0] ? lzma : "?"),
+             encoder,
+             QApplication::platformName());
+    append_diagnostic(QStringLiteral("player"), banner, QStringLiteral("INFO"), false);
+}
+
+void PreviewWindow::append_verbose_diagnostic(const QString &category, const QString &message, const QString &level) {
+    append_diagnostic(category, message, level, true);
+}
+
+bool PreviewWindow::append_diagnostic_line_to_export(const QString &line) {
+    if (!diagnostics_export_enabled()) return false;
+    if (diagnostics_export_dir_.isEmpty()) {
+        bool fallback = false;
+        diagnostics_export_dir_ = resolve_zlaf_logs_dir(&fallback);
+        Q_UNUSED(fallback);
+    }
+    if (diagnostics_session_stamp_.isEmpty()) {
+        diagnostics_session_stamp_ = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd"));
+        const QString path = QDir(diagnostics_export_dir_)
+                                 .filePath(QStringLiteral("zlaf_studio_%1.log").arg(diagnostics_session_stamp_));
+        QFile hdr(path);
+        if (hdr.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+            const QByteArray sess = QStringLiteral("=== Session %1 ===\n")
+                                        .arg(QDateTime::currentDateTime().toString(Qt::ISODateWithMs))
+                                        .toUtf8();
+            hdr.write(sess);
+        }
+    }
+    const QString path = QDir(diagnostics_export_dir_)
+                             .filePath(QStringLiteral("zlaf_studio_%1.log").arg(diagnostics_session_stamp_));
+    QFile out(path);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+        return false;
+    }
+    out.write(line.toUtf8());
+    out.write("\n", 1);
+    return true;
+}
+
+void PreviewWindow::flush_diagnostics_export() {
+    if (!diagnostics_export_enabled()) return;
+    append_diagnostic_line_to_export(
+        QStringLiteral("%1 [INFO] [player] Session end / flush")
+            .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")))
+    );
+}
+
+void PreviewWindow::export_diagnostics_now() {
+    bool fallback = false;
+    QString dir = resolve_zlaf_logs_dir(&fallback);
+    if (fallback) {
+        const QString chosen = QFileDialog::getExistingDirectory(
+            this,
+            QStringLiteral("Choose ZLAF Logs folder"),
+            dir,
+            QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks
+        );
+        if (!chosen.isEmpty()) {
+            dir = chosen;
+            fallback = false;
+        }
+    }
+    QDir().mkpath(dir);
+    const QString fname = QStringLiteral("zlaf_export_%1.log")
+                              .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss")));
+    const QString path = QDir(dir).filePath(fname);
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        append_diagnostic(QStringLiteral("player"),
+                          QStringLiteral("Export failed: cannot write %1").arg(path),
+                          QStringLiteral("ERROR"));
+        return;
+    }
+    static const QMap<QString, QString> kCatLabels = {
+        {QStringLiteral("player"), QStringLiteral("Player")},
+        {QStringLiteral("cd"), QStringLiteral("CD")},
+        {QStringLiteral("batch"), QStringLiteral("Batch")},
+        {QStringLiteral("encoder"), QStringLiteral("Encoder")},
+        {QStringLiteral("changelog"), QStringLiteral("Changelog")}
+    };
+    QByteArray blob;
+    blob += QStringLiteral("=== 7ZLAF Studio diagnostics export %1 ===\n")
+                .arg(QDateTime::currentDateTime().toString(Qt::ISODateWithMs))
+                .toUtf8();
+    for (const auto &e : diagnostic_entries_) {
+        blob += QStringLiteral("%1 [%2] [%3] %4\n")
+                    .arg(e.stamp, e.level, kCatLabels.value(e.category, e.category), e.message)
+                    .toUtf8();
+    }
+    file.write(blob);
+    if (!file.commit()) {
+        append_diagnostic(QStringLiteral("player"),
+                          QStringLiteral("Export failed committing %1").arg(path),
+                          QStringLiteral("ERROR"));
+        return;
+    }
+    append_diagnostic(QStringLiteral("player"),
+                      QStringLiteral("Exported diagnostics to %1").arg(QDir::toNativeSeparators(path)));
+}
+
+void PreviewWindow::append_diagnostic(const QString &category, const QString &message, const QString &level, bool verbose_only) {
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+    constexpr qsizetype kMaxEntries = 5000;
+    if (diagnostic_entries_.size() >= kMaxEntries) {
         diagnostic_entries_.pop_front();
     }
-    diagnostic_entries_.push_back(DiagnosticEntry{stamp, category, message});
+    diagnostic_entries_.push_back(DiagnosticEntry{stamp, category, message, level, verbose_only});
+    const QString line = QStringLiteral("%1 [%2] [%3] %4").arg(stamp, level, category, message);
+    if (diagnostics_export_enabled()) {
+        append_diagnostic_line_to_export(line);
+    }
     refresh_diagnostics_views();
 }
 
 void PreviewWindow::clear_diagnostics_log() {
     diagnostic_entries_.clear();
+    diagnostics_banner_emitted_ = false;
     refresh_diagnostics_views();
 }
 
@@ -2240,16 +2502,20 @@ void PreviewWindow::refresh_diagnostics_views() {
         {QStringLiteral("encoder"), QStringLiteral("Encoder")},
         {QStringLiteral("changelog"), QStringLiteral("Changelog")}
     };
+    const bool verbose = diagnostics_verbose_enabled();
     if (diagnostics_terminal_) {
         QStringList lines;
         for (const auto &e : diagnostic_entries_) {
-            lines << QStringLiteral("[%1] [%2] %3").arg(e.stamp, kCatLabels.value(e.category, e.category), e.message);
+            if (e.verbose_only && !verbose) continue;
+            lines << QStringLiteral("%1 [%2] [%3] %4")
+                         .arg(e.stamp, e.level, kCatLabels.value(e.category, e.category), e.message);
         }
         diagnostics_terminal_->setPlainText(lines.isEmpty() ? QStringLiteral("No diagnostic events recorded yet.") : lines.join(QLatin1Char('\n')));
     }
     if (shared_diagnostics_bar_) {
         QString latest_pinned;
         for (auto it = diagnostic_entries_.rbegin(); it != diagnostic_entries_.rend(); ++it) {
+            if (it->verbose_only && !verbose) continue;
             const QString tkey = QStringLiteral("terminal_%1_all").arg(it->category);
             if (auto *chk = placeholder_toggles_.value(tkey); chk && chk->isChecked()) {
                 latest_pinned = QStringLiteral("[%1] [%2] %3").arg(it->stamp, kCatLabels.value(it->category, it->category), it->message);

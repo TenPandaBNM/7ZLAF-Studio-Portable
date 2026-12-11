@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.RandomAccessFile
+import kotlin.math.abs
 
 class AudioEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -22,15 +23,38 @@ class AudioEngine {
     private var playbackJob: Job? = null
     private var currentAudio: DecodedAudio? = null
     private var startFrame = 0
+    private val equalizer = RbjPeakingEqualizer()
+    val spectrumTap = SpectrumTap()
+
+    var volume: Float = 1f
+        set(value) {
+            field = value.coerceIn(0f, 1f)
+            track?.setVolume(effectiveVolume())
+        }
+    var muted: Boolean = false
+        set(value) {
+            field = value
+            track?.setVolume(effectiveVolume())
+        }
+    var eqSettings: EqSettings = EqSettings.OFF
+        set(value) {
+            field = value
+            currentAudio?.let { equalizer.configure(it.sampleRate, it.channels, value) }
+        }
 
     var onPositionChanged: ((Int, Int) -> Unit)? = null
     var onCompleted: (() -> Unit)? = null
     var onPlaybackError: ((Exception) -> Unit)? = null
 
+    private fun effectiveVolume(): Float = if (muted) 0f else volume
+
     fun play(audio: DecodedAudio, fromFrame: Int = 0) {
-        stop()
+        stop(keepSpectrum = false)
         currentAudio = audio
         startFrame = fromFrame.coerceIn(0, audio.numFrames)
+        equalizer.configure(audio.sampleRate, audio.channels, eqSettings)
+        equalizer.reset()
+        spectrumTap.clear()
 
         val encoding = when (audio.sampleWidth) {
             1 -> AudioFormat.ENCODING_PCM_8BIT
@@ -70,20 +94,19 @@ class AudioEngine {
             newTrack.release()
             throw IOException("AudioTrack initialization failed")
         }
-
+        newTrack.setVolume(effectiveVolume())
         track = newTrack
         onPositionChanged?.invoke(startFrame, audio.numFrames)
+
         val frameSize = audio.channels * audio.sampleWidth
         val pcmOffset = startFrame * frameSize
-        val floatData = if (encoding == AudioFormat.ENCODING_PCM_FLOAT && audio.pcmFile == null) {
-            pcmToFloat(audio.pcm, audio.sampleWidth, audio.channels)
-        } else {
-            null
-        }
+        val useFloatOut = encoding == AudioFormat.ENCODING_PCM_FLOAT
+        val floatScratch = FloatArray(audio.channels * 8192)
         newTrack.play()
         playbackJob = scope.launch {
             try {
                 var writtenFrames = startFrame
+                var gain = effectiveVolume()
                 if (audio.pcmFile != null) {
                     RandomAccessFile(audio.pcmFile, "r").use { input ->
                         input.seek(startFrame.toLong() * frameSize)
@@ -92,54 +115,52 @@ class AudioEngine {
                             val frames = minOf(8192, audio.numFrames - writtenFrames)
                             val byteCount = frames * frameSize
                             input.readFully(buffer, 0, byteCount)
-                            if (encoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                                val samples = pcmToFloat(buffer.copyOf(byteCount), audio.sampleWidth, audio.channels)
-                                var offset = 0
-                                while (offset < samples.size && isActive) {
-                                    val written = newTrack.write(samples, offset, samples.size - offset, AudioTrack.WRITE_BLOCKING)
-                                    if (written < 0) throw IOException("AudioTrack write failed: $written")
-                                    if (written == 0) continue
-                                    offset += written
-                                    withContext(Dispatchers.Main) {
-                                        onPositionChanged?.invoke(writtenFrames + offset / audio.channels, audio.numFrames)
-                                    }
-                                }
-                            } else {
-                                var offset = 0
-                                while (offset < byteCount && isActive) {
-                                    val written = newTrack.write(buffer, offset, byteCount - offset, AudioTrack.WRITE_BLOCKING)
-                                    if (written < 0) throw IOException("AudioTrack write failed: $written")
-                                    if (written == 0) continue
-                                    offset += written
-                                    withContext(Dispatchers.Main) {
-                                        onPositionChanged?.invoke(writtenFrames + offset / frameSize, audio.numFrames)
-                                    }
-                                }
-                            }
+                            val sampleCount = processChunk(
+                                buffer,
+                                byteCount,
+                                audio.sampleWidth,
+                                audio.channels,
+                                floatScratch,
+                                gain,
+                            )
+                            gain = effectiveVolume()
+                            val written = writeProcessed(
+                                newTrack,
+                                floatScratch,
+                                sampleCount,
+                                encoding,
+                                audio.sampleWidth,
+                            )
+                            if (written < 0) throw IOException("AudioTrack write failed: $written")
                             writtenFrames += frames
-                        }
-                    }
-                } else if (floatData != null) {
-                    var offset = startFrame * audio.channels
-                    while (offset < floatData.size && isActive) {
-                        val count = minOf(audio.channels * 8192, floatData.size - offset)
-                        val written = newTrack.write(floatData, offset, count, AudioTrack.WRITE_BLOCKING)
-                        if (written < 0) throw IOException("AudioTrack write failed: $written")
-                        if (written == 0) continue
-                        offset += written
-                        writtenFrames = (offset / audio.channels).coerceAtMost(audio.numFrames)
-                        withContext(Dispatchers.Main) {
-                            onPositionChanged?.invoke(writtenFrames, audio.numFrames)
+                            withContext(Dispatchers.Main) {
+                                onPositionChanged?.invoke(writtenFrames, audio.numFrames)
+                            }
                         }
                     }
                 } else {
                     var offset = pcmOffset
                     while (offset < audio.pcm.size && isActive) {
                         val count = minOf(32768, audio.pcm.size - offset)
-                        val written = newTrack.write(audio.pcm, offset, count, AudioTrack.WRITE_BLOCKING)
+                        val sampleCount = processChunk(
+                            audio.pcm,
+                            offset,
+                            count,
+                            audio.sampleWidth,
+                            audio.channels,
+                            floatScratch,
+                            gain,
+                        )
+                        gain = effectiveVolume()
+                        val written = writeProcessed(
+                            newTrack,
+                            floatScratch,
+                            sampleCount,
+                            encoding,
+                            audio.sampleWidth,
+                        )
                         if (written < 0) throw IOException("AudioTrack write failed: $written")
-                        if (written == 0) continue
-                        offset += written
+                        offset += count
                         writtenFrames = (offset / frameSize).coerceAtMost(audio.numFrames)
                         withContext(Dispatchers.Main) {
                             onPositionChanged?.invoke(writtenFrames, audio.numFrames)
@@ -170,7 +191,7 @@ class AudioEngine {
         play(audio, frame)
     }
 
-    fun stop() {
+    fun stop(keepSpectrum: Boolean = true) {
         playbackJob?.cancel()
         playbackJob = null
         val oldTrack = track
@@ -179,37 +200,106 @@ class AudioEngine {
             if (oldTrack.state == AudioTrack.STATE_INITIALIZED) oldTrack.stop()
             oldTrack.release()
         }
+        if (!keepSpectrum) spectrumTap.clear()
+        equalizer.reset()
     }
 
     fun release() {
-        stop()
+        stop(keepSpectrum = false)
         scope.cancel()
     }
 
-    private fun pcmToFloat(pcm: ByteArray, sampleWidth: Int, channels: Int): FloatArray {
-        val sampleCount = pcm.size / sampleWidth
-        val out = FloatArray(sampleCount)
-        var p = 0
+    private fun processChunk(
+        pcm: ByteArray,
+        offset: Int,
+        byteCount: Int,
+        sampleWidth: Int,
+        channels: Int,
+        out: FloatArray,
+        startGain: Float,
+    ): Int {
+        val sampleCount = byteCount / sampleWidth
+        if (out.size < sampleCount) throw IllegalStateException("Scratch buffer too small")
+        var p = offset
+        val endGain = effectiveVolume()
         repeat(sampleCount) { i ->
-            val value = when (sampleWidth) {
-                3 -> {
-                    val u = (pcm[p++].toInt() and 0xff) or
-                        ((pcm[p++].toInt() and 0xff) shl 8) or
-                        ((pcm[p++].toInt() and 0xff) shl 16)
-                    val signed = if (u and 0x800000 != 0) u or -0x1000000 else u
-                    signed.toFloat() / 8388608f
-                }
-                4 -> {
-                    val signed = (pcm[p++].toInt() and 0xff) or
-                        ((pcm[p++].toInt() and 0xff) shl 8) or
-                        ((pcm[p++].toInt() and 0xff) shl 16) or
-                        ((pcm[p++].toInt() and 0xff) shl 24)
-                    signed.toFloat() / 2147483648f
-                }
-                else -> throw IOException("Float conversion is unsupported for ${sampleWidth * 8}-bit PCM")
-            }
-            out[i] = value
+            val raw = readSample(pcm, p, sampleWidth)
+            p += sampleWidth
+            val t = if (sampleCount <= 1) 1f else i.toFloat() / (sampleCount - 1)
+            out[i] = raw * (startGain + (endGain - startGain) * t)
         }
-        return out
+        if (!equalizer.bypassed) equalizer.process(out, sampleCount)
+        spectrumTap.push(out, sampleCount, channels)
+        return sampleCount
+    }
+
+    private fun processChunk(
+        pcm: ByteArray,
+        byteCount: Int,
+        sampleWidth: Int,
+        channels: Int,
+        out: FloatArray,
+        startGain: Float,
+    ): Int = processChunk(pcm, 0, byteCount, sampleWidth, channels, out, startGain)
+
+    private fun writeProcessed(
+        audioTrack: AudioTrack,
+        samples: FloatArray,
+        sampleCount: Int,
+        encoding: Int,
+        sampleWidth: Int,
+    ): Int = when {
+        encoding == AudioFormat.ENCODING_PCM_FLOAT -> {
+            audioTrack.write(samples, 0, sampleCount, AudioTrack.WRITE_BLOCKING)
+        }
+        sampleWidth == 2 -> {
+            val bytes = ByteArray(sampleCount * 2)
+            var bi = 0
+            for (i in 0 until sampleCount) {
+                val s = (samples[i].coerceIn(-1f, 1f) * 32767f).toInt()
+                bytes[bi++] = (s and 0xff).toByte()
+                bytes[bi++] = ((s shr 8) and 0xff).toByte()
+            }
+            audioTrack.write(bytes, 0, bytes.size, AudioTrack.WRITE_BLOCKING)
+        }
+        sampleWidth == 1 -> {
+            val bytes = ByteArray(sampleCount)
+            for (i in 0 until sampleCount) {
+                bytes[i] = (samples[i].coerceIn(-1f, 1f) * 127f + 128f).toInt().toByte()
+            }
+            audioTrack.write(bytes, 0, bytes.size, AudioTrack.WRITE_BLOCKING)
+        }
+        else -> throw IOException("Unsupported write format")
+    }
+
+    private fun readSample(pcm: ByteArray, pos: Int, sampleWidth: Int): Float = when (sampleWidth) {
+        1 -> ((pcm[pos].toInt() and 0xff) - 128) / 128f
+        2 -> {
+            val signed = (pcm[pos].toInt() and 0xff) or ((pcm[pos + 1].toInt() and 0xff) shl 8)
+            val v = if (signed and 0x8000 != 0) signed or -0x10000 else signed
+            v / 32768f
+        }
+        3 -> {
+            val u = (pcm[pos].toInt() and 0xff) or
+                ((pcm[pos + 1].toInt() and 0xff) shl 8) or
+                ((pcm[pos + 2].toInt() and 0xff) shl 16)
+            val signed = if (u and 0x800000 != 0) u or -0x1000000 else u
+            signed / 8388608f
+        }
+        4 -> {
+            val signed = (pcm[pos].toInt() and 0xff) or
+                ((pcm[pos + 1].toInt() and 0xff) shl 8) or
+                ((pcm[pos + 2].toInt() and 0xff) shl 16) or
+                ((pcm[pos + 3].toInt() and 0xff) shl 24)
+            signed / 2147483648f
+        }
+        else -> throw IOException("Unsupported sample width")
+    }
+
+    companion object {
+        fun softClip(x: Float): Float = RbjPeakingEqualizer.softClip(x)
+
+        fun nearlyFlat(gains: FloatArray): Boolean =
+            gains.all { abs(it) <= EqBands.BYPASS_EPSILON_DB }
     }
 }

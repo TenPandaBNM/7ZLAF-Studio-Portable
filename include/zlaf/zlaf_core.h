@@ -163,6 +163,8 @@ typedef struct {
 
 /* Library metadata & memory management */
 ZLAF_API const char *zlaf_version_string(void);
+/** Runtime string from the statically linked liblzma (e.g. "5.8.5"). */
+ZLAF_API const char *zlaf_lzma_version_string(void);
 /* UTF-8 summary of the open-source licences that apply to this build (shown in every About page / CLI). */
 ZLAF_API const char *zlaf_license_notice(void);
 ZLAF_API const char *zlaf_status_message(int status);
@@ -189,6 +191,27 @@ ZLAF_API int zlaf_resolve_worker_budget(
     int32_t max_workers_override,
     zlaf_worker_budget_t *out_budget
 );
+
+/* Decoder RAM budget: refuse full PCM decodes above 80% of total physical RAM. */
+#define ZLAF_DECODER_RAM_CAP_NUMERATOR   4u
+#define ZLAF_DECODER_RAM_CAP_DENOMINATOR 5u /* 4/5 = 80% */
+
+ZLAF_API void zlaf_detect_os_memory(uint64_t *avail_bytes_out, uint64_t *total_bytes_out);
+ZLAF_API uint64_t zlaf_decoder_ram_cap_bytes(void);
+ZLAF_API uint64_t zlaf_decoder_estimated_pcm_bytes(
+    uint16_t channels,
+    uint16_t sample_width,
+    uint64_t num_frames
+);
+ZLAF_API int zlaf_decoder_check_ram_budget(uint64_t estimated_pcm_bytes);
+ZLAF_API void zlaf_decoder_format_budget_exceeded(
+    char *msg_out,
+    size_t msg_cap,
+    uint64_t estimated_pcm_bytes,
+    uint64_t ram_cap_bytes
+);
+/** Unit-test hook: pass avail_bytes=0 and total_bytes=0 to clear overrides. */
+ZLAF_API void zlaf_test_override_os_memory(uint64_t avail_bytes, uint64_t total_bytes);
 
 /* .7ZLAF Container Probe & Multi-Threaded Native Decoder (v1..v5) */
 ZLAF_API int zlaf_probe_buffer(

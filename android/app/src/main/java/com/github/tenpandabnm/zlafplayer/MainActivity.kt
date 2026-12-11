@@ -35,14 +35,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
-import com.github.tenpandabnm.zlafplayer.player.PlaybackUiState
+import com.github.tenpandabnm.zlafplayer.decoder.SevenZlafV5TagWriter
+import com.github.tenpandabnm.zlafplayer.decoder.ZlafV5TagSave
 import com.github.tenpandabnm.zlafplayer.decoder.isSupportedAudioFile
+import com.github.tenpandabnm.zlafplayer.network.MetadataLookup
+import com.github.tenpandabnm.zlafplayer.player.PlaybackUiState
 import com.github.tenpandabnm.zlafplayer.player.ZlafMediaSessionService
+import com.github.tenpandabnm.zlafplayer.prefs.PlayerPreferences
+import com.github.tenpandabnm.zlafplayer.queue.FolderFile
 import com.github.tenpandabnm.zlafplayer.queue.QueueItem
 import com.github.tenpandabnm.zlafplayer.queue.QueueStore
-import com.github.tenpandabnm.zlafplayer.queue.FolderFile
 import com.github.tenpandabnm.zlafplayer.queue.findFolderArtwork
 import com.github.tenpandabnm.zlafplayer.ui.PlayerScreen
+import com.github.tenpandabnm.zlafplayer.ui.SettingsScreen
+import com.github.tenpandabnm.zlafplayer.ui.TagEditorDialog
+import com.github.tenpandabnm.zlafplayer.ui.TagEditorFields
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -50,11 +57,17 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private lateinit var queueStore: QueueStore
+    private lateinit var preferences: PlayerPreferences
     private val queue = mutableStateListOf<QueueItem>()
     private var playback by mutableStateOf(PlaybackUiState())
-    private var expressivePreference by mutableStateOf(true)
     private var playerService: ZlafMediaSessionService? = null
     private var bound = false
+
+    private var pendingTagFields by mutableStateOf<TagEditorFields?>(null)
+    private var pendingCoverBytes by mutableStateOf<ByteArray?>(null)
+    private var removeCover by mutableStateOf(false)
+    private var lookupRunning by mutableStateOf(false)
+    private var lookupCandidates by mutableStateOf<List<MetadataLookup.Candidate>>(emptyList())
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -63,6 +76,7 @@ class MainActivity : ComponentActivity() {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             val service = (binder as ZlafMediaSessionService.LocalBinder).service
             playerService = service
+            service.applyPreferences()
             service.setStateListener { playback = it }
             service.setQueue(queue.toList())
         }
@@ -93,10 +107,64 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private val pickCover =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null && retainReadPermission(uri)) {
+                lifecycleScope.launch {
+                    try {
+                        pendingCoverBytes = playerService?.readDocument(uri)
+                        removeCover = false
+                    } catch (error: Exception) {
+                        showError(error.message ?: "Unable to read cover art")
+                    }
+                }
+            }
+        }
+
+    private val saveTaggedCopy =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+            val fields = pendingTagFields ?: return@registerForActivityResult
+            val index = playback.currentIndex
+            if (uri == null || index !in queue.indices) return@registerForActivityResult
+            lifecycleScope.launch {
+                try {
+                    val service = playerService ?: return@launch
+                    val item = queue[index]
+                    val source = service.readDocument(item.uri)
+                    val artwork = when {
+                        removeCover -> SevenZlafV5TagWriter.ArtworkChange(keepExisting = false, remove = true)
+                        pendingCoverBytes != null -> SevenZlafV5TagWriter.ArtworkChange(
+                            keepExisting = false,
+                            newBytes = pendingCoverBytes,
+                        )
+                        else -> SevenZlafV5TagWriter.ArtworkChange()
+                    }
+                    ZlafV5TagSave.writeNewDocument(
+                        this@MainActivity,
+                        uri,
+                        source,
+                        fields.toTagMap(),
+                        artwork,
+                    )
+                    retainReadPermission(uri)
+                    val tagged = QueueItem(uri, getName(uri), item.artworkUri)
+                    queue[index] = tagged
+                    queueStore.save(queue.toList())
+                    service.replaceQueueItem(index, tagged)
+                    service.reloadCurrentTrack(playback.positionFrames)
+                    pendingTagFields = null
+                    pendingCoverBytes = null
+                    removeCover = false
+                    showError("Saved tagged copy")
+                } catch (error: Exception) {
+                    showError(error.message ?: "Unable to save tagged copy")
+                }
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val appearancePreferences = getSharedPreferences("appearance", MODE_PRIVATE)
-        expressivePreference = appearancePreferences.getBoolean("expressive", true)
+        preferences = PlayerPreferences(this)
         queueStore = QueueStore(this)
         val demoTrack = QueueItem(
             Uri.parse("android.resource://$packageName/raw/demo_track"),
@@ -112,46 +180,151 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val expressiveSupported = supportsExpressiveUi(Build.VERSION.SDK_INT)
-            val expressiveEnabled = expressiveSupported && expressivePreference
+            val expressiveEnabled = expressiveSupported && preferences.expressive
             val lightSystemBars = expressiveEnabled && !isSystemInDarkTheme()
             var showAbout by remember { mutableStateOf(false) }
+            var showSettings by remember { mutableStateOf(false) }
+            var showTagEditor by remember { mutableStateOf(false) }
+            var eqGains by remember { mutableStateOf(preferences.effectiveEqGains()) }
+
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = lightSystemBars
             }
             PlayerTheme(expressiveEnabled) {
                 Surface(Modifier.fillMaxSize()) {
-                    PlayerScreen(
-                        queue = queue,
-                        title = playback.title,
-                        artist = playback.artist,
-                        artwork = playback.artwork,
-                        position = playback.positionFrames,
-                        duration = playback.durationFrames,
-                        sampleRate = playback.sampleRate,
-                        bitDepth = playback.bitDepth,
-                        playing = playback.playing,
-                        decoding = playback.loading,
-                        currentIndex = playback.currentIndex,
-                        error = playback.error,
-                        expressiveEnabled = expressiveEnabled,
-                        expressiveSupported = expressiveSupported,
-                        showAbout = showAbout,
-                        onAboutChange = { showAbout = it },
-                        onExpressiveChange = {
-                            expressivePreference = it
-                            appearancePreferences.edit().putBoolean("expressive", it).apply()
-                        },
-                        onOpenFiles = { openFiles.launch(arrayOf("*/*")) },
-                        onOpenFolder = { openTree.launch(null) },
-                        onClearQueue = { clearQueue() },
-                        onPlayPause = { playerService?.togglePlayback() },
-                        onPrevious = { playerService?.skipPrevious() },
-                        onNext = { playerService?.skipNext() },
-                        onSeek = { playerService?.seekToFrame(it) },
-                        onSelect = { playerService?.playAt(it) },
-                    )
+                    when {
+                        showSettings -> SettingsScreen(
+                            expressiveEnabled = expressiveEnabled,
+                            expressiveSupported = expressiveSupported,
+                            spectrumEnabled = preferences.spectrumEnabled,
+                            loopMode = preferences.loopMode,
+                            shuffleDefault = preferences.shuffle,
+                            eqEnabled = preferences.eqEnabled,
+                            eqPreset = preferences.eqPreset,
+                            eqGains = eqGains,
+                            onlineLookupEnabled = preferences.onlineLookupEnabled,
+                            onBack = { showSettings = false },
+                            onExpressiveChange = { preferences.expressive = it },
+                            onSpectrumChange = {
+                                preferences.spectrumEnabled = it
+                                playerService?.setSpectrumEnabled(it)
+                            },
+                            onLoopChange = {
+                                preferences.loopMode = it
+                                playerService?.setLoopMode(it)
+                            },
+                            onShuffleDefaultChange = { preferences.shuffle = it },
+                            onEqEnabledChange = {
+                                preferences.eqEnabled = it
+                                playerService?.setEqEnabled(it)
+                            },
+                            onEqPresetChange = {
+                                preferences.eqPreset = it
+                                eqGains = preferences.effectiveEqGains()
+                                playerService?.setEqPreset(it)
+                            },
+                            onEqGainsChange = {
+                                eqGains = it
+                                playerService?.setEqGains(it)
+                            },
+                            onOnlineLookupChange = { preferences.onlineLookupEnabled = it },
+                        )
+                        else -> PlayerScreen(
+                            queue = queue,
+                            title = playback.title,
+                            artist = playback.artist,
+                            album = playback.album,
+                            year = playback.year,
+                            genre = playback.genre,
+                            encoderGeneration = playback.encoderGeneration,
+                            encoderBackend = playback.encoderBackend,
+                            encoderMode = playback.encoderMode,
+                            artwork = playback.artwork,
+                            position = playback.positionFrames,
+                            duration = playback.durationFrames,
+                            sampleRate = playback.sampleRate,
+                            bitDepth = playback.bitDepth,
+                            playing = playback.playing,
+                            decoding = playback.loading,
+                            currentIndex = playback.currentIndex,
+                            loopMode = playback.loopMode,
+                            shuffle = playback.shuffle,
+                            volume = playback.volume,
+                            muted = playback.muted,
+                            spectrumEnabled = playback.spectrumEnabled,
+                            taggableV5 = playback.taggableV5,
+                            spectrumTap = playerService?.spectrumTap(),
+                            error = playback.error,
+                            expressiveEnabled = expressiveEnabled,
+                            expressiveSupported = expressiveSupported,
+                            showAbout = showAbout,
+                            onAboutChange = { showAbout = it },
+                            onExpressiveChange = { preferences.expressive = it },
+                            onOpenSettings = { showSettings = true },
+                            onOpenTagEditor = {
+                                pendingCoverBytes = null
+                                removeCover = false
+                                showTagEditor = true
+                            },
+                            onCycleLoop = { playerService?.cycleLoopMode() },
+                            onToggleShuffle = { playerService?.setShuffle(!playback.shuffle) },
+                            onVolumeChange = { playerService?.setVolume(it) },
+                            onToggleMute = { playerService?.toggleMute() },
+                            onOpenFiles = { openFiles.launch(arrayOf("*/*")) },
+                            onOpenFolder = { openTree.launch(null) },
+                            onClearQueue = { clearQueue() },
+                            onPlayPause = { playerService?.togglePlayback() },
+                            onPrevious = { playerService?.skipPrevious() },
+                            onNext = { playerService?.skipNext() },
+                            onSeek = { playerService?.seekToFrame(it) },
+                            onSelect = { playerService?.playAt(it) },
+                        )
+                    }
+                    if (showTagEditor && playback.currentIndex in queue.indices) {
+                        val item = queue[playback.currentIndex]
+                        TagEditorDialog(
+                            fileName = item.name,
+                            initial = TagEditorFields(
+                                title = playback.title,
+                                artist = playback.artist,
+                                album = playback.album,
+                                year = playback.year,
+                                genre = playback.genre,
+                            ),
+                            onlineLookupEnabled = preferences.onlineLookupEnabled,
+                            lookupRunning = lookupRunning,
+                            lookupCandidates = lookupCandidates,
+                            onDismiss = { showTagEditor = false },
+                            onLookup = { fields ->
+                                lookupRunning = true
+                                lookupCandidates = emptyList()
+                                lifecycleScope.launch {
+                                    try {
+                                        lookupCandidates = withContext(Dispatchers.IO) {
+                                            MetadataLookup.search(fields.title, fields.artist)
+                                        }
+                                    } catch (error: Exception) {
+                                        showError(error.message ?: "Lookup failed")
+                                    } finally {
+                                        lookupRunning = false
+                                    }
+                                }
+                            },
+                            onApplyCandidate = { candidate ->
+                                candidate.coverJpegOrPng?.let {
+                                    pendingCoverBytes = it
+                                    removeCover = false
+                                }
+                            },
+                            onPickCover = { pickCover.launch(arrayOf("image/*")) },
+                            onSaveCopy = { fields ->
+                                pendingTagFields = fields
+                                val suggested = item.name.substringBeforeLast('.') + "-tagged.7zlaf"
+                                saveTaggedCopy.launch(suggested)
+                            },
+                        )
+                    }
                 }
-
             }
         }
     }
@@ -176,6 +349,7 @@ class MainActivity : ComponentActivity() {
         queue.addAll(items)
         queueStore.save(queue.toList())
         playerService?.setQueue(queue.toList())
+        if (preferences.shuffle) playerService?.setShuffle(true)
         if (playback.currentIndex < 0) playerService?.playAt(firstNewIndex)
     }
 
@@ -269,6 +443,16 @@ class MainActivity : ComponentActivity() {
 
     private fun showError(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    private fun TagEditorFields.toTagMap(): Map<String, String> = buildMap {
+        if (title.isNotBlank()) put("title", title)
+        if (artist.isNotBlank()) put("artist", artist)
+        if (album.isNotBlank()) put("album", album)
+        if (year.isNotBlank()) put("year", year)
+        if (genre.isNotBlank()) put("genre", genre)
+        if (trackNumber.isNotBlank()) put("tracknumber", trackNumber)
+        if (comment.isNotBlank()) put("comment", comment)
     }
 }
 

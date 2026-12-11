@@ -1,7 +1,10 @@
 #include "zlaf/zlaf_core.h"
 
+#include <lzma.h>
+
 #include <algorithm>
 #include <bit>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -25,6 +28,12 @@ namespace {
 constexpr uint64_t MIN_TOTAL_RAM_BYTES   = 1536ULL * 1024ULL * 1024ULL; /* 1.5 GiB floor for multi-thread */
 constexpr uint64_t MAIN_RESERVE_BYTES    =  192ULL * 1024ULL * 1024ULL; /* 192 MiB main buffer reserve */
 constexpr uint64_t PER_WORKER_BYTES      =   48ULL * 1024ULL * 1024ULL; /*  48 MiB per native C++ worker */
+
+constexpr uint64_t DECODER_WORKING_OVERHEAD_BYTES = 64ULL * 1024ULL * 1024ULL; /* modest decode working set */
+
+thread_local uint64_t g_test_avail_mem_override = 0;
+thread_local uint64_t g_test_total_mem_override = 0;
+thread_local bool g_test_mem_override_active = false;
 
 void copy_cstr(char *dst, size_t cap, std::string_view src) {
     if (!dst || cap == 0) return;
@@ -68,6 +77,11 @@ void detect_os_cpus(int32_t &logical_out, int32_t &affinity_out) {
 void detect_os_memory(uint64_t &avail_out, uint64_t &total_out) {
     avail_out = 0;
     total_out = 0;
+    if (g_test_mem_override_active) {
+        avail_out = g_test_avail_mem_override;
+        total_out = g_test_total_mem_override;
+        return;
+    }
 #ifdef _WIN32
     MEMORYSTATUSEX mem{};
     mem.dwLength = sizeof(mem);
@@ -117,7 +131,12 @@ void detect_os_memory(uint64_t &avail_out, uint64_t &total_out) {
 extern "C" {
 
 ZLAF_API const char *zlaf_version_string(void) {
-    return "0.0.6.1-beta2-cpp";
+    return "0.0.6.1-beta3";
+}
+
+ZLAF_API const char *zlaf_lzma_version_string(void) {
+    const char *v = lzma_version_string();
+    return v ? v : "";
 }
 
 ZLAF_API const char *zlaf_status_message(int status) {
@@ -194,6 +213,92 @@ ZLAF_API int zlaf_normalize_backend(
     copy_cstr(canonical_id_out, canonical_id_cap, id);
     copy_cstr(label_out, label_cap, lbl);
     return ZLAF_OK;
+}
+
+ZLAF_API void zlaf_detect_os_memory(uint64_t *avail_bytes_out, uint64_t *total_bytes_out) {
+    uint64_t avail = 0, total = 0;
+    detect_os_memory(avail, total);
+    if (avail_bytes_out) *avail_bytes_out = avail;
+    if (total_bytes_out) *total_bytes_out = total;
+}
+
+ZLAF_API void zlaf_test_override_os_memory(uint64_t avail_bytes, uint64_t total_bytes) {
+    if (avail_bytes == 0 && total_bytes == 0) {
+        g_test_mem_override_active = false;
+        g_test_avail_mem_override = 0;
+        g_test_total_mem_override = 0;
+        return;
+    }
+    g_test_avail_mem_override = avail_bytes;
+    g_test_total_mem_override = total_bytes;
+    g_test_mem_override_active = true;
+}
+
+ZLAF_API uint64_t zlaf_decoder_ram_cap_bytes(void) {
+    uint64_t avail = 0, total = 0;
+    detect_os_memory(avail, total);
+    (void)avail;
+    if (total == 0) {
+        return 0;
+    }
+    return (total / ZLAF_DECODER_RAM_CAP_DENOMINATOR) * ZLAF_DECODER_RAM_CAP_NUMERATOR;
+}
+
+ZLAF_API uint64_t zlaf_decoder_estimated_pcm_bytes(
+    uint16_t channels,
+    uint16_t sample_width,
+    uint64_t num_frames
+) {
+    if (channels == 0 || sample_width == 0 || num_frames == 0) {
+        return 0;
+    }
+    const uint64_t frame_bytes = static_cast<uint64_t>(channels) * static_cast<uint64_t>(sample_width);
+    if (num_frames > UINT64_MAX / frame_bytes) {
+        return UINT64_MAX;
+    }
+    return frame_bytes * num_frames;
+}
+
+ZLAF_API int zlaf_decoder_check_ram_budget(uint64_t estimated_pcm_bytes) {
+    const uint64_t cap = zlaf_decoder_ram_cap_bytes();
+    if (cap == 0) {
+        return ZLAF_OK;
+    }
+    uint64_t need = estimated_pcm_bytes;
+    if (need > UINT64_MAX - DECODER_WORKING_OVERHEAD_BYTES) {
+        return ZLAF_ERR_OOM;
+    }
+    need += DECODER_WORKING_OVERHEAD_BYTES;
+    if (need > cap) {
+        return ZLAF_ERR_OOM;
+    }
+    return ZLAF_OK;
+}
+
+ZLAF_API void zlaf_decoder_format_budget_exceeded(
+    char *msg_out,
+    size_t msg_cap,
+    uint64_t estimated_pcm_bytes,
+    uint64_t ram_cap_bytes
+) {
+    if (!msg_out || msg_cap == 0) {
+        return;
+    }
+    const uint64_t need = estimated_pcm_bytes + DECODER_WORKING_OVERHEAD_BYTES;
+    const uint64_t cap = ram_cap_bytes > 0 ? ram_cap_bytes : zlaf_decoder_ram_cap_bytes();
+    char buf[320];
+    std::snprintf(
+        buf,
+        sizeof(buf),
+        "Decoder RAM budget exceeded: need %llu bytes (PCM %llu + %llu overhead) > %llu byte cap (%u/%u of total RAM).",
+        static_cast<unsigned long long>(need),
+        static_cast<unsigned long long>(estimated_pcm_bytes),
+        static_cast<unsigned long long>(DECODER_WORKING_OVERHEAD_BYTES),
+        static_cast<unsigned long long>(cap),
+        ZLAF_DECODER_RAM_CAP_NUMERATOR,
+        ZLAF_DECODER_RAM_CAP_DENOMINATOR
+    );
+    copy_cstr(msg_out, msg_cap, buf);
 }
 
 ZLAF_API int zlaf_resolve_worker_budget(

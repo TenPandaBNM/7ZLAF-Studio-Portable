@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QBrush>
 #include <QButtonGroup>
 #include <QDialog>
 #include <QFrame>
@@ -124,6 +125,8 @@ protected:
 
 private:
     std::array<int, 15> heights_{};
+    QBrush bar_brush_;
+    QBrush bg_brush_;
 };
 
 class WrappingSettingsTabs : public QWidget {

@@ -1,6 +1,6 @@
 {
   "generated": "2026-12-09",
-  "cli": "7ZLAF Native CLI (0.0.6.1-beta2-cpp)",
+  "cli": "7ZLAF Native CLI (0.0.6.1-beta3)",
   "ffmpeg": "ffmpeg version N-129650-g2b5f17425f-20261208 Copyright (c) 2000-2026 the FFmpeg developers",
   "backend": "v6_standard",
   "all_threads_backend": "v6_experimental",

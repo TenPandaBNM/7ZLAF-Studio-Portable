@@ -84,6 +84,8 @@ private:
         QString stamp;
         QString category;
         QString message;
+        QString level = QStringLiteral("INFO");
+        bool verbose_only = false;
     };
 
     QWidget *build_player_page();
@@ -103,6 +105,8 @@ private:
     void apply_glass_settings();
     void save_glass_settings();
     void update_encoder_backend_note();
+    void sync_encoder_version_ui();
+    void update_spectrum_processing_demand();
     void save_encoder_backend_setting();
     void save_cd_c2_setting();
     void save_cd_auto_metadata_setting();
@@ -126,7 +130,15 @@ private:
     void apply_artwork_bytes(const QByteArray &data, bool warn_invalid = false);
     void apply_equalizer();
 
-    void append_diagnostic(const QString &category, const QString &message);
+    void append_diagnostic(const QString &category, const QString &message, const QString &level = QStringLiteral("INFO"), bool verbose_only = false);
+    void append_verbose_diagnostic(const QString &category, const QString &message, const QString &level = QStringLiteral("DEBUG"));
+    void emit_diagnostics_environment_banner();
+    QString resolve_zlaf_logs_dir(bool *used_fallback = nullptr) const;
+    bool append_diagnostic_line_to_export(const QString &line);
+    void flush_diagnostics_export();
+    void export_diagnostics_now();
+    bool diagnostics_verbose_enabled() const;
+    bool diagnostics_export_enabled() const;
     QString infer_diagnostic_category(const QString &message) const;
     void refresh_diagnostics_views();
     void clear_diagnostics_log();
@@ -177,6 +189,8 @@ private:
     QWidget *player_main_ = nullptr;
     QWidget *player_inspector_ = nullptr;
     QLabel *audio_format_ = nullptr;
+    SpectrumPreview *main_spectrum_ = nullptr;
+    SpectrumPreview *full_screen_spectrum_ = nullptr;
     QLabel *player_cd_art_ = nullptr;
     QLabel *player_cd_status_ = nullptr;
     QComboBox *player_cd_drives_ = nullptr;
@@ -237,6 +251,10 @@ private:
     EncoderBenchmarkPanel *encoder_benchmark_ = nullptr;
 
     QTextBrowser *diagnostics_terminal_ = nullptr;
+    QPushButton *export_diagnostics_button_ = nullptr;
+    QString diagnostics_export_dir_;
+    QString diagnostics_session_stamp_;
+    bool diagnostics_banner_emitted_ = false;
     QPushButton *system_info_refresh_ = nullptr;
     QPushButton *system_info_copy_ = nullptr;
     QLabel *system_info_status_ = nullptr;

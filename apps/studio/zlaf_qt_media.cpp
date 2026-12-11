@@ -299,67 +299,6 @@ bool is_supported_audio_extension(const QString &path) {
     return supported_audio_extensions().contains(low);
 }
 
-const std::vector<EncoderBackendSpec> &encoder_backend_specs() {
-    static const std::vector<EncoderBackendSpec> kSpecs = {
-        {
-            QString::fromLatin1(ZLAF_BACKEND_V6_STANDARD),
-            QString::fromLatin1(ZLAF_LABEL_V6_STANDARD),
-            QStringLiteral("V6 Standard (8T)"),
-            QStringLiteral(
-                "Parallel V6 .7ZLAF v5 encoder targeting up to 8 logical worker threads "
-                "(prefers bundled HWI logical thread count with OS fallback), clamped by OS CPU affinity "
-                "and available RAM safety limits with zero nested BLAS oversubscription. Concurrency target, not guaranteed CPU %."
-            ),
-            false
-        },
-        {
-            QString::fromLatin1(ZLAF_BACKEND_V6_POTATO),
-            QString::fromLatin1(ZLAF_LABEL_V6_POTATO),
-            QStringLiteral("V6 Potato (1T)"),
-            QStringLiteral(
-                "Single-thread V6 .7ZLAF v5 encoder retaining the Low-End Compatible single-worker algorithm "
-                "(1 worker, zero subprocesses, 256K-frame source decode chunks, baseline CPU Cholesky LPC + grouped Sign-LMS, "
-                "calibrated Rice partitioning, and bounded 4-8 MiB LZMA2 dictionaries; never routes to classic). "
-                "Produces bit-exact .7ZLAF v5 files readable by all v5 decoders."
-            ),
-            false
-        },
-        {
-            QString::fromLatin1(ZLAF_BACKEND_V6_HIGH),
-            QString::fromLatin1(ZLAF_LABEL_V6_HIGH),
-            QStringLiteral("V6 High (1/2 CPU)"),
-            QStringLiteral(
-                "Parallel V6 .7ZLAF v5 encoder targeting half of detected logical CPU threads "
-                "(minimum 1; prefers bundled HWI logical thread count with OS fallback), clamped by OS CPU affinity "
-                "and available RAM with zero nested BLAS oversubscription. Concurrency target, not guaranteed CPU %."
-            ),
-            false
-        },
-        {
-            QString::fromLatin1(ZLAF_BACKEND_V6_EXPERIMENTAL),
-            QString::fromLatin1(ZLAF_LABEL_V6_EXPERIMENTAL),
-            QStringLiteral("V6 Experimental (ALL)"),
-            QStringLiteral(
-                "Parallel V6 .7ZLAF v5 encoder targeting all detected logical CPU threads "
-                "(prefers bundled HWI logical thread count with OS fallback), clamped by OS CPU affinity "
-                "and available RAM safety limits with zero nested BLAS oversubscription. Concurrency target, not guaranteed CPU %."
-            ),
-            false
-        },
-        {
-            QString::fromLatin1(ZLAF_BACKEND_CLASSIC),
-            QString::fromLatin1(ZLAF_LABEL_CLASSIC),
-            QStringLiteral("Standard v5"),
-            QStringLiteral(
-                "Classic .7ZLAF v5 encoder using multi-core worker pools and parallel LZMA2 stream racing across CPU cores "
-                "(supports Fast/Aggressive/Insane compression profile selection)."
-            ),
-            true
-        }
-    };
-    return kSpecs;
-}
-
 QString normalize_encoder_backend_id(const QString &raw, bool *was_invalid, QString *warning_out) {
     if (was_invalid) *was_invalid = false;
     if (warning_out) warning_out->clear();
@@ -379,6 +318,83 @@ QString normalize_encoder_backend_id(const QString &raw, bool *was_invalid, QStr
                            .arg(trimmed, QString::fromLatin1(ZLAF_LABEL_V6_STANDARD));
     }
     return QString::fromLatin1(ZLAF_BACKEND_V6_STANDARD);
+}
+
+bool is_v6_encoder_backend(const QString &backend_id) {
+    const QString id = normalize_encoder_backend_id(backend_id);
+    return id != QString::fromLatin1(ZLAF_BACKEND_CLASSIC);
+}
+
+QString encoder_generation_ui_label(const QString &backend_id) {
+    return is_v6_encoder_backend(backend_id) ? QStringLiteral("V6") : QStringLiteral("V5");
+}
+
+QString encoder_container_ui_label(const QString &backend_id) {
+    /* On-disk container remains .7ZLAF v5; V6 is encoder provenance / UI generation. */
+    Q_UNUSED(backend_id);
+    return QStringLiteral(".7ZLAF v5");
+}
+
+const std::vector<EncoderBackendSpec> &encoder_backend_specs() {
+    static const QString kContainer = encoder_container_ui_label(QString());
+    static const std::vector<EncoderBackendSpec> kSpecs = {
+        {
+            QString::fromLatin1(ZLAF_BACKEND_V6_STANDARD),
+            QString::fromLatin1(ZLAF_LABEL_V6_STANDARD),
+            QStringLiteral("V6 Standard (8T)"),
+            QStringLiteral(
+                "Parallel V6 %1 encoder targeting up to 8 logical worker threads "
+                "(prefers bundled HWI logical thread count with OS fallback), clamped by OS CPU affinity "
+                "and available RAM safety limits with zero nested BLAS oversubscription. Concurrency target, not guaranteed CPU %."
+            ).arg(kContainer),
+            false
+        },
+        {
+            QString::fromLatin1(ZLAF_BACKEND_V6_POTATO),
+            QString::fromLatin1(ZLAF_LABEL_V6_POTATO),
+            QStringLiteral("V6 Potato (1T)"),
+            QStringLiteral(
+                "Single-thread V6 %1 encoder retaining the Low-End Compatible single-worker algorithm "
+                "(1 worker, zero subprocesses, 256K-frame source decode chunks, baseline CPU Cholesky LPC + grouped Sign-LMS, "
+                "calibrated Rice partitioning, and bounded 4-8 MiB LZMA2 dictionaries; never routes to classic). "
+                "Produces bit-exact %1 files readable by all v5 decoders."
+            ).arg(kContainer),
+            false
+        },
+        {
+            QString::fromLatin1(ZLAF_BACKEND_V6_HIGH),
+            QString::fromLatin1(ZLAF_LABEL_V6_HIGH),
+            QStringLiteral("V6 High (1/2 CPU)"),
+            QStringLiteral(
+                "Parallel V6 %1 encoder targeting half of detected logical CPU threads "
+                "(minimum 1; prefers bundled HWI logical thread count with OS fallback), clamped by OS CPU affinity "
+                "and available RAM with zero nested BLAS oversubscription. Concurrency target, not guaranteed CPU %."
+            ).arg(kContainer),
+            false
+        },
+        {
+            QString::fromLatin1(ZLAF_BACKEND_V6_EXPERIMENTAL),
+            QString::fromLatin1(ZLAF_LABEL_V6_EXPERIMENTAL),
+            QStringLiteral("V6 Experimental (ALL)"),
+            QStringLiteral(
+                "Parallel V6 %1 encoder targeting all detected logical CPU threads "
+                "(prefers bundled HWI logical thread count with OS fallback), clamped by OS CPU affinity "
+                "and available RAM safety limits with zero nested BLAS oversubscription. Concurrency target, not guaranteed CPU %."
+            ).arg(kContainer),
+            false
+        },
+        {
+            QString::fromLatin1(ZLAF_BACKEND_CLASSIC),
+            QString::fromLatin1(ZLAF_LABEL_CLASSIC),
+            QStringLiteral("Standard v5"),
+            QStringLiteral(
+                "Classic %1 encoder using multi-core worker pools and parallel LZMA2 stream racing across CPU cores "
+                "(supports Fast/Aggressive/Insane compression profile selection)."
+            ).arg(kContainer),
+            true
+        }
+    };
+    return kSpecs;
 }
 
 EncoderBackendSpec get_encoder_backend_spec(const QString &id_or_alias) {
@@ -938,9 +954,29 @@ struct MediaController::PrimedCdStream {
 MediaController::MediaController(AudioQueue *queue, QObject *parent)
     : QObject(parent), queue_(queue) {
     eq_gains_db_.fill(0);
+    last_spectrum_levels_.fill(0);
+    spectrum_scratch_.reserve(8192);
     tick_timer_ = new QTimer(this);
-    tick_timer_->setInterval(45);
+    tick_timer_->setInterval(100);
     connect(tick_timer_, &QTimer::timeout, this, &MediaController::on_tick);
+    spectrum_timer_ = new QTimer(this);
+    spectrum_timer_->setInterval(16);
+    spectrum_timer_->setTimerType(Qt::PreciseTimer);
+    connect(spectrum_timer_, &QTimer::timeout, this, &MediaController::on_spectrum_tick);
+}
+
+void MediaController::set_spectrum_visualizer_wanted(bool wanted) {
+    spectrum_visualizer_wanted_.store(wanted);
+    sync_spectrum_timer_running();
+}
+
+void MediaController::sync_spectrum_timer_running() {
+    if (!spectrum_timer_) return;
+    if (spectrum_visualizer_wanted_.load() && playing_.load() && !paused_.load()) {
+        if (!spectrum_timer_->isActive()) spectrum_timer_->start();
+    } else if (spectrum_timer_->isActive()) {
+        spectrum_timer_->stop();
+    }
 }
 
 MediaController::~MediaController() {
@@ -1064,6 +1100,7 @@ void MediaController::cancel_jobs() {
 
 void MediaController::stop_playback_stream() {
     tick_timer_->stop();
+    if (spectrum_timer_) spectrum_timer_->stop();
     stream_abort_.store(true);
     playing_.store(false);
     paused_.store(false);
@@ -1525,6 +1562,7 @@ bool MediaController::start_pcm_stream(const QueueItem &item, const TrackMetadat
     });
 
     tick_timer_->start();
+    sync_spectrum_timer_running();
     return true;
 }
 
@@ -1778,6 +1816,7 @@ bool MediaController::start_primed_cd_stream(const QueueItem &item, PrimedCdStre
     });
 
     tick_timer_->start();
+    sync_spectrum_timer_running();
     return true;
 }
 
@@ -1801,6 +1840,7 @@ void MediaController::toggle_play_pause() {
         zlaf_audio_stream_set_paused(audio_stream_, 1);
         emit status(QStringLiteral("Paused %1").arg(current_item_.display_name()));
     }
+    sync_spectrum_timer_running();
     emit changed();
 }
 
@@ -2019,39 +2059,54 @@ void MediaController::on_tick() {
         return;
     }
 
-    /* Live 15-band dBFS FFT spectrum computation via native C++23 zlaf_compute_spectrum_levels */
-    if (playing_.load() && current_meta_.sample_rate >= 40 && current_meta_.channels > 0 && current_meta_.sample_width > 0) {
-        const uint16_t ch = current_meta_.channels;
-        const uint16_t sw = current_meta_.sample_width;
-        const size_t frame_bytes = static_cast<size_t>(ch) * sw;
-        std::vector<float> win;
-        size_t win_frames = 0;
-        {
-            std::lock_guard<std::mutex> lk(pcm_mutex_);
-            const size_t total_f = active_pcm_.size() / frame_bytes;
-            if (total_f >= 64) {
-                size_t start_f = current_item_.is_cd_track
-                                     ? 0
-                                     : std::min<size_t>(static_cast<size_t>(played_frames_.load()), total_f - 64);
-                win_frames = std::min<size_t>(2048, total_f - start_f);
-                win.resize(win_frames * ch);
-                const uint8_t *base = active_pcm_.data() + start_f * frame_bytes;
-                for (size_t i = 0; i < win_frames * ch; ++i) {
-                    win[i] = static_cast<float>(read_pcm_norm(base + i * sw, sw));
-                }
-            }
+    emit changed();
+}
+
+void MediaController::on_spectrum_tick() {
+    if (!spectrum_visualizer_wanted_.load() || !playing_.load() || paused_.load()) return;
+    if (current_meta_.sample_rate < 40 || current_meta_.channels == 0 || current_meta_.sample_width == 0) return;
+
+    const uint16_t ch = current_meta_.channels;
+    const uint16_t sw = current_meta_.sample_width;
+    const size_t frame_bytes = static_cast<size_t>(ch) * sw;
+    size_t win_frames = 0;
+    uint32_t sample_rate = current_meta_.sample_rate;
+    {
+        std::lock_guard<std::mutex> lk(pcm_mutex_);
+        const size_t total_f = frame_bytes ? active_pcm_.size() / frame_bytes : 0;
+        if (total_f < 64) return;
+        size_t start_f = current_item_.is_cd_track
+                             ? 0
+                             : std::min<size_t>(static_cast<size_t>(played_frames_.load()), total_f - 64);
+        win_frames = std::min<size_t>(1024, total_f - start_f);
+        if (win_frames < 64) return;
+        const size_t scratch_samples = win_frames * ch;
+        if (spectrum_scratch_.size() < scratch_samples) {
+            spectrum_scratch_.resize(scratch_samples);
         }
-        if (win_frames >= 64) {
-            int32_t raw_levels[ZLAF_SPECTRUM_BANDS]{};
-            if (zlaf_compute_spectrum_levels(win.data(), win_frames, ch, current_meta_.sample_rate, -72.0, raw_levels) == ZLAF_OK) {
-                std::array<int, 15> arr{};
-                for (size_t i = 0; i < 15; ++i) arr[i] = std::clamp<int>(raw_levels[i], 0, 100);
-                emit spectrum_updated(arr);
-            }
+        const uint8_t *base = active_pcm_.data() + start_f * frame_bytes;
+        for (size_t i = 0; i < win_frames * ch; ++i) {
+            spectrum_scratch_[i] = static_cast<float>(read_pcm_norm(base + i * sw, sw));
         }
     }
 
-    emit changed();
+    int32_t raw_levels[ZLAF_SPECTRUM_BANDS]{};
+    if (zlaf_compute_spectrum_levels(spectrum_scratch_.data(), win_frames, ch, sample_rate, -72.0, raw_levels) != ZLAF_OK) {
+        return;
+    }
+    std::array<int, 15> arr{};
+    bool changed_levels = false;
+    for (size_t i = 0; i < 15; ++i) {
+        const int v = std::clamp<int>(raw_levels[i], 0, 100);
+        /* Light ballistics: attack fast, decay slower to avoid flicker without extra paint load. */
+        const int prev = last_spectrum_levels_[i];
+        const int next = (v >= prev) ? v : prev - std::max(1, (prev - v + 2) / 3);
+        arr[i] = next;
+        if (next != prev) changed_levels = true;
+    }
+    if (!changed_levels) return;
+    last_spectrum_levels_ = arr;
+    emit spectrum_updated(arr);
 }
 
 bool MediaController::shutdown() {

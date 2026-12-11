@@ -38,6 +38,15 @@ def _make_clean_apk(path: Path) -> None:
 
 
 class AuditArtifactsTests(unittest.TestCase):
+    def test_msi_stage_without_qwindows_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "msi-stage"
+            (stage / "platforms").mkdir(parents=True)
+            pe_stub = _make_minimal_pe64()
+            (stage / "platforms" / "qoffscreen.dll").write_bytes(pe_stub)
+            errs = audit_artifacts.validate_windows_msi_stage_platforms(stage)
+            self.assertTrue(any("qwindows.dll" in e for e in errs))
+
     def test_qt6_virtualkeyboard_and_tainted_binaries_flagged_before_prefix_allowlist(self):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp) / "msi-stage"
@@ -89,10 +98,21 @@ class AuditArtifactsTests(unittest.TestCase):
             )
             self.assertEqual(res_allowed.returncode, 0, res_allowed.stderr)
 
-            # 3. Stage containing Qt6VirtualKeyboard.dll must exit with returncode == 1
+            # 3. Stage missing qwindows.dll must exit with returncode == 1
             stage = tdir / "msi-stage"
-            stage.mkdir(parents=True)
+            (stage / "platforms").mkdir(parents=True)
             pe_stub = _make_minimal_pe64()
+            (stage / "platforms" / "qoffscreen.dll").write_bytes(pe_stub)
+            res_no_qwindows = subprocess.run(
+                [sys.executable, str(script), "--msi-stage", str(stage), "--apk", str(apk), "--out-dir", str(out_dir)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_no_qwindows.returncode, 1, res_no_qwindows.stderr)
+            self.assertIn("qwindows.dll", res_no_qwindows.stderr)
+
+            # 4. Stage containing Qt6VirtualKeyboard.dll must exit with returncode == 1
+            (stage / "platforms" / "qwindows.dll").write_bytes(pe_stub)
             (stage / "Qt6Core.dll").write_bytes(pe_stub)
             (stage / "Qt6VirtualKeyboard.dll").write_bytes(pe_stub)
             res_flagged = subprocess.run(
@@ -103,8 +123,9 @@ class AuditArtifactsTests(unittest.TestCase):
             self.assertEqual(res_flagged.returncode, 1, res_flagged.stdout + res_flagged.stderr)
             self.assertIn("Qt6VirtualKeyboard.dll", res_flagged.stdout)
 
-            # 4. Removing Qt6VirtualKeyboard.dll yields exit code 0
+            # 5. Removing Qt6VirtualKeyboard.dll (and dev-only qoffscreen) yields exit code 0
             (stage / "Qt6VirtualKeyboard.dll").unlink()
+            (stage / "platforms" / "qoffscreen.dll").unlink(missing_ok=True)
             res_clean = subprocess.run(
                 [sys.executable, str(script), "--msi-stage", str(stage), "--apk", str(apk), "--out-dir", str(out_dir)],
                 capture_output=True,

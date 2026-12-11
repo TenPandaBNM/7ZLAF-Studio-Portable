@@ -21,6 +21,7 @@
   #include <mfidl.h>
   #include <mfreadwrite.h>
   #include <mferror.h>
+  #include <propidl.h>
 #endif
 
 namespace {
@@ -223,6 +224,33 @@ bool decode_with_media_foundation(
     out_sr = static_cast<uint32_t>(sr);
     out_pcm.clear();
 
+    {
+        PROPVARIANT duration_var;
+        PropVariantInit(&duration_var);
+        UINT64 duration_100ns = 0;
+        if (SUCCEEDED(reader->GetPresentationAttribute(
+                static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE),
+                MF_PD_DURATION,
+                &duration_var)) &&
+            duration_var.vt == VT_UI8) {
+            duration_100ns = duration_var.uhVal.QuadPart;
+        }
+        PropVariantClear(&duration_var);
+        if (duration_100ns > 0 && out_sr > 0) {
+            const uint64_t est_frames = static_cast<uint64_t>(
+                (duration_100ns * static_cast<UINT64>(out_sr)) / 10000000ULL
+            );
+            const uint64_t pcm_est = zlaf_decoder_estimated_pcm_bytes(out_ch, out_sw, est_frames);
+            if (zlaf_decoder_check_ram_budget(pcm_est) != ZLAF_OK) {
+                reader->Release();
+                char mbuf[320];
+                zlaf_decoder_format_budget_exceeded(mbuf, sizeof(mbuf), pcm_est, zlaf_decoder_ram_cap_bytes());
+                err_msg = mbuf;
+                return false;
+            }
+        }
+    }
+
     while (true) {
         if (cancel_flag != nullptr && *cancel_flag != 0) {
             reader->Release();
@@ -310,7 +338,19 @@ ZLAF_API int zlaf_decode_any_audio_file(
     if (ext == ".7zlaf") {
         const int rc = zlaf_decode_file_to_pcm(utf8_path, n_threads, cancel_flag, out_decoded);
         if (rc != ZLAF_OK) {
-            set_err(err_out, err_cap, std::string(".7ZLAF decode failed: ") + zlaf_status_message(rc));
+            if (rc == ZLAF_ERR_OOM) {
+                zlaf_probe_info_t pi{};
+                if (zlaf_probe_file(utf8_path, 0, &pi) == ZLAF_OK) {
+                    const uint64_t pcm_est = zlaf_decoder_estimated_pcm_bytes(
+                        pi.channels, pi.sample_width, pi.num_frames);
+                    zlaf_decoder_format_budget_exceeded(err_out, err_cap, pcm_est, zlaf_decoder_ram_cap_bytes());
+                    zlaf_free_probe_info(&pi);
+                } else {
+                    set_err(err_out, err_cap, "Out of memory: decoder RAM budget exceeded.");
+                }
+            } else {
+                set_err(err_out, err_cap, std::string(".7ZLAF decode failed: ") + zlaf_status_message(rc));
+            }
             return rc;
         }
         // Normalize raw .7ZLAF 1-byte unsigned [0..255] PCM to signed int8_t [-128..127] matching WAV & MediaFoundation
@@ -326,8 +366,21 @@ ZLAF_API int zlaf_decode_any_audio_file(
     }
 
     if (ext == ".wav" || ext == ".wave") {
+        zlaf::WavPcmData probe{};
+        int rc = zlaf::probe_riff_wav_pcm(fpath, probe);
+        if (rc != ZLAF_OK) {
+            set_err(err_out, err_cap, std::string("RIFF WAV probe failed: ") + zlaf_status_message(rc));
+            return rc;
+        }
+        const uint64_t pcm_est = zlaf_decoder_estimated_pcm_bytes(probe.channels, probe.sample_width, probe.num_frames);
+        rc = zlaf_decoder_check_ram_budget(pcm_est);
+        if (rc != ZLAF_OK) {
+            const uint64_t cap = zlaf_decoder_ram_cap_bytes();
+            zlaf_decoder_format_budget_exceeded(err_out, err_cap, pcm_est, cap);
+            return rc;
+        }
         zlaf::WavPcmData wav;
-        const int rc = zlaf::read_riff_wav_pcm(fpath, wav);
+        rc = zlaf::read_riff_wav_pcm(fpath, wav);
         if (rc != ZLAF_OK) {
             set_err(err_out, err_cap, std::string("RIFF WAV decode failed: ") + zlaf_status_message(rc));
             return rc;
@@ -404,6 +457,10 @@ ZLAF_API int zlaf_decode_any_audio_file(
         set_err(err_out, err_cap, "Audio decode cancelled.");
         return ZLAF_ERR_CANCELLED;
     }
+    if (mf_err.rfind("Decoder RAM budget exceeded", 0) == 0) {
+        set_err(err_out, err_cap, mf_err);
+        return ZLAF_ERR_OOM;
+    }
     set_err(err_out, err_cap, mf_err);
     return ZLAF_ERR_UNSUPPORTED;
 #else
@@ -434,6 +491,19 @@ ZLAF_API int zlaf_convert_any_audio_to_v5_file(
 
     const std::filesystem::path src_p = zlaf::path_from_utf8(utf8_in_path);
     if (lower_ext(src_p) == ".wav" || lower_ext(src_p) == ".wave") {
+        zlaf::WavPcmData wav_probe{};
+        int probe_rc = zlaf::probe_riff_wav_pcm(src_p, wav_probe);
+        if (probe_rc != ZLAF_OK) {
+            set_err(err_out, err_cap, zlaf_status_message(probe_rc));
+            return probe_rc;
+        }
+        const uint64_t pcm_est = zlaf_decoder_estimated_pcm_bytes(
+            wav_probe.channels, wav_probe.sample_width, wav_probe.num_frames);
+        probe_rc = zlaf_decoder_check_ram_budget(pcm_est);
+        if (probe_rc != ZLAF_OK) {
+            zlaf_decoder_format_budget_exceeded(err_out, err_cap, pcm_est, zlaf_decoder_ram_cap_bytes());
+            return probe_rc;
+        }
         // Fast direct WAV -> .7ZLAF path (auto-inheriting WAV tags/artwork if caller did not supply overrides)
         zlaf_encode_options_t merged = options ? *options : zlaf_encode_options_t{};
         std::string auto_tags_json;

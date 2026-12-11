@@ -1896,6 +1896,21 @@ ZLAF_API int zlaf_decode_to_pcm_buffer(
     int rc = zlaf_probe_buffer(data, len, 0, &out_decoded->info);
     if (rc != ZLAF_OK) return rc;
 
+    {
+        const uint64_t pcm_est = zlaf_decoder_estimated_pcm_bytes(
+            out_decoded->info.channels,
+            out_decoded->info.sample_width,
+            out_decoded->info.num_frames
+        );
+        if (pcm_est != UINT64_MAX) {
+            rc = zlaf_decoder_check_ram_budget(pcm_est);
+            if (rc != ZLAF_OK) {
+                zlaf_free_probe_info(&out_decoded->info);
+                return rc;
+            }
+        }
+    }
+
     /* Best-effort optional cover-art extraction: corrupt cover art must never abort lossless PCM audio decoding. */
     if (out_decoded->info.version == 5 && len >= 40) {
         const uint32_t tlen = rd_u32(data + 32);

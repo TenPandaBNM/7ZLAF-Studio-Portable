@@ -1542,8 +1542,16 @@ ZLAF_API int zlaf_encode_wav_to_v5_file(
         return ZLAF_ERR_FILE_EXISTS;
     }
 
+    zlaf::WavPcmData wav_probe{};
+    int rc = zlaf::probe_riff_wav_pcm(in_p, wav_probe);
+    if (rc != ZLAF_OK) return rc;
+    const uint64_t pcm_est = zlaf_decoder_estimated_pcm_bytes(
+        wav_probe.channels, wav_probe.sample_width, wav_probe.num_frames);
+    rc = zlaf_decoder_check_ram_budget(pcm_est);
+    if (rc != ZLAF_OK) return rc;
+
     zlaf::WavPcmData wav;
-    int rc = zlaf::read_riff_wav_pcm(in_p, wav);
+    rc = zlaf::read_riff_wav_pcm(in_p, wav);
     if (rc != ZLAF_OK) return rc;
 
     uint8_t *encoded = nullptr;
