@@ -157,12 +157,12 @@ jobs:
           chmod +x "$APPIMAGE_PATH"
           APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE_PATH" --self-test
 
-      - name: Build Linux x86_64 Flatpak (org.kde.Platform 6.12)
+      - name: Build Linux x86_64 Flatpak (org.kde.Platform 6.11)
         if: ${{ inputs.reuse_artifact_run_id == '' }}
         run: |
           set -euo pipefail
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y --noninteractive flathub org.kde.Platform//6.12 org.kde.Sdk//6.12
+          flatpak install --user -y --noninteractive flathub org.kde.Platform//6.11 org.kde.Sdk//6.11
           ZLAF_FLATPAK_USER=1 ZLAF_FLATPAK_DISABLE_ROFILES=1 \
             bash packaging/linux/build_linux_flatpak.sh
           FLATPAK_PATH="$(ls -1 packaging/linux/dist/*.flatpak | head -n 1)"
@@ -233,7 +233,7 @@ jobs:
           - **V6 Multi-Core Lossless Codec & Benchmarks:** \`v6_standard\`, \`v6_potato\`, \`v6_high\`, \`v6_experimental\` (All Threads), and \`classic\` modes with mandatory independent SHA-256 PCM round-trip verification (\`7zlaf-cli verify --tamper\`), bit-exact \`7ZART\` v1/v2/v3 cover-art restoration, and published FLAC \`-5\`/\`-8\`/\`-12\` comparisons.
           - **Whole-Disc CTDB Verify & \`GF(2^16)\` Reed-Solomon Repair + Hardware Optical C2:** Native C++23 CUETools Database verification and \`GF(2^16)\` (\`0x1100B\`) syndrome repair, Win32 SPTD & Linux \`SG_IO\` hardware C2 error-pointer reads, motorized tray load, and strict-TLS MusicBrainz / Cover Art Archive / iTunes lookup.
           - **Bit-Perfect Hardware Audio & Desktop Integration:** Lock-free SPSC WASAPI Exclusive/Shared (Windows 11, with native taskbar thumbnail transport buttons & WinRT SMTC media keys) and Linux PipeWire/PulseAudio + Direct ALSA (\`hw:CARD=...,DEV=...\`, native Wayland only).
-          - **Full WiX v5 MSI Wizard & Linux First-Run Setup:** Per-user Windows x64 MSI (\`0.6.10\`, preserving \`UpgradeCode\` and saved settings), self-contained \`org.kde.Platform//6.12\` Linux x86_64 Flatpak, portable Linux x86_64 Wayland AppImage, and fresh-install Linux setup dialog.
+          - **Full WiX v5 MSI Wizard & Linux First-Run Setup:** Per-user Windows x64 MSI (\`0.6.10\`, preserving \`UpgradeCode\` and saved settings), self-contained \`org.kde.Platform//6.11\` Linux x86_64 Flatpak, portable Linux x86_64 Wayland AppImage, and fresh-install Linux setup dialog.
           - **GPL-Free Android Player (\`7ZLAF-Player-V0.0.0.4-a.apk\`):** Pure Kotlin/Jetpack Compose + \`0BSD\` XZ for Java + Android platform \`MediaExtractor\`/\`MediaCodec\` and \`UncompressedAudioReader\` with full in-app licence text viewer.
 
           ### Third-Party Licence Summary
@@ -249,7 +249,7 @@ jobs:
             printf '| `7ZLAF-Studio-0.0.6.1-beta2-cpp-x64.msi` | Windows 10/11 x64 | `%s` |\n' "${MSI_SHA256,,}" >> "$NOTES_FILE"
           fi
           printf '| `%s` | Linux x86_64 (Wayland AppImage) | `%s` |\n' "$APPIMAGE_FILE" "$APPIMAGE_SHA" >> "$NOTES_FILE"
-          printf '| `%s` | Linux x86_64 (Flatpak `org.kde.Platform//6.12`) | `%s` |\n' "$FLATPAK_FILE" "$FLATPAK_SHA" >> "$NOTES_FILE"
+          printf '| `%s` | Linux x86_64 (Flatpak `org.kde.Platform//6.11`) | `%s` |\n' "$FLATPAK_FILE" "$FLATPAK_SHA" >> "$NOTES_FILE"
           if [[ -n "${APK_SHA256:-}" ]]; then
             printf '| `7ZLAF-Player-V0.0.0.4-a.apk` | Android 8.0+ (`minSdk 26`) | `%s` |\n' "${APK_SHA256,,}" >> "$NOTES_FILE"
           fi
