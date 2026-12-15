@@ -21,9 +21,6 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -32,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -50,6 +48,9 @@ import com.github.tenpandabnm.zlafplayer.queue.FolderFile
 import com.github.tenpandabnm.zlafplayer.queue.QueueItem
 import com.github.tenpandabnm.zlafplayer.queue.QueueStore
 import com.github.tenpandabnm.zlafplayer.queue.findFolderArtwork
+import com.github.tenpandabnm.zlafplayer.ui.AndroidDesignPalettes
+import com.github.tenpandabnm.zlafplayer.ui.AndroidDesignScheme
+import com.github.tenpandabnm.zlafplayer.ui.AndroidThemeMode
 import com.github.tenpandabnm.zlafplayer.ui.PlayerScreen
 import com.github.tenpandabnm.zlafplayer.ui.SettingsScreen
 import com.github.tenpandabnm.zlafplayer.ui.TagEditorDialog
@@ -257,8 +258,8 @@ class MainActivity : ComponentActivity() {
         requestNotificationPermissionIfNeeded()
 
         setContent {
-            val expressiveSupported = supportsExpressiveUi(Build.VERSION.SDK_INT)
-            var expressivePref by remember { mutableStateOf(preferences.expressive) }
+            var designSchemePref by remember { mutableStateOf(preferences.designScheme) }
+            var themeModePref by remember { mutableStateOf(preferences.themeMode) }
             var spectrumPref by remember { mutableStateOf(preferences.spectrumEnabled) }
             var loopPref by remember { mutableStateOf(preferences.loopMode) }
             var shuffleDefaultPref by remember { mutableStateOf(preferences.shuffle) }
@@ -267,19 +268,30 @@ class MainActivity : ComponentActivity() {
             var eqGains by remember { mutableStateOf(preferences.effectiveEqGains()) }
             var onlineLookupPref by remember { mutableStateOf(preferences.onlineLookupEnabled) }
 
-            val expressiveEnabled = expressiveSupported && expressivePref
-            val lightSystemBars = expressiveEnabled && !isSystemInDarkTheme()
+            val systemDark = isSystemInDarkTheme()
+            val resolvedDark = themeModePref.resolveIsDark(systemDark)
+            val styleMetrics = AndroidDesignPalettes.metricsFor(designSchemePref, Build.VERSION.SDK_INT)
+            val expressiveMotion = styleMetrics.useExpressiveMotion
             var showSettings by remember { mutableStateOf(false) }
 
-            SideEffect {
-                WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = lightSystemBars
-            }
-            PlayerTheme(expressiveEnabled) {
-                Surface(Modifier.fillMaxSize()) {
+            PlayerTheme(designScheme = designSchemePref, isDark = resolvedDark) {
+                val barBgArgb = MaterialTheme.colorScheme.background.toArgb()
+                val lightSystemBars = !resolvedDark
+                SideEffect {
+                    @Suppress("DEPRECATION")
+                    window.statusBarColor = barBgArgb
+                    @Suppress("DEPRECATION")
+                    window.navigationBarColor = barBgArgb
+                    val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+                    insetsController.isAppearanceLightStatusBars = lightSystemBars
+                    insetsController.isAppearanceLightNavigationBars = lightSystemBars
+                }
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     when {
                         showSettings -> SettingsScreen(
-                            expressiveEnabled = expressiveEnabled,
-                            expressiveSupported = expressiveSupported,
+                            designScheme = designSchemePref,
+                            themeMode = themeModePref,
+                            resolvedIsDark = resolvedDark,
                             spectrumEnabled = spectrumPref,
                             loopMode = loopPref,
                             shuffleDefault = shuffleDefaultPref,
@@ -288,9 +300,13 @@ class MainActivity : ComponentActivity() {
                             eqGains = eqGains,
                             onlineLookupEnabled = onlineLookupPref,
                             onBack = { showSettings = false },
-                            onExpressiveChange = {
-                                expressivePref = it
-                                preferences.expressive = it
+                            onDesignSchemeChange = {
+                                designSchemePref = it
+                                preferences.designScheme = it
+                            },
+                            onThemeModeChange = {
+                                themeModePref = it
+                                preferences.themeMode = it
                             },
                             onSpectrumChange = {
                                 spectrumPref = it
@@ -353,7 +369,8 @@ class MainActivity : ComponentActivity() {
                             taggableV5 = playback.taggableV5 && !playback.loading,
                             spectrumTap = playerService?.spectrumTap(),
                             error = playback.error,
-                            expressiveEnabled = expressiveEnabled,
+                            expressiveEnabled = expressiveMotion,
+                            isDarkTheme = resolvedDark,
                             onOpenSettings = { showSettings = true },
                             onOpenTagEditor = {
                                 if (playback.taggableV5 && !playback.loading) {
@@ -627,12 +644,19 @@ internal fun supportsExpressiveUi(sdkInt: Int): Boolean = sdkInt >= Build.VERSIO
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun PlayerTheme(expressive: Boolean, content: @Composable () -> Unit) {
-    if (expressive) {
-        val context = LocalContext.current
-        val colors = if (isSystemInDarkTheme()) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        MaterialExpressiveTheme(colorScheme = colors, content = content)
+private fun PlayerTheme(
+    designScheme: AndroidDesignScheme,
+    isDark: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val context = LocalContext.current
+    val sdkInt = Build.VERSION.SDK_INT
+    val colors = AndroidDesignPalettes.colorSchemeFor(designScheme, isDark, context, sdkInt)
+    val shapes = AndroidDesignPalettes.shapesFor(designScheme, sdkInt)
+    val metrics = AndroidDesignPalettes.metricsFor(designScheme, sdkInt)
+    if (metrics.useExpressiveMotion) {
+        MaterialExpressiveTheme(colorScheme = colors, shapes = shapes, content = content)
     } else {
-        MaterialTheme(colorScheme = darkColorScheme(), content = content)
+        MaterialTheme(colorScheme = colors, shapes = shapes, content = content)
     }
 }

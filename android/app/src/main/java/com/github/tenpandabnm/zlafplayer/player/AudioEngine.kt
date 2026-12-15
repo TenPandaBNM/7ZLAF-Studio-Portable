@@ -10,12 +10,18 @@ import android.os.SystemClock
 import com.github.tenpandabnm.zlafplayer.decoder.DecodedAudio
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.math.abs
 
 class AudioEngine {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val stateLock = ReentrantLock()
+    private val stateCondition = stateLock.newCondition()
+
     @Volatile
     private var track: AudioTrack? = null
     @Volatile
@@ -24,6 +30,11 @@ class AudioEngine {
     private var stopToken: AtomicBoolean? = null
     @Volatile
     private var shouldPlay: Boolean = true
+    @Volatile
+    private var activeBaseStartFrame: Int = 0
+    @Volatile
+    private var activeNumFrames: Int = 0
+
     private var currentAudio: DecodedAudio? = null
     private var startFrame = 0
     private val equalizer = RbjPeakingEqualizer()
@@ -58,6 +69,36 @@ class AudioEngine {
     var onPlaybackError: ((Exception) -> Unit)? = null
 
     private fun effectiveVolume(): Float = if (muted) 0f else volume
+
+    fun hasActiveTrack(): Boolean =
+        track != null && playbackThread?.isAlive == true && stopToken?.get() == false
+
+    fun currentPlayedFrame(): Int? {
+        val activeTrack = track ?: return null
+        val total = activeNumFrames
+        if (total <= 0 || activeTrack.state != AudioTrack.STATE_INITIALIZED) return null
+        val base = activeBaseStartFrame
+        val head = runCatching { activeTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL }
+            .getOrDefault(0L)
+        return (base.toLong() + head)
+            .coerceIn(base.toLong(), total.toLong())
+            .toInt()
+    }
+
+    private fun awaitShouldPlay(cancelled: AtomicBoolean): Boolean {
+        if (cancelled.get()) return false
+        if (shouldPlay) return true
+        stateLock.withLock {
+            while (!shouldPlay && !cancelled.get()) {
+                try {
+                    stateCondition.await(50L, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    if (cancelled.get()) return false
+                }
+            }
+            return !cancelled.get()
+        }
+    }
 
     fun play(audio: DecodedAudio, fromFrame: Int = 0) {
         stop(keepSpectrum = false, clearAudio = true)
@@ -108,8 +149,10 @@ class AudioEngine {
             throw IOException("AudioTrack initialization failed")
         }
         newTrack.setVolume(effectiveVolume())
-        track = newTrack
         val baseStartFrame = startFrame
+        activeBaseStartFrame = baseStartFrame
+        activeNumFrames = audio.numFrames
+        track = newTrack
         onPositionChanged?.invoke(baseStartFrame, audio.numFrames)
 
         val frameSize = audio.channels * audio.sampleWidth
@@ -122,8 +165,10 @@ class AudioEngine {
             ByteArray(audio.channels * chunkFrames * audio.sampleWidth)
         }
         val cancelled = AtomicBoolean(false)
-        stopToken = cancelled
-        shouldPlay = true
+        stateLock.withLock {
+            stopToken = cancelled
+            shouldPlay = true
+        }
 
         val worker = Thread(
             {
@@ -138,7 +183,7 @@ class AudioEngine {
                 var lastUiPostElapsedMs = 0L
 
                 fun schedulePositionPublish(played: Int, force: Boolean = false) {
-                    if (cancelled.get()) return
+                    if (cancelled.get() || !shouldPlay) return
                     val now = SystemClock.elapsedRealtime()
                     if (!force && now - lastUiPostElapsedMs < POSITION_PUBLISH_INTERVAL_MS) return
                     lastUiPostElapsedMs = now
@@ -146,27 +191,53 @@ class AudioEngine {
                     if (uiPostPending.compareAndSet(false, true)) {
                         mainHandler.post {
                             uiPostPending.set(false)
-                            if (!cancelled.get()) {
+                            if (!cancelled.get() && shouldPlay && track === newTrack) {
                                 onPositionChanged?.invoke(latestPlayedForUi.get(), audio.numFrames)
                             }
                         }
                     }
                 }
 
-                fun currentPlayedFrame(): Int {
+                fun trackPlayedFrame(): Int {
                     val head = newTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL
                     return (baseStartFrame.toLong() + head)
                         .coerceIn(baseStartFrame.toLong(), audio.numFrames.toLong())
                         .toInt()
                 }
 
-                fun startTrackIfReady(writtenFrames: Int, finishedWriting: Boolean) {
+                fun ensurePlayingWhenReady() {
+                    if (startedPlayback && shouldPlay && !cancelled.get() &&
+                        newTrack.playState != AudioTrack.PLAYSTATE_PLAYING
+                    ) {
+                        newTrack.play()
+                    }
+                }
+
+                fun startTrackIfReady(writtenFrames: Int, finishedWriting: Boolean, forceStart: Boolean = false) {
                     if (!startedPlayback && !cancelled.get()) {
                         val queued = writtenFrames - baseStartFrame
-                        if (queued >= prefillTargetFrames || finishedWriting) {
+                        if (forceStart || queued >= prefillTargetFrames || finishedWriting) {
                             startedPlayback = true
                             if (shouldPlay) {
                                 newTrack.play()
+                            }
+                        }
+                    } else {
+                        ensurePlayingWhenReady()
+                    }
+                }
+
+                val onZeroWrite: () -> Unit = {
+                    if (!cancelled.get() && shouldPlay) {
+                        if (!startedPlayback) {
+                            startedPlayback = true
+                            newTrack.play()
+                        } else if (newTrack.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                            newTrack.play()
+                        } else {
+                            try {
+                                Thread.sleep(5L)
+                            } catch (_: InterruptedException) {
                             }
                         }
                     }
@@ -184,29 +255,33 @@ class AudioEngine {
                             input.seek(baseStartFrame.toLong() * frameSize.toLong())
                             val buffer = ByteArray(frameSize * chunkFrames)
                             while (writtenFrames < audio.numFrames && !cancelled.get()) {
+                                if (!awaitShouldPlay(cancelled)) break
+                                ensurePlayingWhenReady()
                                 val frames = minOf(chunkFrames, audio.numFrames - writtenFrames)
                                 if (prog != null && !prog.awaitFrames(writtenFrames + frames, cancelled)) {
                                     break
                                 }
                                 val byteCount = frames * frameSize
                                 input.readFully(buffer, 0, byteCount)
-                                val written = processAndWriteChunk(
-                                    newTrack,
-                                    buffer,
-                                    0,
-                                    byteCount,
-                                    audio.sampleWidth,
-                                    audio.channels,
-                                    encoding,
-                                    floatScratch,
-                                    writeByteScratch,
+                                val completedChunk = processAndWriteChunk(
+                                    audioTrack = newTrack,
+                                    pcm = buffer,
+                                    offset = 0,
+                                    byteCount = byteCount,
+                                    sampleWidth = audio.sampleWidth,
+                                    channels = audio.channels,
+                                    encoding = encoding,
+                                    floatScratch = floatScratch,
+                                    writeByteScratch = writeByteScratch,
+                                    cancelled = cancelled,
+                                    onBeforeWrite = ::ensurePlayingWhenReady,
+                                    onZeroWrite = onZeroWrite,
                                 )
-                                if (cancelled.get()) break
-                                if (written < 0) throw IOException("AudioTrack write failed: $written")
+                                if (!completedChunk || cancelled.get()) break
                                 writtenFrames += frames
                                 startTrackIfReady(writtenFrames, writtenFrames >= audio.numFrames)
-                                if (startedPlayback) {
-                                    schedulePositionPublish(currentPlayedFrame())
+                                if (startedPlayback && shouldPlay) {
+                                    schedulePositionPublish(trackPlayedFrame())
                                 }
                             }
                         }
@@ -214,25 +289,29 @@ class AudioEngine {
                         var offset = pcmOffset
                         val maxBytes = frameSize * chunkFrames
                         while (offset < audio.pcm.size && !cancelled.get()) {
+                            if (!awaitShouldPlay(cancelled)) break
+                            ensurePlayingWhenReady()
                             val count = minOf(maxBytes, audio.pcm.size - offset)
-                            val written = processAndWriteChunk(
-                                newTrack,
-                                audio.pcm,
-                                offset,
-                                count,
-                                audio.sampleWidth,
-                                audio.channels,
-                                encoding,
-                                floatScratch,
-                                writeByteScratch,
+                            val completedChunk = processAndWriteChunk(
+                                audioTrack = newTrack,
+                                pcm = audio.pcm,
+                                offset = offset,
+                                byteCount = count,
+                                sampleWidth = audio.sampleWidth,
+                                channels = audio.channels,
+                                encoding = encoding,
+                                floatScratch = floatScratch,
+                                writeByteScratch = writeByteScratch,
+                                cancelled = cancelled,
+                                onBeforeWrite = ::ensurePlayingWhenReady,
+                                onZeroWrite = onZeroWrite,
                             )
-                            if (cancelled.get()) break
-                            if (written < 0) throw IOException("AudioTrack write failed: $written")
+                            if (!completedChunk || cancelled.get()) break
                             offset += count
                             writtenFrames = (offset / frameSize).coerceAtMost(audio.numFrames)
                             startTrackIfReady(writtenFrames, offset >= audio.pcm.size)
-                            if (startedPlayback) {
-                                schedulePositionPublish(currentPlayedFrame())
+                            if (startedPlayback && shouldPlay) {
+                                schedulePositionPublish(trackPlayedFrame())
                             }
                         }
                     }
@@ -241,7 +320,16 @@ class AudioEngine {
                         val targetHead = (audio.numFrames - baseStartFrame).coerceAtLeast(0).toLong()
                         var lastHead = -1L
                         var stallTicks = 0
-                        while (!cancelled.get() && newTrack.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                        while (!cancelled.get()) {
+                            if (!shouldPlay || newTrack.playState == AudioTrack.PLAYSTATE_PAUSED) {
+                                stallTicks = 0
+                                if (!awaitShouldPlay(cancelled)) break
+                                ensurePlayingWhenReady()
+                                continue
+                            }
+                            if (newTrack.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                                break
+                            }
                             val head = newTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL
                             val played = (baseStartFrame.toLong() + head)
                                 .coerceIn(baseStartFrame.toLong(), audio.numFrames.toLong())
@@ -259,7 +347,7 @@ class AudioEngine {
                         }
                         if (!cancelled.get()) {
                             mainHandler.post {
-                                if (!cancelled.get()) {
+                                if (!cancelled.get() && track === newTrack) {
                                     onPositionChanged?.invoke(audio.numFrames, audio.numFrames)
                                     onCompleted?.invoke()
                                 }
@@ -271,11 +359,15 @@ class AudioEngine {
                 } catch (oom: OutOfMemoryError) {
                     if (!cancelled.get()) {
                         val err = IOException("Out of memory during audio playback", oom)
-                        mainHandler.post { if (!cancelled.get()) onPlaybackError?.invoke(err) }
+                        mainHandler.post {
+                            if (!cancelled.get() && track === newTrack) onPlaybackError?.invoke(err)
+                        }
                     }
                 } catch (error: Exception) {
                     if (!cancelled.get()) {
-                        mainHandler.post { if (!cancelled.get()) onPlaybackError?.invoke(error) }
+                        mainHandler.post {
+                            if (!cancelled.get() && track === newTrack) onPlaybackError?.invoke(error)
+                        }
                     }
                 }
             },
@@ -286,14 +378,33 @@ class AudioEngine {
         worker.start()
     }
 
-    fun pause() {
-        shouldPlay = false
-        track?.pause()
+    fun pause(): Int? {
+        val activeTrack = stateLock.withLock {
+            shouldPlay = false
+            stateCondition.signalAll()
+            track
+        }
+        if (activeTrack != null && activeTrack.state == AudioTrack.STATE_INITIALIZED) {
+            runCatching { activeTrack.pause() }
+        }
+        stateLock.withLock {
+            stateCondition.signalAll()
+        }
+        return currentPlayedFrame()
     }
 
     fun resume() {
-        shouldPlay = true
-        track?.play()
+        val activeTrack = stateLock.withLock {
+            shouldPlay = true
+            stateCondition.signalAll()
+            track
+        }
+        if (activeTrack != null && activeTrack.state == AudioTrack.STATE_INITIALIZED) {
+            runCatching { activeTrack.play() }
+        }
+        stateLock.withLock {
+            stateCondition.signalAll()
+        }
     }
 
     fun seek(frame: Int) {
@@ -302,12 +413,17 @@ class AudioEngine {
     }
 
     fun stop(keepSpectrum: Boolean = true, clearAudio: Boolean = true) {
-        stopToken?.set(true)
-        stopToken = null
-        val oldThread = playbackThread
-        playbackThread = null
-        val oldTrack = track
-        track = null
+        val oldThread: Thread?
+        val oldTrack: AudioTrack?
+        stateLock.withLock {
+            stopToken?.set(true)
+            stopToken = null
+            oldThread = playbackThread
+            playbackThread = null
+            oldTrack = track
+            track = null
+            stateCondition.signalAll()
+        }
         if (oldTrack != null) {
             if (oldTrack.state == AudioTrack.STATE_INITIALIZED) {
                 runCatching { oldTrack.pause() }
@@ -322,6 +438,8 @@ class AudioEngine {
         oldTrack?.release()
         if (clearAudio) {
             currentAudio = null
+            activeBaseStartFrame = 0
+            activeNumFrames = 0
         }
         if (!keepSpectrum) spectrumTap.clear()
         equalizer.reset()
@@ -341,7 +459,10 @@ class AudioEngine {
         encoding: Int,
         floatScratch: FloatArray,
         writeByteScratch: ByteArray,
-    ): Int {
+        cancelled: AtomicBoolean,
+        onBeforeWrite: () -> Unit,
+        onZeroWrite: () -> Unit,
+    ): Boolean {
         // Bit-exact direct integer fast path when 10-band EQ is bypassed (avoids redundant
         // ByteArray -> FloatArray -> ByteArray round-trip on 8/16-bit PCM).
         if (equalizer.bypassed && (encoding == AudioFormat.ENCODING_PCM_16BIT || encoding == AudioFormat.ENCODING_PCM_8BIT)) {
@@ -355,10 +476,28 @@ class AudioEngine {
                 }
                 spectrumTap.push(floatScratch, sampleCount, channels)
             }
-            return audioTrack.write(pcm, offset, byteCount, AudioTrack.WRITE_BLOCKING)
+            return writeAllLoop(
+                totalUnits = byteCount,
+                cancelled = cancelled,
+                awaitPlayable = ::awaitShouldPlay,
+                onBeforeWrite = onBeforeWrite,
+                onZeroWrite = onZeroWrite,
+            ) { done, remaining ->
+                audioTrack.write(pcm, offset + done, remaining, AudioTrack.WRITE_BLOCKING)
+            }
         }
         val sampleCount = processChunk(pcm, offset, byteCount, sampleWidth, channels, floatScratch)
-        return writeProcessed(audioTrack, floatScratch, sampleCount, encoding, sampleWidth, writeByteScratch)
+        return writeProcessed(
+            audioTrack = audioTrack,
+            samples = floatScratch,
+            sampleCount = sampleCount,
+            encoding = encoding,
+            sampleWidth = sampleWidth,
+            byteScratch = writeByteScratch,
+            cancelled = cancelled,
+            onBeforeWrite = onBeforeWrite,
+            onZeroWrite = onZeroWrite,
+        )
     }
 
     private fun processChunk(
@@ -386,7 +525,7 @@ class AudioEngine {
                     val u = (pcm[p].toInt() and 0xff) or
                         ((pcm[p + 1].toInt() and 0xff) shl 8) or
                         ((pcm[p + 2].toInt() and 0xff) shl 16)
-                    val s = if ((u and 0x800000) != 0) (u or -0x1000000) else u
+                    val s = if ((u and 0x800000) != 0) u or -0x1000000 else u
                     out[i] = s * INV_8388608F
                     p += 3
                 }
@@ -420,9 +559,20 @@ class AudioEngine {
         encoding: Int,
         sampleWidth: Int,
         byteScratch: ByteArray,
-    ): Int = when {
+        cancelled: AtomicBoolean,
+        onBeforeWrite: () -> Unit,
+        onZeroWrite: () -> Unit,
+    ): Boolean = when {
         encoding == AudioFormat.ENCODING_PCM_FLOAT -> {
-            audioTrack.write(samples, 0, sampleCount, AudioTrack.WRITE_BLOCKING)
+            writeAllLoop(
+                totalUnits = sampleCount,
+                cancelled = cancelled,
+                awaitPlayable = ::awaitShouldPlay,
+                onBeforeWrite = onBeforeWrite,
+                onZeroWrite = onZeroWrite,
+            ) { done, remaining ->
+                audioTrack.write(samples, done, remaining, AudioTrack.WRITE_BLOCKING)
+            }
         }
         sampleWidth == 2 -> {
             val byteLen = sampleCount * 2
@@ -433,14 +583,30 @@ class AudioEngine {
                 byteScratch[bi++] = (s and 0xff).toByte()
                 byteScratch[bi++] = ((s shr 8) and 0xff).toByte()
             }
-            audioTrack.write(byteScratch, 0, byteLen, AudioTrack.WRITE_BLOCKING)
+            writeAllLoop(
+                totalUnits = byteLen,
+                cancelled = cancelled,
+                awaitPlayable = ::awaitShouldPlay,
+                onBeforeWrite = onBeforeWrite,
+                onZeroWrite = onZeroWrite,
+            ) { done, remaining ->
+                audioTrack.write(byteScratch, done, remaining, AudioTrack.WRITE_BLOCKING)
+            }
         }
         sampleWidth == 1 -> {
             for (i in 0 until sampleCount) {
                 val clean = if (samples[i].isFinite()) samples[i].coerceIn(-1f, 1f) else 0f
                 byteScratch[i] = (clean * 127f + 128f).toInt().toByte()
             }
-            audioTrack.write(byteScratch, 0, sampleCount, AudioTrack.WRITE_BLOCKING)
+            writeAllLoop(
+                totalUnits = sampleCount,
+                cancelled = cancelled,
+                awaitPlayable = ::awaitShouldPlay,
+                onBeforeWrite = onBeforeWrite,
+                onZeroWrite = onZeroWrite,
+            ) { done, remaining ->
+                audioTrack.write(byteScratch, done, remaining, AudioTrack.WRITE_BLOCKING)
+            }
         }
         else -> throw IOException("Unsupported write format")
     }
@@ -475,6 +641,37 @@ class AudioEngine {
         private const val INV_32768F = 1.0f / 32768.0f
         private const val INV_8388608F = 1.0f / 8388608.0f
         private const val INV_2147483648F = 1.0f / 2147483648.0f
+
+        /**
+         * Writes all [totalUnits] (bytes or float samples) across pause/resume boundaries.
+         * On Android (especially Samsung One UI / Android 15-16), `AudioTrack.write(..., WRITE_BLOCKING)`
+         * unblocks immediately and returns `0` (or a partial count `< remaining`) whenever `AudioTrack.pause()`
+         * transitions the track out of `PLAYSTATE_PLAYING`. Looping with [awaitPlayable] prevents advancing
+         * the file cursor on `0`/partial writes and avoids dropping samples or jumping to end-of-track.
+         */
+        internal inline fun writeAllLoop(
+            totalUnits: Int,
+            cancelled: AtomicBoolean,
+            awaitPlayable: (AtomicBoolean) -> Boolean,
+            onBeforeWrite: () -> Unit = {},
+            onZeroWrite: () -> Unit = {},
+            writeSlice: (done: Int, remaining: Int) -> Int,
+        ): Boolean {
+            var done = 0
+            while (done < totalUnits) {
+                if (!awaitPlayable(cancelled)) return false
+                onBeforeWrite()
+                val written = writeSlice(done, totalUnits - done)
+                if (cancelled.get()) return false
+                if (written < 0) throw IOException("AudioTrack write failed: $written")
+                if (written == 0) {
+                    onZeroWrite()
+                    continue
+                }
+                done += written
+            }
+            return true
+        }
 
         fun softClip(x: Float): Float = RbjPeakingEqualizer.softClip(x)
 

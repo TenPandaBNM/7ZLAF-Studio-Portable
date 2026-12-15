@@ -1,6 +1,7 @@
 package com.github.tenpandabnm.zlafplayer.ui
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -107,6 +108,7 @@ fun PlayerScreen(
     spectrumTap: SpectrumTap?,
     error: String?,
     expressiveEnabled: Boolean,
+    isDarkTheme: Boolean = true,
     onOpenSettings: () -> Unit,
     onOpenTagEditor: () -> Unit,
     onCycleLoop: () -> Unit,
@@ -126,12 +128,15 @@ fun PlayerScreen(
         val useTwoPane = maxWidth >= 840.dp || (maxWidth >= 700.dp && maxWidth > maxHeight)
         if (useTwoPane) {
             Row(Modifier.fillMaxSize()) {
-                QueuePanel(queue, currentIndex, onSelect, onOpenFiles, onOpenFolder, onClearQueue, Modifier.weight(0.36f).fillMaxHeight())
+                QueuePanel(
+                    queue, currentIndex, expressiveEnabled, onSelect, onOpenFiles, onOpenFolder, onClearQueue,
+                    Modifier.weight(0.36f).fillMaxHeight(),
+                )
                 PlayerPanel(
                     title, artist, album, year, genre, encoderGeneration, encoderBackend, encoderMode,
                     artwork, position, duration, sampleRate, bitDepth, playing, decoding, currentIndex,
                     loopMode, shuffle, volume, muted, spectrumEnabled, taggableV5, spectrumTap, error,
-                    expressiveEnabled, onPlayPause, onPrevious, onNext, onSeek, onCycleLoop, onToggleShuffle,
+                    expressiveEnabled, isDarkTheme, onPlayPause, onPrevious, onNext, onSeek, onCycleLoop, onToggleShuffle,
                     onVolumeChange, onToggleMute, onOpenSettings, onOpenTagEditor,
                     Modifier.weight(0.64f).fillMaxHeight(),
                 )
@@ -142,12 +147,12 @@ fun PlayerScreen(
                     title, artist, album, year, genre, encoderGeneration, encoderBackend, encoderMode,
                     artwork, position, duration, sampleRate, bitDepth, playing, decoding, currentIndex,
                     loopMode, shuffle, volume, muted, spectrumEnabled, taggableV5, spectrumTap, error,
-                    expressiveEnabled, onPlayPause, onPrevious, onNext, onSeek, onCycleLoop, onToggleShuffle,
+                    expressiveEnabled, isDarkTheme, onPlayPause, onPrevious, onNext, onSeek, onCycleLoop, onToggleShuffle,
                     onVolumeChange, onToggleMute, onOpenSettings, onOpenTagEditor,
                     Modifier.fillMaxWidth().weight(0.68f),
                 )
                 QueuePanel(
-                    queue, currentIndex, onSelect, onOpenFiles, onOpenFolder, onClearQueue,
+                    queue, currentIndex, expressiveEnabled, onSelect, onOpenFiles, onOpenFolder, onClearQueue,
                     Modifier.fillMaxWidth().weight(0.32f).heightIn(min = 136.dp, max = 250.dp),
                 )
             }
@@ -183,6 +188,7 @@ private fun PlayerPanel(
     spectrumTap: SpectrumTap?,
     error: String?,
     expressiveEnabled: Boolean,
+    isDarkTheme: Boolean,
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
@@ -272,9 +278,19 @@ private fun PlayerPanel(
                 verticalArrangement = Arrangement.Center,
             ) {
                 Box(Modifier.size(artworkSize), contentAlignment = Alignment.Center) {
-                    Surface(Modifier.fillMaxSize(), shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceVariant) {
+                    val artBorder = if (!isDarkTheme) {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    } else {
+                        null
+                    }
+                    Surface(
+                        Modifier.fillMaxSize(),
+                        shape = MaterialTheme.shapes.extraLarge,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = artBorder,
+                    ) {
                         if (bitmap == null) {
-                            val logo = if (expressiveEnabled) {
+                            val logo = if (expressiveEnabled || !isDarkTheme) {
                                 val source = ImageVector.vectorResource(R.drawable.player_logo_vector)
                                 val primary = MaterialTheme.colorScheme.primary
                                 val detail = MaterialTheme.colorScheme.onSurface
@@ -328,7 +344,11 @@ private fun PlayerPanel(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceVariant) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                ) {
                     Text(
                         subtitle,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = if (compact) 2.dp else 4.dp),
@@ -390,9 +410,10 @@ private fun PlayerPanel(
                         FilledTonalButton(onClick = onPlayPause, shapes = ButtonDefaults.shapes()) { Text(if (playing) "Pause" else "Play", maxLines = 1) }
                         Button(onClick = onNext, shapes = ButtonDefaults.shapes()) { Text("Next", maxLines = 1) }
                     } else {
-                        Button(onClick = onPrevious) { Text("Prev", maxLines = 1) }
-                        FilledTonalButton(onClick = onPlayPause) { Text(if (playing) "Pause" else "Play", maxLines = 1) }
-                        Button(onClick = onNext) { Text("Next", maxLines = 1) }
+                        val btnShape = MaterialTheme.shapes.medium
+                        Button(onClick = onPrevious, shape = btnShape) { Text("Prev", maxLines = 1) }
+                        FilledTonalButton(onClick = onPlayPause, shape = btnShape) { Text(if (playing) "Pause" else "Play", maxLines = 1) }
+                        Button(onClick = onNext, shape = btnShape) { Text("Next", maxLines = 1) }
                     }
                     FilledTonalIconButton(onClick = onToggleShuffle, modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)) {
                         Icon(Icons.Outlined.Shuffle, contentDescription = "Shuffle", tint = if (shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
@@ -519,6 +540,7 @@ private fun formatTime(frames: Int, sampleRate: Int): String {
 private fun QueuePanel(
     queue: List<QueueItem>,
     currentIndex: Int,
+    expressiveEnabled: Boolean,
     onSelect: (Int) -> Unit,
     onOpenFiles: () -> Unit,
     onOpenFolder: () -> Unit,
@@ -531,9 +553,16 @@ private fun QueuePanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Button(onClick = onOpenFiles) { Text("Open files", maxLines = 1) }
-            OutlinedButton(onClick = onOpenFolder) { Text("Open folder", maxLines = 1) }
-            OutlinedButton(onClick = onClearQueue, enabled = queue.isNotEmpty()) { Text("Clear queue", maxLines = 1) }
+            if (expressiveEnabled) {
+                Button(onClick = onOpenFiles) { Text("Open files", maxLines = 1) }
+                OutlinedButton(onClick = onOpenFolder) { Text("Open folder", maxLines = 1) }
+                OutlinedButton(onClick = onClearQueue, enabled = queue.isNotEmpty()) { Text("Clear queue", maxLines = 1) }
+            } else {
+                val btnShape = MaterialTheme.shapes.medium
+                Button(onClick = onOpenFiles, shape = btnShape) { Text("Open files", maxLines = 1) }
+                OutlinedButton(onClick = onOpenFolder, shape = btnShape) { Text("Open folder", maxLines = 1) }
+                OutlinedButton(onClick = onClearQueue, enabled = queue.isNotEmpty(), shape = btnShape) { Text("Clear queue", maxLines = 1) }
+            }
         }
         Spacer(Modifier.height(8.dp))
         Text("Queue", style = MaterialTheme.typography.titleMedium)

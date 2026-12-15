@@ -1,7 +1,10 @@
 package com.github.tenpandabnm.zlafplayer.ui
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +12,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,20 +30,26 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.BrightnessAuto
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Equalizer
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +65,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
@@ -96,24 +107,12 @@ private data class RootCategoryItem(
 
 private const val REPO_URL = "https://github.com/TenPandaBNM/7ZLAF-Studio-Portable"
 
-/**
- * Android 15/16 Material 3 segmented card shape:
- * outer group edges use 24.dp rounding while adjacent inner edges use 4.dp with 2.dp spacing.
- */
-private fun segmentedItemShape(index: Int, count: Int): Shape {
-    if (count <= 1) return RoundedCornerShape(24.dp)
-    return when (index) {
-        0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 4.dp, bottomEnd = 4.dp)
-        count - 1 -> RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
-        else -> RoundedCornerShape(4.dp)
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
-    expressiveEnabled: Boolean,
-    expressiveSupported: Boolean,
+    designScheme: AndroidDesignScheme,
+    themeMode: AndroidThemeMode,
+    resolvedIsDark: Boolean,
     spectrumEnabled: Boolean,
     loopMode: LoopMode,
     shuffleDefault: Boolean,
@@ -122,7 +121,8 @@ fun SettingsScreen(
     eqGains: FloatArray,
     onlineLookupEnabled: Boolean,
     onBack: () -> Unit,
-    onExpressiveChange: (Boolean) -> Unit,
+    onDesignSchemeChange: (AndroidDesignScheme) -> Unit,
+    onThemeModeChange: (AndroidThemeMode) -> Unit,
     onSpectrumChange: (Boolean) -> Unit,
     onLoopChange: (LoopMode) -> Unit,
     onShuffleDefaultChange: (Boolean) -> Unit,
@@ -147,9 +147,26 @@ fun SettingsScreen(
 
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
+    val sdkInt = Build.VERSION.SDK_INT
     var localGains by remember(eqPreset, eqGains) { mutableStateOf(eqGains.copyOf()) }
 
-    val cardColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.52f)
+    val metrics = AndroidDesignPalettes.metricsFor(designScheme, sdkInt)
+    val resolvedScheme = designScheme.resolve(sdkInt)
+    val cardColor = if (resolvedIsDark) {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (metrics.useSegmentedGroups) 0.55f else 0.85f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
+    val borderAlpha = if (resolvedIsDark) metrics.cardBorderAlphaDark else metrics.cardBorderAlphaLight
+    val cardBorder = if (borderAlpha > 0.01f) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = borderAlpha))
+    } else {
+        null
+    }
+    val groupSpacing = if (metrics.useSegmentedGroups) 2.dp else 0.dp
+    val singleCardShape = RoundedCornerShape(metrics.groupOuterRadiusDp.dp)
+    val pillShape = RoundedCornerShape(metrics.pillRadiusDp.dp)
+
     val pageTitle = when (page) {
         SettingsPage.ROOT -> "Settings"
         SettingsPage.APPEARANCE -> "Display & appearance"
@@ -167,50 +184,75 @@ fun SettingsScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Android 16 style top bar with circular tonal back button
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // Era-aware top bar (colored Material 1 toolbar on Oreo, Holo Blue rule on Holo, circular pill on M3/16)
+        val coloredBar = metrics.hasColoredTopBarPreview && page != SettingsPage.ROOT
+        Surface(
+            color = if (coloredBar) MaterialTheme.colorScheme.primary else Color.Transparent,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Surface(
-                onClick = handleBack,
-                shape = CircleShape,
-                color = cardColor,
-                modifier = Modifier.size(38.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.AutoMirrored.Outlined.ArrowBack,
-                        contentDescription = "Back",
-                        modifier = Modifier.size(20.dp),
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val backShape = if (metrics.pillRadiusDp >= 20) CircleShape else RoundedCornerShape(metrics.buttonRadiusDp.dp)
+                    Surface(
+                        onClick = handleBack,
+                        shape = backShape,
+                        color = if (coloredBar) {
+                            MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f)
+                        } else {
+                            cardColor
+                        },
+                        border = if (coloredBar) null else cardBorder,
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = "Back",
+                                tint = if (coloredBar) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        text = pageTitle,
+                        color = if (coloredBar) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onBackground,
+                        style = if (page == SettingsPage.ROOT) {
+                            MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                        } else {
+                            MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (metrics.hasSharpHoloRule) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .background(MaterialTheme.colorScheme.primary),
                     )
                 }
             }
-            Spacer(Modifier.width(14.dp))
-            Text(
-                text = pageTitle,
-                style = if (page == SettingsPage.ROOT) {
-                    MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
-                } else {
-                    MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
 
         when (page) {
             SettingsPage.ROOT -> {
                 val loopLabel = loopMode.name.lowercase().replaceFirstChar { it.uppercase() }
+                val modeLabel = "${themeMode.label} (${if (resolvedIsDark) "Dark" else "Light"})"
                 val groups = listOf(
                     listOf(
                         RootCategoryItem(
                             page = SettingsPage.APPEARANCE,
                             title = "Display & appearance",
-                            subtitle = "Material 3 Expressive • Spectrum ${if (spectrumEnabled) "on" else "off"}",
-                            keywords = "theme dark light expressive wallpaper spectrum visualizer bars display colour color",
+                            subtitle = "${resolvedScheme.title} • $modeLabel",
+                            keywords = "theme dark light system expressive material you holo oreo pie lollipop design scheme preview spectrum visualizer colour color",
                             icon = Icons.Outlined.Palette,
                             badgeBg = Color(0xFF4A73E8),
                         ),
@@ -281,10 +323,11 @@ fun SettingsScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    // Pixel-style rounded pill "Search settings" bar
+                    Spacer(Modifier.height(2.dp))
                     Surface(
-                        shape = CircleShape,
+                        shape = pillShape,
                         color = cardColor,
+                        border = cardBorder,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
@@ -336,8 +379,9 @@ fun SettingsScreen(
 
                     if (filteredGroups.isEmpty()) {
                         Surface(
-                            shape = RoundedCornerShape(24.dp),
+                            shape = singleCardShape,
                             color = cardColor,
+                            border = cardBorder,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
@@ -349,12 +393,20 @@ fun SettingsScreen(
                         }
                     } else {
                         filteredGroups.forEach { grp ->
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            GroupContainer(metrics = metrics, border = cardBorder) {
                                 grp.forEachIndexed { idx, item ->
+                                    if (idx > 0 && !metrics.useSegmentedGroups) {
+                                        GroupDivider()
+                                    }
                                     RootCategoryRow(
                                         item = item,
-                                        shape = segmentedItemShape(idx, grp.size),
+                                        shape = metrics.groupItemShape(idx, grp.size),
                                         containerColor = cardColor,
+                                        badgeShape = if (metrics.groupOuterRadiusDp <= 4) {
+                                            RoundedCornerShape(metrics.groupOuterRadiusDp.dp)
+                                        } else {
+                                            CircleShape
+                                        },
                                         onClick = {
                                             subpageParent = SettingsPage.ROOT
                                             page = item.page
@@ -375,33 +427,108 @@ fun SettingsScreen(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                SectionLabel("Theme & visualizer")
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    SegmentedSwitchTile(
-                        shape = segmentedItemShape(0, 2),
-                        containerColor = cardColor,
-                        icon = Icons.Outlined.Palette,
-                        title = "Material 3 Expressive",
-                        subtitle = if (expressiveSupported) {
-                            "Follow system dark/light mode and dynamic wallpaper colours"
-                        } else {
-                            "Requires Android 16 or newer"
-                        },
-                        checked = expressiveEnabled,
-                        enabled = expressiveSupported,
-                        onCheckedChange = onExpressiveChange,
-                    )
-                    SegmentedSwitchTile(
-                        shape = segmentedItemShape(1, 2),
-                        containerColor = cardColor,
-                        icon = Icons.Outlined.GraphicEq,
-                        title = "Spectrum visualizer",
-                        subtitle = "Show 15-band log-frequency post-EQ bars on the player screen",
-                        checked = spectrumEnabled,
-                        onCheckedChange = onSpectrumChange,
-                    )
+                SectionLabel("Dark & light theme")
+                Surface(
+                    shape = singleCardShape,
+                    color = cardColor,
+                    border = cardBorder,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AndroidThemeMode.entries.forEach { mode ->
+                                val selected = themeMode == mode
+                                val modeIcon = when (mode) {
+                                    AndroidThemeMode.SYSTEM -> Icons.Outlined.BrightnessAuto
+                                    AndroidThemeMode.LIGHT -> Icons.Outlined.LightMode
+                                    AndroidThemeMode.DARK -> Icons.Outlined.DarkMode
+                                }
+                                val chipShape = RoundedCornerShape(metrics.buttonRadiusDp.coerceAtLeast(4).dp)
+                                Surface(
+                                    onClick = { onThemeModeChange(mode) },
+                                    shape = chipShape,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surface.copy(alpha = if (resolvedIsDark) 0.45f else 0.9f)
+                                    },
+                                    border = BorderStroke(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant
+                                        },
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Column(
+                                        Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Icon(
+                                            modeIcon,
+                                            contentDescription = null,
+                                            tint = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            mode.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Active mode: ${if (resolvedIsDark) "Dark" else "Light"} • Tap any Android version preview card below to apply its design scheme.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
-                Spacer(Modifier.height(20.dp))
+
+                SectionLabel("Visualizer")
+                SegmentedSwitchTile(
+                    shape = singleCardShape,
+                    containerColor = cardColor,
+                    border = cardBorder,
+                    icon = Icons.Outlined.GraphicEq,
+                    title = "Spectrum visualizer",
+                    subtitle = "Show 15-band log-frequency post-EQ bars on the player screen",
+                    checked = spectrumEnabled,
+                    onCheckedChange = onSpectrumChange,
+                )
+
+                SectionLabel("Android design scheme (tap preview to select)")
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AndroidDesignScheme.entries.forEach { candidate ->
+                        DesignSchemePreviewCard(
+                            scheme = candidate,
+                            selected = designScheme == candidate,
+                            resolvedIsDark = resolvedIsDark,
+                            sdkInt = sdkInt,
+                            onClick = { onDesignSchemeChange(candidate) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
             }
 
             SettingsPage.PLAYBACK -> Column(
@@ -412,9 +539,9 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SectionLabel("Queue behaviour")
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                GroupContainer(metrics = metrics, border = cardBorder) {
                     Surface(
-                        shape = segmentedItemShape(0, 2),
+                        shape = metrics.groupItemShape(0, 2),
                         color = cardColor,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -452,9 +579,11 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    if (!metrics.useSegmentedGroups) GroupDivider()
                     SegmentedSwitchTile(
-                        shape = segmentedItemShape(1, 2),
+                        shape = metrics.groupItemShape(1, 2),
                         containerColor = cardColor,
+                        border = null,
                         icon = Icons.Outlined.Shuffle,
                         title = "Shuffle new queues",
                         subtitle = "Fisher-Yates play order permutation while keeping queue list canonical",
@@ -472,15 +601,16 @@ fun SettingsScreen(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // Android 16 Developer-options style top master pill switch
+                Spacer(Modifier.height(2.dp))
                 Surface(
                     onClick = { onEqEnabledChange(!eqEnabled) },
-                    shape = RoundedCornerShape(28.dp),
+                    shape = pillShape,
                     color = if (eqEnabled) {
                         MaterialTheme.colorScheme.primaryContainer
                     } else {
                         cardColor
                     },
+                    border = if (eqEnabled) null else cardBorder,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -519,8 +649,9 @@ fun SettingsScreen(
 
                 SectionLabel("Equalizer preset")
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
+                    shape = singleCardShape,
                     color = cardColor,
+                    border = cardBorder,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.fillMaxWidth().padding(18.dp)) {
@@ -572,18 +703,20 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SectionLabel("Network access")
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                GroupContainer(metrics = metrics, border = cardBorder) {
                     SegmentedSwitchTile(
-                        shape = segmentedItemShape(0, 2),
+                        shape = metrics.groupItemShape(0, 2),
                         containerColor = cardColor,
+                        border = null,
                         icon = Icons.Outlined.Security,
                         title = "Allow online metadata lookup",
                         subtitle = "Query MusicBrainz, Cover Art Archive, and iTunes over HTTPS when you tap Lookup in the tag editor",
                         checked = onlineLookupEnabled,
                         onCheckedChange = onOnlineLookupChange,
                     )
+                    if (!metrics.useSegmentedGroups) GroupDivider()
                     Surface(
-                        shape = segmentedItemShape(1, 2),
+                        shape = metrics.groupItemShape(1, 2),
                         color = cardColor,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -607,10 +740,11 @@ fun SettingsScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    // Device/App identity card
+                    Spacer(Modifier.height(2.dp))
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
+                        shape = singleCardShape,
                         color = cardColor,
+                        border = cardBorder,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
@@ -618,8 +752,8 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(metrics.artworkRadiusDp.coerceAtMost(16).dp),
+                                color = Color(0xFF0F1722),
                                 modifier = Modifier.size(58.dp),
                             ) {
                                 Image(
@@ -646,9 +780,9 @@ fun SettingsScreen(
                     }
 
                     SectionLabel("Software & links")
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    GroupContainer(metrics = metrics, border = cardBorder) {
                         SegmentedNavTile(
-                            shape = segmentedItemShape(0, 3),
+                            shape = metrics.groupItemShape(0, 3),
                             containerColor = cardColor,
                             icon = Icons.Outlined.History,
                             title = "Software changelog",
@@ -658,8 +792,9 @@ fun SettingsScreen(
                                 page = SettingsPage.CHANGELOG
                             },
                         )
+                        if (!metrics.useSegmentedGroups) GroupDivider()
                         SegmentedNavTile(
-                            shape = segmentedItemShape(1, 3),
+                            shape = metrics.groupItemShape(1, 3),
                             containerColor = cardColor,
                             icon = Icons.Outlined.Description,
                             title = "Open-source licences",
@@ -669,8 +804,9 @@ fun SettingsScreen(
                                 page = SettingsPage.LICENSES
                             },
                         )
+                        if (!metrics.useSegmentedGroups) GroupDivider()
                         SegmentedNavTile(
-                            shape = segmentedItemShape(2, 3),
+                            shape = metrics.groupItemShape(2, 3),
                             containerColor = cardColor,
                             icon = Icons.AutoMirrored.Outlined.OpenInNew,
                             title = "GitHub repository",
@@ -680,11 +816,11 @@ fun SettingsScreen(
                         )
                     }
 
-                    // Mandatory licence disclosure summary directly on the main About page
                     SectionLabel(AboutLicenses.SUMMARY_LINES.first())
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
+                        shape = singleCardShape,
                         color = cardColor,
+                        border = cardBorder,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(Modifier.fillMaxWidth().padding(18.dp)) {
@@ -711,11 +847,12 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    val entries = AboutChangelog.RELEASES
+                val entries = AboutChangelog.RELEASES
+                GroupContainer(metrics = metrics, border = cardBorder) {
                     entries.forEachIndexed { idx, entry ->
+                        if (idx > 0 && !metrics.useSegmentedGroups) GroupDivider()
                         Surface(
-                            shape = segmentedItemShape(idx, entries.size),
+                            shape = metrics.groupItemShape(idx, entries.size),
                             color = cardColor,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -745,9 +882,11 @@ fun SettingsScreen(
                     .padding(horizontal = 16.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
+                Spacer(Modifier.height(4.dp))
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
+                    shape = singleCardShape,
                     color = cardColor,
+                    border = cardBorder,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
@@ -760,6 +899,395 @@ fun SettingsScreen(
             }
         }
     }
+}
+
+/**
+ * Interactive Android version selection card rendering a live miniature UI preview of [scheme]
+ * in the active mode (`Dark` or `Light`) alongside a paired opposite-mode preview swatch.
+ */
+@Composable
+private fun DesignSchemePreviewCard(
+    scheme: AndroidDesignScheme,
+    selected: Boolean,
+    resolvedIsDark: Boolean,
+    sdkInt: Int,
+    onClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    val resolvedTarget = scheme.resolve(sdkInt)
+    val itemMetrics = AndroidDesignPalettes.metricsFor(resolvedTarget, sdkInt)
+    val activeColors = AndroidDesignPalettes.colorSchemeFor(resolvedTarget, resolvedIsDark, context, sdkInt)
+    val pairedColors = AndroidDesignPalettes.colorSchemeFor(resolvedTarget, !resolvedIsDark, context, sdkInt)
+
+    val outerRadius = itemMetrics.groupOuterRadiusDp.coerceAtLeast(2).dp
+    val cardShape = RoundedCornerShape(outerRadius)
+    val badgeText = if (scheme == AndroidDesignScheme.AUTO) {
+        "Auto • ${resolvedTarget.eraBadge}"
+    } else {
+        scheme.eraBadge
+    }
+    val subtitleText = if (scheme == AndroidDesignScheme.AUTO) {
+        "Matches this device (${resolvedTarget.title}). ${scheme.description}"
+    } else {
+        scheme.description
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = cardShape,
+        color = if (selected) {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = if (resolvedIsDark) 0.55f else 0.72f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (resolvedIsDark) 0.52f else 0.92f)
+        },
+        border = BorderStroke(
+            width = if (selected) 2.5.dp else 1.dp,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            },
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(itemMetrics.buttonRadiusDp.coerceIn(2, 16).dp),
+                    color = activeColors.primaryContainer,
+                ) {
+                    Text(
+                        badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = activeColors.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    scheme.title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (selected) {
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Outlined.Check,
+                                contentDescription = "Selected",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                "Active",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+            Text(
+                subtitleText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            // Dual-mode live visual miniature preview window
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(98.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MiniAndroidEraWindow(
+                    colors = activeColors,
+                    metrics = itemMetrics,
+                    modeTag = if (resolvedIsDark) "Dark preview" else "Light preview",
+                    isPrimaryPane = true,
+                    modifier = Modifier.weight(0.68f).fillMaxHeight(),
+                )
+                MiniAndroidEraWindow(
+                    colors = pairedColors,
+                    metrics = itemMetrics,
+                    modeTag = if (resolvedIsDark) "Light" else "Dark",
+                    isPrimaryPane = false,
+                    modifier = Modifier.weight(0.32f).fillMaxHeight(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniAndroidEraWindow(
+    colors: ColorScheme,
+    metrics: DesignStyleMetrics,
+    modeTag: String,
+    isPrimaryPane: Boolean,
+    modifier: Modifier,
+) {
+    val frameShape = RoundedCornerShape(metrics.groupOuterRadiusDp.coerceIn(2, 18).dp)
+    val innerCardShape = RoundedCornerShape(metrics.groupOuterRadiusDp.coerceIn(2, 14).dp)
+    val btnShape = RoundedCornerShape(metrics.buttonRadiusDp.coerceIn(2, 20).dp)
+    val artShape = RoundedCornerShape(metrics.artworkRadiusDp.coerceIn(2, 12).dp)
+
+    Surface(
+        shape = frameShape,
+        color = colors.background,
+        border = BorderStroke(1.dp, colors.outlineVariant),
+        modifier = modifier,
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            // Era-specific miniature top bar
+            val headerBg = if (metrics.hasColoredTopBarPreview) colors.primary else colors.surface
+            val headerFg = if (metrics.hasColoredTopBarPreview) colors.onPrimary else colors.onSurface
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(headerBg)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(if (metrics.pillRadiusDp >= 20) 10.dp else 8.dp)
+                            .clip(if (metrics.pillRadiusDp >= 20) CircleShape else RoundedCornerShape(2.dp))
+                            .background(if (metrics.hasColoredTopBarPreview) headerFg.copy(alpha = 0.28f) else colors.primary),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        modeTag,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = headerFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                // Mini toggle pill indicator
+                Box(
+                    Modifier
+                        .width(20.dp)
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(metrics.pillRadiusDp.coerceIn(2, 12).dp))
+                        .background(if (metrics.hasColoredTopBarPreview) colors.secondary else colors.primaryContainer),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Box(
+                        Modifier
+                            .padding(end = 2.dp)
+                            .size(6.dp)
+                            .clip(if (metrics.pillRadiusDp >= 12) CircleShape else RoundedCornerShape(1.dp))
+                            .background(if (metrics.hasColoredTopBarPreview) colors.onSecondary else colors.primary),
+                    )
+                }
+            }
+            if (metrics.hasSharpHoloRule) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(1.5.dp)
+                        .background(colors.primary),
+                )
+            }
+
+            // Miniature body content
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(6.dp),
+            ) {
+                Surface(
+                    shape = innerCardShape,
+                    color = colors.surfaceVariant,
+                    border = BorderStroke(0.5.dp, colors.outlineVariant.copy(alpha = 0.65f)),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    if (isPrimaryPane) {
+                        Row(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            // Mini album art tile
+                            Box(
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(artShape)
+                                    .background(colors.primaryContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.GraphicEq,
+                                    contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Column(
+                                Modifier.weight(1f),
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth(0.78f)
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(colors.onSurface.copy(alpha = 0.85f)),
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth(0.52f)
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(colors.onSurfaceVariant.copy(alpha = 0.7f)),
+                                )
+                                Spacer(Modifier.height(7.dp))
+                                // Mini progress bar
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(colors.outlineVariant),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth(0.58f)
+                                            .fillMaxHeight()
+                                            .background(colors.primary),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            // Era-shaped mini Play button
+                            Box(
+                                Modifier
+                                    .size(width = 30.dp, height = 26.dp)
+                                    .clip(btnShape)
+                                    .background(colors.primary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.PlayArrow,
+                                    contentDescription = null,
+                                    tint = colors.onPrimary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        // Compact paired Dark/Light counterpart preview
+                        Column(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(6.dp),
+                            verticalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(12.dp)
+                                        .clip(artShape)
+                                        .background(colors.primary),
+                                )
+                                Box(
+                                    Modifier
+                                        .size(12.dp)
+                                        .clip(artShape)
+                                        .background(colors.secondary),
+                                )
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(colors.onSurface.copy(alpha = 0.8f)),
+                                )
+                            }
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(16.dp)
+                                    .clip(btnShape)
+                                    .background(colors.primary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth(0.45f)
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(colors.onPrimary),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupContainer(
+    metrics: DesignStyleMetrics,
+    border: BorderStroke?,
+    content: @Composable () -> Unit,
+) {
+    if (metrics.useSegmentedGroups) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            content()
+        }
+    } else {
+        Surface(
+            shape = RoundedCornerShape(metrics.groupOuterRadiusDp.dp),
+            color = Color.Transparent,
+            border = border,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupDivider() {
+    HorizontalDivider(
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+        modifier = Modifier.padding(horizontal = 16.dp),
+    )
 }
 
 @Composable
@@ -778,6 +1306,7 @@ private fun RootCategoryRow(
     item: RootCategoryItem,
     shape: Shape,
     containerColor: Color,
+    badgeShape: Shape,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -793,7 +1322,7 @@ private fun RootCategoryRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
-                shape = CircleShape,
+                shape = badgeShape,
                 color = item.badgeBg,
                 modifier = Modifier.size(38.dp),
             ) {
@@ -831,6 +1360,7 @@ private fun RootCategoryRow(
 private fun SegmentedSwitchTile(
     shape: Shape,
     containerColor: Color,
+    border: BorderStroke?,
     icon: ImageVector,
     title: String,
     subtitle: String? = null,
@@ -843,6 +1373,7 @@ private fun SegmentedSwitchTile(
         enabled = enabled,
         shape = shape,
         color = containerColor,
+        border = border,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(

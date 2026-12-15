@@ -438,17 +438,21 @@ class ZlafMediaSessionService : MediaSessionService() {
 
     private fun setPlayWhenReady(ready: Boolean) {
         playWhenReady = ready
-        uiState = uiState.copy(playing = ready, error = null)
         if (ready) {
+            uiState = uiState.copy(playing = true, error = null)
             val audio = currentAudio
             if (audio == null) {
                 if (uiState.currentIndex in queue.indices) selectTrack(uiState.currentIndex, uiState.positionFrames)
                 else if (queue.isNotEmpty()) selectTrack(playOrder.indices.firstOrNull() ?: 0, 0)
             } else {
-                if (pausedSeekPending) {
+                val atEnd = audio.numFrames > 0 && uiState.positionFrames >= audio.numFrames && !pausedSeekPending
+                if (pausedSeekPending || !audioEngine.hasActiveTrack() || atEnd) {
+                    val resumeFrame = if (atEnd) 0 else requestedPositionFrames.coerceIn(0, audio.numFrames)
                     pausedSeekPending = false
+                    requestedPositionFrames = resumeFrame
+                    uiState = uiState.copy(playing = true, positionFrames = resumeFrame, error = null)
                     try {
-                        audioEngine.play(audio, requestedPositionFrames)
+                        audioEngine.play(audio, resumeFrame)
                     } catch (error: Exception) {
                         playWhenReady = false
                         uiState = uiState.copy(playing = false, error = error.message ?: "Unable to resume")
@@ -459,7 +463,13 @@ class ZlafMediaSessionService : MediaSessionService() {
                 startPrefetch()
             }
         } else {
-            audioEngine.pause()
+            val pausedFrame = audioEngine.pause()
+            if (!pausedSeekPending && pausedFrame != null) {
+                requestedPositionFrames = pausedFrame
+                uiState = uiState.copy(playing = false, positionFrames = pausedFrame, error = null)
+            } else {
+                uiState = uiState.copy(playing = false, error = null)
+            }
         }
         refreshPlayer()
         publishState()

@@ -35,10 +35,28 @@ HTTPS only, with `User-Agent: 7ZLAF-Player/0.0.0.5-a` and ≥ 1100 ms spacing.
 
 ## Appearance
 
-On Android 16 and newer, Material 3 Expressive follows the system light/dark
-setting and uses wallpaper-based colors. It can be turned off in Settings to
-restore the original dark interface; older Android versions use that
-interface.
+`Settings → Display & appearance` provides full compatibility across Android 8.0+
+(`minSdk 26` through Android 16+) design languages, each with its respective
+`System`, `Light`, and `Dark` modes and an interactive live visual preview card
+for selecting any Android version's look:
+
+- **Automatic (Match Android OS)**: Selects the native design scheme for the
+  device's Android release automatically.
+- **Material 3 Expressive (`Android 16+`)**: Expressive spring shapes, segmented
+  card groups, pill switches, and dynamic wallpaper colours (tonal fallback on
+  Android 8–11).
+- **Material You (`Android 12 – 15`)**: Wallpaper-extracted Monet dynamic
+  surfaces (Pixel tonal fallback on Android 8–11).
+- **Material 3 Classic (`Android 12 – 15`)**: Static Material 3 tonal surfaces
+  with 7ZLAF cyan-indigo accents independent of wallpaper.
+- **Google Material 2 (`Android 10 – 11`)**: Google Blue & Teal surfaces
+  introduced with Android 10 system-wide Dark/Light theme.
+- **Android 9 Pie (`Android 9.0`)**: Pie pill controls and vibrant Pixel Blue /
+  Mint card surfaces.
+- **Material 1 Quantum Paper (`Android 8.0 – 8.1`)**: Classic Oreo / Lollipop
+  `4 dp` Quantum Paper cards and Indigo/Teal bars.
+- **Holo Classic (`Android 4.x` heritage)**: Sharp `2 dp` rectangular panels
+  with `#33B5E5` / `#0099CC` Holo Blue highlights.
 
 The Android app package is `com.github.tenpandabnm.zlafplayer`. It opens
 `.7ZLAF`, WAV, FLAC, MP3, M4A, AAC, Ogg, Opus, AIFF and CAF files and folder

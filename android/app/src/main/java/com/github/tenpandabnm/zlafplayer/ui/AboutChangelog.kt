@@ -16,7 +16,7 @@ internal object AboutChangelog {
                 "Added runtime hardware topology and RAM discovery (/proc & /sys EAS CPU capacities, core affinity, and live ART/OS memory headroom) scaling dynamically across 1..128+ homogeneous, 4-core, and big.LITTLE / Prime+Mid+Little SoCs.",
                 "Pipelined streaming LZMA2 inflation with concurrent Rice early-start, 64 KiB slice buffering, zero-allocation fused LMS + Cross-FIR + LPC + PCM reconstruction, and zero-copy SAF FileDescriptor mmap.",
                 "Eliminated OutOfMemoryError on full-length and Hi-Res (96 kHz / 24-bit) .7ZLAF and WAV/FLAC tracks via disk-streamed PCM and bounded 7ZART v1-v3 / Rice k <= 32 checks.",
-                "Added dedicated URGENT_AUDIO AudioTrack writer (>= 1.0 s buffer, zero AudioFlinger underruns), extrapolating Media3 PositionSupplier, paused-seek retention, started-service rotation survival, unified Android Material 3 Settings menu (with About, Changelog & Open-source licences sub-pages), responsive compact-DAP & tablet layouts, and R8 release minification.",
+                "Added dedicated URGENT_AUDIO AudioTrack writer (>= 1.0 s buffer, zero AudioFlinger underruns, pause/resume partial-write parking), extrapolating Media3 PositionSupplier, paused-seek retention, started-service rotation survival, unified Android Settings menu with live visual previews for all Android 8+ to 16+ design schemes (Dark & Light modes), responsive compact-DAP & tablet layouts, and R8 release minification.",
             ),
         ),
         ReleaseEntry(
