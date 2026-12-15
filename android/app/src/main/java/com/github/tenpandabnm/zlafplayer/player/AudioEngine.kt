@@ -175,11 +175,19 @@ class AudioEngine {
                 try {
                     var writtenFrames = baseStartFrame
                     if (audio.pcmFile != null) {
+                        val prog = audio.progressive
+                        if (prog != null && baseStartFrame > 0) {
+                            val seekTarget = minOf(audio.numFrames, baseStartFrame + chunkFrames)
+                            if (!prog.awaitFrames(seekTarget, cancelled)) return@Thread
+                        }
                         RandomAccessFile(audio.pcmFile, "r").use { input ->
                             input.seek(baseStartFrame.toLong() * frameSize.toLong())
                             val buffer = ByteArray(frameSize * chunkFrames)
                             while (writtenFrames < audio.numFrames && !cancelled.get()) {
                                 val frames = minOf(chunkFrames, audio.numFrames - writtenFrames)
+                                if (prog != null && !prog.awaitFrames(writtenFrames + frames, cancelled)) {
+                                    break
+                                }
                                 val byteCount = frames * frameSize
                                 input.readFully(buffer, 0, byteCount)
                                 val written = processAndWriteChunk(
@@ -364,10 +372,41 @@ class AudioEngine {
         val sampleCount = byteCount / sampleWidth
         if (out.size < sampleCount) throw IllegalStateException("Scratch buffer too small")
         var p = offset
-        repeat(sampleCount) { i ->
-            val raw = readSample(pcm, p, sampleWidth)
-            p += sampleWidth
-            out[i] = if (raw.isFinite()) raw else 0f
+        when (sampleWidth) {
+            2 -> {
+                for (i in 0 until sampleCount) {
+                    val u = (pcm[p].toInt() and 0xff) or ((pcm[p + 1].toInt() and 0xff) shl 8)
+                    val s = if ((u and 0x8000) != 0) (u or -0x10000) else u
+                    out[i] = s * INV_32768F
+                    p += 2
+                }
+            }
+            3 -> {
+                for (i in 0 until sampleCount) {
+                    val u = (pcm[p].toInt() and 0xff) or
+                        ((pcm[p + 1].toInt() and 0xff) shl 8) or
+                        ((pcm[p + 2].toInt() and 0xff) shl 16)
+                    val s = if ((u and 0x800000) != 0) (u or -0x1000000) else u
+                    out[i] = s * INV_8388608F
+                    p += 3
+                }
+            }
+            4 -> {
+                for (i in 0 until sampleCount) {
+                    val s = (pcm[p].toInt() and 0xff) or
+                        ((pcm[p + 1].toInt() and 0xff) shl 8) or
+                        ((pcm[p + 2].toInt() and 0xff) shl 16) or
+                        ((pcm[p + 3].toInt() and 0xff) shl 24)
+                    out[i] = s * INV_2147483648F
+                    p += 4
+                }
+            }
+            1 -> {
+                for (i in 0 until sampleCount) {
+                    out[i] = ((pcm[p++].toInt() and 0xff) - 128) * INV_128F
+                }
+            }
+            else -> throw IOException("Unsupported sample width")
         }
         if (!equalizer.bypassed) equalizer.process(out, sampleCount)
         if (spectrumEnabled) spectrumTap.push(out, sampleCount, channels)
@@ -432,6 +471,10 @@ class AudioEngine {
 
     companion object {
         private const val POSITION_PUBLISH_INTERVAL_MS = 250L
+        private const val INV_128F = 1.0f / 128.0f
+        private const val INV_32768F = 1.0f / 32768.0f
+        private const val INV_8388608F = 1.0f / 8388608.0f
+        private const val INV_2147483648F = 1.0f / 2147483648.0f
 
         fun softClip(x: Float): Float = RbjPeakingEqualizer.softClip(x)
 

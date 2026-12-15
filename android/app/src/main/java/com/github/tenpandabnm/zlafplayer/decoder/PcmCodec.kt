@@ -69,10 +69,102 @@ object PcmCodec {
         output: ByteArray,
         startFrame: Int,
     ) {
-        var p = startFrame * channels.size * sampleWidth
+        val chCount = channels.size
+        var p = startFrame * chCount * sampleWidth
+        if (chCount == 2) {
+            val c0 = channels[0]
+            val c1 = channels[1]
+            when (sampleWidth) {
+                2 -> {
+                    for (t in 0 until frameCount) {
+                        var v0 = c0[t]
+                        if (v0 > 32767L) v0 = 32767L else if (v0 < -32768L) v0 = -32768L
+                        val i0 = v0.toInt()
+                        output[p] = i0.toByte()
+                        output[p + 1] = (i0 ushr 8).toByte()
+
+                        var v1 = c1[t]
+                        if (v1 > 32767L) v1 = 32767L else if (v1 < -32768L) v1 = -32768L
+                        val i1 = v1.toInt()
+                        output[p + 2] = i1.toByte()
+                        output[p + 3] = (i1 ushr 8).toByte()
+                        p += 4
+                    }
+                    return
+                }
+                3 -> {
+                    for (t in 0 until frameCount) {
+                        var v0 = c0[t]
+                        if (v0 > 8388607L) v0 = 8388607L else if (v0 < -8388608L) v0 = -8388608L
+                        val i0 = v0.toInt()
+                        output[p] = i0.toByte()
+                        output[p + 1] = (i0 ushr 8).toByte()
+                        output[p + 2] = (i0 ushr 16).toByte()
+
+                        var v1 = c1[t]
+                        if (v1 > 8388607L) v1 = 8388607L else if (v1 < -8388608L) v1 = -8388608L
+                        val i1 = v1.toInt()
+                        output[p + 3] = i1.toByte()
+                        output[p + 4] = (i1 ushr 8).toByte()
+                        output[p + 5] = (i1 ushr 16).toByte()
+                        p += 6
+                    }
+                    return
+                }
+                4 -> {
+                    for (t in 0 until frameCount) {
+                        var v0 = c0[t]
+                        if (v0 > 2147483647L) v0 = 2147483647L else if (v0 < -2147483648L) v0 = -2147483648L
+                        val i0 = v0.toInt()
+                        output[p] = i0.toByte()
+                        output[p + 1] = (i0 ushr 8).toByte()
+                        output[p + 2] = (i0 ushr 16).toByte()
+                        output[p + 3] = (i0 ushr 24).toByte()
+
+                        var v1 = c1[t]
+                        if (v1 > 2147483647L) v1 = 2147483647L else if (v1 < -2147483648L) v1 = -2147483648L
+                        val i1 = v1.toInt()
+                        output[p + 4] = i1.toByte()
+                        output[p + 5] = (i1 ushr 8).toByte()
+                        output[p + 6] = (i1 ushr 16).toByte()
+                        output[p + 7] = (i1 ushr 24).toByte()
+                        p += 8
+                    }
+                    return
+                }
+            }
+        } else if (chCount == 1) {
+            val c0 = channels[0]
+            when (sampleWidth) {
+                2 -> {
+                    for (t in 0 until frameCount) {
+                        var v0 = c0[t]
+                        if (v0 > 32767L) v0 = 32767L else if (v0 < -32768L) v0 = -32768L
+                        val i0 = v0.toInt()
+                        output[p] = i0.toByte()
+                        output[p + 1] = (i0 ushr 8).toByte()
+                        p += 2
+                    }
+                    return
+                }
+                3 -> {
+                    for (t in 0 until frameCount) {
+                        var v0 = c0[t]
+                        if (v0 > 8388607L) v0 = 8388607L else if (v0 < -8388608L) v0 = -8388608L
+                        val i0 = v0.toInt()
+                        output[p] = i0.toByte()
+                        output[p + 1] = (i0 ushr 8).toByte()
+                        output[p + 2] = (i0 ushr 16).toByte()
+                        p += 3
+                    }
+                    return
+                }
+            }
+        }
+
         for (frame in 0 until frameCount) {
-            for (channel in channels) {
-                p = writeSample(output, p, channel[frame], sampleWidth)
+            for (c in 0 until chCount) {
+                p = writeSample(output, p, channels[c][frame], sampleWidth)
             }
         }
     }
@@ -90,10 +182,10 @@ object PcmCodec {
                 output[offset + 1] = (value16 ushr 8).toByte()
             }
             3 -> {
-                val value24 = if (clipped < 0) clipped + 0x1000000 else clipped
+                val value24 = clipped.toInt()
                 output[offset] = value24.toByte()
-                output[offset + 1] = (value24.toInt() ushr 8).toByte()
-                output[offset + 2] = (value24.toInt() ushr 16).toByte()
+                output[offset + 1] = (value24 ushr 8).toByte()
+                output[offset + 2] = (value24 ushr 16).toByte()
             }
             4 -> {
                 val value32 = clipped.toInt()

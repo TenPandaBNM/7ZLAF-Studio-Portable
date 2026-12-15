@@ -45,6 +45,70 @@ class DecoderTest {
             assertEquals("d8e25ee42a9d526f10db42875f466d4ba8abdafcb613de4d626e2865b4468e57", fileDecodedSha)
             val leftovers = tempDir.listFiles()?.filter { it.name != mappedPcmFile.name }.orEmpty()
             assertTrue("Expected zero leftover temporary blob/residue files, got: $leftovers", leftovers.isEmpty())
+            assertTrue(mappedPcmFile.delete())
+
+            // Verify zero-copy FileDescriptor decode + progressive background decode bit-exactness
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val progDecoded = SevenZlafDecoder.decodeFileDescriptor(
+                    fd = raf.fd,
+                    length = file.length(),
+                    cancelled = AtomicBoolean(false),
+                    cacheDir = tempDir,
+                    progressive = true,
+                )
+                val progFile = progDecoded.pcmFile
+                assertNotNull("Expected progressive pcmFile", progFile)
+                progDecoded.progressive?.let { handle ->
+                    assertTrue(handle.awaitFrames(progDecoded.numFrames))
+                }
+                val progSha = MessageDigest.getInstance("SHA-256").digest(progFile!!.readBytes())
+                    .joinToString("") { "%02x".format(it) }
+                assertEquals("d8e25ee42a9d526f10db42875f466d4ba8abdafcb613de4d626e2865b4468e57", progSha)
+                // Allow coordinator thread cleanup if it just completed on the final batch
+                var cleaned = false
+                for (attempt in 0 until 25) {
+                    val extra = tempDir.listFiles()?.filter { it.name != progFile.name }.orEmpty()
+                    if (extra.isEmpty()) {
+                        cleaned = true
+                        break
+                    }
+                    Thread.sleep(20)
+                }
+                assertTrue("Expected progressive decode temp files to be cleaned up", cleaned)
+                assertTrue(progFile.delete())
+            }
+
+            // Verify progressive decode mid-stream cancellation cleans up background threads and temp files
+            val cancelFlag = AtomicBoolean(false)
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val cancelledProg = SevenZlafDecoder.decodeFileDescriptor(
+                    fd = raf.fd,
+                    length = file.length(),
+                    cancelled = cancelFlag,
+                    cacheDir = tempDir,
+                    progressive = true,
+                )
+                val handle = cancelledProg.progressive
+                if (handle != null) {
+                    assertTrue(handle.readyFrames > 0)
+                    handle.cancelAndDeleteFile(cancelledProg.pcmFile)
+                } else {
+                    cancelFlag.set(true)
+                    cancelledProg.pcmFile?.delete()
+                }
+                var cancelCleaned = false
+                for (attempt in 0 until 50) {
+                    if (tempDir.listFiles().isNullOrEmpty()) {
+                        cancelCleaned = true
+                        break
+                    }
+                    Thread.sleep(20)
+                }
+                assertTrue(
+                    "Expected cancelled progressive decode files to be deleted, got: ${tempDir.listFiles()?.toList()}",
+                    cancelCleaned,
+                )
+            }
         } finally {
             tempDir.deleteRecursively()
         }

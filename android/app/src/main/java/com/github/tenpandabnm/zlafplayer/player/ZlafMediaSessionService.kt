@@ -32,7 +32,9 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.github.tenpandabnm.zlafplayer.R
 import com.github.tenpandabnm.zlafplayer.decoder.ArtworkDecoder
 import com.github.tenpandabnm.zlafplayer.decoder.DecodeCancelled
+import com.github.tenpandabnm.zlafplayer.decoder.DecodeOutOfMemory
 import com.github.tenpandabnm.zlafplayer.decoder.DecodedAudio
+import com.github.tenpandabnm.zlafplayer.decoder.HardwareCapabilities
 import com.github.tenpandabnm.zlafplayer.decoder.SevenZlafDecoder
 import com.github.tenpandabnm.zlafplayer.decoder.StandardAudioDecoder
 import com.github.tenpandabnm.zlafplayer.decoder.isSevenZlafHeader
@@ -494,9 +496,10 @@ class ZlafMediaSessionService : MediaSessionService() {
         currentDecodeCancellation = cancellation
         currentDecodeJob = serviceScope.launch {
             try {
+                val decodeStartedMs = android.os.SystemClock.elapsedRealtime()
                 val decoded = pendingPrefetch?.await()
                     ?: withContext(Dispatchers.IO) {
-                        decodeAudio(item, cancellation)
+                        decodeAudio(item, cancellation, progressive = true)
                     }
                 if (cancellation.get() || uiState.currentIndex != index) {
                     releaseAudioFile(decoded)
@@ -529,7 +532,26 @@ class ZlafMediaSessionService : MediaSessionService() {
                     currentIndex = index,
                     taggableV5 = meta.taggableV5,
                 )
+                val playbackReadyMs = android.os.SystemClock.elapsedRealtime() - decodeStartedMs
+                val hwSnap = HardwareCapabilities.snapshot()
+                Log.i(
+                    TAG,
+                    "Track ${item.name} playback-ready in ${playbackReadyMs} ms " +
+                        "(progressive=${slimDecoded.progressive != null}, frames=${slimDecoded.numFrames}, " +
+                        "cores=${hwSnap.usableLogicalCores} [${hwSnap.performanceCores}P+${hwSnap.efficiencyCores}E, " +
+                        "hetero=${hwSnap.isHeterogeneous}, units=${"%.2f".format(hwSnap.normalizedComputeUnits)}])",
+                )
                 if (playWhenReady) audioEngine.play(slimDecoded, requestedPositionFrames)
+                slimDecoded.progressive?.let { progHandle ->
+                    serviceScope.launch(Dispatchers.IO) {
+                        runCatching {
+                            if (progHandle.awaitFrames(slimDecoded.numFrames, cancellation)) {
+                                val totalDecodeMs = android.os.SystemClock.elapsedRealtime() - decodeStartedMs
+                                Log.i(TAG, "Track ${item.name} full decode finished in ${totalDecodeMs} ms")
+                            }
+                        }
+                    }
+                }
                 refreshPlayer()
                 publishState()
                 startPrefetch()
@@ -643,8 +665,7 @@ class ZlafMediaSessionService : MediaSessionService() {
 
     private fun startPrefetch() {
         if (!playWhenReady || queue.size < 2 || uiState.currentIndex !in queue.indices) return
-        // Protect 128 MiB ART heap devices (e.g. HiBy M500, Kindle Fire HD 8) from concurrent .7ZLAF decode spikes.
-        if (Runtime.getRuntime().maxMemory() <= LOW_HEAP_PREFETCH_CUTOFF_BYTES) return
+        if (!HardwareCapabilities.snapshot().canBackgroundPrefetch()) return
         val nextIndex = playOrder.peekNext(uiState.currentIndex, wrap = loopMode != LoopMode.OFF)
             ?: return
         if (nextIndex == uiState.currentIndex || nextIndex == prefetchIndex) return
@@ -655,7 +676,7 @@ class ZlafMediaSessionService : MediaSessionService() {
         prefetchIndex = nextIndex
         prefetchCancellation = cancellation
         val job = serviceScope.async(Dispatchers.IO) {
-            decodeAudio(item, cancellation)
+            decodeAudio(item, cancellation, progressive = false)
         }
         job.invokeOnCompletion {
             if (cancellation.get() && !job.isCancelled) {
@@ -666,21 +687,65 @@ class ZlafMediaSessionService : MediaSessionService() {
         prefetchJob = job
     }
 
-    private suspend fun decodeAudio(item: QueueItem, cancellation: AtomicBoolean): DecodedAudio =
+    private suspend fun decodeAudio(
+        item: QueueItem,
+        cancellation: AtomicBoolean,
+        progressive: Boolean = false,
+    ): DecodedAudio =
         if (item.name.endsWith(".7zlaf", ignoreCase = true) ||
             item.uri.scheme == "android.resource" || hasSevenZlafHeader(item.uri)
         ) {
-            decodeSevenZlafUri(item.uri, cancellation)
+            decodeSevenZlafUri(item.uri, cancellation, progressive = progressive)
         } else {
             standardAudioDecoder.decode(item.uri)
         }
 
-    private suspend fun decodeSevenZlafUri(uri: Uri, cancellation: AtomicBoolean): DecodedAudio {
+    private suspend fun decodeSevenZlafUri(
+        uri: Uri,
+        cancellation: AtomicBoolean,
+        progressive: Boolean,
+    ): DecodedAudio {
         if (uri.scheme == "file") {
             val directFile = uri.path?.let(::File)?.takeIf { it.isFile && it.canRead() }
             if (directFile != null) {
-                return SevenZlafDecoder.decodeFile(directFile, cancellation, cacheDir = cacheDir)
+                return SevenZlafDecoder.decodeFile(
+                    inputFile = directFile,
+                    cancelled = cancellation,
+                    cacheDir = cacheDir,
+                    progressive = progressive,
+                )
             }
+        }
+        // Fast path: zero-copy read-only mmap directly on the SAF / MediaProvider ParcelFileDescriptor
+        // (saves copying 30-150+ MiB through InputStream -> cacheDir before decoding even begins!).
+        if (uri.scheme == "content") {
+            val directMapped = try {
+                contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                    val len = pfd.statSize
+                    if (len in 22L..Int.MAX_VALUE.toLong()) {
+                        SevenZlafDecoder.decodeFileDescriptor(
+                            fd = pfd.fileDescriptor,
+                            length = len,
+                            cancelled = cancellation,
+                            cacheDir = cacheDir,
+                            progressive = progressive,
+                        )
+                    } else {
+                        null
+                    }
+                }
+            } catch (cancelled: DecodeCancelled) {
+                throw cancelled
+            } catch (badInput: IllegalArgumentException) {
+                throw badInput
+            } catch (budget: DecodeOutOfMemory) {
+                throw budget
+            } catch (oom: OutOfMemoryError) {
+                throw oom
+            } catch (_: Exception) {
+                null
+            }
+            if (directMapped != null) return directMapped
         }
         val staged = File.createTempFile("zlaf-src-", ".7zlaf", cacheDir)
         try {
@@ -698,7 +763,12 @@ class ZlafMediaSessionService : MediaSessionService() {
                     output.flush()
                 }
             }
-            return SevenZlafDecoder.decodeFile(staged, cancellation, cacheDir = cacheDir)
+            return SevenZlafDecoder.decodeFile(
+                inputFile = staged,
+                cancelled = cancellation,
+                cacheDir = cacheDir,
+                progressive = progressive,
+            )
         } finally {
             staged.delete()
         }
@@ -776,8 +846,13 @@ class ZlafMediaSessionService : MediaSessionService() {
     }
 
     private fun releaseAudioFile(audio: DecodedAudio) {
-        audio.pcmFile?.let { file ->
-            if (!file.delete() && file.exists()) Log.w(TAG, "Unable to remove cached audio")
+        val prog = audio.progressive
+        if (prog != null) {
+            prog.cancelAndDeleteFile(audio.pcmFile)
+        } else {
+            audio.pcmFile?.let { file ->
+                if (!file.delete() && file.exists()) Log.w(TAG, "Unable to remove cached audio")
+            }
         }
     }
 
@@ -1107,6 +1182,5 @@ class ZlafMediaSessionService : MediaSessionService() {
         private const val MAX_SIDECAR_ART_BYTES = 32 * 1024 * 1024
         private const val MAX_DISPLAY_ART_BYTES = 1024 * 1024
         private const val MAX_DISPLAY_ART_DIM_PX = 1024
-        private const val LOW_HEAP_PREFETCH_CUTOFF_BYTES = 256L * 1024L * 1024L
     }
 }

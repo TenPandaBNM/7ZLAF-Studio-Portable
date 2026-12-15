@@ -1,10 +1,13 @@
 package com.github.tenpandabnm.zlafplayer.decoder
 
+import android.os.Process
 import org.tukaani.xz.XZInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileDescriptor
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -15,8 +18,12 @@ import java.nio.IntBuffer
 import java.nio.LongBuffer
 import java.nio.MappedByteBuffer
 import java.nio.channels.FileChannel
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.stream.IntStream
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 object SevenZlafDecoder {
     private const val HEAP_CAP_NUMERATOR = 9L
@@ -27,6 +34,7 @@ object SevenZlafDecoder {
     private const val XZ_MEM_LIMIT_KIB = 64 * 1024 // 64 MiB max LZMA2 dictionary
     private const val MAX_XZ_BLOB_BYTES = 512L * 1024L * 1024L
     private const val MAX_CHANNELS = 16
+    private const val FUSED_BATCH_BLOCKS = 16
 
     private fun jvmMaxHeapCapBytes(): Long {
         val maxHeap = Runtime.getRuntime().maxMemory()
@@ -57,9 +65,6 @@ object SevenZlafDecoder {
         val cap = jvmMaxHeapCapBytes()
         if (cap > 0L) {
             val neededHeap = if (streamingToDisk) {
-                // In disk-streaming mode, input, inflated Rice blobs, ResidueBuffer, and output PCM
-                // are all file/mmap-backed outside the JVM heap; only one LZMA2 stream or small block
-                // metadata arrays reside on the JVM heap at any point.
                 STREAMING_WORKING_OVERHEAD_BYTES
             } else {
                 pcmBytes + residueBytes + IN_MEMORY_WORKING_OVERHEAD_BYTES
@@ -99,6 +104,7 @@ object SevenZlafDecoder {
     private interface ByteSource : AutoCloseable {
         val size: Int
         operator fun get(pos: Int): Byte
+        fun readBytes(pos: Int, dest: ByteArray, destOffset: Int, len: Int)
         fun copyRange(pos: Int, len: Int): ByteArray
         fun openStream(pos: Int = 0, len: Int = size - pos): InputStream
         override fun close() {}
@@ -110,6 +116,11 @@ object SevenZlafDecoder {
         override val size: Int = data.size - baseOffset,
     ) : ByteSource {
         override fun get(pos: Int): Byte = data[baseOffset + pos]
+
+        override fun readBytes(pos: Int, dest: ByteArray, destOffset: Int, len: Int) {
+            if (len <= 0) return
+            System.arraycopy(data, baseOffset + pos, dest, destOffset, len)
+        }
 
         override fun copyRange(pos: Int, len: Int): ByteArray {
             if (len == 0) return ByteArray(0)
@@ -127,42 +138,304 @@ object SevenZlafDecoder {
     ) : ByteSource {
         override fun get(pos: Int): Byte = parent[baseOffset + pos]
 
+        override fun readBytes(pos: Int, dest: ByteArray, destOffset: Int, len: Int) {
+            parent.readBytes(baseOffset + pos, dest, destOffset, len)
+        }
+
         override fun copyRange(pos: Int, len: Int): ByteArray = parent.copyRange(baseOffset + pos, len)
 
         override fun openStream(pos: Int, len: Int): InputStream = parent.openStream(baseOffset + pos, len)
     }
 
     private class ByteBufferSliceInputStream(private val buffer: ByteBuffer) : InputStream() {
-        override fun read(): Int =
-            if (buffer.hasRemaining()) buffer.get().toInt() and 0xff else -1
+        private val cache = ByteArray(minOf(65536, buffer.remaining().coerceAtLeast(1)))
+        private var cachePos = 0
+        private var cacheLen = 0
+
+        private fun refill(): Boolean {
+            val rem = buffer.remaining()
+            if (rem <= 0) return false
+            val take = minOf(cache.size, rem)
+            buffer.get(cache, 0, take)
+            cachePos = 0
+            cacheLen = take
+            return true
+        }
+
+        override fun read(): Int {
+            if (cachePos >= cacheLen && !refill()) return -1
+            return cache[cachePos++].toInt() and 0xff
+        }
 
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (len == 0) return 0
-            val rem = buffer.remaining()
-            if (rem <= 0) return -1
-            val count = minOf(len, rem)
-            buffer.get(b, off, count)
-            return count
+            if (cachePos < cacheLen) {
+                val avail = minOf(len, cacheLen - cachePos)
+                System.arraycopy(cache, cachePos, b, off, avail)
+                cachePos += avail
+                return avail
+            }
+            if (len >= cache.size) {
+                val rem = buffer.remaining()
+                if (rem <= 0) return -1
+                val take = minOf(len, rem)
+                buffer.get(b, off, take)
+                return take
+            }
+            if (!refill()) return -1
+            val avail = minOf(len, cacheLen)
+            System.arraycopy(cache, 0, b, off, avail)
+            cachePos = avail
+            return avail
         }
 
-        override fun available(): Int = buffer.remaining()
+        override fun available(): Int = (cacheLen - cachePos) + buffer.remaining()
+    }
+
+    /**
+     * Streaming [ByteSource] populated progressively by a background [XZInputStream] producer
+     * (either into an in-RAM [ByteArray] when within hardware heap allowance, or into a disk-mapped
+     * temporary file in [cacheDir] when larger), allowing Rice unpacking and early audio playback
+     * to run concurrently in lockstep with LZMA2 decompression.
+     */
+    private class ProgressiveXzByteSource private constructor(
+        override val size: Int,
+        private val ramArray: ByteArray?,
+        private val raf: RandomAccessFile?,
+        private val mapped: MappedByteBuffer?,
+        private val tempFile: File?,
+        private val cancelToken: AtomicBoolean,
+    ) : ByteSource {
+        private val lock = ReentrantLock()
+        private val condition = lock.newCondition()
+
+        @Volatile
+        var availableBytes: Int = 0
+            private set
+
+        @Volatile
+        private var producerDone: Boolean = false
+
+        @Volatile
+        private var producerError: Throwable? = null
+
+        @Volatile
+        private var targetNiceDelta: Int = -4
+
+        private var producerThread: Thread? = null
+
+        fun enterBackgroundPriority(niceDelta: Int) {
+            targetNiceDelta = niceDelta
+        }
+
+        fun awaitBytes(requiredEnd: Int) {
+            val target = requiredEnd.coerceAtMost(size)
+            if (availableBytes >= target && producerError == null) return
+            lock.withLock {
+                while (availableBytes < target && !producerDone) {
+                    if (cancelToken.get()) throw DecodeCancelled()
+                    try {
+                        condition.await(15L, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw DecodeCancelled()
+                    }
+                }
+                if (cancelToken.get()) throw DecodeCancelled()
+                producerError?.let { throw it }
+                if (availableBytes < target) {
+                    throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+                }
+            }
+        }
+
+        override fun get(pos: Int): Byte {
+            if (pos >= availableBytes) awaitBytes(pos + 1)
+            return ramArray?.get(pos) ?: mapped!!.get(pos)
+        }
+
+        override fun readBytes(pos: Int, dest: ByteArray, destOffset: Int, len: Int) {
+            if (len <= 0) return
+            val end = pos + len
+            if (end > availableBytes) awaitBytes(end)
+            if (ramArray != null) {
+                System.arraycopy(ramArray, pos, dest, destOffset, len)
+            } else {
+                val dup = mapped!!.duplicate()
+                dup.position(pos)
+                dup.limit(end)
+                dup.get(dest, destOffset, len)
+            }
+        }
+
+        override fun copyRange(pos: Int, len: Int): ByteArray {
+            if (len <= 0) return ByteArray(0)
+            val out = ByteArray(len)
+            readBytes(pos, out, 0, len)
+            return out
+        }
+
+        override fun openStream(pos: Int, len: Int): InputStream {
+            awaitBytes(pos + len)
+            if (ramArray != null) return ByteArrayInputStream(ramArray, pos, len)
+            val dup = mapped!!.duplicate()
+            dup.position(pos)
+            dup.limit(pos + len)
+            return ByteBufferSliceInputStream(dup)
+        }
+
+        override fun close() {
+            producerThread?.let { t ->
+                if (t !== Thread.currentThread()) {
+                    runCatching { t.join(200) }
+                }
+            }
+            if (mapped != null) unmapBuffer(mapped)
+            runCatching { raf?.close() }
+            if (tempFile != null && !tempFile.delete() && tempFile.exists()) {
+                tempFile.deleteOnExit()
+            }
+        }
+
+        companion object {
+            fun start(
+                data: ByteSource,
+                offset: Int,
+                compressedLength: Int,
+                expectedOutputBytes: Int,
+                cacheDir: File,
+                inMemoryAllowanceBytes: Long,
+                cancelled: AtomicBoolean,
+                threadName: String,
+            ): ProgressiveXzByteSource {
+                if (expectedOutputBytes <= 0 || compressedLength <= 0) {
+                    return ProgressiveXzByteSource(0, ByteArray(0), null, null, null, cancelled).also {
+                        it.producerDone = true
+                    }
+                }
+                val useRam = expectedOutputBytes.toLong() <= inMemoryAllowanceBytes
+                val ram: ByteArray?
+                var raf: RandomAccessFile? = null
+                var mapped: MappedByteBuffer? = null
+                var temp: File? = null
+                if (useRam) {
+                    ram = ByteArray(expectedOutputBytes)
+                } else {
+                    ram = null
+                    temp = File.createTempFile("zlaf-blob-", ".tmp", cacheDir)
+                    try {
+                        raf = RandomAccessFile(temp, "rw")
+                        raf.setLength(expectedOutputBytes.toLong())
+                        mapped = raf.channel.map(FileChannel.MapMode.READ_WRITE, 0L, expectedOutputBytes.toLong())
+                    } catch (t: Throwable) {
+                        if (mapped != null) unmapBuffer(mapped)
+                        runCatching { raf?.close() }
+                        temp.delete()
+                        throw t
+                    }
+                }
+                val src = ProgressiveXzByteSource(expectedOutputBytes, ram, raf, mapped, temp, cancelled)
+                val worker = Thread(
+                    {
+                        var appliedDelta = Int.MIN_VALUE
+                        fun syncPriority() {
+                            val want = src.targetNiceDelta
+                            if (want != appliedDelta) {
+                                appliedDelta = want
+                                runCatching {
+                                    Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + want)
+                                }
+                            }
+                        }
+                        syncPriority()
+                        try {
+                            XZInputStream(data.openStream(offset, compressedLength), XZ_MEM_LIMIT_KIB).use { xz ->
+                                val ioBuf = ByteArray(65536)
+                                var written = 0
+                                while (!cancelled.get()) {
+                                    syncPriority()
+                                    val n = xz.read(ioBuf)
+                                    if (n < 0) break
+                                    if (n == 0) continue
+                                    if (written.toLong() + n.toLong() > expectedOutputBytes.toLong()) {
+                                        // Allow harmless trailing zero padding up to MAX_XZ_BLOB_BYTES only if exact
+                                        val keep = (expectedOutputBytes - written).coerceAtLeast(0)
+                                        if (keep > 0) {
+                                            if (ram != null) {
+                                                System.arraycopy(ioBuf, 0, ram, written, keep)
+                                            } else {
+                                                val dup = mapped!!.duplicate()
+                                                dup.position(written)
+                                                dup.put(ioBuf, 0, keep)
+                                            }
+                                            written += keep
+                                            src.lock.withLock {
+                                                src.availableBytes = written
+                                                src.condition.signalAll()
+                                            }
+                                        }
+                                        if (written.toLong() + (n - keep).toLong() > MAX_XZ_BLOB_BYTES) {
+                                            throw DecodeOutOfMemory()
+                                        }
+                                        continue
+                                    }
+                                    if (ram != null) {
+                                        System.arraycopy(ioBuf, 0, ram, written, n)
+                                    } else {
+                                        val dup = mapped!!.duplicate()
+                                        dup.position(written)
+                                        dup.put(ioBuf, 0, n)
+                                    }
+                                    written += n
+                                    src.lock.withLock {
+                                        src.availableBytes = written
+                                        src.condition.signalAll()
+                                    }
+                                }
+                            }
+                            src.lock.withLock {
+                                src.producerDone = true
+                                src.condition.signalAll()
+                            }
+                        } catch (t: Throwable) {
+                            src.lock.withLock {
+                                src.producerError = t
+                                src.producerDone = true
+                                src.condition.signalAll()
+                            }
+                        }
+                    },
+                    threadName,
+                ).apply {
+                    isDaemon = true
+                    start()
+                }
+                src.producerThread = worker
+                return src
+            }
+        }
     }
 
     private class MappedFileByteSource private constructor(
-        private val raf: RandomAccessFile,
+        private val raf: RandomAccessFile?,
         private val buffer: MappedByteBuffer,
         override val size: Int,
         private val deleteOnClose: File?,
     ) : ByteSource {
         override fun get(pos: Int): Byte = buffer.get(pos)
 
-        override fun copyRange(pos: Int, len: Int): ByteArray {
-            if (len == 0) return ByteArray(0)
-            val out = ByteArray(len)
+        override fun readBytes(pos: Int, dest: ByteArray, destOffset: Int, len: Int) {
+            if (len <= 0) return
             val dup = buffer.duplicate()
             dup.position(pos)
             dup.limit(pos + len)
-            dup.get(out)
+            dup.get(dest, destOffset, len)
+        }
+
+        override fun copyRange(pos: Int, len: Int): ByteArray {
+            if (len == 0) return ByteArray(0)
+            val out = ByteArray(len)
+            readBytes(pos, out, 0, len)
             return out
         }
 
@@ -175,7 +448,7 @@ object SevenZlafDecoder {
 
         override fun close() {
             unmapBuffer(buffer)
-            runCatching { raf.close() }
+            runCatching { raf?.close() }
             if (deleteOnClose != null && !deleteOnClose.delete() && deleteOnClose.exists()) {
                 deleteOnClose.deleteOnExit()
             }
@@ -207,6 +480,54 @@ object SevenZlafDecoder {
                     throw t
                 }
             }
+
+            /**
+             * Maps a caller-owned seekable [FileDescriptor] directly read-only without copying the file
+             * and without closing [fd] when closed.
+             */
+            fun openDescriptor(fd: FileDescriptor, length: Long): ByteSource {
+                if (length < 0L) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+                if (length > Int.MAX_VALUE.toLong()) throw DecodeOutOfMemory()
+                if (length == 0L) return ArrayByteSource(ByteArray(0))
+                val fis = FileInputStream(fd)
+                val mapped = fis.channel.map(FileChannel.MapMode.READ_ONLY, 0L, length)
+                return MappedFileByteSource(raf = null, buffer = mapped, size = length.toInt(), deleteOnClose = null)
+            }
+        }
+    }
+
+    private class ByteSourceWindow(private val source: ByteSource, initialCap: Int = 65536) {
+        var buf = ByteArray(minOf(maxOf(initialCap, 1024), source.size.coerceAtLeast(1)))
+        var windowStart = 0
+        var windowEnd = 0
+
+        fun ensureSpan(pos: Int, len: Int): Int {
+            if (len <= 0) return 0
+            if (pos >= windowStart && pos + len <= windowEnd) {
+                return pos - windowStart
+            }
+            if (pos < 0 || len < 0 || pos > source.size - len) {
+                throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+            }
+            if (len > buf.size) {
+                buf = ByteArray(maxOf(len, buf.size * 2))
+            }
+            val take = minOf(buf.size, source.size - pos)
+            source.readBytes(pos, buf, 0, take)
+            windowStart = pos
+            windowEnd = pos + take
+            return 0
+        }
+
+        fun byteAt(pos: Int, truncatedMessage: String = DecodeConstants.INVALID_HEADER): Int {
+            if (pos < windowStart || pos >= windowEnd) {
+                if (pos < 0 || pos >= source.size) throw IllegalArgumentException(truncatedMessage)
+                val take = minOf(buf.size, source.size - pos)
+                source.readBytes(pos, buf, 0, take)
+                windowStart = pos
+                windowEnd = pos + take
+            }
+            return buf[pos - windowStart].toInt() and 0xff
         }
     }
 
@@ -249,6 +570,104 @@ object SevenZlafDecoder {
             }
         }
 
+        fun putInts(startIndex: Int, src: IntArray, count: Int) {
+            if (count <= 0) return
+            if (ints != null) {
+                src.copyInto(ints, startIndex, 0, count)
+                return
+            }
+            if (longs != null) {
+                for (i in 0 until count) longs[startIndex + i] = src[i].toLong()
+                return
+            }
+            var remaining = count
+            var srcOff = 0
+            var dstIdx = startIndex
+            while (remaining > 0) {
+                val seg = dstIdx ushr SEGMENT_SHIFT
+                val off = dstIdx and SEGMENT_MASK
+                val take = minOf(remaining, SEGMENT_SIZE - off)
+                if (intSegments != null) {
+                    val dup = intSegments[seg].duplicate()
+                    dup.position(off)
+                    dup.put(src, srcOff, take)
+                } else {
+                    val lSeg = longSegments!![seg]
+                    for (i in 0 until take) lSeg.put(off + i, src[srcOff + i].toLong())
+                }
+                srcOff += take
+                dstIdx += take
+                remaining -= take
+            }
+        }
+
+        fun putLongs(startIndex: Int, src: LongArray, count: Int) {
+            if (count <= 0) return
+            if (longs != null) {
+                src.copyInto(longs, startIndex, 0, count)
+                return
+            }
+            if (ints != null) {
+                for (i in 0 until count) ints[startIndex + i] = Math.toIntExact(src[i])
+                return
+            }
+            var remaining = count
+            var srcOff = 0
+            var dstIdx = startIndex
+            while (remaining > 0) {
+                val seg = dstIdx ushr SEGMENT_SHIFT
+                val off = dstIdx and SEGMENT_MASK
+                val take = minOf(remaining, SEGMENT_SIZE - off)
+                if (longSegments != null) {
+                    val dup = longSegments[seg].duplicate()
+                    dup.position(off)
+                    dup.put(src, srcOff, take)
+                } else {
+                    val iSeg = intSegments!![seg]
+                    for (i in 0 until take) iSeg.put(off + i, Math.toIntExact(src[srcOff + i]))
+                }
+                srcOff += take
+                dstIdx += take
+                remaining -= take
+            }
+        }
+
+        fun getToLongs(startIndex: Int, dest: LongArray, count: Int, intScratch: IntArray?) {
+            if (count <= 0) return
+            if (ints != null) {
+                for (i in 0 until count) dest[i] = ints[startIndex + i].toLong()
+                return
+            }
+            if (longs != null) {
+                longs.copyInto(dest, 0, startIndex, startIndex + count)
+                return
+            }
+            var remaining = count
+            var dstOff = 0
+            var srcIdx = startIndex
+            while (remaining > 0) {
+                val seg = srcIdx ushr SEGMENT_SHIFT
+                val off = srcIdx and SEGMENT_MASK
+                val take = minOf(remaining, SEGMENT_SIZE - off)
+                if (intSegments != null && intScratch != null && intScratch.size >= take) {
+                    val dup = intSegments[seg].duplicate()
+                    dup.position(off)
+                    dup.get(intScratch, 0, take)
+                    for (i in 0 until take) dest[dstOff + i] = intScratch[i].toLong()
+                } else if (longSegments != null) {
+                    val dup = longSegments[seg].duplicate()
+                    dup.position(off)
+                    dup.get(dest, dstOff, take)
+                } else {
+                    val iSeg = intSegments!![seg]
+                    for (i in 0 until take) dest[dstOff + i] = iSeg.get(off + i).toLong()
+                }
+                dstOff += take
+                srcIdx += take
+                remaining -= take
+            }
+        }
+
         override fun close() {
             rawSegments?.forEach(::unmapBuffer)
             runCatching { raf?.close() }
@@ -258,7 +677,6 @@ object SevenZlafDecoder {
         }
 
         companion object {
-            // 64M elements per mmap segment = 256 MiB (Int) or 512 MiB (Long), safely below Int.MAX_VALUE bytes.
             private const val SEGMENT_SHIFT = 26
             private const val SEGMENT_SIZE = 1 shl SEGMENT_SHIFT
             private const val SEGMENT_MASK = SEGMENT_SIZE - 1
@@ -334,48 +752,82 @@ object SevenZlafDecoder {
         data: ByteArray,
         cancelled: AtomicBoolean = AtomicBoolean(false),
         cacheDir: File? = null,
-    ): DecodedAudio = ArrayByteSource(data).use { source ->
-        decodeSource(source, cancelled, cacheDir)
+    ): DecodedAudio {
+        val source = ArrayByteSource(data)
+        return decodeSource(source, cancelled, cacheDir, progressive = false, closeSourceOnExit = true)
     }
 
     fun decodeFile(
         inputFile: File,
         cancelled: AtomicBoolean = AtomicBoolean(false),
         cacheDir: File? = inputFile.parentFile,
-    ): DecodedAudio = MappedFileByteSource.open(inputFile, deleteOnClose = false).use { source ->
-        decodeSource(source, cancelled, cacheDir)
+        progressive: Boolean = false,
+    ): DecodedAudio {
+        val source = MappedFileByteSource.open(inputFile, deleteOnClose = false)
+        return decodeSource(source, cancelled, cacheDir, progressive = progressive, closeSourceOnExit = true)
+    }
+
+    fun decodeFileDescriptor(
+        fd: FileDescriptor,
+        length: Long,
+        cancelled: AtomicBoolean = AtomicBoolean(false),
+        cacheDir: File? = null,
+        progressive: Boolean = false,
+    ): DecodedAudio {
+        val source = MappedFileByteSource.openDescriptor(fd, length)
+        return decodeSource(source, cancelled, cacheDir, progressive = progressive, closeSourceOnExit = true)
     }
 
     private fun decodeSource(
         data: ByteSource,
         cancelled: AtomicBoolean,
         cacheDir: File?,
+        progressive: Boolean,
+        closeSourceOnExit: Boolean,
     ): DecodedAudio {
-        if (cancelled.get()) throw DecodeCancelled()
-        if (data.size < 22) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
-        val magic = data.copyRange(0, 6)
-        val version = when {
-            magic.contentEquals(byteArrayOf(0x37, 0x5a, 0x4c, 0x41, 0x46, 0x01)) -> 1
-            magic.contentEquals(byteArrayOf(0x37, 0x5a, 0x4c, 0x41, 0x46, 0x02)) -> 2
-            magic.contentEquals(byteArrayOf(0x37, 0x5a, 0x4c, 0x41, 0x46, 0x03)) -> 3
-            magic.contentEquals(byteArrayOf(0x37, 0x5a, 0x4c, 0x41, 0x46, 0x04)) -> 4
-            magic.contentEquals(byteArrayOf(0x37, 0x5a, 0x4c, 0x41, 0x46, 0x05)) -> 5
-            else -> throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
-        }
-        val channels = u16(data, 6)
-        val sampleWidth = u16(data, 8)
-        val srLong = u32(data, 10)
-        if (srLong <= 0L || srLong > Int.MAX_VALUE.toLong()) {
-            throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
-        }
-        val numFrames = u64(data, 14)
-        validateAndCheckHeapBudget(channels, sampleWidth, numFrames, cacheDir = cacheDir)
-        return when (version) {
-            1 -> decodeV1(data, cancelled, cacheDir)
-            2 -> decodeV2(data, cancelled, cacheDir)
-            3 -> decodeV3(data, cancelled, cacheDir)
-            4 -> decodeV4(data, cancelled, cacheDir)
-            else -> decodeV5(data, cancelled, cacheDir)
+        var transferredToBackground = false
+        try {
+            if (cancelled.get()) throw DecodeCancelled()
+            if (data.size < 22) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+            val magic = data.copyRange(0, 6)
+            val version = when {
+                magic.contentEquals(byteArrayOf(0x37, 0x5a, 0x4c, 0x41, 0x46, 0x01)) -> 1
+                magic.contentEquals(byteArrayOf(0x37, 0x5a, 0x4c, 0x41, 0x46, 0x02)) -> 2
+                magic.contentEquals(byteArrayOf(0x37, 0x5a, 0x4c, 0x41, 0x46, 0x03)) -> 3
+                magic.contentEquals(byteArrayOf(0x37, 0x5a, 0x4c, 0x41, 0x46, 0x04)) -> 4
+                magic.contentEquals(byteArrayOf(0x37, 0x5a, 0x4c, 0x41, 0x46, 0x05)) -> 5
+                else -> throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+            }
+            val channels = u16(data, 6)
+            val sampleWidth = u16(data, 8)
+            val srLong = u32(data, 10)
+            if (srLong <= 0L || srLong > Int.MAX_VALUE.toLong()) {
+                throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+            }
+            val numFrames = u64(data, 14)
+            validateAndCheckHeapBudget(channels, sampleWidth, numFrames, cacheDir = cacheDir)
+            return when (version) {
+                1 -> decodeV1(data, cancelled, cacheDir)
+                2 -> decodeV2(data, cancelled, cacheDir)
+                3 -> decodeV3(data, cancelled, cacheDir)
+                4 -> decodeV4(data, cancelled, cacheDir)
+                else -> {
+                    val allowProg = progressive && cacheDir != null
+                    val (audio, ownsInput) = decodeV5(
+                        data = data,
+                        cancelled = cancelled,
+                        cacheDir = cacheDir,
+                        progressive = allowProg,
+                        closeInputInBackground = closeSourceOnExit,
+                    )
+                    transferredToBackground = ownsInput
+                    audio
+                }
+            }
+        } finally {
+            if (closeSourceOnExit && !transferredToBackground) {
+                data.close()
+            }
         }
     }
 
@@ -445,14 +897,61 @@ object SevenZlafDecoder {
         length: Int,
         cancelled: AtomicBoolean?,
         cacheDir: File?,
+        inMemoryAllowanceBytes: Long = 0L,
         maxOutputBytes: Long = MAX_XZ_BLOB_BYTES,
     ): ByteSource {
         if (length == 0) return ArrayByteSource(ByteArray(0))
         if (offset < 0 || length < 0 || offset > data.size - length) {
             throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
         }
-        if (cacheDir == null) {
-            return ArrayByteSource(xzBytes(data, offset, length, cancelled, maxOutputBytes))
+        if (cacheDir == null || (inMemoryAllowanceBytes > 0L && length.toLong() * 4L <= inMemoryAllowanceBytes)) {
+            if (cacheDir == null) {
+                return ArrayByteSource(xzBytes(data, offset, length, cancelled, maxOutputBytes))
+            }
+            // Try inflating in memory up to inMemoryAllowanceBytes; spill seamlessly to disk if output exceeds allowance.
+            val memCap = inMemoryAllowanceBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val memOut = ByteArrayOutputStream(minOf(memCap, (length * 2).coerceIn(4096, 1048576)))
+            XZInputStream(data.openStream(offset, length), XZ_MEM_LIMIT_KIB).use { input ->
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    if (cancelled != null) check(cancelled)
+                    val count = input.read(buffer)
+                    if (count < 0) {
+                        return ArrayByteSource(memOut.toByteArray())
+                    }
+                    total += count
+                    if (total > maxOutputBytes || total > Int.MAX_VALUE.toLong()) {
+                        throw DecodeOutOfMemory()
+                    }
+                    if (total > inMemoryAllowanceBytes) {
+                        val tempFile = File.createTempFile("zlaf-blob-", ".tmp", cacheDir)
+                        try {
+                            BufferedOutputStream(tempFile.outputStream(), 65536).use { diskOut ->
+                                memOut.writeTo(diskOut)
+                                memOut.reset()
+                                diskOut.write(buffer, 0, count)
+                                while (true) {
+                                    if (cancelled != null) check(cancelled)
+                                    val more = input.read(buffer)
+                                    if (more < 0) break
+                                    total += more
+                                    if (total > maxOutputBytes || total > Int.MAX_VALUE.toLong()) {
+                                        throw DecodeOutOfMemory()
+                                    }
+                                    diskOut.write(buffer, 0, more)
+                                }
+                                diskOut.flush()
+                            }
+                            return MappedFileByteSource.open(tempFile, deleteOnClose = true)
+                        } catch (t: Throwable) {
+                            tempFile.delete()
+                            throw t
+                        }
+                    }
+                    memOut.write(buffer, 0, count)
+                }
+            }
         }
         val tempFile = File.createTempFile("zlaf-blob-", ".tmp", cacheDir)
         try {
@@ -557,12 +1056,64 @@ object SevenZlafDecoder {
         }
     }
 
-    private fun parallelFor(size: Int, action: (Int) -> Unit) {
-        if (size < 2 || Runtime.getRuntime().availableProcessors() < 2) {
+    /**
+     * Runs [size] indexed tasks dynamically across up to [maxWorkers] threads (caller + helpers),
+     * avoiding Android ForkJoinPool.commonPool() boot-time core-count pinning, supporting any core/thread
+     * count (1..128+), and naturally load-balancing heterogeneous big.LITTLE / Prime+Mid+Little cores.
+     */
+    private fun parallelFor(
+        size: Int,
+        maxWorkers: Int = HardwareCapabilities.snapshot().usableLogicalCores,
+        threadPriorityDelta: Int = 0,
+        action: (Int) -> Unit,
+    ) {
+        if (size <= 0) return
+        val workers = minOf(size, maxWorkers.coerceAtLeast(1))
+        if (workers <= 1) {
             for (index in 0 until size) action(index)
-        } else {
-            IntStream.range(0, size).parallel().forEach { action(it) }
+            return
         }
+        val nextIndex = AtomicInteger(0)
+        val firstError = AtomicReference<Throwable?>(null)
+
+        fun drain() {
+            if (threadPriorityDelta != 0) {
+                runCatching {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + threadPriorityDelta)
+                }
+            }
+            while (firstError.get() == null) {
+                val i = nextIndex.getAndIncrement()
+                if (i >= size) break
+                try {
+                    action(i)
+                } catch (t: Throwable) {
+                    firstError.compareAndSet(null, t)
+                    break
+                }
+            }
+        }
+
+        val helpers = Array(workers - 1) { idx ->
+            Thread({ drain() }, "ZlafPar-$idx").apply {
+                isDaemon = true
+                start()
+            }
+        }
+        try {
+            while (firstError.get() == null) {
+                val i = nextIndex.getAndIncrement()
+                if (i >= size) break
+                action(i)
+            }
+        } catch (t: Throwable) {
+            firstError.compareAndSet(null, t)
+        } finally {
+            for (h in helpers) {
+                runCatching { h.join() }
+            }
+        }
+        firstError.get()?.let { throw it }
     }
 
     private fun baseMeta(version: Int, ch: Int, sw: Int, sr: Int, frames: Int, mode: String): Map<String, Any?> =
@@ -800,40 +1351,51 @@ object SevenZlafDecoder {
                 cacheDir = cacheDir,
             )
         } else {
+            val hw = HardwareCapabilities.snapshot()
             val allK = RiceK.decodeKDelta(inflateSmallBlob(1))
             val remCompressed = if (version == 3) u8(data, 28) != 0 else (flags and 1) != 0
-            val qMain = xzToByteSource(data, blobOffsets[3], blobLengths[3], cancelled, cacheDir)
+            val sources = arrayOfNulls<ByteSource>(3)
             try {
-                val qEsc = xzToByteSource(data, blobOffsets[4], blobLengths[4], cancelled, cacheDir)
-                try {
-                    val remRaw = if (remCompressed) {
-                        xzToByteSource(data, blobOffsets[5], blobLengths[5], cancelled, cacheDir)
-                    } else {
-                        SubByteSource(data, blobOffsets[5], blobLengths[5])
-                    }
-                    try {
-                        unpackResidues(
-                            qMain = qMain,
-                            qEsc = qEsc,
-                            rem = remRaw,
-                            emode = emode,
-                            allK = allK,
-                            blens = blens,
-                            orders = od,
-                            ch = ch,
-                            psz = psz,
-                            channelMajor = false,
-                            compact = sw <= 3,
-                            cacheDir = cacheDir,
-                        )
-                    } finally {
-                        remRaw.close()
-                    }
-                } finally {
-                    qEsc.close()
+                if (!remCompressed) {
+                    sources[2] = SubByteSource(data, blobOffsets[5], blobLengths[5])
                 }
+                val xzBlobs = ArrayList<Int>(3)
+                if (blobLengths[3] > 0) xzBlobs += 3 else sources[0] = ArrayByteSource(ByteArray(0))
+                if (blobLengths[4] > 0) xzBlobs += 4 else sources[1] = ArrayByteSource(ByteArray(0))
+                if (remCompressed) {
+                    if (blobLengths[5] > 0) xzBlobs += 5 else sources[2] = ArrayByteSource(ByteArray(0))
+                }
+                if (xzBlobs.isNotEmpty()) {
+                    val dicts = LongArray(xzBlobs.size) { k ->
+                        val bIdx = xzBlobs[k]
+                        HardwareCapabilities.peekXzDictionaryBytes(
+                            readByte = { rel -> u8(data, blobOffsets[bIdx] + rel) },
+                            availableLength = blobLengths[bIdx],
+                        )
+                    }
+                    val xzWorkers = hw.xzInflationWorkers(xzBlobs.size, dicts)
+                    parallelFor(xzBlobs.size, maxWorkers = xzWorkers) { k ->
+                        val bIdx = xzBlobs[k]
+                        sources[bIdx - 3] = xzToByteSource(data, blobOffsets[bIdx], blobLengths[bIdx], cancelled, cacheDir)
+                    }
+                }
+                unpackResidues(
+                    qMain = sources[0]!!,
+                    qEsc = sources[1]!!,
+                    rem = sources[2]!!,
+                    emode = emode,
+                    allK = allK,
+                    blens = blens,
+                    orders = od,
+                    ch = ch,
+                    psz = psz,
+                    channelMajor = false,
+                    compact = sw <= 3,
+                    cacheDir = cacheDir,
+                    hw = hw,
+                )
             } finally {
-                qMain.close()
+                sources.forEach { it?.close() }
             }
         }
 
@@ -856,18 +1418,22 @@ object SevenZlafDecoder {
                     if (indexes.isEmpty()) continue
                     val maxLength = indexes.maxOf { idx -> blens[idx / ch] - od[idx] }
                     val matrix = Array(maxLength) { LongArray(indexes.size) }
+                    val colBuf = LongArray(maxLength)
+                    val intScratch = IntArray(maxLength)
                     for (column in indexes.indices) {
                         val idx = indexes[column]
                         val start = residueOffsets[idx]
                         val len = blens[idx / ch] - od[idx]
-                        for (t in 0 until len) matrix[t][column] = resBuf[start + t]
+                        resBuf.getToLongs(start, colBuf, len, intScratch)
+                        for (t in 0 until len) matrix[t][column] = colBuf[t]
                     }
                     val decoded = LmsDecoder.lmsDecodeStage(matrix, lmsTaps, shiftsByMode[mode])
                     for (column in indexes.indices) {
                         val idx = indexes[column]
                         val start = residueOffsets[idx]
                         val len = blens[idx / ch] - od[idx]
-                        for (t in 0 until len) resBuf[start + t] = decoded[t][column]
+                        for (t in 0 until len) colBuf[t] = decoded[t][column]
+                        resBuf.putLongs(start, colBuf, len)
                     }
                 }
             }
@@ -879,6 +1445,7 @@ object SevenZlafDecoder {
                 val scratch = ByteArray(maxBlk * ch * sw)
                 val blockChannels = Array(ch) { LongArray(maxBlk) }
                 val residualScratch = LongArray(maxBlk)
+                val intReadScratch = IntArray(maxBlk)
                 val crossScratch = LongArray(maxBlk)
                 val revCoeffScratch = IntArray(maxOrder)
                 val historyScratch = LongArray(maxOrder + maxBlk)
@@ -893,8 +1460,11 @@ object SevenZlafDecoder {
                         val scfOff = coeffPos
                         coeffPos += order
                         for (t in 0 until order) residualScratch[t] = warmFrames[warmPos++]
-                        val resStart = residueOffsets[idx]
-                        for (t in order until len) residualScratch[t] = resBuf[resStart + t - order]
+                        val nRes = len - order
+                        if (nRes > 0) {
+                            resBuf.getToLongs(residueOffsets[idx], crossScratch, nRes, intReadScratch)
+                            crossScratch.copyInto(residualScratch, order, 0, nRes)
+                        }
                         val cross = if (version == 4 && c == 1 && hc[idx] != 0) {
                             val ccfOff = ccfOffsets[idx]
                             for (t in 0 until len) {
@@ -946,6 +1516,91 @@ object SevenZlafDecoder {
         return DecodedAudio(baseMeta(version, ch, sw, sr, frames, "v$version Rice/LPC"), ch, sw, sr, frames, pcm, pcmFile)
     }
 
+    private fun countEscapesInRange(
+        qMain: ByteSource,
+        emode: Int,
+        sampleStart: Int,
+        sampleEnd: Int,
+    ): Int {
+        if (sampleStart >= sampleEnd) return 0
+        val win = ByteSourceWindow(qMain, 65536)
+        var count = 0
+        when (emode) {
+            1 -> {
+                var s = sampleStart
+                if ((s and 1) != 0) {
+                    val b = win.byteAt(s ushr 1)
+                    if (((b ushr 4) and 0x0f) == 15) count++
+                    s++
+                }
+                val alignedEnd = sampleEnd and -2
+                var bytePos = s ushr 1
+                val byteEnd = alignedEnd ushr 1
+                while (bytePos < byteEnd) {
+                    val chunkBytes = minOf(65536, byteEnd - bytePos)
+                    val base = win.ensureSpan(bytePos, chunkBytes)
+                    val buf = win.buf
+                    for (i in 0 until chunkBytes) {
+                        val b = buf[base + i].toInt() and 0xff
+                        if ((b and 0x0f) == 15) count++
+                        if ((b ushr 4) == 15) count++
+                    }
+                    bytePos += chunkBytes
+                }
+                if (alignedEnd < sampleEnd) {
+                    val b = win.byteAt(alignedEnd ushr 1)
+                    if ((b and 0x0f) == 15) count++
+                }
+            }
+            3 -> {
+                var s = sampleStart
+                while (s < sampleEnd && (s and 3) != 0) {
+                    val b = win.byteAt(s ushr 2)
+                    if (((b ushr ((s and 3) shl 1)) and 3) == 3) count++
+                    s++
+                }
+                val alignedEnd = sampleStart + ((sampleEnd - s) and -4)
+                val fullEnd = if (s <= sampleEnd) (sampleEnd and -4) else s
+                var bytePos = s ushr 2
+                val byteEnd = fullEnd ushr 2
+                while (bytePos < byteEnd) {
+                    val chunkBytes = minOf(65536, byteEnd - bytePos)
+                    val base = win.ensureSpan(bytePos, chunkBytes)
+                    val buf = win.buf
+                    for (i in 0 until chunkBytes) {
+                        val b = buf[base + i].toInt() and 0xff
+                        if ((b and 3) == 3) count++
+                        if (((b ushr 2) and 3) == 3) count++
+                        if (((b ushr 4) and 3) == 3) count++
+                        if ((b ushr 6) == 3) count++
+                    }
+                    bytePos += chunkBytes
+                }
+                @Suppress("UNUSED_VARIABLE")
+                val ignored = alignedEnd
+                s = maxOf(s, fullEnd)
+                while (s < sampleEnd) {
+                    val b = win.byteAt(s ushr 2)
+                    if (((b ushr ((s and 3) shl 1)) and 3) == 3) count++
+                    s++
+                }
+            }
+            else -> {
+                var bytePos = sampleStart
+                while (bytePos < sampleEnd) {
+                    val chunkBytes = minOf(65536, sampleEnd - bytePos)
+                    val base = win.ensureSpan(bytePos, chunkBytes)
+                    val buf = win.buf
+                    for (i in 0 until chunkBytes) {
+                        if ((buf[base + i].toInt() and 0xff) == 255) count++
+                    }
+                    bytePos += chunkBytes
+                }
+            }
+        }
+        return count
+    }
+
     private fun unpackResidues(
         qMain: ByteSource,
         qEsc: ByteSource,
@@ -959,16 +1614,39 @@ object SevenZlafDecoder {
         channelMajor: Boolean = false,
         compact: Boolean = false,
         cacheDir: File? = null,
+        hw: HardwareSnapshot = HardwareCapabilities.snapshot(),
     ): ResidueBuffer {
         if (psz <= 0) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
-        val parts = mutableListOf<Int>()
+        var totalParts = 0
+        var residueCount = 0
+        if (channelMajor) {
+            for (c in 0 until ch) for (b in blens.indices) {
+                val remain = blens[b] - orders[b * ch + c]
+                if (remain > 0) {
+                    totalParts += (remain + psz - 1) / psz
+                    residueCount += remain
+                }
+            }
+        } else {
+            for (b in blens.indices) for (c in 0 until ch) {
+                val remain = blens[b] - orders[b * ch + c]
+                if (remain > 0) {
+                    totalParts += (remain + psz - 1) / psz
+                    residueCount += remain
+                }
+            }
+        }
+        if (allK.size < totalParts) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+        val partLengths = IntArray(totalParts)
+        var pWrite = 0
         if (channelMajor) {
             for (c in 0 until ch) for (b in blens.indices) {
                 val remain = blens[b] - orders[b * ch + c]
                 if (remain > 0) {
                     val full = remain / psz
-                    repeat(full) { parts += psz }
-                    if (remain % psz != 0) parts += remain % psz
+                    for (f in 0 until full) partLengths[pWrite++] = psz
+                    val tail = remain % psz
+                    if (tail != 0) partLengths[pWrite++] = tail
                 }
             }
         } else {
@@ -976,134 +1654,219 @@ object SevenZlafDecoder {
                 val remain = blens[b] - orders[b * ch + c]
                 if (remain > 0) {
                     val full = remain / psz
-                    repeat(full) { parts += psz }
-                    if (remain % psz != 0) parts += remain % psz
+                    for (f in 0 until full) partLengths[pWrite++] = psz
+                    val tail = remain % psz
+                    if (tail != 0) partLengths[pWrite++] = tail
                 }
             }
         }
-        if (allK.size < parts.size) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
-        val residueCount = parts.sum()
+
         val minQBytes = when (emode) {
             3 -> (residueCount + 3) / 4
             1 -> (residueCount + 1) / 2
             else -> residueCount
         }
         if (qMain.size < minQBytes) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
-        val partLengths = parts.toIntArray()
-        fun quotientAt(index: Int): Int = when (emode) {
-            3 -> (qMain[index ushr 2].toInt() ushr ((index and 3) * 2)) and 3
-            1 -> if ((index and 1) == 0) {
-                qMain[index ushr 1].toInt() and 15
-            } else {
-                (qMain[index ushr 1].toInt() ushr 4) and 15
-            }
-            else -> qMain[index].toInt() and 0xff
+        if (totalParts == 0 || residueCount == 0) {
+            return ResidueBuffer.allocate(0, compact = compact, cacheDir = cacheDir)
         }
-        val escapeValue = if (emode == 3) 3 else if (emode == 1) 15 else 255
-        val quotientOffsets = IntArray(partLengths.size)
-        val remainderOffsets = LongArray(partLengths.size)
-        val residueOffsets = IntArray(partLengths.size)
-        var quotientOffset = 0
-        var remainderOffset = 0L
-        var residueOffset = 0
-        for (i in partLengths.indices) {
-            val len = partLengths[i]
-            val k = allK[i]
-            if (k !in 0..32) throw IllegalArgumentException("Corrupt Rice k parameter: $k")
-            quotientOffsets[i] = quotientOffset
-            remainderOffsets[i] = remainderOffset
-            residueOffsets[i] = residueOffset
-            quotientOffset += len
-            residueOffset += len
-            remainderOffset += when (k) {
-                8 -> len.toLong()
-                16 -> len.toLong() * 2L
-                0 -> 0L
-                else -> (len.toLong() * k.toLong() + 7L) / 8L
+
+        val (riceWorkers, numTiles) = hw.riceUnpackPlan(totalParts)
+        val tilePartStart = IntArray(numTiles)
+        val tilePartEnd = IntArray(numTiles)
+        val tileQStart = IntArray(numTiles)
+        val tileQEnd = IntArray(numTiles)
+        val tileRemStart = LongArray(numTiles)
+        val tileResStart = IntArray(numTiles)
+
+        var qCursor = 0
+        var remCursor = 0L
+        var resCursor = 0
+        for (t in 0 until numTiles) {
+            val pStart = ((t.toLong() * totalParts.toLong()) / numTiles.toLong()).toInt()
+            val pEnd = (((t + 1).toLong() * totalParts.toLong()) / numTiles.toLong()).toInt()
+            tilePartStart[t] = pStart
+            tilePartEnd[t] = pEnd
+            tileQStart[t] = qCursor
+            tileRemStart[t] = remCursor
+            tileResStart[t] = resCursor
+            for (i in pStart until pEnd) {
+                val len = partLengths[i]
+                val k = allK[i]
+                if (k !in 0..32) throw IllegalArgumentException("Corrupt Rice k parameter: $k")
+                qCursor += len
+                resCursor += len
+                remCursor += when (k) {
+                    0 -> 0L
+                    8 -> len.toLong()
+                    16 -> len.toLong() * 2L
+                    else -> (len.toLong() * k.toLong() + 7L) ushr 3
+                }
             }
+            tileQEnd[t] = qCursor
         }
-        if (remainderOffset > rem.size.toLong()) {
+        if (remCursor > rem.size.toLong()) {
             throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
         }
-        val escapeCounts = IntArray(partLengths.size)
-        parallelFor(partLengths.size) { i ->
-            val start = quotientOffsets[i]
-            var count = 0
-            for (s in 0 until partLengths[i]) {
-                if (quotientAt(start + s) == escapeValue) count++
-            }
-            escapeCounts[i] = count
+
+        val tileEscCounts = IntArray(numTiles)
+        parallelFor(numTiles, maxWorkers = riceWorkers) { t ->
+            tileEscCounts[t] = countEscapesInRange(qMain, emode, tileQStart[t], tileQEnd[t])
         }
 
-        // Index per-partition LEB128 byte offsets in qEsc without allocating a multi-megabyte LongArray!
-        val escapeByteOffsets = IntArray(partLengths.size)
-        val qEscSize = qEsc.size
-        var qEscBytePos = 0
-        for (i in escapeCounts.indices) {
-            escapeByteOffsets[i] = qEscBytePos
-            var remainingEscapes = escapeCounts[i]
-            while (remainingEscapes > 0) {
-                var shift = 0
-                while (true) {
-                    if (qEscBytePos >= qEscSize) throw IllegalArgumentException("Truncated LEB128 data")
-                    val b = qEsc[qEscBytePos++].toInt() and 0xff
-                    if ((b and 0x80) == 0) break
-                    shift += 7
-                    if (shift >= 64) throw IllegalArgumentException("LEB128 value exceeds 64 bits")
+        val tileEscByteStart = IntArray(numTiles)
+        run {
+            val escScanWin = ByteSourceWindow(qEsc, 65536)
+            val qEscSize = qEsc.size
+            var escPos = 0
+            for (t in 0 until numTiles) {
+                tileEscByteStart[t] = escPos
+                var remainingEscapes = tileEscCounts[t]
+                while (remainingEscapes > 0) {
+                    var shift = 0
+                    while (true) {
+                        if (escPos >= qEscSize) throw IllegalArgumentException("Truncated LEB128 data")
+                        val b = escScanWin.byteAt(escPos++, "Truncated LEB128 data")
+                        if ((b and 0x80) == 0) break
+                        shift += 7
+                        if (shift >= 64) throw IllegalArgumentException("LEB128 value exceeds 64 bits")
+                    }
+                    remainingEscapes--
                 }
-                remainingEscapes--
             }
         }
 
+        val escapeValue = if (emode == 3) 3 else if (emode == 1) 15 else 255
         val ecap = escapeValue.toLong()
         val residues = ResidueBuffer.allocate(residueCount, compact = compact, cacheDir = cacheDir)
         var succeeded = false
         try {
-            parallelFor(partLengths.size) { i ->
-                val len = partLengths[i]
-                val k = allK[i]
-                var ep = escapeByteOffsets[i]
-                val arbitraryStart = remainderOffsets[i]
-                var rp = arbitraryStart.toInt()
-                var qp = quotientOffsets[i]
-                var zi = residueOffsets[i]
-                val mask = if (k == 0) 0L else (1L shl k) - 1L
-                for (s in 0 until len) {
-                    var q = quotientAt(qp++).toLong()
-                    if (q == ecap) {
-                        var escVal = 0L
-                        var shift = 0
-                        while (true) {
-                            val b = qEsc[ep++].toInt() and 0xff
-                            escVal = escVal or ((b and 0x7f).toLong() shl shift)
-                            if ((b and 0x80) == 0) break
-                            shift += 7
-                        }
-                        q += escVal
+            class RiceTileScratch {
+                val qWin = ByteSourceWindow(qMain, 65536)
+                val escWin = ByteSourceWindow(qEsc, 65536)
+                val remWin = ByteSourceWindow(rem, 65536)
+                val outInts = if (compact) IntArray(8192) else null
+                val outLongs = if (compact) null else LongArray(8192)
+            }
+            val tlScratch = ThreadLocal.withInitial { RiceTileScratch() }
+
+            parallelFor(numTiles, maxWorkers = riceWorkers) { t ->
+                val pStart = tilePartStart[t]
+                val pEnd = tilePartEnd[t]
+                if (pStart >= pEnd) return@parallelFor
+
+                val scratch = tlScratch.get()!!
+                val qWin = scratch.qWin
+                val escWin = scratch.escWin
+                val remWin = scratch.remWin
+                val flushCap = 8192
+                val outInts = scratch.outInts
+                val outLongs = scratch.outLongs
+                var outCount = 0
+                var flushResStart = tileResStart[t]
+
+                var qp = tileQStart[t]
+                var rp = tileRemStart[t].toInt()
+                var ep = tileEscByteStart[t]
+
+                for (i in pStart until pEnd) {
+                    val len = partLengths[i]
+                    val k = allK[i]
+                    val qFirstByte = when (emode) {
+                        3 -> qp ushr 2
+                        1 -> qp ushr 1
+                        else -> qp
                     }
-                    val remValue = when (k) {
-                        0 -> 0L
-                        8 -> rem[rp++].toLong() and 0xffL
-                        16 -> {
-                            val v = u16(rem, rp).toLong()
-                            rp += 2
-                            v
-                        }
-                        else -> {
-                            val bitPos = arbitraryStart * 8L + s.toLong() * k.toLong()
-                            val byteIdx = (bitPos ushr 3).toInt()
-                            val bitShift = bitPos.toInt() and 7
-                            val neededBytes = (bitShift + k + 7) ushr 3
-                            var rawBits = 0L
-                            for (by in 0 until neededBytes) {
-                                rawBits = rawBits or ((rem[byteIdx + by].toLong() and 0xffL) shl (by shl 3))
+                    val qLastByte = when (emode) {
+                        3 -> (qp + len - 1) ushr 2
+                        1 -> (qp + len - 1) ushr 1
+                        else -> qp + len - 1
+                    }
+                    qWin.ensureSpan(qFirstByte, qLastByte - qFirstByte + 1)
+                    val qBuf = qWin.buf
+                    val qWinStart = qWin.windowStart
+
+                    val nb = when (k) {
+                        0 -> 0
+                        8 -> len
+                        16 -> len shl 1
+                        else -> ((len.toLong() * k.toLong() + 7L) ushr 3).toInt()
+                    }
+                    val rBase = if (nb > 0) remWin.ensureSpan(rp, nb) else 0
+                    val rBuf = remWin.buf
+
+                    var bitbuf = 0L
+                    var bitcnt = 0
+                    var bpos = 0
+                    val mask = if (k == 0) 0L else (1L shl k) - 1L
+
+                    for (s in 0 until len) {
+                        val qIndex = qp++
+                        var q = when (emode) {
+                            1 -> {
+                                val b = qBuf[(qIndex ushr 1) - qWinStart].toInt() and 0xff
+                                (if ((qIndex and 1) == 0) (b and 15) else (b ushr 4)).toLong()
                             }
-                            (rawBits ushr bitShift) and mask
+                            3 -> {
+                                val b = qBuf[(qIndex ushr 2) - qWinStart].toInt() and 0xff
+                                ((b ushr ((qIndex and 3) shl 1)) and 3).toLong()
+                            }
+                            else -> (qBuf[qIndex - qWinStart].toInt() and 0xff).toLong()
+                        }
+                        if (q == ecap) {
+                            var escVal = 0L
+                            var shift = 0
+                            while (true) {
+                                val b = escWin.byteAt(ep++, "Truncated LEB128 data")
+                                escVal = escVal or ((b and 0x7f).toLong() shl shift)
+                                if ((b and 0x80) == 0) break
+                                shift += 7
+                            }
+                            q += escVal
+                        }
+                        val remValue = when (k) {
+                            0 -> 0L
+                            8 -> rBuf[rBase + s].toLong() and 0xffL
+                            16 -> {
+                                val off = rBase + (s shl 1)
+                                ((rBuf[off].toInt() and 0xff) or ((rBuf[off + 1].toInt() and 0xff) shl 8)).toLong()
+                            }
+                            else -> {
+                                while (bitcnt < k && bpos < nb) {
+                                    bitbuf = bitbuf or ((rBuf[rBase + bpos++].toLong() and 0xffL) shl bitcnt)
+                                    bitcnt += 8
+                                }
+                                val v = bitbuf and mask
+                                bitbuf = bitbuf ushr k
+                                bitcnt -= k
+                                v
+                            }
+                        }
+                        val zz = if (k == 0) q else (q shl k) or remValue
+                        val value = (zz ushr 1) xor -(zz and 1L)
+                        if (outInts != null) {
+                            outInts[outCount++] = Math.toIntExact(value)
+                        } else {
+                            outLongs!![outCount++] = value
+                        }
+                        if (outCount == flushCap) {
+                            if (outInts != null) {
+                                residues.putInts(flushResStart, outInts, flushCap)
+                            } else {
+                                residues.putLongs(flushResStart, outLongs!!, flushCap)
+                            }
+                            flushResStart += flushCap
+                            outCount = 0
                         }
                     }
-                    val zz = if (k == 0) q else (q shl k) or remValue
-                    val value = (zz ushr 1) xor -(zz and 1L)
-                    residues[zi++] = value
+                    rp += nb
+                }
+                if (outCount > 0) {
+                    if (outInts != null) {
+                        residues.putInts(flushResStart, outInts, outCount)
+                    } else {
+                        residues.putLongs(flushResStart, outLongs!!, outCount)
+                    }
                 }
             }
             succeeded = true
@@ -1117,15 +1880,183 @@ object SevenZlafDecoder {
         (data[pos].toInt() and 0xff) or ((data[pos + 1].toInt() and 0xff) shl 8) or
             ((data[pos + 2].toInt() and 0xff) shl 16) or ((data[pos + 3].toInt() and 0xff) shl 24)
 
-    private class BlockWorkspace(ch: Int, maxBlk: Int, maxOrder: Int) {
+    private class FusedV5Workspace(
+        ch: Int,
+        maxBlk: Int,
+        maxOrder: Int,
+        crad: Int,
+        compact: Boolean,
+        batchPcmBytes: Int,
+    ) {
         val block = Array(ch) { LongArray(maxBlk) }
-        val r = LongArray(maxBlk)
-        val cross = LongArray(maxBlk)
+        val res = LongArray(maxBlk)
+        val intReadScratch = if (compact) IntArray(maxBlk) else null
+        val c0Pad = if (crad > 0) LongArray(maxBlk + 2 * crad + 4) else null
+        val lmsScratch = LmsScratch(maxBlk)
         val revCoeffs = IntArray(maxOrder.coerceAtLeast(1))
-        val history = LongArray(maxOrder.coerceAtLeast(1) + maxBlk)
+        val batchPcm = if (batchPcmBytes > 0) ByteArray(batchPcmBytes) else ByteArray(0)
     }
 
-    private fun decodeV5(data: ByteSource, cancelled: AtomicBoolean, cacheDir: File?): DecodedAudio {
+    private class StreamRiceState(
+        qMain: ByteSource,
+        qEsc: ByteSource,
+        rem: ByteSource,
+        val compact: Boolean,
+    ) {
+        val qWin = ByteSourceWindow(qMain, 65536)
+        val escWin = ByteSourceWindow(qEsc, 65536)
+        val remWin = ByteSourceWindow(rem, 65536)
+        val qEscSize = qEsc.size
+        val outInts = if (compact) IntArray(8192) else null
+        val outLongs = if (compact) null else LongArray(8192)
+        var qp = 0
+        var rp = 0
+        var ep = 0
+        var zi = 0
+    }
+
+    private fun streamUnpackPartitions(
+        partLengths: IntArray,
+        allK: IntArray,
+        pStart: Int,
+        pEnd: Int,
+        emode: Int,
+        state: StreamRiceState,
+        residues: ResidueBuffer,
+        cancelled: AtomicBoolean,
+    ) {
+        if (pStart >= pEnd) return
+        val ecap = (if (emode == 3) 3 else if (emode == 1) 15 else 255).toLong()
+        val flushCap = 8192
+        val outInts = state.outInts
+        val outLongs = state.outLongs
+        val qWin = state.qWin
+        val escWin = state.escWin
+        val remWin = state.remWin
+        val qEscSize = state.qEscSize
+
+        var outCount = 0
+        var flushResStart = state.zi
+        var qp = state.qp
+        var rp = state.rp
+        var ep = state.ep
+
+        for (i in pStart until pEnd) {
+            if ((i and 255) == 0) check(cancelled)
+            val len = partLengths[i]
+            val k = allK[i]
+            val qFirstByte = when (emode) {
+                3 -> qp ushr 2
+                1 -> qp ushr 1
+                else -> qp
+            }
+            val qLastByte = when (emode) {
+                3 -> (qp + len - 1) ushr 2
+                1 -> (qp + len - 1) ushr 1
+                else -> qp + len - 1
+            }
+            qWin.ensureSpan(qFirstByte, qLastByte - qFirstByte + 1)
+            val qBuf = qWin.buf
+            val qWinStart = qWin.windowStart
+
+            val nb = when (k) {
+                0 -> 0
+                8 -> len
+                16 -> len shl 1
+                else -> ((len.toLong() * k.toLong() + 7L) ushr 3).toInt()
+            }
+            val rBase = if (nb > 0) remWin.ensureSpan(rp, nb) else 0
+            val rBuf = remWin.buf
+
+            var bitbuf = 0L
+            var bitcnt = 0
+            var bpos = 0
+            val mask = if (k == 0) 0L else (1L shl k) - 1L
+
+            for (s in 0 until len) {
+                val qIndex = qp++
+                var q = when (emode) {
+                    1 -> {
+                        val b = qBuf[(qIndex ushr 1) - qWinStart].toInt() and 0xff
+                        (if ((qIndex and 1) == 0) (b and 15) else (b ushr 4)).toLong()
+                    }
+                    3 -> {
+                        val b = qBuf[(qIndex ushr 2) - qWinStart].toInt() and 0xff
+                        ((b ushr ((qIndex and 3) shl 1)) and 3).toLong()
+                    }
+                    else -> (qBuf[qIndex - qWinStart].toInt() and 0xff).toLong()
+                }
+                if (q == ecap) {
+                    var escVal = 0L
+                    var shift = 0
+                    while (true) {
+                        if (ep >= qEscSize) throw IllegalArgumentException("Truncated LEB128 data")
+                        val b = escWin.byteAt(ep++, "Truncated LEB128 data")
+                        escVal = escVal or ((b and 0x7f).toLong() shl shift)
+                        if ((b and 0x80) == 0) break
+                        shift += 7
+                        if (shift >= 64) throw IllegalArgumentException("LEB128 value exceeds 64 bits")
+                    }
+                    q += escVal
+                }
+                val remValue = when (k) {
+                    0 -> 0L
+                    8 -> rBuf[rBase + s].toLong() and 0xffL
+                    16 -> {
+                        val off = rBase + (s shl 1)
+                        ((rBuf[off].toInt() and 0xff) or ((rBuf[off + 1].toInt() and 0xff) shl 8)).toLong()
+                    }
+                    else -> {
+                        while (bitcnt < k && bpos < nb) {
+                            bitbuf = bitbuf or ((rBuf[rBase + bpos++].toLong() and 0xffL) shl bitcnt)
+                            bitcnt += 8
+                        }
+                        val v = bitbuf and mask
+                        bitbuf = bitbuf ushr k
+                        bitcnt -= k
+                        v
+                    }
+                }
+                val zz = if (k == 0) q else (q shl k) or remValue
+                val value = (zz ushr 1) xor -(zz and 1L)
+                if (outInts != null) {
+                    outInts[outCount++] = Math.toIntExact(value)
+                } else {
+                    outLongs!![outCount++] = value
+                }
+                if (outCount == flushCap) {
+                    if (outInts != null) {
+                        residues.putInts(flushResStart, outInts, flushCap)
+                    } else {
+                        residues.putLongs(flushResStart, outLongs!!, flushCap)
+                    }
+                    flushResStart += flushCap
+                    outCount = 0
+                }
+            }
+            rp += nb
+        }
+        if (outCount > 0) {
+            if (outInts != null) {
+                residues.putInts(flushResStart, outInts, outCount)
+            } else {
+                residues.putLongs(flushResStart, outLongs!!, outCount)
+            }
+            flushResStart += outCount
+        }
+        state.qp = qp
+        state.rp = rp
+        state.ep = ep
+        state.zi = flushResStart
+    }
+
+    private fun decodeV5(
+        data: ByteSource,
+        cancelled: AtomicBoolean,
+        cacheDir: File?,
+        progressive: Boolean,
+        closeInputInBackground: Boolean,
+    ): Pair<DecodedAudio, Boolean> {
         check(cancelled)
         if (data.size < 64) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
         val ch = u16(data, 6)
@@ -1167,245 +2098,171 @@ object SevenZlafDecoder {
             pos += len
         }
 
+        val hw = HardwareCapabilities.snapshot()
         val tch = nBlks * ch
-        val blens: IntArray
-        val smodes: IntArray
-        val od: IntArray
-        val sh: IntArray
-        val hc: IntArray
-        val lmodes: IntArray
-        val tself: Int
         val ctaps = if (crad > 0) 2 * crad + 1 else 0
-        val scfs: IntArray
-        val ccfs: IntArray
-        run {
-            val meta = if (blobLengths[0] > 0) xzBytes(data, blobOffsets[0], blobLengths[0], cancelled) else ByteArray(0)
-            if (meta.size < nBlks * 3 + tch * 2) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
-            var mp = 0
-            blens = IntArray(nBlks) { u16(meta, mp + it * 2) }; mp += nBlks * 2
-            if (blens.sumOf { it.toLong() } != frames.toLong() || blens.any { it <= 0 }) {
-                throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
-            }
-            smodes = IntArray(nBlks) { u8(meta, mp + it) }; mp += nBlks
-            od = IntArray(tch) { u8(meta, mp + it) }; mp += tch
-            for (b in 0 until nBlks) for (c in 0 until ch) {
-                if (od[b * ch + c] > blens[b]) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
-            }
-            val cbFlags = IntArray(tch) { u8(meta, mp + it) }; mp += tch
-            sh = IntArray(tch) { cbFlags[it] and 0x0f }
-            hc = IntArray(tch) { (cbFlags[it] ushr 4) and 1 }
-            lmodes = IntArray(tch) { (cbFlags[it] ushr 5) and 7 }
-            tself = od.sum()
-            val ccCount = hc.sum() * ctaps
-            if (meta.size < mp + tself * 2 + ccCount * 2) {
-                throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
-            }
-            scfs = IntArray(tself) { i16(meta, mp + it * 2) }; mp += tself * 2
-            ccfs = IntArray(ccCount) { i16(meta, mp + it * 2) }
-        }
 
-        val warmFrames: LongArray = run {
-            val warm = if (blobLengths[2] > 0) xzBytes(data, blobOffsets[2], blobLengths[2], cancelled) else ByteArray(0)
-            val warmElem = if (sw <= 3) 4 else 8
-            if (warm.size < tself * warmElem) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
-            if (sw <= 3) {
-                LongArray(tself) { i -> i32(warm, i * 4).toLong() }
-            } else {
-                LongArray(tself) { i -> u64(warm, i * 8) }
-            }
+        // Boost caller thread slightly during synchronous pre-playback header/startup burst so Android EAS
+        // places startup work on a Performance core rather than an idle LITTLE core.
+        val prevPriority = runCatching { Process.getThreadPriority(Process.myTid()) }.getOrNull()
+        if (progressive) {
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
         }
-
-        val totalResiduals = frames * ch - tself
-        val residue: ResidueBuffer = if (emode == 0) {
-            if (fbyte > 8) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
-            inflateBytePlanesIntoResidue(
-                data = data,
-                startOffset = blobOffsets[3],
-                endOffset = blobOffsets[3] + blobLengths[3],
-                planeCount = fbyte,
-                totalElements = totalResiduals,
-                cancelled = cancelled,
-                cacheDir = cacheDir,
-            )
-        } else if (cacheDir != null) {
-            // Sequential single-dictionary LZMA2 inflation directly to temporary mmap files (~0 B JVM heap).
-            val allK = run {
-                val kRaw = if (blobLengths[1] > 0) xzBytes(data, blobOffsets[1], blobLengths[1], cancelled) else ByteArray(0)
-                RiceK.decodeKDelta(kRaw)
-            }
-            val qMain = xzToByteSource(data, blobOffsets[3], blobLengths[3], cancelled, cacheDir)
-            try {
-                val qEsc = xzToByteSource(data, blobOffsets[4], blobLengths[4], cancelled, cacheDir)
-                try {
-                    val rem = if ((fbyte and 1) != 0) {
-                        xzToByteSource(data, blobOffsets[5], blobLengths[5], cancelled, cacheDir)
-                    } else {
-                        SubByteSource(data, blobOffsets[5], blobLengths[5])
-                    }
-                    try {
-                        unpackResidues(
-                            qMain = qMain,
-                            qEsc = qEsc,
-                            rem = rem,
-                            emode = emode,
-                            allK = allK,
-                            blens = blens,
-                            orders = od,
-                            ch = ch,
-                            psz = psz,
-                            channelMajor = true,
-                            compact = sw <= 3,
-                            cacheDir = cacheDir,
-                        )
-                    } finally {
-                        rem.close()
-                    }
-                } finally {
-                    qEsc.close()
+        try {
+            val smallBlobs = Array(3) { ByteArray(0) }
+            val smallIndices = intArrayOf(0, 1, 2)
+            parallelFor(smallIndices.size, maxWorkers = minOf(3, hw.usableLogicalCores)) { k ->
+                val idx = smallIndices[k]
+                if (blobLengths[idx] > 0 && (idx != 1 || emode != 0)) {
+                    smallBlobs[idx] = xzBytes(data, blobOffsets[idx], blobLengths[idx], cancelled)
                 }
-            } finally {
-                qMain.close()
             }
-        } else {
-            // In-memory parallel blob inflation for desktop/JVM callers without cacheDir.
-            val indices = intArrayOf(1, 3, 4, 5)
-            val sources = arrayOfNulls<ByteSource>(6)
-            try {
-                parallelFor(indices.size) { k ->
-                    val idx = indices[k]
-                    sources[idx] = if (blobLengths[idx] == 0) {
-                        ArrayByteSource(ByteArray(0))
-                    } else if (idx == 5 && (fbyte and 1) == 0) {
-                        SubByteSource(data, blobOffsets[5], blobLengths[5])
-                    } else {
-                        ArrayByteSource(xzBytes(data, blobOffsets[idx], blobLengths[idx], cancelled))
-                    }
-                }
-                val kBlob = sources[1]!!
-                val allK = RiceK.decodeKDelta(kBlob.copyRange(0, kBlob.size))
-                sources[1] = null
-                kBlob.close()
-                unpackResidues(
-                    qMain = sources[3]!!,
-                    qEsc = sources[4]!!,
-                    rem = sources[5]!!,
-                    emode = emode,
-                    allK = allK,
-                    blens = blens,
-                    orders = od,
-                    ch = ch,
-                    psz = psz,
-                    channelMajor = true,
-                    compact = sw <= 3,
-                    cacheDir = null,
-                )
-            } finally {
-                sources.forEach { it?.close() }
-            }
-        }
 
-        val (pcm, pcmFile) = residue.use { resBuf ->
+            val blens: IntArray
+            val smodes: IntArray
+            val od: IntArray
+            val sh: IntArray
+            val hc: IntArray
+            val lmodes: IntArray
+            val tself: Int
+            val scfs: IntArray
+            val ccfs: IntArray
+            run {
+                val meta = smallBlobs[0]
+                if (meta.size < nBlks * 3 + tch * 2) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+                var mp = 0
+                blens = IntArray(nBlks) { u16(meta, mp + it * 2) }; mp += nBlks * 2
+                if (blens.sumOf { it.toLong() } != frames.toLong() || blens.any { it <= 0 }) {
+                    throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+                }
+                smodes = IntArray(nBlks) { u8(meta, mp + it) }; mp += nBlks
+                od = IntArray(tch) { u8(meta, mp + it) }; mp += tch
+                for (b in 0 until nBlks) for (c in 0 until ch) {
+                    if (od[b * ch + c] > blens[b]) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+                }
+                val cbFlags = IntArray(tch) { u8(meta, mp + it) }; mp += tch
+                sh = IntArray(tch) { cbFlags[it] and 0x0f }
+                hc = IntArray(tch) { (cbFlags[it] ushr 4) and 1 }
+                lmodes = IntArray(tch) { (cbFlags[it] ushr 5) and 7 }
+                tself = od.sum()
+                val ccCount = hc.sum() * ctaps
+                if (meta.size < mp + tself * 2 + ccCount * 2) {
+                    throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+                }
+                scfs = IntArray(tself) { i16(meta, mp + it * 2) }; mp += tself * 2
+                ccfs = IntArray(ccCount) { i16(meta, mp + it * 2) }
+                smallBlobs[0] = ByteArray(0)
+            }
+
+            val warmFrames: LongArray = run {
+                val warm = smallBlobs[2]
+                val warmElem = if (sw <= 3) 4 else 8
+                if (warm.size < tself * warmElem) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+                val parsed = if (sw <= 3) {
+                    LongArray(tself) { i -> i32(warm, i * 4).toLong() }
+                } else {
+                    LongArray(tself) { i -> u64(warm, i * 8) }
+                }
+                smallBlobs[2] = ByteArray(0)
+                parsed
+            }
+
+            val frameOffsets = IntArray(nBlks)
             val residueOffsets = IntArray(tch)
             val scfOffsets = IntArray(tch)
             val ccfOffsets = IntArray(tch)
             val warmOffsets = IntArray(tch)
+            var fp = 0
             var sp = 0
             var cp = 0
             var wp = 0
-            for (b in 0 until nBlks) for (c in 0 until ch) {
-                val idx = b * ch + c
-                val order = od[idx]
-                scfOffsets[idx] = sp
-                sp += order
-                warmOffsets[idx] = wp
-                wp += order
-                if (hc[idx] != 0) {
-                    ccfOffsets[idx] = cp
-                    cp += ctaps
+            for (b in 0 until nBlks) {
+                frameOffsets[b] = fp
+                fp += blens[b]
+                for (c in 0 until ch) {
+                    val idx = b * ch + c
+                    val order = od[idx]
+                    scfOffsets[idx] = sp
+                    sp += order
+                    warmOffsets[idx] = wp
+                    wp += order
+                    if (hc[idx] != 0) {
+                        ccfOffsets[idx] = cp
+                        cp += ctaps
+                    }
                 }
             }
-            var rp = 0
+            var rpOff = 0
             for (c in 0 until ch) for (b in 0 until nBlks) {
                 val idx = b * ch + c
-                residueOffsets[idx] = rp
-                rp += blens[b] - od[idx]
+                residueOffsets[idx] = rpOff
+                rpOff += blens[b] - od[idx]
             }
 
-            parallelFor(tch) { idx ->
-                val mode = lmodes[idx]
-                if (mode > 0) {
-                    check(cancelled)
-                    val start = residueOffsets[idx]
-                    val length = blens[idx / ch] - od[idx]
-                    val decoded = LongArray(length) { resBuf[start + it] }
-                    when (mode) {
-                        1 -> LmsDecoder.lmsDecodeStageInPlace(decoded, 16, 10)
-                        2 -> LmsDecoder.lmsDecodeStageInPlace(decoded, 16, 8)
-                        3 -> LmsDecoder.lmsDecodeStageInPlace(decoded, 32, 9)
-                        4 -> LmsDecoder.lmsDecodeStageInPlace(decoded, 64, 10)
-                        5 -> LmsDecoder.lmsDecodeStageInPlace(decoded, 64, 8)
-                        6 -> {
-                            LmsDecoder.lmsDecodeStageInPlace(decoded, 64, 10)
-                            LmsDecoder.lmsDecodeStageInPlace(decoded, 16, 10)
-                        }
-                        7 -> {
-                            LmsDecoder.lmsDecodeStageInPlace(decoded, 64, 9)
-                            LmsDecoder.lmsDecodeStageInPlace(decoded, 16, 8)
-                        }
-                    }
-                    for (i in 0 until length) resBuf[start + i] = decoded[i]
-                }
-            }
-
-            fun decodeBlockInto(b: Int, ws: BlockWorkspace) {
+            fun decodeV5BlockFused(b: Int, resBuf: ResidueBuffer, ws: FusedV5Workspace) {
                 val len = blens[b]
                 for (c in 0 until ch) {
                     val idx = b * ch + c
                     val order = od[idx]
-                    val wOff = warmOffsets[idx]
-                    for (t in 0 until order) ws.r[t] = warmFrames[wOff + t]
-                    val residueStart = residueOffsets[idx]
-                    for (t in order until len) ws.r[t] = resBuf[residueStart + t - order]
-                    val cross = if (c == 1 && hc[idx] != 0) {
-                        val cOff = ccfOffsets[idx]
-                        for (t in 0 until len) {
-                            var acc = 0L
-                            for (j in 0 until ctaps) {
-                                val source = t - crad + j
-                                val v = if (source in 0 until len) ws.block[0][source] else 0L
-                                acc += ccfs[cOff + j].toLong() * v
+                    val nRes = len - order
+                    if (nRes > 0) {
+                        resBuf.getToLongs(residueOffsets[idx], ws.res, nRes, ws.intReadScratch)
+                        when (lmodes[idx]) {
+                            1 -> LmsDecoder.lmsDecodeStageWithScratch(ws.res, nRes, 16, 10, ws.lmsScratch)
+                            2 -> LmsDecoder.lmsDecodeStageWithScratch(ws.res, nRes, 16, 8, ws.lmsScratch)
+                            3 -> LmsDecoder.lmsDecodeStageWithScratch(ws.res, nRes, 32, 9, ws.lmsScratch)
+                            4 -> LmsDecoder.lmsDecodeStageWithScratch(ws.res, nRes, 64, 10, ws.lmsScratch)
+                            5 -> LmsDecoder.lmsDecodeStageWithScratch(ws.res, nRes, 64, 8, ws.lmsScratch)
+                            6 -> {
+                                LmsDecoder.lmsDecodeStageWithScratch(ws.res, nRes, 64, 10, ws.lmsScratch)
+                                LmsDecoder.lmsDecodeStageWithScratch(ws.res, nRes, 16, 10, ws.lmsScratch)
                             }
-                            ws.cross[t] = acc
+                            7 -> {
+                                LmsDecoder.lmsDecodeStageWithScratch(ws.res, nRes, 64, 9, ws.lmsScratch)
+                                LmsDecoder.lmsDecodeStageWithScratch(ws.res, nRes, 16, 8, ws.lmsScratch)
+                            }
                         }
-                        ws.cross
-                    } else {
-                        null
                     }
-                    LpcDecoder.decodeLpcInto(
-                        residual = ws.r,
+                    val x = ws.block[c]
+                    if (order > 0) {
+                        warmFrames.copyInto(x, 0, warmOffsets[idx], warmOffsets[idx] + order)
+                    }
+                    val useCross = (c == 1 && hc[idx] != 0 && ctaps > 0 && ws.c0Pad != null)
+                    if (useCross) {
+                        val pad = ws.c0Pad
+                        pad.fill(0L, 0, crad)
+                        ws.block[0].copyInto(pad, crad, 0, len)
+                        pad.fill(0L, crad + len, crad + len + crad)
+                    }
+                    LpcDecoder.decodeV5ChannelFused(
+                        x = x,
+                        residuals = ws.res,
                         frameCount = len,
                         order = order,
                         shift = sh[idx],
                         scfs = scfs,
                         scfOffset = scfOffsets[idx],
-                        cross = cross,
                         reversedCoeffsScratch = ws.revCoeffs,
-                        historyScratch = ws.history,
-                        out = ws.block[c],
+                        ccfs = if (useCross) ccfs else null,
+                        ccfOffset = ccfOffsets[idx],
+                        ctaps = if (useCross) ctaps else 0,
+                        c0Padded = if (useCross) ws.c0Pad else null,
                     )
                 }
                 if (ch == 2) {
+                    val c0 = ws.block[0]
+                    val c1 = ws.block[1]
                     when (smodes[b]) {
                         2 -> for (t in 0 until len) {
-                            val left = ws.block[0][t]
-                            ws.block[0][t] = ws.block[1][t]
-                            ws.block[1][t] = left
+                            val left = c0[t]
+                            c0[t] = c1[t]
+                            c1[t] = left
                         }
                         3 -> for (t in 0 until len) {
-                            val right = ws.block[1][t]
-                            val middle = ws.block[0][t] - (right shr 1)
-                            ws.block[0][t] = middle + right
-                            ws.block[1][t] = middle
+                            val right = c1[t]
+                            val middle = c0[t] - (right shr 1)
+                            c0[t] = middle + right
+                            c1[t] = middle
                         }
                     }
                 }
@@ -1414,45 +2271,583 @@ object SevenZlafDecoder {
             val maxBlk = blens.maxOrNull() ?: 0
             val maxOrder = od.maxOrNull() ?: 0
             val wantBytes = frames.toLong() * ch.toLong() * sw.toLong()
-            if (cacheDir != null) {
-                writePcmSink(cacheDir, wantBytes) { out ->
-                    val ws = BlockWorkspace(ch, maxBlk, maxOrder)
-                    val scratchPcm = ByteArray(maxBlk * ch * sw)
-                    for (b in 0 until nBlks) {
-                        check(cancelled)
-                        val len = blens[b]
-                        decodeBlockInto(b, ws)
-                        PcmCodec.writeInterleavedPcm(ws.block, len, sw, scratchPcm, 0)
-                        out.write(scratchPcm, 0, len * ch * sw)
+            val metadata = baseMeta(5, ch, sw, sr, frames, "v5 Decoder").toMutableMap()
+            metadata["tags"] = tags
+            metadata["art_bytes"] = art
+            metadata["encoder_generation"] = tags["encoder_generation"]
+            metadata["encoder_backend"] = tags["encoder_backend"]
+            metadata["encoder_mode"] = tags["encoder_mode"]
+
+            val frameByteStride = ch * sw
+            val numBatches = (nBlks + FUSED_BATCH_BLOCKS - 1) / FUSED_BATCH_BLOCKS
+            val batchEndFrames = IntArray(numBatches) { bi ->
+                val lastBlk = minOf(nBlks, (bi + 1) * FUSED_BATCH_BLOCKS) - 1
+                frameOffsets[lastBlk] + blens[lastBlk]
+            }
+            val baseWorkspaceBytes =
+                (ch.toLong() + 1L) * maxBlk.toLong() * 8L +
+                    (maxBlk.toLong() + 64L) * 9L +
+                    (if (sw <= 3) maxBlk.toLong() * 4L else 0L) +
+                    (if (crad > 0) (maxBlk.toLong() + 2L * crad.toLong() + 4L) * 8L else 0L) +
+                    65536L
+
+            val initialReadyTarget = if (progressive && cacheDir != null) {
+                hw.progressivePrebufferFrames(
+                    sampleRate = sr,
+                    minBatchFrames = maxBlk * FUSED_BATCH_BLOCKS,
+                    totalFrames = frames,
+                )
+            } else {
+                frames
+            }
+            var initialBatches = 1
+            while (initialBatches < numBatches && batchEndFrames[initialBatches - 1] < initialReadyTarget) {
+                initialBatches++
+            }
+
+            // Fast pipelined early-start progressive path for multi-batch Rice tracks:
+            // overlaps qMain/rem LZMA2 inflation with Channel 0..ch-2 Rice unpacking and starts audio playback
+            // as soon as Channel ch-1's first [initialBatches] (~50.15% of stereo qMain, ~0.5% of mono qMain) arrive!
+            if (progressive && cacheDir != null && emode != 0 && initialBatches < numBatches) {
+                val allK = RiceK.decodeKDelta(smallBlobs[1])
+                smallBlobs[1] = ByteArray(0)
+
+                var totalParts = 0
+                var residueCount = 0
+                for (c in 0 until ch) for (b in 0 until nBlks) {
+                    val remain = blens[b] - od[b * ch + c]
+                    if (remain > 0) {
+                        totalParts += (remain + psz - 1) / psz
+                        residueCount += remain
                     }
                 }
-            } else {
-                val frameOffsets = IntArray(nBlks)
-                var frameOffset = 0
-                for (b in 0 until nBlks) {
-                    frameOffsets[b] = frameOffset
-                    frameOffset += blens[b]
+                if (allK.size < totalParts) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+                val partLengths = IntArray(totalParts)
+                val batchLastChPartEnd = IntArray(numBatches)
+                var pWrite = 0
+                for (c in 0 until ch) {
+                    for (b in 0 until nBlks) {
+                        val remain = blens[b] - od[b * ch + c]
+                        if (remain > 0) {
+                            val full = remain / psz
+                            for (f in 0 until full) partLengths[pWrite++] = psz
+                            val tail = remain % psz
+                            if (tail != 0) partLengths[pWrite++] = tail
+                        }
+                        if (c == ch - 1 && (((b + 1) % FUSED_BATCH_BLOCKS == 0) || b == nBlks - 1)) {
+                            batchLastChPartEnd[b / FUSED_BATCH_BLOCKS] = pWrite
+                        }
+                    }
                 }
-                val memPcm = ByteArray(Math.toIntExact(wantBytes))
-                val tlWorkspace = ThreadLocal.withInitial { BlockWorkspace(ch, maxBlk, maxOrder) }
-                parallelFor(nBlks) { b ->
-                    check(cancelled)
-                    val ws = tlWorkspace.get()!!
-                    decodeBlockInto(b, ws)
-                    PcmCodec.writeInterleavedPcm(ws.block, blens[b], sw, memPcm, frameOffsets[b])
+
+                var totalRemBytesLong = 0L
+                for (i in 0 until totalParts) {
+                    val len = partLengths[i]
+                    val k = allK[i]
+                    if (k !in 0..32) throw IllegalArgumentException("Corrupt Rice k parameter: $k")
+                    totalRemBytesLong += when (k) {
+                        0 -> 0L
+                        8 -> len.toLong()
+                        16 -> len.toLong() * 2L
+                        else -> (len.toLong() * k.toLong() + 7L) ushr 3
+                    }
                 }
-                memPcm to null
+                if (totalRemBytesLong > Int.MAX_VALUE.toLong()) throw DecodeOutOfMemory()
+                val exactRemBytes = totalRemBytesLong.toInt()
+                val exactQBytes = when (emode) {
+                    3 -> (residueCount + 3) / 4
+                    1 -> (residueCount + 1) / 2
+                    else -> residueCount
+                }
+                val remCompressed = (fbyte and 1) != 0
+                if (!remCompressed && exactRemBytes > blobLengths[5]) {
+                    throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+                }
+
+                val qDict = if (blobLengths[3] > 0) {
+                    HardwareCapabilities.peekXzDictionaryBytes(
+                        readByte = { rel -> u8(data, blobOffsets[3] + rel) },
+                        availableLength = blobLengths[3],
+                    )
+                } else 0L
+                val remDict = if (remCompressed && blobLengths[5] > 0) {
+                    HardwareCapabilities.peekXzDictionaryBytes(
+                        readByte = { rel -> u8(data, blobOffsets[5] + rel) },
+                        availableLength = blobLengths[5],
+                    )
+                } else 0L
+                val ramAllowance = hw.inMemoryBlobAllowanceBytes(qDict + remDict)
+
+                var qEscSource: ByteSource? = null
+                var qMainProg: ProgressiveXzByteSource? = null
+                var remProg: ProgressiveXzByteSource? = null
+                var remSource: ByteSource? = null
+                var resBuf: ResidueBuffer? = null
+                var outFile: File? = null
+                var outRaf: RandomAccessFile? = null
+                var handedOff = false
+
+                try {
+                    qEscSource = if (blobLengths[4] > 0) {
+                        xzToByteSource(
+                            data = data,
+                            offset = blobOffsets[4],
+                            length = blobLengths[4],
+                            cancelled = cancelled,
+                            cacheDir = cacheDir,
+                            inMemoryAllowanceBytes = minOf(ramAllowance, 16L * 1024L * 1024L),
+                        )
+                    } else {
+                        ArrayByteSource(ByteArray(0))
+                    }
+                    val remainingAllowance = (ramAllowance - qEscSource.size.toLong()).coerceAtLeast(0L)
+                    qMainProg = ProgressiveXzByteSource.start(
+                        data = data,
+                        offset = blobOffsets[3],
+                        compressedLength = blobLengths[3],
+                        expectedOutputBytes = exactQBytes,
+                        cacheDir = cacheDir,
+                        inMemoryAllowanceBytes = remainingAllowance,
+                        cancelled = cancelled,
+                        threadName = "ZlafXzQMain",
+                    )
+                    if (remCompressed) {
+                        val remAllowance = (remainingAllowance - exactQBytes.toLong()).coerceAtLeast(0L)
+                        remProg = ProgressiveXzByteSource.start(
+                            data = data,
+                            offset = blobOffsets[5],
+                            compressedLength = blobLengths[5],
+                            expectedOutputBytes = exactRemBytes,
+                            cacheDir = cacheDir,
+                            inMemoryAllowanceBytes = remAllowance,
+                            cancelled = cancelled,
+                            threadName = "ZlafXzRem",
+                        )
+                        remSource = remProg
+                    } else {
+                        remSource = SubByteSource(data, blobOffsets[5], blobLengths[5])
+                    }
+
+                    val activeRes = ResidueBuffer.allocate(residueCount, compact = sw <= 3, cacheDir = cacheDir)
+                    resBuf = activeRes
+                    val streamState = StreamRiceState(
+                        qMain = qMainProg,
+                        qEsc = qEscSource,
+                        rem = remSource,
+                        compact = sw <= 3,
+                    )
+
+                    // Phase 1: Stream-unpack partitions 0 ..< phase1PartEnd right behind qMain/rem inflation!
+                    val phase1PartEnd = batchLastChPartEnd[initialBatches - 1]
+                    var pCur = 0
+                    val chunkStep = 2048
+                    while (pCur < phase1PartEnd) {
+                        val pNext = minOf(phase1PartEnd, pCur + chunkStep)
+                        streamUnpackPartitions(
+                            partLengths = partLengths,
+                            allK = allK,
+                            pStart = pCur,
+                            pEnd = pNext,
+                            emode = emode,
+                            state = streamState,
+                            residues = activeRes,
+                            cancelled = cancelled,
+                        )
+                        pCur = pNext
+                    }
+
+                    // Decode the initial [initialBatches] (~1.0-1.5 s of audio) immediately across cores!
+                    val createdOut = File.createTempFile("zlaf-audio-", ".pcm", cacheDir)
+                    outFile = createdOut
+                    val createdRaf = RandomAccessFile(createdOut, "rw")
+                    outRaf = createdRaf
+                    createdRaf.setLength(wantBytes)
+                    val outChannel = createdRaf.channel
+                    val maxBatchPcmBytes = maxBlk * FUSED_BATCH_BLOCKS * frameByteStride
+
+                    val startupWorkers = hw.fusedBlockWorkers(
+                        numBatches = initialBatches,
+                        perWorkerWorkspaceBytes = baseWorkspaceBytes + maxBatchPcmBytes.toLong(),
+                        progressive = false,
+                    )
+                    val tlStartupWs = ThreadLocal.withInitial {
+                        FusedV5Workspace(ch, maxBlk, maxOrder, crad, compact = sw <= 3, batchPcmBytes = maxBatchPcmBytes)
+                    }
+                    parallelFor(initialBatches, maxWorkers = startupWorkers) { bi ->
+                        val ws = tlStartupWs.get()!!
+                        val bStart = bi * FUSED_BATCH_BLOCKS
+                        val bEnd = minOf(nBlks, bStart + FUSED_BATCH_BLOCKS)
+                        var batchFramesWritten = 0
+                        for (b in bStart until bEnd) {
+                            check(cancelled)
+                            val len = blens[b]
+                            decodeV5BlockFused(b, activeRes, ws)
+                            PcmCodec.writeInterleavedPcm(ws.block, len, sw, ws.batchPcm, batchFramesWritten)
+                            batchFramesWritten += len
+                        }
+                        var filePos = frameOffsets[bStart].toLong() * frameByteStride.toLong()
+                        val bb = ByteBuffer.wrap(ws.batchPcm, 0, batchFramesWritten * frameByteStride)
+                        while (bb.hasRemaining()) {
+                            check(cancelled)
+                            val w = outChannel.write(bb, filePos)
+                            if (w <= 0) throw IOException("Failed to write initial PCM batch")
+                            filePos += w.toLong()
+                        }
+                    }
+
+                    val handle = ProgressiveDecodeHandle(frames, cancelled)
+                    val batchDone = BooleanArray(numBatches)
+                    for (bi in 0 until initialBatches) batchDone[bi] = true
+                    var contiguousCursor = initialBatches
+                    handle.publishProgress(batchEndFrames[initialBatches - 1])
+
+                    val niceDelta = hw.progressiveNiceDelta()
+                    qMainProg.enterBackgroundPriority(niceDelta)
+                    remProg?.enterBackgroundPriority(niceDelta)
+
+                    val unpackGateLock = ReentrantLock()
+                    val unpackGateCond = unpackGateLock.newCondition()
+                    var unpackedBatchLimit = initialBatches
+                    val nextBatch = AtomicInteger(initialBatches)
+                    val firstError = AtomicReference<Throwable?>(null)
+                    val bgWorkers = hw.fusedBlockWorkers(
+                        numBatches = numBatches - initialBatches,
+                        perWorkerWorkspaceBytes = baseWorkspaceBytes + maxBatchPcmBytes.toLong(),
+                        progressive = true,
+                    )
+                    val batchLock = Any()
+                    val capQMain = qMainProg
+                    val capQEsc = qEscSource
+                    val capRem = remSource
+
+                    fun awaitBatchUnpacked(bi: Int): Boolean {
+                        if (unpackedBatchLimit > bi && firstError.get() == null) return true
+                        unpackGateLock.withLock {
+                            while (unpackedBatchLimit <= bi && firstError.get() == null && !cancelled.get()) {
+                                try {
+                                    unpackGateCond.await(15L, TimeUnit.MILLISECONDS)
+                                } catch (_: InterruptedException) {
+                                    Thread.currentThread().interrupt()
+                                    return false
+                                }
+                            }
+                            return unpackedBatchLimit > bi && !cancelled.get() && firstError.get() == null
+                        }
+                    }
+
+                    fun bgBlockWorker() {
+                        runCatching {
+                            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + niceDelta)
+                        }
+                        try {
+                            val ws = FusedV5Workspace(
+                                ch = ch,
+                                maxBlk = maxBlk,
+                                maxOrder = maxOrder,
+                                crad = crad,
+                                compact = sw <= 3,
+                                batchPcmBytes = maxBatchPcmBytes,
+                            )
+                            while (!cancelled.get() && firstError.get() == null) {
+                                val bi = nextBatch.getAndIncrement()
+                                if (bi >= numBatches) break
+                                if (!awaitBatchUnpacked(bi)) return
+                                val bStart = bi * FUSED_BATCH_BLOCKS
+                                val bEnd = minOf(nBlks, bStart + FUSED_BATCH_BLOCKS)
+                                var batchFramesWritten = 0
+                                for (b in bStart until bEnd) {
+                                    if (cancelled.get() || firstError.get() != null) return
+                                    val len = blens[b]
+                                    decodeV5BlockFused(b, activeRes, ws)
+                                    PcmCodec.writeInterleavedPcm(
+                                        channels = ws.block,
+                                        frameCount = len,
+                                        sampleWidth = sw,
+                                        output = ws.batchPcm,
+                                        startFrame = batchFramesWritten,
+                                    )
+                                    batchFramesWritten += len
+                                }
+                                var filePos = frameOffsets[bStart].toLong() * frameByteStride.toLong()
+                                val bb = ByteBuffer.wrap(ws.batchPcm, 0, batchFramesWritten * frameByteStride)
+                                while (bb.hasRemaining()) {
+                                    if (cancelled.get()) return
+                                    val written = outChannel.write(bb, filePos)
+                                    if (written <= 0) throw IOException("Failed to write decoded PCM batch")
+                                    filePos += written.toLong()
+                                }
+                                var newReady = -1
+                                synchronized(batchLock) {
+                                    batchDone[bi] = true
+                                    while (contiguousCursor < numBatches && batchDone[contiguousCursor]) {
+                                        newReady = batchEndFrames[contiguousCursor]
+                                        contiguousCursor++
+                                    }
+                                }
+                                if (newReady >= 0) {
+                                    handle.publishProgress(newReady)
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            firstError.compareAndSet(null, t)
+                            unpackGateLock.withLock { unpackGateCond.signalAll() }
+                        }
+                    }
+
+                    // Phase 2: Background coordinator finishes unpacking Channel ch-1's remaining batches
+                    // in lockstep with qMain/rem completion while [bgBlockWorker] threads reconstruct PCM concurrently!
+                    Thread(
+                        {
+                            runCatching {
+                                Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + niceDelta)
+                            }
+                            var succeeded = false
+                            val helpers = Array((bgWorkers - 1).coerceAtLeast(1)) { idx ->
+                                Thread({ bgBlockWorker() }, "ZlafV5Bg-$idx").apply {
+                                    isDaemon = true
+                                    start()
+                                }
+                            }
+                            try {
+                                try {
+                                    var partPos = phase1PartEnd
+                                    for (bi in initialBatches until numBatches) {
+                                        if (cancelled.get() || firstError.get() != null) break
+                                        val targetPartEnd = batchLastChPartEnd[bi]
+                                        if (targetPartEnd > partPos) {
+                                            streamUnpackPartitions(
+                                                partLengths = partLengths,
+                                                allK = allK,
+                                                pStart = partPos,
+                                                pEnd = targetPartEnd,
+                                                emode = emode,
+                                                state = streamState,
+                                                residues = activeRes,
+                                                cancelled = cancelled,
+                                            )
+                                            partPos = targetPartEnd
+                                        }
+                                        unpackGateLock.withLock {
+                                            unpackedBatchLimit = bi + 1
+                                            unpackGateCond.signalAll()
+                                        }
+                                    }
+                                } catch (t: Throwable) {
+                                    firstError.compareAndSet(null, t)
+                                    unpackGateLock.withLock { unpackGateCond.signalAll() }
+                                } finally {
+                                    // Eagerly release Rice blobs + mapped input source as soon as unpacking finishes!
+                                    runCatching { capQMain.close() }
+                                    runCatching { capQEsc.close() }
+                                    runCatching { capRem.close() }
+                                    if (closeInputInBackground) {
+                                        runCatching { data.close() }
+                                    }
+                                }
+
+                                // Coordinator thread helps drain remaining block batches until completion.
+                                if (!cancelled.get() && firstError.get() == null) {
+                                    bgBlockWorker()
+                                }
+                                for (h in helpers) {
+                                    runCatching { h.join() }
+                                }
+                                val err = firstError.get()
+                                when {
+                                    cancelled.get() -> handle.markFailed(DecodeCancelled())
+                                    err != null -> handle.markFailed(err)
+                                    else -> {
+                                        succeeded = true
+                                        handle.markCompleted()
+                                    }
+                                }
+                            } finally {
+                                runCatching { outChannel.close() }
+                                runCatching { createdRaf.close() }
+                                runCatching { activeRes.close() }
+                                if (!succeeded) {
+                                    createdOut.delete()
+                                }
+                                handle.onWorkerCleanupFinished()
+                            }
+                        },
+                        "ZlafProgCoord",
+                    ).apply {
+                        isDaemon = true
+                        start()
+                    }
+
+                    handedOff = true
+                    return DecodedAudio(metadata, ch, sw, sr, frames, ByteArray(0), createdOut, handle) to closeInputInBackground
+                } finally {
+                    if (!handedOff) {
+                        runCatching { outRaf?.close() }
+                        outFile?.delete()
+                        runCatching { resBuf?.close() }
+                        runCatching { qMainProg?.close() }
+                        runCatching { qEscSource?.close() }
+                        runCatching { remSource?.close() }
+                    }
+                }
+            }
+
+            // Synchronous full-track path (for non-progressive callers, byte-planes emode==0, or very short <=1.5s clips)
+            val riceSources = arrayOfNulls<ByteSource>(3)
+            val residue: ResidueBuffer
+            try {
+                if (emode != 0) {
+                    if (blobLengths[5] > 0 && (fbyte and 1) == 0) {
+                        riceSources[2] = SubByteSource(data, blobOffsets[5], blobLengths[5])
+                    } else if (blobLengths[5] <= 0) {
+                        riceSources[2] = ArrayByteSource(ByteArray(0))
+                    }
+                    val xzIndices = ArrayList<Int>(3)
+                    if (blobLengths[3] > 0) xzIndices += 3 else riceSources[0] = ArrayByteSource(ByteArray(0))
+                    if (blobLengths[4] > 0) xzIndices += 4 else riceSources[1] = ArrayByteSource(ByteArray(0))
+                    if (blobLengths[5] > 0 && (fbyte and 1) != 0) xzIndices += 5
+
+                    if (xzIndices.isNotEmpty()) {
+                        xzIndices.sortByDescending { blobLengths[it] }
+                        val dictSizes = LongArray(xzIndices.size) { k ->
+                            val blobIdx = xzIndices[k]
+                            HardwareCapabilities.peekXzDictionaryBytes(
+                                readByte = { rel -> u8(data, blobOffsets[blobIdx] + rel) },
+                                availableLength = blobLengths[blobIdx],
+                            )
+                        }
+                        val xzWorkers = hw.xzInflationWorkers(xzIndices.size, dictSizes)
+                        val perBlobMemAllowance = hw.inMemoryBlobAllowanceBytes(dictSizes.sum()) / xzIndices.size.toLong()
+                        parallelFor(xzIndices.size, maxWorkers = xzWorkers) { k ->
+                            val blobIdx = xzIndices[k]
+                            riceSources[blobIdx - 3] = xzToByteSource(
+                                data = data,
+                                offset = blobOffsets[blobIdx],
+                                length = blobLengths[blobIdx],
+                                cancelled = cancelled,
+                                cacheDir = cacheDir,
+                                inMemoryAllowanceBytes = perBlobMemAllowance,
+                            )
+                        }
+                    }
+                }
+
+                val totalResiduals = frames * ch - tself
+                residue = if (emode == 0) {
+                    if (fbyte > 8) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+                    inflateBytePlanesIntoResidue(
+                        data = data,
+                        startOffset = blobOffsets[3],
+                        endOffset = blobOffsets[3] + blobLengths[3],
+                        planeCount = fbyte,
+                        totalElements = totalResiduals,
+                        cancelled = cancelled,
+                        cacheDir = cacheDir,
+                    )
+                } else {
+                    val allK = RiceK.decodeKDelta(smallBlobs[1])
+                    smallBlobs[1] = ByteArray(0)
+                    unpackResidues(
+                        qMain = riceSources[0]!!,
+                        qEsc = riceSources[1]!!,
+                        rem = riceSources[2]!!,
+                        emode = emode,
+                        allK = allK,
+                        blens = blens,
+                        orders = od,
+                        ch = ch,
+                        psz = psz,
+                        channelMajor = true,
+                        compact = sw <= 3,
+                        cacheDir = cacheDir,
+                        hw = hw,
+                    )
+                }
+            } finally {
+                riceSources.forEach { it?.close() }
+            }
+
+            if (cacheDir == null) {
+                val memPcm = residue.use { resBuf ->
+                    val outBytes = ByteArray(Math.toIntExact(wantBytes))
+                    val workers = hw.fusedBlockWorkers(numBatches, baseWorkspaceBytes, progressive = false)
+                    val tlWs = ThreadLocal.withInitial {
+                        FusedV5Workspace(ch, maxBlk, maxOrder, crad, compact = sw <= 3, batchPcmBytes = 0)
+                    }
+                    parallelFor(numBatches, maxWorkers = workers) { bi ->
+                        val bStart = bi * FUSED_BATCH_BLOCKS
+                        val bEnd = minOf(nBlks, bStart + FUSED_BATCH_BLOCKS)
+                        val ws = tlWs.get()!!
+                        for (b in bStart until bEnd) {
+                            check(cancelled)
+                            decodeV5BlockFused(b, resBuf, ws)
+                            PcmCodec.writeInterleavedPcm(ws.block, blens[b], sw, outBytes, frameOffsets[b])
+                        }
+                    }
+                    outBytes
+                }
+                check(cancelled)
+                return DecodedAudio(metadata, ch, sw, sr, frames, memPcm, null, null) to false
+            }
+
+            val outFile = File.createTempFile("zlaf-audio-", ".pcm", cacheDir)
+            val outRaf: RandomAccessFile
+            try {
+                outRaf = RandomAccessFile(outFile, "rw")
+                outRaf.setLength(wantBytes)
+            } catch (t: Throwable) {
+                residue.close()
+                outFile.delete()
+                if (t is IOException && t.message?.contains("No space", ignoreCase = true) == true) {
+                    throw DecodeOutOfMemory()
+                }
+                throw t
+            }
+            val maxBatchPcmBytes = maxBlk * FUSED_BATCH_BLOCKS * frameByteStride
+            val syncWorkers = hw.fusedBlockWorkers(
+                numBatches = numBatches,
+                perWorkerWorkspaceBytes = baseWorkspaceBytes + maxBatchPcmBytes.toLong(),
+                progressive = false,
+            )
+            var syncOk = false
+            try {
+                val outChannel = outRaf.channel
+                val tlWs = ThreadLocal.withInitial {
+                    FusedV5Workspace(ch, maxBlk, maxOrder, crad, compact = sw <= 3, batchPcmBytes = maxBatchPcmBytes)
+                }
+                parallelFor(numBatches, maxWorkers = syncWorkers) { bi ->
+                    val ws = tlWs.get()!!
+                    val bStart = bi * FUSED_BATCH_BLOCKS
+                    val bEnd = minOf(nBlks, bStart + FUSED_BATCH_BLOCKS)
+                    var batchFramesWritten = 0
+                    for (b in bStart until bEnd) {
+                        check(cancelled)
+                        val len = blens[b]
+                        decodeV5BlockFused(b, residue, ws)
+                        PcmCodec.writeInterleavedPcm(ws.block, len, sw, ws.batchPcm, batchFramesWritten)
+                        batchFramesWritten += len
+                    }
+                    var filePos = frameOffsets[bStart].toLong() * frameByteStride.toLong()
+                    val bb = ByteBuffer.wrap(ws.batchPcm, 0, batchFramesWritten * frameByteStride)
+                    while (bb.hasRemaining()) {
+                        check(cancelled)
+                        val written = outChannel.write(bb, filePos)
+                        if (written <= 0) throw IOException("Failed to write decoded PCM batch")
+                        filePos += written.toLong()
+                    }
+                }
+                check(cancelled)
+                syncOk = true
+                return DecodedAudio(metadata, ch, sw, sr, frames, ByteArray(0), outFile, null) to false
+            } finally {
+                runCatching { outRaf.close() }
+                residue.close()
+                if (!syncOk) outFile.delete()
+            }
+        } finally {
+            if (progressive && prevPriority != null) {
+                runCatching { Process.setThreadPriority(prevPriority) }
             }
         }
-
-        check(cancelled)
-        val metadata = baseMeta(5, ch, sw, sr, frames, "v5 Decoder").toMutableMap()
-        metadata["tags"] = tags
-        metadata["art_bytes"] = art
-        metadata["encoder_generation"] = tags["encoder_generation"]
-        metadata["encoder_backend"] = tags["encoder_backend"]
-        metadata["encoder_mode"] = tags["encoder_mode"]
-        return DecodedAudio(metadata, ch, sw, sr, frames, pcm, pcmFile)
     }
 
     private fun parseTags(raw: ByteArray): Map<String, Any?> =
