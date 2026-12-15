@@ -2,6 +2,10 @@
 <h1>7ZLAF Studio - Full change log</h1>
 <h2>Release candidate and Experimental Qt preview test builds</h2>
 <p>Release candidate and historical preview notes describe each build at that stage; hardware acceptance items remain noted explicitly.</p>
+<h3>0.0.6.1-beta5</h3><ul>
+<li>Audit remediation &amp; hardware hardening: bounded LZMA2 dictionary/output caps, strict 7ZART v3 SOF &amp; PNG header validation, Linux ALSA S24_LE LSB alignment, UTF-8 codepoint metadata similarity, and Windows reserved device-stem rejection.</li>
+<li>Packaging &amp; Android 0.0.0.5-a parity: offline Flatpak xz v5.8.5 staging, MSI unplugged-drive CostFinalize resilience + VC++ 14.44+ check (MSI ProductVersion 0.6.13), and disk-streamed Android .7ZLAF playback with Media3 rotation survival.</li>
+</ul>
 <h3>0.0.6.1-beta4</h3><ul>
 <li>Studio Eight Fixes: UiRefreshGuard zero-invalidation polls, rate-scaled FFT spectrum with fractional low bands, ABI-safe encode progress events, Python-parity player readout, ranked online metadata search with MusicBrainz politeness, MetadataHydrator + art_file/.7ZART sidecar (desktop + Android), and CD ripper album subfolders.</li>
 <li>Fourth C++ rewrite beta: synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta4 (MSI ProductVersion 0.6.12).</li>
@@ -88,7 +92,7 @@
 <li>Added native Wayland review packages and an AppImage, window transparency, the About dialog, and appearance fixes.</li>
 <li>These builds were experimental and did not connect the preview media controls.</li>
 </ul>
-<p>Master build source: 85bbb87dc58431efb0d2752b027f0e552f4dad19<br>Commit date: 2026-12-11T19:56:46Z</p>
+<p>Master build source: 07b592b6f826285651a4432bc59b9d7f9a7cbfd5<br>Commit date: 2026-12-11T22:27:22Z</p>
 <p>Release notes and benchmarks reproduced from master. These describe the production player, not features connected in the experimental Qt preview.</p>
 <h2>Windows and Linux release history</h2>
 <h3>v5.37 - Bit-Perfect S16_LE 44.1kHz Audio CD Playback Unified Into Main File Player UI</h3>

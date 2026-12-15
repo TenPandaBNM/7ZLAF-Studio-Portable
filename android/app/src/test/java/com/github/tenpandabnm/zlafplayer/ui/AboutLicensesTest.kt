@@ -11,6 +11,7 @@ class AboutLicensesTest {
     fun summaryDisclosesEveryShippedLicence() {
         val text = AboutLicenses.summary()
         assertTrue(text.contains("MIT License"))
+        assertTrue(text.contains("TenPandaBNM, AceHercules1196 and 7ZLAF Studio contributors"))
         assertTrue(text.contains("Caveat"))
         assertTrue(text.contains("0BSD"))
         assertTrue(text.contains("Apache License 2.0"))
@@ -24,7 +25,7 @@ class AboutLicensesTest {
         val asset = File("src/main/assets/${AboutLicenses.ASSET_NAME}")
         assertTrue("Bundled licence asset is missing", asset.exists())
         val body = asset.readText()
-        for (needle in listOf("MIT License", "Caveat", "XZ for Java", "0BSD", "Apache License", "AndroidX", "Kotlin", "Media3")) {
+        for (needle in listOf("MIT License", "TenPandaBNM, AceHercules1196", "Caveat", "XZ for Java", "0BSD", "Apache License", "AndroidX", "Kotlin", "Media3")) {
             assertTrue("Asset must mention $needle", body.contains(needle))
         }
     }

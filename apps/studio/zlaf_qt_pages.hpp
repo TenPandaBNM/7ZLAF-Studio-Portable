@@ -75,6 +75,9 @@ public:
     void clear_results(const QString &message = QStringLiteral("No result selected."));
     void update_buttons();
 
+protected:
+    void showEvent(QShowEvent *event) override;
+
 private:
     void run_search();
     void on_selection_changed(int row);
@@ -138,6 +141,9 @@ public:
     void load_or_play_from_player(bool play_immediately);
     void update_format_ui();
     void update_buttons();
+
+protected:
+    void showEvent(QShowEvent *event) override;
 
 private:
     void clear_disc(const QString &device = {});
@@ -205,6 +211,7 @@ private:
     bool artist_user_dirty_ = false;
     bool album_user_dirty_ = false;
     bool year_user_dirty_ = false;
+    std::vector<bool> track_title_user_dirty_;
     int disc_epoch_ = 0;
     int metadata_generation_ = 0;
     QString metadata_source_ = QStringLiteral("none");
@@ -234,6 +241,9 @@ public:
     QLineEdit *year_edit() const { return year_edit_; }
     void refresh_encoder_notice();
     void update_buttons();
+
+protected:
+    void showEvent(QShowEvent *event) override;
 
 private:
     void browse_source();
@@ -276,6 +286,7 @@ private:
     bool artist_user_dirty_ = false;
     bool album_user_dirty_ = false;
     bool year_user_dirty_ = false;
+    std::vector<bool> track_title_user_dirty_;
     MetadataHydrator *hydrator_ = nullptr;
     HydratedTrackMeta hydrated_;
 };
@@ -294,6 +305,9 @@ public:
     void update_buttons();
     /** Refresh editor chrome for the active Settings encoder generation (does not rewrite loaded-file provenance). */
     void refresh_encoder_version_labels(const QString &backend_id);
+
+protected:
+    void showEvent(QShowEvent *event) override;
 
 private:
     void browse_source();
@@ -332,6 +346,9 @@ public:
 
     void update_buttons();
     void refresh_encoder_version_labels(const QString &backend_id);
+
+protected:
+    void showEvent(QShowEvent *event) override;
 
 private:
     void browse_audio();

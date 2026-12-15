@@ -56,6 +56,10 @@ def commit_dates_equivalent(left, right):
 
 
 PREVIEW_HISTORY = (
+    ("0.0.6.1-beta5", (
+        "Audit remediation & hardware hardening: bounded LZMA2 dictionary/output caps, strict 7ZART v3 SOF & PNG header validation, Linux ALSA S24_LE LSB alignment, UTF-8 codepoint metadata similarity, and Windows reserved device-stem rejection.",
+        "Packaging & Android 0.0.0.5-a parity: offline Flatpak xz v5.8.5 staging, MSI unplugged-drive CostFinalize resilience + VC++ 14.44+ check (MSI ProductVersion 0.6.13), and disk-streamed Android .7ZLAF playback with Media3 rotation survival.",
+    )),
     ("0.0.6.1-beta4", (
         "Studio Eight Fixes: UiRefreshGuard zero-invalidation polls, rate-scaled FFT spectrum with fractional low bands, ABI-safe encode progress events, Python-parity player readout, ranked online metadata search with MusicBrainz politeness, MetadataHydrator + art_file/.7ZART sidecar (desktop + Android), and CD ripper album subfolders.",
         "Fourth C++ rewrite beta: synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta4 (MSI ProductVersion 0.6.12).",

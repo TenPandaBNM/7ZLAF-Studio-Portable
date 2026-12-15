@@ -22,3 +22,7 @@ android/.kotlin/
 android/local.properties
 android/**/build/
 android/dist/
+
+# Local AI / editor scratch plans
+.cursor/plans/
+

@@ -55,14 +55,49 @@ KNOWN_COPYLEFT_NAMES = {
     "libffmpegkit.so",
     "qt6virtualkeyboard.dll",
     "libqt6virtualkeyboard.so",
+    "libqxcb.so",
 }
 
 KNOWN_COPYLEFT_NAME_RE = re.compile(
-    r"(?:ffmpeg|avcodec|avdevice|avfilter|avformat|avutil|swresample|swscale|fdk[-_]?aac|x264|x265|virtualkeyboard|mutagen)",
+    r"(?:ffmpeg|avcodec|avdevice|avfilter|avformat|avutil|swresample|swscale|fdk[-_]?aac|x264|x265|virtualkeyboard|mutagen|libqxcb|xcbglintegrations)",
     re.IGNORECASE,
 )
 
 QT_LGPL_DLL_PREFIXES = ("qt6", "qwindows", "qmodernwindowsstyle", "qsvg", "qgif", "qicns", "qico", "qjpeg", "qtga", "qtiff", "qwbmp", "qwebp", "qtuiotouch", "qnetworklistmanager", "qcertonly", "qschannel")
+QT_LGPL_ELF_PREFIXES = (
+    "libqt6",
+    "libqwayland",
+    "libqsvg",
+    "libqgif",
+    "libqicns",
+    "libqico",
+    "libqjpeg",
+    "libqtga",
+    "libqwbmp",
+    "libqwebp",
+    "libqcertonly",
+    "libqopenssl",
+    "libqxdgdesktopportal",
+    "libqeglfs",
+    "libqminimal",
+    "libqoffscreen",
+    "libqglib",
+    "libqnetworkmanager",
+    "libcomposeplatforminputcontextplugin",
+    "libibusplatforminputcontextplugin",
+)
+LINUX_PERMISSIVE_LEAF_PREFIXES = (
+    "libicu",
+    "libdouble-conversion",
+    "libb2",
+    "libmd4c",
+    "libpcre2-16",
+    "libjpeg",
+    "libwebp",
+    "libsharpyuv",
+    "libpng16",
+    "libxkbcommon",
+)
 
 
 def is_known_copyleft_binary_name(name: str) -> bool:
@@ -464,6 +499,77 @@ def scan_windows_msi_stage(stage_dir: Path | None = None, root_dir: Path | None 
     return rows
 
 
+def scan_linux_stage(stage_dir: Path | None = None, root_dir: Path | None = None) -> list[dict[str, str]]:
+    if stage_dir is None or not stage_dir.is_dir():
+        return []
+    if root_dir is None:
+        root_dir = ROOT
+    rows: list[dict[str, str]] = []
+    for path in sorted(stage_dir.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            rel = path.relative_to(root_dir).as_posix()
+        except ValueError:
+            rel = path.relative_to(stage_dir).as_posix()
+        low = path.name.lower()
+        data = path.read_bytes()
+        is_elf = len(data) >= 4 and data[:4] == b"\x7fELF"
+        is_so_named = ".so" in low
+        is_lic = (
+            "licenses" in [p.lower() for p in path.parts]
+            or "sbom" in [p.lower() for p in path.parts]
+            or low.endswith((".spdx", ".txt", "copyright"))
+        )
+        if not (is_elf or is_so_named or is_lic):
+            continue
+        is_bin = is_elf or is_so_named
+        hits, evidence = scan_string_hits(data, low, is_binary=is_bin)
+        arch, soname, deps, runpath = parse_elf_info(data) if is_elf else ("", path.name if is_bin else "", [], "")
+        if is_bin and not soname:
+            soname = path.name
+        flagged = [d for d in deps if is_known_copyleft_binary_name(d)]
+        taint_hits = [
+            h for h in hits
+            if h in ("known_copyleft_name", "nonfree_flag", "fdk_aac_flag", "build_copyleft_flag")
+        ]
+        if is_bin and (flagged or taint_hits or is_known_copyleft_binary_name(low) or is_known_copyleft_binary_name(soname)):
+            status = "needs-review"
+        elif is_lic and any(h in ("nonfree_flag", "fdk_aac_flag", "build_copyleft_flag") for h in hits):
+            status = "needs-review"
+        elif low in ("7zlaf-studio", "7zlaf-cli") or low.startswith("lib7zlaf_core.so"):
+            status = "verified-first-party-0bsd-mit-static"
+            evidence.append("First-party C11/C++23 Linux binary; static 0BSD liblzma + MIT lfreist/hwinfo")
+        elif is_bin and low.startswith(QT_LGPL_ELF_PREFIXES):
+            status = "verified-lgpl-3.0-dynamic-qt6"
+            evidence.append("Qt 6 Wayland dynamic shared library/plugin under LGPL-3.0")
+        elif is_bin and low.startswith(LINUX_PERMISSIVE_LEAF_PREFIXES):
+            status = "verified-permissive-linux-leaf"
+            evidence.append("Permissive non-driver Linux leaf shared library")
+        elif is_lic:
+            status = "bundled-license-or-spdx-notice"
+        else:
+            status = "needs-review"
+
+        rows.append({
+            "file": rel,
+            "platform": "linux",
+            "scope": "runtime" if is_bin else "license-notice",
+            "format": "elf" if is_bin else "license-text",
+            "arch_abi": arch,
+            "size_bytes": str(len(data)),
+            "sha256": sha256_hex(data),
+            "soname": soname if is_bin else "",
+            "status": status,
+            "hits": ",".join(hits),
+            "flagged_deps": " | ".join(flagged),
+            "deps": " | ".join(deps),
+            "runpath": runpath,
+            "evidence": " || ".join(evidence),
+        })
+    return rows
+
+
 def write_csv(path: Path, columns: list[str], rows: list[dict[str, str]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="\n") as f:
@@ -483,8 +589,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--apk",
         type=Path,
-        default=ROOT / "android" / "dist" / "7ZLAF-Player-V0.0.0.4-a.apk",
+        default=ROOT / "android" / "dist" / "7ZLAF-Player-V0.0.0.5-a.apk",
         help="Path to built Android APK artifact",
+    )
+    parser.add_argument(
+        "--linux-stage",
+        type=Path,
+        default=None,
+        help="Optional path to staged Linux AppDir / Qt6 Wayland runtime directory",
     )
     parser.add_argument(
         "--out-dir",
@@ -504,6 +616,8 @@ def main(argv: list[str] | None = None) -> None:
         missing.append(f"Windows MSI stage directory is missing: {args.msi_stage}")
     if not args.apk.is_file():
         missing.append(f"Android APK artifact is missing: {args.apk}")
+    if args.linux_stage is not None and not args.linux_stage.is_dir():
+        missing.append(f"Linux stage directory is missing: {args.linux_stage}")
     if missing and not args.allow_missing:
         for msg in missing:
             print(f"ERROR: {msg}", file=sys.stderr)
@@ -518,22 +632,24 @@ def main(argv: list[str] | None = None) -> None:
     apk_rows_rel = scan_apk_entries(apk_path, apk_rel_prefix)
     gradle_rows = scan_android_gradle()
     msi_rows = scan_windows_msi_stage(args.msi_stage)
+    linux_rows = scan_linux_stage(args.linux_stage)
     stage_platform_errors = validate_windows_msi_stage_platforms(args.msi_stage)
     if stage_platform_errors and not args.allow_missing:
         for msg in stage_platform_errors:
             print(f"ERROR: {msg}", file=sys.stderr)
         raise SystemExit(1)
 
+    all_native_rows = gradle_rows + apk_rows_rel + msi_rows + linux_rows
     write_csv(args.out_dir / "apk_audit.csv", AUDIT_COLUMNS, apk_rows_short)
     write_csv(args.out_dir / "android_audit.csv", AUDIT_COLUMNS, gradle_rows + apk_rows_rel)
-    write_csv(args.out_dir / "native_lib_audit.csv", AUDIT_COLUMNS, gradle_rows + apk_rows_rel + msi_rows)
+    write_csv(args.out_dir / "native_lib_audit.csv", AUDIT_COLUMNS, all_native_rows)
 
     print(
         f"Audit complete: apk_audit={len(apk_rows_short)} rows, "
         f"android_audit={len(gradle_rows) + len(apk_rows_rel)} rows, "
-        f"native_lib_audit={len(gradle_rows) + len(apk_rows_rel) + len(msi_rows)} rows."
+        f"native_lib_audit={len(all_native_rows)} rows."
     )
-    needs_review = [r["file"] for r in (gradle_rows + apk_rows_rel + msi_rows) if r["status"] == "needs-review"]
+    needs_review = [r["file"] for r in all_native_rows if r["status"] == "needs-review"]
     print(f"Unresolved 'needs-review' rows across active desktop + Android artifacts: {len(needs_review)}")
     for item in needs_review:
         print(f"  - {item}")

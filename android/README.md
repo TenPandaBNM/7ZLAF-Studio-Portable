@@ -8,8 +8,8 @@ in `gradle/libs.versions.toml`.
 ./gradlew :app:copyNamedDebugApk
 ```
 
-The command writes a debug-signed APK to `dist/7ZLAF-Player-V0.0.0.4-a.apk`
-with version `0.0.0.4-a`.
+The command writes a debug-signed APK to `dist/7ZLAF-Player-V0.0.0.5-a.apk`
+with version `0.0.0.5-a`.
 
 ## Playback
 
@@ -31,7 +31,7 @@ log-frequency spectrum driven by post-EQ mono samples (toggle in Settings).
 `.7ZLAF` v5 metadata and `7ZART` artwork can be edited and saved as a **new**
 SAF document (`Save tagged copy`); the LZMA audio stream is never re-encoded.
 Online lookup (opt-in) queries MusicBrainz, Cover Art Archive, and iTunes over
-HTTPS only, with `User-Agent: 7ZLAF-Player/0.0.0.4-a` and ≥ 1100 ms spacing.
+HTTPS only, with `User-Agent: 7ZLAF-Player/0.0.0.5-a` and ≥ 1100 ms spacing.
 
 ## Appearance
 

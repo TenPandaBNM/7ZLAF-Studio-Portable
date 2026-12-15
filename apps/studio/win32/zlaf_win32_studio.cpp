@@ -47,10 +47,10 @@
 
 namespace {
 
-constexpr wchar_t kAppVersion[] = L"0.0.6.1-beta4";
+constexpr wchar_t kAppVersion[] = L"0.0.6.1-beta5";
 
 constexpr const wchar_t *kAboutDisclosure =
-    L"7ZLAF Studio — Native C11/C++23 Edition (0.0.6.1-beta4)\r\n"
+    L"7ZLAF Studio — Native C11/C++23 Edition (0.0.6.1-beta5)\r\n"
     L"Zero-Python, Zero-Mutagen, Zero-NumPy native build linking lib7zlaf (0BSD liblzma) "
     L"and in-process lfreist/hwinfo (MIT).\r\n\r\n"
     L"AI Assistance Disclosure:\r\n"
@@ -496,7 +496,30 @@ std::filesystem::path settings_file_path() {
 
 void load_app_settings() {
     std::vector<uint8_t> raw;
-    if (!zlaf::read_file_bytes(settings_file_path(), raw) || raw.empty()) return;
+    if (!zlaf::read_file_bytes(settings_file_path(), raw) || raw.empty()) {
+        /* Seed initial fallback Win32 preferences from WiX MSI HKCU\Software\TenPandaBNM\7ZLAFStudio if present */
+        auto read_msi_reg = [](const wchar_t *val_name) -> std::string {
+            wchar_t buf[1024]{};
+            DWORD cb = sizeof(buf) - sizeof(wchar_t);
+            DWORD rtype = 0;
+            if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\TenPandaBNM\\7ZLAFStudio", val_name,
+                             RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, &rtype, buf, &cb) == ERROR_SUCCESS && buf[0] != L'\0') {
+                return w_to_u8(buf);
+            }
+            return {};
+        };
+        const std::string theme = read_msi_reg(L"DefaultColorTheme");
+        if (theme == "dark") g_app.settings.dark_theme = true;
+        else if (theme == "light") g_app.settings.dark_theme = false;
+        const std::string enc = read_msi_reg(L"DefaultEncoderMode");
+        if (!enc.empty()) {
+            char canon[32]{}, lbl[64]{};
+            if (zlaf_normalize_backend(enc.c_str(), canon, sizeof(canon), lbl, sizeof(lbl)) == ZLAF_OK && canon[0]) {
+                g_app.settings.default_backend = canon;
+            }
+        }
+        return;
+    }
     zlaf::TagMap m;
     if (!zlaf::parse_flat_json_object(std::string_view(reinterpret_cast<const char*>(raw.data()), raw.size()), m)) return;
     if (m.count("device_hw_id")) g_app.settings.device_hw_id = m["device_hw_id"];

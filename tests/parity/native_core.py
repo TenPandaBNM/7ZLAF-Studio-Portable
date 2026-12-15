@@ -113,7 +113,18 @@ class ZlafEncodeOptionsC(Structure):
         ("cancel_flag", POINTER(c_int)),
         ("progress_cb", PROGRESS_CB_TYPE),
         ("progress_user_data", c_void_p),
+        ("event_cb", c_void_p),
+        ("event_user_data", c_void_p),
+        ("art_file", c_char_p),
+        ("source_path", c_char_p),
+        ("cd_track_number", c_int32),
     ]
+
+
+if ctypes.sizeof(c_void_p) == 8 and ctypes.sizeof(ZlafEncodeOptionsC) != 112:
+    raise AssertionError(
+        f"ZlafEncodeOptionsC ABI size drift: expected 112 bytes on 64-bit, got {ctypes.sizeof(ZlafEncodeOptionsC)}"
+    )
 
 
 class ZlafEncodeStatsC(Structure):

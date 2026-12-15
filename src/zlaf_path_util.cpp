@@ -11,6 +11,8 @@ bool is_windows_reserved_stem(const std::string &stem_upper) {
         "CON", "PRN", "AUX", "NUL",
         "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        "COM\xC2\xB9", "COM\xC2\xB2", "COM\xC2\xB3",
+        "LPT\xC2\xB9", "LPT\xC2\xB2", "LPT\xC2\xB3",
         nullptr
     };
     for (const char **p = kReserved; *p; ++p) {
@@ -69,13 +71,19 @@ ZLAF_API int zlaf_validate_art_filename(const char *basename) {
     if (!basename || basename[0] == '\0') return ZLAF_ERR_INVALID_ARG;
     const size_t n = std::strlen(basename);
     if (n > 128) return ZLAF_ERR_INVALID_ARG;
+    if (basename[0] == ' ' || basename[n - 1] == ' ' || basename[n - 1] == '.') {
+        return ZLAF_ERR_INVALID_ARG;
+    }
     if (std::strcmp(basename, ".") == 0 || std::strcmp(basename, "..") == 0) {
         return ZLAF_ERR_INVALID_ARG;
     }
     if (std::strstr(basename, "..") != nullptr) return ZLAF_ERR_INVALID_ARG;
     for (size_t i = 0; i < n; ++i) {
         const unsigned char c = static_cast<unsigned char>(basename[i]);
-        if (c < 0x20u || c == '/' || c == '\\' || c == ':') {
+        if (c < 0x20u || c == 0x7Fu ||
+            c == '/' || c == '\\' || c == ':' ||
+            c == '<' || c == '>' || c == '"' ||
+            c == '|' || c == '?' || c == '*') {
             return ZLAF_ERR_INVALID_ARG;
         }
     }
@@ -87,6 +95,32 @@ ZLAF_API int zlaf_validate_art_filename(const char *basename) {
         ends_with_ci(s, ".png") ||
         ends_with_ci(s, ".webp");
     if (!ok_ext) return ZLAF_ERR_INVALID_ARG;
+
+    const size_t last_dot = s.rfind('.');
+    if (last_dot == std::string::npos || last_dot == 0) {
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    const std::string stem = s.substr(0, last_dot);
+    if (stem.empty() || stem.back() == ' ' || stem.back() == '.') {
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    bool has_non_ws = false;
+    for (char ch : stem) {
+        if (ch != ' ' && ch != '.') {
+            has_non_ws = true;
+            break;
+        }
+    }
+    if (!has_non_ws) return ZLAF_ERR_INVALID_ARG;
+
+    const size_t first_dot = s.find('.');
+    std::string device_stem = s.substr(0, first_dot);
+    while (!device_stem.empty() && (device_stem.back() == ' ' || device_stem.back() == '.')) {
+        device_stem.pop_back();
+    }
+    if (device_stem.empty() || is_windows_reserved_stem(to_upper_ascii(device_stem))) {
+        return ZLAF_ERR_INVALID_ARG;
+    }
     return ZLAF_OK;
 }
 
@@ -98,7 +132,6 @@ ZLAF_API int zlaf_sanitize_path_component(
     if (!utf8_out || out_cap == 0) return ZLAF_ERR_INVALID_ARG;
     utf8_out[0] = '\0';
     std::string s = utf8_in ? utf8_in : "";
-    /* Trim leading/trailing whitespace */
     while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin());
     while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '.')) s.pop_back();
 
@@ -122,25 +155,32 @@ ZLAF_API int zlaf_sanitize_path_component(
         out.push_back(static_cast<char>(c));
         prev_space = false;
     }
-    while (!out.empty() && (out.back() == ' ' || out.back() == '.')) out.pop_back();
-    while (!out.empty() && out.front() == ' ') out.erase(out.begin());
 
-    /* Reserved device stems (case-insensitive), before extension split */
+    auto trim_edges = [](std::string &str) {
+        while (!str.empty() && (str.back() == ' ' || str.back() == '.')) str.pop_back();
+        while (!str.empty() && str.front() == ' ') str.erase(str.begin());
+    };
+
+    /* Truncate to 120 UTF-8 codepoints FIRST, then strip trailing spaces/dots exposed by truncation. */
+    out.resize(utf8_truncate_codepoints(out, 120));
+    trim_edges(out);
+
+    /* Reserved Windows device stems (case-insensitive), checked after truncation + trim. */
     {
         std::string stem = out;
         const size_t dot = stem.find('.');
         if (dot != std::string::npos) stem = stem.substr(0, dot);
+        while (!stem.empty() && (stem.back() == ' ' || stem.back() == '.')) stem.pop_back();
         if (is_windows_reserved_stem(to_upper_ascii(stem))) {
             out.insert(out.begin(), '_');
+            out.resize(utf8_truncate_codepoints(out, 120));
+            trim_edges(out);
         }
     }
 
     if (out.empty()) {
         out = "Unknown Album";
     }
-
-    const size_t cut = utf8_truncate_codepoints(out, 120);
-    out.resize(cut);
 
     if (out.size() + 1 > out_cap) return ZLAF_ERR_INVALID_ARG;
     std::memcpy(utf8_out, out.data(), out.size());

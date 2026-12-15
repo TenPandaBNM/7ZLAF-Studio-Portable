@@ -53,7 +53,22 @@ object PcmCodec {
         output: ByteArray,
         startFrame: Int,
     ) {
-        val frameCount = channels.firstOrNull()?.size ?: 0
+        writeInterleavedPcm(
+            channels = channels,
+            frameCount = channels.firstOrNull()?.size ?: 0,
+            sampleWidth = sampleWidth,
+            output = output,
+            startFrame = startFrame,
+        )
+    }
+
+    fun writeInterleavedPcm(
+        channels: Array<LongArray>,
+        frameCount: Int,
+        sampleWidth: Int,
+        output: ByteArray,
+        startFrame: Int,
+    ) {
         var p = startFrame * channels.size * sampleWidth
         for (frame in 0 until frameCount) {
             for (channel in channels) {

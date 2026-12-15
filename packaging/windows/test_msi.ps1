@@ -1,4 +1,4 @@
-param([string]$MsiPath = (Join-Path $PSScriptRoot 'dist\7ZLAF-Studio-0.0.6.1-beta4-x64.msi'))
+param([string]$MsiPath = (Join-Path $PSScriptRoot 'dist\7ZLAF-Studio-0.0.6.1-beta5-x64.msi'))
 $ErrorActionPreference = 'Stop'
 $installer = New-Object -ComObject WindowsInstaller.Installer
 $msi = [System.IO.Path]::GetFullPath($MsiPath)
@@ -100,8 +100,8 @@ function SimulateOptions([hashtable]$presetProps, [hashtable]$expectedProps) {
 
 $properties = @{}
 Rows 'SELECT `Property`, `Value` FROM `Property`' 2 | ForEach-Object { $properties[$_[0]] = $_[1] }
-Check ($properties['ProductName'] -eq '7ZLAF Studio 0.0.6.1-beta4') 'Incorrect installer product name'
-Check ($properties['ProductVersion'] -eq '0.6.12') 'Incorrect numeric MSI product version'
+Check ($properties['ProductName'] -eq '7ZLAF Studio 0.0.6.1-beta5') 'Incorrect installer product name'
+Check ($properties['ProductVersion'] -eq '0.6.13') 'Incorrect numeric MSI product version'
 Check ($properties['UpgradeCode'] -eq '{6C9F0F19-76AF-4B10-8AE5-14654E2CB56C}') 'Incorrect MSI UpgradeCode'
 Check ($properties['WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT'] -eq 'Launch 7ZLAF Studio') 'Missing ExitDialog Launch checkbox text'
 foreach ($secureProp in @(
@@ -141,7 +141,12 @@ foreach ($comboEntry in @(
 $directories = @(Rows 'SELECT `Directory` FROM `Directory`' 1 | ForEach-Object { $_[0] })
 Check ($directories -contains 'INSTALLFOLDER') 'Missing INSTALLFOLDER directory'
 Check ($directories -contains 'DesktopFolder') 'Missing DesktopFolder directory'
+Check ($directories -contains 'OUTPUTBROWSEDIR') 'Missing safe OUTPUTBROWSEDIR browse directory'
+Check ($directories -notcontains 'OUTPUTFOLDER') 'OUTPUTFOLDER must not be in Directory table (prevents Error 1327 on unplugged external drives)'
 Check ($directories -notcontains 'PREVIEWFOLDER') 'Unexpected legacy PREVIEWFOLDER directory'
+
+$launchConditions = @(Rows 'SELECT `Condition` FROM `LaunchCondition`' 1 | ForEach-Object { $_[0] })
+Check ([bool]($launchConditions -match 'VCREDIST_X64_OK')) 'Missing VC++ 14.44+ Redistributable LaunchCondition'
 
 $features = @(Rows 'SELECT `Feature` FROM `Feature`' 1 | ForEach-Object { $_[0] })
 Check ($features -contains 'MainFeature') 'Missing MainFeature'
@@ -186,7 +191,8 @@ if (($directories -contains 'translations') -or [bool]($files -match '\.qm$')) {
 	$requiredSpdx += 'qttranslations-'
 }
 foreach ($spdxPrefix in $requiredSpdx) {
-	Check ([bool]($files -match ('(^|\|)' + [regex]::Escape($spdxPrefix) + '[^|]+\.spdx$'))) "Missing required Qt 6 SPDX attribution manifest: $spdxPrefix*.spdx"
+	$spdxMatches = @($files | Where-Object { $_ -match ('(^|\|)' + [regex]::Escape($spdxPrefix) + '[^|]+\.spdx$') })
+	Check ($spdxMatches.Count -eq 1) "Expected single Qt 6 SPDX attribution manifest for $spdxPrefix*.spdx, found $($spdxMatches.Count)"
 }
 
 $registry = @(Rows 'SELECT `Key`, `Name`, `Value` FROM `Registry`' 3 | ForEach-Object { $_ -join '|' })
@@ -216,14 +222,25 @@ foreach ($table in @('InstallUISequence', 'InstallExecuteSequence')) {
 	}
 }
 
+$sysDrive = if ($env:SystemDrive) { $env:SystemDrive } else { 'C:' }
+$unpluggedDrive = 'Z:'
+foreach ($letter in [char[]]([int][char]'Z'..[int][char]'G')) {
+	$candDrive = "${letter}:"
+	if (-not (Test-Path -LiteralPath "$candDrive\")) {
+		$unpluggedDrive = $candDrive
+		break
+	}
+}
 $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
 if (-not $localAppData) { $localAppData = $env:LOCALAPPDATA }
 $defaultInstall = Join-Path $localAppData 'Programs\7ZLAF Studio'
 $defaultOutput = Join-Path $env:USERPROFILE 'Music'
 Simulate '' '' '' '' '' $defaultInstall $defaultOutput
-Simulate '' '' '' '' 'D:\Redirected Music' $defaultInstall 'D:\Redirected Music'
-Simulate 'C:\Saved App' 'D:\Saved Audio' '' '' 'D:\Redirected Music' 'C:\Saved App' 'D:\Saved Audio'
-Simulate 'C:\Saved App' 'D:\Saved Audio' 'C:\Override App' 'D:\Override Audio' 'D:\Redirected Music' 'C:\Override App' 'D:\Override Audio'
+Simulate '' '' '' '' "$sysDrive\Redirected Music" $defaultInstall "$sysDrive\Redirected Music"
+Simulate "$sysDrive\Saved App" "$sysDrive\Saved Audio" '' '' "$sysDrive\Redirected Music" "$sysDrive\Saved App" "$sysDrive\Saved Audio"
+Simulate "$sysDrive\Saved App" "$sysDrive\Saved Audio" "$sysDrive\Override App" "$sysDrive\Override Audio" "$sysDrive\Redirected Music" "$sysDrive\Override App" "$sysDrive\Override Audio"
+# Regression test for P1 5.1: saved output folder on an unplugged external drive must pass CostFinalize without Error 1327
+Simulate "$sysDrive\Saved App" "$unpluggedDrive\UnpluggedDrive\7ZLAF Rips" '' '' "$sysDrive\Redirected Music" "$sysDrive\Saved App" "$unpluggedDrive\UnpluggedDrive\7ZLAF Rips"
 
 # Simulate fresh-install defaults (Desktop/StartMenu/Assoc/ContextMenu/CLI on, ADDCLIPATH off, system theme, v6_standard)
 SimulateOptions @{} @{

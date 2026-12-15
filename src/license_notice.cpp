@@ -7,7 +7,7 @@ ZLAF_API const char *zlaf_license_notice(void) {
         "Licences and third-party notices\n"
         "\n"
         "7ZLAF Studio first-party source code, scripts, documentation and original artwork: MIT License\n"
-        "(Copyright (c) 2026 TenPandaBNM and 7ZLAF Studio contributors; see LICENSE / licenses/LICENSE.txt).\n"
+        "(Copyright (c) 2026 TenPandaBNM, AceHercules1196 and 7ZLAF Studio contributors; see LICENSE / licenses/LICENSE.txt).\n"
         "Caveat: the project MIT License covers first-party files only; bundled or dynamically linked\n"
         "third-party libraries (including Qt 6 under GNU LGPL v3.0), operating-system/platform runtimes,\n"
         "external requirements of isolated legacy Python prototypes (such as GPLv2+ mutagen if installed),\n"

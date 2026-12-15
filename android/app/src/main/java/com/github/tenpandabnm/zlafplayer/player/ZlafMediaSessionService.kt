@@ -6,14 +6,16 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.media.AudioManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.os.Parcel
+import android.os.Process
 import android.provider.DocumentsContract
 import android.util.LruCache
 import android.util.Log
@@ -29,6 +31,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.github.tenpandabnm.zlafplayer.R
 import com.github.tenpandabnm.zlafplayer.decoder.ArtworkDecoder
+import com.github.tenpandabnm.zlafplayer.decoder.DecodeCancelled
 import com.github.tenpandabnm.zlafplayer.decoder.DecodedAudio
 import com.github.tenpandabnm.zlafplayer.decoder.SevenZlafDecoder
 import com.github.tenpandabnm.zlafplayer.decoder.StandardAudioDecoder
@@ -49,16 +52,22 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class PlaybackUiState(
     val title: String = "",
+    val rawTitle: String = "",
     val artist: String = "",
     val album: String = "",
     val year: String = "",
     val genre: String = "",
+    val trackNumber: String = "",
+    val comment: String = "",
+    val hasEmbeddedArtwork: Boolean = false,
     val encoderGeneration: String? = null,
     val encoderBackend: String? = null,
     val encoderMode: String? = null,
@@ -83,7 +92,17 @@ data class PlaybackUiState(
 class ZlafMediaSessionService : MediaSessionService() {
     inner class LocalBinder : Binder() {
         val service: ZlafMediaSessionService
-            get() = this@ZlafMediaSessionService
+            get() {
+                check(getCallingUid() == Process.myUid()) {
+                    "LocalBinder is restricted to in-process callers"
+                }
+                return this@ZlafMediaSessionService
+            }
+
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (getCallingUid() != Process.myUid()) return false
+            return super.onTransact(code, data, reply, flags)
+        }
     }
 
     private val localBinder = LocalBinder()
@@ -93,20 +112,9 @@ class ZlafMediaSessionService : MediaSessionService() {
     private val preferences by lazy { PlayerPreferences(this) }
     private val playOrder = PlayOrder()
     private val queue = mutableListOf<QueueItem>()
-    private val prefetched = mutableMapOf<Int, DecodedAudio>()
-    private data class CachedSiblingArt(val bitmap: Bitmap, val displayBytes: ByteArray)
 
-    private val artSiblingCache = object : LruCache<String, CachedSiblingArt>(ART_SIBLING_CACHE_ENTRIES) {
-        override fun sizeOf(key: String, value: CachedSiblingArt): Int = 1
-
-        override fun entryRemoved(
-            evicted: Boolean,
-            key: String,
-            oldValue: CachedSiblingArt,
-            newValue: CachedSiblingArt?,
-        ) {
-            if (evicted && !oldValue.bitmap.isRecycled) oldValue.bitmap.recycle()
-        }
+    private val artSiblingCache = object : LruCache<String, ByteArray>(ART_SIBLING_CACHE_MAX_BYTES) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size.coerceAtLeast(1)
     }
 
     private var session: MediaSession? = null
@@ -122,6 +130,7 @@ class ZlafMediaSessionService : MediaSessionService() {
     private var prefetchIndex = -1
     private var prefetchCancellation: AtomicBoolean? = null
     private var playWhenReady = false
+    private var pausedSeekPending = false
     private var requestedPositionFrames = 0
     private var becomingNoisyReceiver: BroadcastReceiver? = null
 
@@ -149,9 +158,13 @@ class ZlafMediaSessionService : MediaSessionService() {
         addSession(requireNotNull(session))
 
         audioEngine.onPositionChanged = { frame, frames ->
-            uiState = uiState.copy(positionFrames = frame, durationFrames = frames)
-            refreshPlayer()
-            publishState()
+            // Update UI playhead without calling refreshPlayer() / SimpleBasePlayer.invalidateState()
+            // on every position tick: Media3 extrapolates active playback position via PositionSupplier,
+            // and calling invalidateState() repeatedly re-diffs multi-megabyte artwork ByteArrays on Main.
+            if (uiState.positionFrames != frame || uiState.durationFrames != frames) {
+                uiState = uiState.copy(positionFrames = frame, durationFrames = frames)
+                publishState()
+            }
         }
         audioEngine.onCompleted = { onTrackCompleted() }
         audioEngine.onPlaybackError = { error ->
@@ -171,9 +184,20 @@ class ZlafMediaSessionService : MediaSessionService() {
     }
 
     override fun onBind(intent: Intent): IBinder? =
-        if (intent.action == SERVICE_INTERFACE) super.onBind(intent) else localBinder
+        if (intent.action == SERVICE_INTERFACE) {
+            super.onBind(intent)
+        } else if (Binder.getCallingUid() == Process.myUid()) {
+            localBinder
+        } else {
+            null
+        }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        val allowed = controllerInfo.uid == Process.myUid() ||
+            controllerInfo.uid == Process.SYSTEM_UID ||
+            controllerInfo.isTrusted
+        return if (allowed) session else null
+    }
 
     override fun onDestroy() {
         becomingNoisyReceiver?.let { unregisterReceiver(it) }
@@ -198,6 +222,7 @@ class ZlafMediaSessionService : MediaSessionService() {
         shuffleEnabled = preferences.shuffle
         audioEngine.volume = preferences.volume
         audioEngine.muted = preferences.muted
+        audioEngine.spectrumEnabled = preferences.spectrumEnabled
         audioEngine.eqSettings = EqSettings(preferences.eqEnabled, preferences.effectiveEqGains())
         uiState = uiState.copy(
             loopMode = loopMode,
@@ -234,7 +259,7 @@ class ZlafMediaSessionService : MediaSessionService() {
     fun setVolume(value: Float) {
         val v = value.coerceIn(0f, 1f)
         preferences.volume = v
-        if (!preferences.muted) audioEngine.volume = v
+        audioEngine.volume = v
         uiState = uiState.copy(volume = v)
         refreshPlayer()
         publishState()
@@ -273,22 +298,40 @@ class ZlafMediaSessionService : MediaSessionService() {
 
     fun setSpectrumEnabled(enabled: Boolean) {
         preferences.spectrumEnabled = enabled
+        audioEngine.spectrumEnabled = enabled
         uiState = uiState.copy(spectrumEnabled = enabled)
         publishState()
     }
 
     fun spectrumTap(): SpectrumTap = audioEngine.spectrumTap
 
+    fun currentQueue(): List<QueueItem> = queue.toList()
+
+    fun hasActiveSessionState(): Boolean =
+        queue.isNotEmpty() || currentAudio != null || currentDecodeJob != null
+
     fun setQueue(items: List<QueueItem>) {
-        queue.clear()
-        queue.addAll(items)
-        playOrder.setShuffle(shuffleEnabled, queue.size, uiState.currentIndex)
+        if (items == queue) {
+            return
+        }
+        val isAppendOnly = queue.isNotEmpty() &&
+            items.size > queue.size &&
+            items.subList(0, queue.size) == queue
+        if (isAppendOnly) {
+            queue.addAll(items.subList(queue.size, items.size))
+            playOrder.sync(queue.size, uiState.currentIndex)
+        } else {
+            queue.clear()
+            queue.addAll(items)
+            playOrder.setShuffle(shuffleEnabled, queue.size, uiState.currentIndex)
+        }
         if (uiState.currentIndex !in queue.indices) {
             cancelCurrentDecode()
             cancelPrefetch()
             audioEngine.stop()
             releaseCurrentAudio()
             playWhenReady = false
+            pausedSeekPending = false
             uiState = uiState.copy(currentIndex = -1, taggableV5 = false)
         }
         refreshPlayer()
@@ -330,12 +373,16 @@ class ZlafMediaSessionService : MediaSessionService() {
         requestedPositionFrames = target
         uiState = uiState.copy(positionFrames = target)
         if (playWhenReady) {
+            pausedSeekPending = false
             try {
                 audioEngine.play(audio, target)
             } catch (error: Exception) {
                 playWhenReady = false
                 uiState = uiState.copy(playing = false, error = error.message ?: "Unable to seek")
             }
+        } else {
+            pausedSeekPending = true
+            audioEngine.stop(keepSpectrum = true, clearAudio = false)
         }
         refreshPlayer()
         publishState()
@@ -349,6 +396,12 @@ class ZlafMediaSessionService : MediaSessionService() {
                 refreshPlayer()
                 publishState()
             }
+            return
+        }
+        if (next == uiState.currentIndex && currentAudio != null) {
+            if (!playWhenReady) playWhenReady = true
+            uiState = uiState.copy(playing = true, error = null)
+            seekToFrame(0)
             return
         }
         selectTrack(next, 0)
@@ -390,7 +443,17 @@ class ZlafMediaSessionService : MediaSessionService() {
                 if (uiState.currentIndex in queue.indices) selectTrack(uiState.currentIndex, uiState.positionFrames)
                 else if (queue.isNotEmpty()) selectTrack(playOrder.indices.firstOrNull() ?: 0, 0)
             } else {
-                audioEngine.resume()
+                if (pausedSeekPending) {
+                    pausedSeekPending = false
+                    try {
+                        audioEngine.play(audio, requestedPositionFrames)
+                    } catch (error: Exception) {
+                        playWhenReady = false
+                        uiState = uiState.copy(playing = false, error = error.message ?: "Unable to resume")
+                    }
+                } else {
+                    audioEngine.resume()
+                }
                 startPrefetch()
             }
         } else {
@@ -409,15 +472,20 @@ class ZlafMediaSessionService : MediaSessionService() {
         audioEngine.stop()
         releaseCurrentAudio()
         playWhenReady = true
+        pausedSeekPending = false
         requestedPositionFrames = startFrame
         playOrder.sync(queue.size, index)
         uiState = uiState.copy(
             title = item.name,
+            rawTitle = "",
+            trackNumber = "",
+            comment = "",
+            hasEmbeddedArtwork = false,
             playing = true,
             loading = true,
             currentIndex = index,
             error = null,
-            taggableV5 = item.name.endsWith(".7zlaf", ignoreCase = true),
+            taggableV5 = false,
         )
         refreshPlayer()
         publishState()
@@ -426,8 +494,7 @@ class ZlafMediaSessionService : MediaSessionService() {
         currentDecodeCancellation = cancellation
         currentDecodeJob = serviceScope.launch {
             try {
-                val decoded = prefetched.remove(index)
-                    ?: pendingPrefetch?.await()
+                val decoded = pendingPrefetch?.await()
                     ?: withContext(Dispatchers.IO) {
                         decodeAudio(item, cancellation)
                     }
@@ -435,35 +502,52 @@ class ZlafMediaSessionService : MediaSessionService() {
                     releaseAudioFile(decoded)
                     return@launch
                 }
-                currentAudio = decoded
-                requestedPositionFrames = startFrame.coerceIn(0, decoded.numFrames)
                 val meta = metadataFrom(decoded, item, cancellation)
+                val slimDecoded = decoded.copy(metadata = emptyMap())
+                currentAudio = slimDecoded
+                requestedPositionFrames = startFrame.coerceIn(0, slimDecoded.numFrames)
                 uiState = uiState.copy(
                     title = meta.title,
+                    rawTitle = meta.rawTitle,
                     artist = meta.artist,
                     album = meta.album,
                     year = meta.year,
                     genre = meta.genre,
+                    trackNumber = meta.trackNumber,
+                    comment = meta.comment,
+                    hasEmbeddedArtwork = meta.hasEmbeddedArtwork,
                     encoderGeneration = meta.encoderGeneration,
                     encoderBackend = meta.encoderBackend,
                     encoderMode = meta.encoderMode,
                     artwork = meta.artwork,
                     positionFrames = requestedPositionFrames,
-                    durationFrames = decoded.numFrames,
-                    sampleRate = decoded.sampleRate,
-                    bitDepth = decoded.sampleWidth * 8,
+                    durationFrames = slimDecoded.numFrames,
+                    sampleRate = slimDecoded.sampleRate,
+                    bitDepth = slimDecoded.sampleWidth * 8,
                     playing = playWhenReady,
                     loading = false,
                     currentIndex = index,
                     taggableV5 = meta.taggableV5,
                 )
-                if (playWhenReady) audioEngine.play(decoded, requestedPositionFrames)
+                if (playWhenReady) audioEngine.play(slimDecoded, requestedPositionFrames)
                 refreshPlayer()
                 publishState()
                 startPrefetch()
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (oom: OutOfMemoryError) {
+                Log.e(TAG, "Out of memory decoding ${item.name}", oom)
+                if (cancellation.get() || uiState.currentIndex != index) return@launch
+                playWhenReady = false
+                uiState = uiState.copy(
+                    playing = false,
+                    loading = false,
+                    error = "Not enough memory to decode ${item.name} on this device.",
+                )
+                refreshPlayer()
+                publishState()
             } catch (error: Exception) {
+                Log.e(TAG, "Failed to decode ${item.name}", error)
                 if (cancellation.get() || uiState.currentIndex != index) return@launch
                 playWhenReady = false
                 uiState = uiState.copy(
@@ -492,10 +576,14 @@ class ZlafMediaSessionService : MediaSessionService() {
 
     private data class TrackMeta(
         val title: String,
+        val rawTitle: String,
         val artist: String,
         val album: String,
         val year: String,
         val genre: String,
+        val trackNumber: String,
+        val comment: String,
+        val hasEmbeddedArtwork: Boolean,
         val encoderGeneration: String?,
         val encoderBackend: String?,
         val encoderMode: String?,
@@ -510,8 +598,10 @@ class ZlafMediaSessionService : MediaSessionService() {
     ): TrackMeta {
         val tags = decoded.metadata["tags"] as? Map<*, *>
         fun tag(key: String) = tags?.get(key)?.toString().orEmpty()
-        val title = tag("title").ifBlank { item.name }
-        val art = (decoded.metadata["art_bytes"] as? ByteArray)?.takeIf { it.isNotEmpty() }
+        val rawTitle = tag("title")
+        val title = rawTitle.ifBlank { item.name }
+        val embeddedArt = (decoded.metadata["art_bytes"] as? ByteArray)?.takeIf { it.isNotEmpty() }
+        val rawArt = embeddedArt
             ?: resolveArtFileFromTags(tag("art_file"), item, cancellation)
             ?: item.artworkUri?.let { uri ->
                 try {
@@ -525,18 +615,25 @@ class ZlafMediaSessionService : MediaSessionService() {
                     null
                 }
             }
+        val art = withContext(Dispatchers.Default) {
+            compactDisplayArtwork(rawArt)
+        }
         val version = (decoded.metadata["version"] as? Int) ?: 0
         return TrackMeta(
             title = title,
+            rawTitle = rawTitle,
             artist = tag("artist"),
             album = tag("album"),
             year = tag("year").ifBlank { tag("date").take(4) },
             genre = tag("genre"),
+            trackNumber = tag("tracknumber").ifBlank { tag("track") },
+            comment = tag("comment"),
+            hasEmbeddedArtwork = embeddedArt != null,
             encoderGeneration = decoded.metadata["encoder_generation"]?.toString(),
             encoderBackend = decoded.metadata["encoder_backend"]?.toString(),
             encoderMode = decoded.metadata["encoder_mode"]?.toString(),
             artwork = art,
-            taggableV5 = version == 5 || item.name.endsWith(".7zlaf", ignoreCase = true),
+            taggableV5 = version == 5,
         )
     }
 
@@ -546,28 +643,110 @@ class ZlafMediaSessionService : MediaSessionService() {
 
     private fun startPrefetch() {
         if (!playWhenReady || queue.size < 2 || uiState.currentIndex !in queue.indices) return
+        // Protect 128 MiB ART heap devices (e.g. HiBy M500, Kindle Fire HD 8) from concurrent .7ZLAF decode spikes.
+        if (Runtime.getRuntime().maxMemory() <= LOW_HEAP_PREFETCH_CUTOFF_BYTES) return
         val nextIndex = playOrder.peekNext(uiState.currentIndex, wrap = loopMode != LoopMode.OFF)
             ?: return
-        if (nextIndex == prefetchIndex || nextIndex in prefetched) return
+        if (nextIndex == uiState.currentIndex || nextIndex == prefetchIndex) return
         cancelPrefetch()
         val item = queue[nextIndex]
         if (!item.name.endsWith(".7zlaf", ignoreCase = true) && item.uri.scheme != "android.resource") return
         val cancellation = AtomicBoolean(false)
         prefetchIndex = nextIndex
         prefetchCancellation = cancellation
-        prefetchJob = serviceScope.async(Dispatchers.IO) {
+        val job = serviceScope.async(Dispatchers.IO) {
             decodeAudio(item, cancellation)
         }
+        job.invokeOnCompletion {
+            if (cancellation.get() && !job.isCancelled) {
+                @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+                runCatching { releaseAudioFile(job.getCompleted()) }
+            }
+        }
+        prefetchJob = job
     }
 
     private suspend fun decodeAudio(item: QueueItem, cancellation: AtomicBoolean): DecodedAudio =
         if (item.name.endsWith(".7zlaf", ignoreCase = true) ||
             item.uri.scheme == "android.resource" || hasSevenZlafHeader(item.uri)
         ) {
-            SevenZlafDecoder.decode(readDocument(item.uri), cancellation)
+            decodeSevenZlafUri(item.uri, cancellation)
         } else {
             standardAudioDecoder.decode(item.uri)
         }
+
+    private suspend fun decodeSevenZlafUri(uri: Uri, cancellation: AtomicBoolean): DecodedAudio {
+        if (uri.scheme == "file") {
+            val directFile = uri.path?.let(::File)?.takeIf { it.isFile && it.canRead() }
+            if (directFile != null) {
+                return SevenZlafDecoder.decodeFile(directFile, cancellation, cacheDir = cacheDir)
+            }
+        }
+        val staged = File.createTempFile("zlaf-src-", ".7zlaf", cacheDir)
+        try {
+            val source = contentResolver.openInputStream(uri) ?: throw IOException("Cannot open selected document")
+            source.use { stream ->
+                BufferedOutputStream(staged.outputStream(), 65536).use { output ->
+                    val buffer = ByteArray(65536)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        if (cancellation.get()) throw DecodeCancelled()
+                        val count = stream.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                    }
+                    output.flush()
+                }
+            }
+            return SevenZlafDecoder.decodeFile(staged, cancellation, cacheDir = cacheDir)
+        } finally {
+            staged.delete()
+        }
+    }
+
+    private fun compactDisplayArtwork(raw: ByteArray?): ByteArray? {
+        if (raw == null || raw.isEmpty()) return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+            val w = bounds.outWidth
+            val h = bounds.outHeight
+            if (w <= 0 || h <= 0) {
+                return if (raw.size <= MAX_DISPLAY_ART_BYTES) raw else null
+            }
+            if (raw.size <= MAX_DISPLAY_ART_BYTES && w <= MAX_DISPLAY_ART_DIM_PX && h <= MAX_DISPLAY_ART_DIM_PX) {
+                return raw
+            }
+            var sample = 1
+            while (w / sample > MAX_DISPLAY_ART_DIM_PX * 2 || h / sample > MAX_DISPLAY_ART_DIM_PX * 2) {
+                sample *= 2
+            }
+            val decoded = BitmapFactory.decodeByteArray(
+                raw,
+                0,
+                raw.size,
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            ) ?: return if (raw.size <= MAX_DISPLAY_ART_BYTES) raw else null
+            val maxSide = maxOf(decoded.width, decoded.height)
+            val scaled = if (maxSide > MAX_DISPLAY_ART_DIM_PX) {
+                val ratio = MAX_DISPLAY_ART_DIM_PX.toFloat() / maxSide.toFloat()
+                val dstW = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                val dstH = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, dstW, dstH, true).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+            val out = ByteArrayOutputStream(minOf(raw.size, 262144))
+            val format = if (scaled.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+            scaled.compress(format, 88, out)
+            scaled.recycle()
+            out.toByteArray()
+        } catch (_: Throwable) {
+            if (raw.size <= MAX_DISPLAY_ART_BYTES * 2) raw else null
+        }
+    }
 
     private suspend fun hasSevenZlafHeader(uri: Uri): Boolean {
         val input = contentResolver.openInputStream(uri) ?: throw IOException("Cannot open selected document")
@@ -603,12 +782,16 @@ class ZlafMediaSessionService : MediaSessionService() {
     }
 
     private fun cancelPrefetch() {
+        val oldJob = prefetchJob
         prefetchCancellation?.set(true)
-        prefetchJob?.cancel()
+        if (oldJob != null && oldJob.isCompleted && !oldJob.isCancelled) {
+            @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+            runCatching { releaseAudioFile(oldJob.getCompleted()) }
+        }
+        oldJob?.cancel()
         prefetchCancellation = null
         prefetchJob = null
         prefetchIndex = -1
-        prefetched.clear()
     }
 
     private suspend fun resolveArtFileFromTags(
@@ -621,15 +804,16 @@ class ZlafMediaSessionService : MediaSessionService() {
         val treeUri = item.treeUri ?: return null
         val parentDocumentId = item.parentDocumentId ?: return null
         val cacheKey = "$parentDocumentId\u0000$basename"
-        artSiblingCache.get(cacheKey)?.let { return it.displayBytes }
+        artSiblingCache.get(cacheKey)?.let { return it }
         try {
             if (cancellation.get()) return null
             val childId = findChildDocumentId(treeUri, parentDocumentId, basename) ?: return null
             val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
             val raw = readDocumentBounded(childUri, MAX_SIDECAR_ART_BYTES, cancellation)
             val displayBytes = decodeArtFilePayload(basename, raw)
-            val bitmap = BitmapFactory.decodeByteArray(displayBytes, 0, displayBytes.size) ?: return displayBytes
-            artSiblingCache.put(cacheKey, CachedSiblingArt(bitmap, displayBytes))
+            if (displayBytes.size <= ART_SIBLING_CACHE_MAX_BYTES) {
+                artSiblingCache.put(cacheKey, displayBytes)
+            }
             return displayBytes
         } catch (error: SecurityException) {
             Log.w(TAG, "Unable to access art_file sibling (missing folder tree permission?)", error)
@@ -730,18 +914,51 @@ class ZlafMediaSessionService : MediaSessionService() {
     }
 
     private inner class ZlafPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
+        private var cachedActiveIndex = -1
+        private var cachedActiveTitle = ""
+        private var cachedActiveArtist = ""
+        private var cachedActiveAlbum = ""
+        private var cachedActiveArtworkRef: ByteArray? = null
+        private var cachedActiveMetadata: MediaMetadata? = null
+
+        private fun activeTrackMetadata(): MediaMetadata {
+            val existing = cachedActiveMetadata
+            if (existing != null &&
+                cachedActiveIndex == uiState.currentIndex &&
+                cachedActiveTitle == uiState.title &&
+                cachedActiveArtist == uiState.artist &&
+                cachedActiveAlbum == uiState.album &&
+                cachedActiveArtworkRef === uiState.artwork
+            ) {
+                return existing
+            }
+            val built = MediaMetadata.Builder()
+                .setTitle(uiState.title)
+                .setArtist(uiState.artist.ifBlank { null })
+                .setAlbumTitle(uiState.album.ifBlank { null })
+                .apply {
+                    uiState.artwork?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
+                }
+                .build()
+            cachedActiveIndex = uiState.currentIndex
+            cachedActiveTitle = uiState.title
+            cachedActiveArtist = uiState.artist
+            cachedActiveAlbum = uiState.album
+            cachedActiveArtworkRef = uiState.artwork
+            cachedActiveMetadata = built
+            return built
+        }
+
         override fun getState(): State {
+            val activeMeta = if (uiState.currentIndex in queue.indices) activeTrackMetadata() else null
             val tracks = queue.mapIndexed { index, item ->
-                val metadata = MediaMetadata.Builder()
-                    .setTitle(if (index == uiState.currentIndex) uiState.title else item.name)
-                    .setArtist(if (index == uiState.currentIndex) uiState.artist else null)
-                    .setAlbumTitle(if (index == uiState.currentIndex) uiState.album else null)
-                    .apply {
-                        if (index == uiState.currentIndex) {
-                            uiState.artwork?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
-                        }
-                    }
-                    .build()
+                val metadata = if (index == uiState.currentIndex && activeMeta != null) {
+                    activeMeta
+                } else {
+                    MediaMetadata.Builder()
+                        .setTitle(item.name)
+                        .build()
+                }
                 val durationUs = if (index == uiState.currentIndex && uiState.sampleRate > 0) {
                     uiState.durationFrames * 1_000_000L / uiState.sampleRate
                 } else {
@@ -772,26 +989,34 @@ class ZlafMediaSessionService : MediaSessionService() {
             } else {
                 0L
             }
+            val playbackState = when {
+                uiState.loading -> Player.STATE_BUFFERING
+                queue.isEmpty() -> Player.STATE_IDLE
+                uiState.durationFrames > 0 &&
+                    uiState.positionFrames >= uiState.durationFrames &&
+                    !this@ZlafMediaSessionService.playWhenReady -> Player.STATE_ENDED
+                else -> Player.STATE_READY
+            }
+            val positionSupplier = if (
+                this@ZlafMediaSessionService.playWhenReady &&
+                playbackState == Player.STATE_READY &&
+                currentAudio != null
+            ) {
+                SimpleBasePlayer.PositionSupplier.getExtrapolating(positionMs, 1f)
+            } else {
+                SimpleBasePlayer.PositionSupplier.getConstant(positionMs)
+            }
             return State.Builder()
                 .setAvailableCommands(commands)
                 .setPlayWhenReady(
                     this@ZlafMediaSessionService.playWhenReady,
                     Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
                 )
-                .setPlaybackState(
-                    when {
-                        uiState.loading -> Player.STATE_BUFFERING
-                        queue.isEmpty() -> Player.STATE_IDLE
-                        uiState.durationFrames > 0 &&
-                            uiState.positionFrames >= uiState.durationFrames &&
-                            !this@ZlafMediaSessionService.playWhenReady -> Player.STATE_ENDED
-                        else -> Player.STATE_READY
-                    },
-                )
+                .setPlaybackState(playbackState)
                 .setIsLoading(uiState.loading)
                 .setPlaylist(tracks)
                 .setCurrentMediaItemIndex(uiState.currentIndex)
-                .setContentPositionMs(positionMs)
+                .setContentPositionMs(positionSupplier)
                 .setRepeatMode(loopMode.repeatMode)
                 .setShuffleModeEnabled(shuffleEnabled)
                 .setVolume(if (preferences.muted) 0f else preferences.volume)
@@ -817,10 +1042,14 @@ class ZlafMediaSessionService : MediaSessionService() {
         }
 
         override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
+            val safePosMs = if (positionMs == C.TIME_UNSET || positionMs < 0L) 0L else positionMs
             if (mediaItemIndex != uiState.currentIndex && mediaItemIndex in queue.indices) {
                 selectTrack(mediaItemIndex, 0)
             } else if (uiState.sampleRate > 0) {
-                seekToFrame((positionMs * uiState.sampleRate / 1_000L).toInt())
+                val targetFrame = ((safePosMs * uiState.sampleRate.toLong()) / 1_000L)
+                    .coerceIn(0L, uiState.durationFrames.toLong())
+                    .toInt()
+                seekToFrame(targetFrame)
             }
             return Futures.immediateVoidFuture()
         }
@@ -856,8 +1085,10 @@ class ZlafMediaSessionService : MediaSessionService() {
             setQueue(items)
             if (items.isNotEmpty()) {
                 val index = startIndex.takeIf { it in items.indices } ?: 0
-                val startFrame = if (startPositionMs > 0 && uiState.sampleRate > 0) {
-                    (startPositionMs * uiState.sampleRate / 1_000L).toInt()
+                val startFrame = if (startPositionMs != C.TIME_UNSET && startPositionMs > 0L && uiState.sampleRate > 0) {
+                    ((startPositionMs * uiState.sampleRate.toLong()) / 1_000L)
+                        .coerceIn(0L, Int.MAX_VALUE.toLong())
+                        .toInt()
                 } else {
                     0
                 }
@@ -872,7 +1103,10 @@ class ZlafMediaSessionService : MediaSessionService() {
     companion object {
         private const val TAG = "ZlafMediaSessionService"
         private const val NOTIFICATION_CHANNEL_ID = "7zlaf_playback"
-        private const val ART_SIBLING_CACHE_ENTRIES = 8
+        private const val ART_SIBLING_CACHE_MAX_BYTES = 4 * 1024 * 1024
         private const val MAX_SIDECAR_ART_BYTES = 32 * 1024 * 1024
+        private const val MAX_DISPLAY_ART_BYTES = 1024 * 1024
+        private const val MAX_DISPLAY_ART_DIM_PX = 1024
+        private const val LOW_HEAP_PREFETCH_CUTOFF_BYTES = 256L * 1024L * 1024L
     }
 }

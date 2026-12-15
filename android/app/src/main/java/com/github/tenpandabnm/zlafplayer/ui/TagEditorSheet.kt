@@ -2,14 +2,21 @@ package com.github.tenpandabnm.zlafplayer.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -33,28 +40,40 @@ data class TagEditorFields(
     val comment: String = "",
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TagEditorDialog(
     fileName: String,
     initial: TagEditorFields,
+    hasExistingCover: Boolean = false,
+    hasPendingNewCover: Boolean = false,
+    removeCoverSelected: Boolean = false,
     onlineLookupEnabled: Boolean,
     lookupRunning: Boolean,
+    lookupAttempted: Boolean = false,
     lookupCandidates: List<MetadataLookup.Candidate>,
     onDismiss: () -> Unit,
     onLookup: (TagEditorFields) -> Unit,
     onApplyCandidate: (MetadataLookup.Candidate) -> Unit,
     onPickCover: () -> Unit,
+    onToggleRemoveCover: () -> Unit = {},
     onSaveCopy: (TagEditorFields) -> Unit,
 ) {
     var fields by remember(initial, fileName) { mutableStateOf(initial) }
-  var showCandidates by remember { mutableStateOf(false) }
+    var showCandidates by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Edit tags") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(fileName, style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(fileName, style = MaterialTheme.typography.labelMedium)
                 Field("Title", fields.title) { fields = fields.copy(title = it) }
                 Field("Artist", fields.artist) { fields = fields.copy(artist = it) }
                 Field("Album", fields.album) { fields = fields.copy(album = it) }
@@ -62,8 +81,22 @@ fun TagEditorDialog(
                 Field("Genre", fields.genre) { fields = fields.copy(genre = it) }
                 Field("Track #", fields.trackNumber) { fields = fields.copy(trackNumber = it) }
                 Field("Comment", fields.comment) { fields = fields.copy(comment = it) }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onPickCover, modifier = Modifier.weight(1f)) { Text("Cover art") }
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(onClick = onPickCover) {
+                        Text(if (hasPendingNewCover) "Change cover" else "Cover art", maxLines = 1)
+                    }
+                    if (hasExistingCover || hasPendingNewCover || removeCoverSelected) {
+                        FilterChip(
+                            selected = removeCoverSelected,
+                            onClick = onToggleRemoveCover,
+                            label = { Text("Remove cover", maxLines = 1) },
+                        )
+                    }
                     OutlinedButton(
                         onClick = {
                             if (onlineLookupEnabled) {
@@ -72,18 +105,38 @@ fun TagEditorDialog(
                             }
                         },
                         enabled = onlineLookupEnabled && !lookupRunning,
-                        modifier = Modifier.weight(1f),
                     ) {
-                        if (lookupRunning) CircularProgressIndicator(strokeWidth = 2.dp) else Text("Lookup")
+                        if (lookupRunning) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text("Lookup", maxLines = 1)
+                        }
                     }
                 }
+                val coverNote = when {
+                    removeCoverSelected -> "Embedded/sidecar cover art will be removed in the saved copy."
+                    hasPendingNewCover -> "New cover art selected for the saved copy."
+                    else -> null
+                }
+                if (coverNote != null) {
+                    Text(coverNote, style = MaterialTheme.typography.bodySmall)
+                }
                 if (!onlineLookupEnabled) {
-                    Text("Enable online lookup in Settings to search MusicBrainz and iTunes.")
+                    Text(
+                        "Enable online lookup in Settings to search MusicBrainz and iTunes.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else if (lookupAttempted && !lookupRunning && lookupCandidates.isEmpty()) {
+                    Text(
+                        "No online metadata matches found for the current Title / Artist.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         },
         confirmButton = {
-            Row {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = onDismiss) { Text("Cancel") }
                 Button(onClick = { onSaveCopy(fields) }) { Text("Save copy") }
             }

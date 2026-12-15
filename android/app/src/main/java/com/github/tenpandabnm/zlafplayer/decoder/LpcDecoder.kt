@@ -76,6 +76,49 @@ object LpcDecoder {
         }
         return out
     }
+
+    fun decodeLpcInto(
+        residual: LongArray,
+        frameCount: Int,
+        order: Int,
+        shift: Int,
+        scfs: IntArray,
+        scfOffset: Int,
+        cross: LongArray?,
+        reversedCoeffsScratch: IntArray,
+        historyScratch: LongArray,
+        out: LongArray,
+    ) {
+        if (order == 0) {
+            if (cross != null) {
+                for (t in 0 until frameCount) {
+                    out[t] = residual[t] + (cross[t] shr shift)
+                }
+            } else {
+                residual.copyInto(out, 0, 0, frameCount)
+            }
+            return
+        }
+
+        for (j in 0 until order) {
+            reversedCoeffsScratch[j] = scfs[scfOffset + order - 1 - j]
+        }
+        historyScratch.fill(0L, 0, order)
+        for (t in 0 until frameCount) {
+            val sample = if (t < order) {
+                residual[t]
+            } else {
+                var acc = 0L
+                for (j in 0 until order) {
+                    acc += reversedCoeffsScratch[j].toLong() * historyScratch[t + j]
+                }
+                if (cross != null) acc += cross[t]
+                residual[t] + (acc shr shift)
+            }
+            out[t] = sample
+            historyScratch[order + t] = sample
+        }
+    }
 }
 
 object LmsDecoder {

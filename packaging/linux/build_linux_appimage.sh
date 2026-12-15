@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
 BUILD_DIR_NATIVE="${ZLAF_BUILD_DIR:-$REPO_ROOT/build}"
-OUTPUT="${ZLAF_APPIMAGE_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.6.1-beta4-x86_64.AppImage}"
+OUTPUT="${ZLAF_APPIMAGE_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.6.1-beta5-x86_64.AppImage}"
 APPIMAGETOOL="${APPIMAGETOOL:-appimagetool}"
 
 if [[ "$(uname -m)" != x86_64 ]]; then
@@ -78,15 +78,17 @@ install -Dm755 "$ROOT/appimage/AppRun" "$APPDIR/AppRun"
 install -Dm644 "$ROOT/appimage/7zlaf-studio-preview.desktop" "$APPDIR/com.github.TenPandaBNM.ZLAFStudio.desktop"
 install -Dm644 "$ROOT/appimage/7zlaf-studio-preview.desktop" "$APPDIR/usr/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop"
 install -Dm644 "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.appdata.xml" \
-  "$APPDIR/usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.appdata.xml"
+  "$APPDIR/usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.metainfo.xml"
 install -Dm644 "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.xml" "$APPDIR/usr/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml"
 sed -i 's/\r$//' \
   "$APPDIR/AppRun" \
   "$APPDIR/com.github.TenPandaBNM.ZLAFStudio.desktop" \
   "$APPDIR/usr/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop" \
-  "$APPDIR/usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.appdata.xml" \
+  "$APPDIR/usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.metainfo.xml" \
   "$APPDIR/usr/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml"
+install -Dm644 "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" "$APPDIR/com.github.TenPandaBNM.ZLAFStudio.png"
 install -Dm644 "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" "$APPDIR/7zlaf-studio.png"
+ln -sf com.github.TenPandaBNM.ZLAFStudio.png "$APPDIR/.DirIcon"
 install -Dm644 "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" "$APPDIR/usr/share/icons/hicolor/512x512/apps/7zlaf-studio.png"
 install -Dm644 "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" "$APPDIR/usr/share/icons/hicolor/512x512/apps/com.github.TenPandaBNM.ZLAFStudio.png"
 
@@ -122,6 +124,27 @@ if [[ -n "${ZLAF_QT_RUNTIME_DIR:-}" && -d "${ZLAF_QT_RUNTIME_DIR}" ]]; then
       done
     fi
   done
+  if ! compgen -G "$APPDIR/usr/share/licenses/7zlaf-studio/qtbase-*.spdx" >/dev/null; then
+    echo "Bundled Qt runtime requires qtbase-*.spdx in ZLAF_QT_RUNTIME_DIR/sbom (or licenses/)." >&2
+    exit 1
+  fi
+  if command -v dpkg >/dev/null 2>&1; then
+    mkdir -p "$APPDIR/usr/share/licenses/7zlaf-studio/system-libs"
+    for so_file in "$APPDIR"/usr/lib/*.so*; do
+      [[ -f "$so_file" ]] || continue
+      so_base="$(basename "$so_file")"
+      [[ "$so_base" == libQt6* ]] && continue
+      pkg_name="$(dpkg -S "$so_base" 2>/dev/null | head -n 1 | cut -d: -f1 || true)"
+      if [[ -n "$pkg_name" && -f "/usr/share/doc/$pkg_name/copyright" ]]; then
+        install -Dm644 "/usr/share/doc/$pkg_name/copyright" \
+          "$APPDIR/usr/share/licenses/7zlaf-studio/system-libs/${pkg_name}.copyright.txt"
+      fi
+    done
+  fi
+fi
+
+if command -v appstreamcli >/dev/null 2>&1; then
+  appstreamcli validate --no-net "$APPDIR/usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.metainfo.xml"
 fi
 
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" "$APPDIR" "$OUTPUT"

@@ -1,5 +1,8 @@
 #include "zlaf_qt_encoder_log.hpp"
 
+#include <QMetaObject>
+#include <QThread>
+
 namespace zlaf::qt {
 
 namespace {
@@ -22,9 +25,17 @@ const char *phase_name(zlaf_encode_phase_t p) {
 EncoderLogSink::EncoderLogSink(QObject *parent)
     : QObject(parent) {
     flush_timer_ = new QTimer(this);
-    flush_timer_->setInterval(40); /* 25 Hz */
+    flush_timer_->setInterval(40); /* 25 Hz while active */
     connect(flush_timer_, &QTimer::timeout, this, &EncoderLogSink::flush);
-    flush_timer_->start();
+}
+
+EncoderLogSink::~EncoderLogSink() {
+    if (flush_timer_) {
+        flush_timer_->stop();
+    }
+    if (QThread::currentThread() == thread()) {
+        flush();
+    }
 }
 
 void EncoderLogSink::set_output(QPlainTextEdit *edit) {
@@ -87,16 +98,28 @@ void EncoderLogSink::push_event(const zlaf_encode_progress_event_t *event) {
     }
     e.detail = parts.join(QStringLiteral(" "));
 
-    QMutexLocker lk(&mutex_);
-    if (queue_.size() >= kMaxQueued) {
-        queue_.remove(0, queue_.size() - kMaxQueued / 2);
+    bool should_start_timer = false;
+    {
+        QMutexLocker lk(&mutex_);
+        should_start_timer = queue_.isEmpty();
+        if (queue_.size() >= kMaxQueued) {
+            queue_.remove(0, queue_.size() - kMaxQueued / 2);
+        }
+        queue_.push_back(std::move(e));
     }
-    queue_.push_back(std::move(e));
+    if (should_start_timer && flush_timer_) {
+        QMetaObject::invokeMethod(flush_timer_, QOverload<>::of(&QTimer::start), Qt::QueuedConnection);
+    }
 }
 
 void EncoderLogSink::clear() {
-    QMutexLocker lk(&mutex_);
-    queue_.clear();
+    {
+        QMutexLocker lk(&mutex_);
+        queue_.clear();
+    }
+    if (flush_timer_ && QThread::currentThread() == thread()) {
+        flush_timer_->stop();
+    }
     if (edit_) edit_->clear();
 }
 
@@ -117,7 +140,12 @@ void EncoderLogSink::flush() {
     QVector<EncoderLogEntry> batch;
     {
         QMutexLocker lk(&mutex_);
-        if (queue_.isEmpty()) return;
+        if (queue_.isEmpty()) {
+            if (flush_timer_ && flush_timer_->isActive()) {
+                flush_timer_->stop();
+            }
+            return;
+        }
         batch.swap(queue_);
     }
     for (const EncoderLogEntry &e : batch) {

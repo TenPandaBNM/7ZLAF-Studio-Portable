@@ -15,7 +15,7 @@ their own rights and are not licensed by 7ZLAF Player.
 
 MIT License
 
-Copyright (c) 2026 TenPandaBNM and 7ZLAF Studio contributors
+Copyright (c) 2026 TenPandaBNM, AceHercules1196 and 7ZLAF Studio contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

@@ -8,7 +8,6 @@
       <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
       <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
       <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
-      <Property Id="OUTPUTDIRPROPERTY" Value="OUTPUTFOLDER" />
       <Property Id="ARPNOMODIFY" Value="1" />
 
       <DialogRef Id="WelcomeDlg" />
@@ -33,7 +32,7 @@
       <Dialog Id="OutputDirDlg" Width="370" Height="270" Title="[ProductName] Setup">
         <Control Id="Title" Type="Text" X="20" Y="20" Width="330" Height="20" Text="{\WixUI_Font_Bigger}Default rip and conversion folder" />
         <Control Id="Description" Type="Text" X="20" Y="55" Width="330" Height="35" Text="Choose where 7ZLAF Studio saves CD rips and lossless .7ZLAF conversions by default. No existing folders or media files are modified or deleted." />
-        <Control Id="Folder" Type="PathEdit" X="20" Y="100" Width="320" Height="18" Property="OUTPUTDIRPROPERTY" Indirect="yes" />
+        <Control Id="Folder" Type="Edit" X="20" Y="100" Width="320" Height="18" Property="OUTPUTFOLDER" />
         <Control Id="Change" Type="PushButton" X="20" Y="125" Width="56" Height="17" Text="Browse..." />
         <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
         <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="&amp;Back" />
@@ -105,12 +104,11 @@
       <Publish Dialog="InstallDirDlg" Control="Next" Event="SetTargetPath" Value="[WIXUI_INSTALLDIR]" Order="2" />
       <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="OutputDirDlg" Order="3" />
 
-      <Publish Dialog="OutputDirDlg" Control="Change" Property="_BrowseProperty" Value="OUTPUTFOLDER" Order="1" />
+      <Publish Dialog="OutputDirDlg" Control="Change" Property="_BrowseProperty" Value="OUTPUTBROWSEDIR" Order="1" />
       <Publish Dialog="OutputDirDlg" Control="Change" Event="SpawnDialog" Value="BrowseDlg" Order="2" />
+      <Publish Dialog="BrowseDlg" Control="OK" Property="OUTPUTFOLDER" Value="[OUTPUTBROWSEDIR]" Condition="_BrowseProperty = &quot;OUTPUTBROWSEDIR&quot;" Order="2" />
       <Publish Dialog="OutputDirDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg" />
-      <Publish Dialog="OutputDirDlg" Control="Next" Event="CheckTargetPath" Value="[OUTPUTDIRPROPERTY]" Order="1" />
-      <Publish Dialog="OutputDirDlg" Control="Next" Event="SetTargetPath" Value="[OUTPUTDIRPROPERTY]" Order="2" />
-      <Publish Dialog="OutputDirDlg" Control="Next" Event="NewDialog" Value="InstallOptionsDlg" Order="3" />
+      <Publish Dialog="OutputDirDlg" Control="Next" Event="NewDialog" Value="InstallOptionsDlg" Condition="OUTPUTFOLDER &lt;&gt; &quot;&quot;" Order="1" />
 
       <Publish Dialog="InstallOptionsDlg" Control="Back" Event="NewDialog" Value="OutputDirDlg" />
       <Publish Dialog="InstallOptionsDlg" Control="Next" Event="NewDialog" Value="StudioDefaultsDlg" />

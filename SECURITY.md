@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Only the latest release of **7ZLAF-Studo-Portable** receives active security updates and patches. Older versions are not maintained.
+Only the latest release of **7ZLAF-Studio-Portable** receives active security updates and patches. Older versions are not maintained.
 
 | Version | Supported          |
 | ------- | ------------------ |
@@ -14,11 +14,11 @@ Only the latest release of **7ZLAF-Studo-Portable** receives active security upd
 **Please do not report security vulnerabilities through public GitHub issues.**
 
 Instead, report them privately using GitHub's built-in security advisory tool:
-* **Report here:** [https://github.com/TenPandaBNM/7ZLAF-Studo-Portable/security/advisories/](https://github.com/TenPandaBNM/7ZLAF-Studo-Portable/security/advisories/)
+* **Report here:** [https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/security/advisories/new](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/security/advisories/new)
 
 ### What to Include
 To help reproduce and resolve the issue quickly, please include:
-* The version of 7ZLAF-Studo-Portable you are running and your operating system.
+* The version of 7ZLAF-Studio-Portable you are running and your operating system.
 * A clear description of the vulnerability and its potential impact (e.g., malformed archive/audio file parsing, path traversal, or dependency vulnerabilities).
 * Step-by-step instructions or a minimal proof-of-concept file to reproduce the issue.
 

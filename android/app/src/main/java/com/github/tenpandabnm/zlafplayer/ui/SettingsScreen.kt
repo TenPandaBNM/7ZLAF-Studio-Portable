@@ -1,7 +1,10 @@
 package com.github.tenpandabnm.zlafplayer.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,7 +40,7 @@ import com.github.tenpandabnm.zlafplayer.player.EqBands
 import com.github.tenpandabnm.zlafplayer.player.EqPreset
 import com.github.tenpandabnm.zlafplayer.queue.LoopMode
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     expressiveEnabled: Boolean,
@@ -59,7 +62,8 @@ fun SettingsScreen(
     onEqGainsChange: (FloatArray) -> Unit,
     onOnlineLookupChange: (Boolean) -> Unit,
 ) {
-    var localGains by remember(eqGains) { mutableStateOf(eqGains.copyOf()) }
+    BackHandler(onBack = onBack)
+    var localGains by remember(eqPreset, eqGains) { mutableStateOf(eqGains.copyOf()) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -96,12 +100,15 @@ fun SettingsScreen(
 
             SectionTitle("Playback defaults")
             Text("Default loop", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 LoopMode.entries.forEach { mode ->
                     FilterChip(
                         selected = loopMode == mode,
                         onClick = { onLoopChange(mode) },
-                        label = { Text(mode.name) },
+                        label = { Text(mode.name, maxLines = 1) },
                     )
                 }
             }
@@ -118,18 +125,18 @@ fun SettingsScreen(
                 onCheckedChange = onEqEnabledChange,
             )
             Text("EQ preset", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 EqPreset.entries.forEach { preset ->
                     FilterChip(
                         selected = eqPreset == preset,
                         onClick = {
+                            preset.gains()?.let { localGains = it.copyOf() }
                             onEqPresetChange(preset)
-                            preset.gains()?.let {
-                                localGains = it.copyOf()
-                                onEqGainsChange(it)
-                            }
                         },
-                        label = { Text(preset.label) },
+                        label = { Text(preset.label, maxLines = 1) },
                     )
                 }
             }
@@ -139,7 +146,11 @@ fun SettingsScreen(
                     Text("$label Hz — ${"%.1f".format(band)} dB", style = MaterialTheme.typography.bodySmall)
                     Slider(
                         value = band,
-                        onValueChange = { band = it },
+                        onValueChange = {
+                            band = it
+                            localGains[index] = it
+                            onEqGainsChange(localGains.copyOf())
+                        },
                         onValueChangeFinished = {
                             localGains[index] = band
                             onEqGainsChange(localGains.copyOf())

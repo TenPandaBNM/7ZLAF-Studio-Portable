@@ -56,7 +56,7 @@ bool starts_with_https_scheme(std::string_view url) noexcept {
 bool extract_https_url_host(std::string_view url, std::string_view &out_host) noexcept {
     if (!starts_with_https_scheme(url)) return false;
     for (unsigned char ch : url) {
-        if (ch <= 0x20u || ch == 0x7Fu) return false;
+        if (ch <= 0x20u || ch == 0x7Fu || ch == '\\') return false;
     }
     const std::string_view rest = url.substr(8);
     const size_t slash = rest.find_first_of("/?#");
@@ -494,11 +494,14 @@ int https_get_bytes(
     uc.dwHostNameLength = 255;
     uc.lpszUrlPath = path_buf.data();
     uc.dwUrlPathLength = static_cast<DWORD>(path_buf.size() - 1);
+    uc.dwUserNameLength = static_cast<DWORD>(-1);
+    uc.dwPasswordLength = static_cast<DWORD>(-1);
 
     if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &uc) ||
         uc.nScheme != INTERNET_SCHEME_HTTPS ||
         uc.dwUserNameLength != 0 ||
-        uc.dwPasswordLength != 0) {
+        uc.dwPasswordLength != 0 ||
+        !ascii_iequals(wide_to_utf8(host_buf), req_host)) {
         err_out = "Malformed HTTPS URL.";
         return ZLAF_ERR_INVALID_ARG;
     }
@@ -572,19 +575,21 @@ int https_get_bytes(
     if (pinned_host != nullptr && pinned_host[0] != '\0') {
         DWORD eff_bytes = 0;
         WinHttpQueryOption(request, WINHTTP_OPTION_URL, nullptr, &eff_bytes);
+        bool pinned_ok = false;
         if (eff_bytes > 0) {
             std::vector<wchar_t> eff_w((eff_bytes / sizeof(wchar_t)) + 2, L'\0');
             if (WinHttpQueryOption(request, WINHTTP_OPTION_URL, eff_w.data(), &eff_bytes)) {
                 const std::string eff_u8 = wide_to_utf8(eff_w.data());
                 std::string_view eff_host;
-                if (!extract_https_url_host(eff_u8, eff_host) || !ascii_iequals(eff_host, pinned_host)) {
-                    WinHttpCloseHandle(request);
-                    WinHttpCloseHandle(connect);
-                    WinHttpCloseHandle(session);
-                    err_out = "Blocked HTTPS redirect outside pinned host.";
-                    return ZLAF_ERR_IO;
-                }
+                pinned_ok = extract_https_url_host(eff_u8, eff_host) && ascii_iequals(eff_host, pinned_host);
             }
+        }
+        if (!pinned_ok) {
+            WinHttpCloseHandle(request);
+            WinHttpCloseHandle(connect);
+            WinHttpCloseHandle(session);
+            err_out = "Blocked HTTPS redirect outside pinned host.";
+            return ZLAF_ERR_IO;
         }
     }
 
@@ -739,9 +744,9 @@ int https_get_bytes(
         }
         return ZLAF_ERR_IO;
     }
-    if (pinned_host != nullptr && pinned_host[0] != '\0' && !eff_url_copy.empty()) {
+    if (pinned_host != nullptr && pinned_host[0] != '\0') {
         std::string_view eff_host;
-        if (!extract_https_url_host(eff_url_copy, eff_host) || !ascii_iequals(eff_host, pinned_host)) {
+        if (eff_url_copy.empty() || !extract_https_url_host(eff_url_copy, eff_host) || !ascii_iequals(eff_host, pinned_host)) {
             out_body.clear();
             err_out = "Blocked HTTPS redirect outside pinned host.";
             return ZLAF_ERR_IO;
@@ -915,32 +920,63 @@ void strip_leading_track_no(std::string &s) {
 }
 
 bool rip_tag_content(std::string_view inner) noexcept {
-    static constexpr std::string_view keys[] = {
-        "flac", "wav", "mp3", "320k", "24 96", "24bit", "16bit", "lossless",
-        "official video", "remaster", "remastered", "hd", "hq", "digital download"
-    };
-    auto fold_key = [](std::string_view in) {
-        std::string folded;
-        folded.reserve(in.size());
-        for (unsigned char c : in) {
-            if (c == '-' || c == '_' || ascii_isspace(c)) {
-                folded.push_back(' ');
-            } else {
-                folded.push_back(static_cast<char>(ascii_fold(c)));
+    std::vector<std::string> words;
+    std::string cur;
+    for (unsigned char c : inner) {
+        if (c == '-' || c == '_' || c == '/' || c == '.' || c == ',' || c == ':' || ascii_isspace(c)) {
+            if (!cur.empty()) {
+                words.push_back(std::move(cur));
+                cur.clear();
             }
-        }
-        collapse_ws(folded);
-        return folded;
-    };
-    const std::string folded = fold_key(inner);
-    for (const std::string_view key : keys) {
-        const std::string k = fold_key(key);
-        if (folded == k || contains_ascii_ci(folded, k)) {
-            return true;
+        } else {
+            cur.push_back(static_cast<char>(ascii_fold(c)));
         }
     }
-    if (folded.size() >= 10 && contains_ascii_ci(folded, "remastered")) return true;
-    return false;
+    if (!cur.empty()) words.push_back(std::move(cur));
+    if (words.empty()) return false;
+
+    auto has_phrase = [&](std::initializer_list<std::string_view> seq) {
+        if (seq.size() == 0 || words.size() < seq.size()) return false;
+        for (size_t i = 0; i + seq.size() <= words.size(); ++i) {
+            bool ok = true;
+            size_t k = 0;
+            for (std::string_view w : seq) {
+                if (words[i + k] != w) {
+                    ok = false;
+                    break;
+                }
+                ++k;
+            }
+            if (ok) return true;
+        }
+        return false;
+    };
+
+    return has_phrase({"flac"}) ||
+           has_phrase({"wav"}) ||
+           has_phrase({"mp3"}) ||
+           has_phrase({"320k"}) ||
+           has_phrase({"320kbps"}) ||
+           has_phrase({"320", "kbps"}) ||
+           has_phrase({"24", "96"}) ||
+           has_phrase({"24", "192"}) ||
+           has_phrase({"24", "48"}) ||
+           has_phrase({"16", "44"}) ||
+           has_phrase({"24bit"}) ||
+           has_phrase({"24", "bit"}) ||
+           has_phrase({"16bit"}) ||
+           has_phrase({"16", "bit"}) ||
+           has_phrase({"lossless"}) ||
+           has_phrase({"official", "video"}) ||
+           has_phrase({"official", "music", "video"}) ||
+           has_phrase({"official", "audio"}) ||
+           has_phrase({"official", "lyric", "video"}) ||
+           has_phrase({"lyric", "video"}) ||
+           has_phrase({"remaster"}) ||
+           has_phrase({"remastered"}) ||
+           has_phrase({"hd"}) ||
+           has_phrase({"hq"}) ||
+           has_phrase({"digital", "download"});
 }
 
 void strip_rip_tags(std::string &s) {
@@ -965,22 +1001,35 @@ void strip_rip_tags(std::string &s) {
 }
 
 void split_feat_credit(std::string &artist, std::string &featuring) {
-    static const char *const patterns[] = {" feat. ", " feat ", " ft. ", " ft "};
+    static const char *const patterns[] = {
+        " (feat. ", "(feat. ", " [feat. ", "[feat. ",
+        " (feat ", "(feat ", " [feat ", "[feat ",
+        " (ft. ", "(ft. ", " [ft. ", "[ft. ",
+        " (ft ", "(ft ", " [ft ", "[ft ",
+        " feat. ", " feat ", " ft. ", " ft "
+    };
     std::string lowered;
     lowered.reserve(artist.size());
     for (unsigned char c : artist) lowered.push_back(static_cast<char>(ascii_fold(c)));
     size_t hit_at = std::string::npos;
     size_t hit_len = 0;
+    bool bracketed = false;
     for (const char *pat : patterns) {
         const std::string_view p(pat);
         const size_t pos = lowered.find(std::string(p));
         if (pos != std::string::npos && (hit_at == std::string::npos || pos < hit_at)) {
             hit_at = pos;
             hit_len = p.size();
+            bracketed = (p.find('(') != std::string_view::npos || p.find('[') != std::string_view::npos);
         }
     }
     if (hit_at == std::string::npos) return;
     featuring.assign(artist.substr(hit_at + hit_len));
+    if (bracketed) {
+        while (!featuring.empty() && (featuring.back() == ')' || featuring.back() == ']' || ascii_isspace(static_cast<unsigned char>(featuring.back())))) {
+            featuring.pop_back();
+        }
+    }
     collapse_ws(featuring);
     artist.resize(hit_at);
     collapse_ws(artist);
@@ -1058,31 +1107,74 @@ void split_query_artist_title(std::string &artist, std::string &title, std::stri
     trim_ascii(title);
 }
 
-std::vector<std::string> tokenize_ascii(std::string_view sv) {
+std::vector<std::string> tokenize_utf8_words(std::string_view sv) {
     std::vector<std::string> tokens;
     std::string cur;
     for (unsigned char c : sv) {
+        if (c >= 0x80u) {
+            /* Preserve non-ASCII UTF-8 bytes (CJK, Cyrillic, accented Latin, Greek, Arabic, etc.) */
+            cur.push_back(static_cast<char>(c));
+            continue;
+        }
         const unsigned char f = ascii_fold(c);
-        if (ascii_isspace(f) || f == '-') {
-            if (!cur.empty()) {
-                tokens.push_back(std::move(cur));
-                cur.clear();
-            }
-        } else if ((f >= 'a' && f <= 'z') || (f >= '0' && f <= '9')) {
+        if ((f >= 'a' && f <= 'z') || (f >= '0' && f <= '9')) {
             cur.push_back(static_cast<char>(f));
+        } else if (!cur.empty()) {
+            tokens.push_back(std::move(cur));
+            cur.clear();
         }
     }
     if (!cur.empty()) tokens.push_back(std::move(cur));
+    std::sort(tokens.begin(), tokens.end());
+    tokens.erase(std::unique(tokens.begin(), tokens.end()), tokens.end());
     return tokens;
 }
 
-double jaro_winkler(std::string_view a, std::string_view b) noexcept {
-    if (a.empty() && b.empty()) return 1.0;
-    if (a.empty() || b.empty()) return 0.0;
-    if (a == b) return 1.0;
+std::vector<uint32_t> decode_utf8_codepoints(std::string_view sv) {
+    std::vector<uint32_t> cps;
+    cps.reserve(sv.size());
+    size_t i = 0;
+    while (i < sv.size()) {
+        const unsigned char c0 = static_cast<unsigned char>(sv[i]);
+        if ((c0 & 0x80u) == 0) {
+            cps.push_back(c0);
+            ++i;
+        } else if ((c0 & 0xE0u) == 0xC0u && i + 1 < sv.size()) {
+            const uint32_t cp = ((c0 & 0x1Fu) << 6) | (static_cast<unsigned char>(sv[i + 1]) & 0x3Fu);
+            cps.push_back(cp);
+            i += 2;
+        } else if ((c0 & 0xF0u) == 0xE0u && i + 2 < sv.size()) {
+            const uint32_t cp = ((c0 & 0x0Fu) << 12) |
+                                ((static_cast<unsigned char>(sv[i + 1]) & 0x3Fu) << 6) |
+                                (static_cast<unsigned char>(sv[i + 2]) & 0x3Fu);
+            cps.push_back(cp);
+            i += 3;
+        } else if ((c0 & 0xF8u) == 0xF0u && i + 3 < sv.size()) {
+            const uint32_t cp = ((c0 & 0x07u) << 18) |
+                                ((static_cast<unsigned char>(sv[i + 1]) & 0x3Fu) << 12) |
+                                ((static_cast<unsigned char>(sv[i + 2]) & 0x3Fu) << 6) |
+                                (static_cast<unsigned char>(sv[i + 3]) & 0x3Fu);
+            cps.push_back(cp);
+            i += 4;
+        } else {
+            cps.push_back(c0);
+            ++i;
+        }
+    }
+    return cps;
+}
+
+double jaro_winkler(std::string_view a_sv, std::string_view b_sv) {
+    if (a_sv.empty() && b_sv.empty()) return 1.0;
+    if (a_sv.empty() || b_sv.empty()) return 0.0;
+    if (a_sv == b_sv) return 1.0;
+    const auto a = decode_utf8_codepoints(a_sv);
+    const auto b = decode_utf8_codepoints(b_sv);
     const size_t alen = a.size();
     const size_t blen = b.size();
-    const size_t match_dist = std::max(alen, blen) / 2 - (std::min(alen, blen) > 3 ? 0 : 1);
+    if (alen == 0 || blen == 0) return 0.0;
+    const size_t half = std::max(alen, blen) / 2;
+    const size_t match_dist = (half > 0) ? (half - 1) : 0;
     std::vector<char> a_match(alen, 0);
     std::vector<char> b_match(blen, 0);
     size_t matches = 0;
@@ -1119,20 +1211,17 @@ double jaro_winkler(std::string_view a, std::string_view b) noexcept {
 }
 
 double token_set_ratio(std::string_view a, std::string_view b) {
-    const auto ta = tokenize_ascii(a);
-    const auto tb = tokenize_ascii(b);
-    if (ta.empty() && tb.empty()) return 1.0;
+    const auto ta = tokenize_utf8_words(a);
+    const auto tb = tokenize_utf8_words(b);
+    if (ta.empty() && tb.empty()) return (a == b && !a.empty()) ? 1.0 : 0.0;
     if (ta.empty() || tb.empty()) return 0.0;
     size_t inter = 0;
     for (const auto &x : ta) {
-        for (const auto &y : tb) {
-            if (x == y) {
-                ++inter;
-                break;
-            }
+        if (std::binary_search(tb.begin(), tb.end(), x)) {
+            ++inter;
         }
     }
-    return (2.0 * static_cast<double>(inter)) / static_cast<double>(ta.size() + tb.size());
+    return std::clamp((2.0 * static_cast<double>(inter)) / static_cast<double>(ta.size() + tb.size()), 0.0, 1.0);
 }
 
 std::string normalize_compare_key(std::string_view raw) {
@@ -1142,7 +1231,7 @@ std::string normalize_compare_key(std::string_view raw) {
     std::string out;
     out.reserve(s.size());
     for (unsigned char c : s) {
-        out.push_back(static_cast<char>(ascii_fold(c)));
+        out.push_back(static_cast<char>(c < 0x80u ? ascii_fold(c) : c));
     }
     return out;
 }
@@ -1150,10 +1239,10 @@ std::string normalize_compare_key(std::string_view raw) {
 double metadata_similarity(std::string_view a, std::string_view b) {
     const std::string na = normalize_compare_key(a);
     const std::string nb = normalize_compare_key(b);
-    if (na.empty() && nb.empty()) return 1.0;
+    if (na.empty() && nb.empty()) return (a.empty() && b.empty()) ? 1.0 : 0.0;
     const double ts = token_set_ratio(na, nb);
     const double jw = jaro_winkler(na, nb);
-    return std::max(ts, jw);
+    return std::clamp(std::max(ts, jw), 0.0, 1.0);
 }
 
 bool query_wants_live(const zlaf_metadata_query_t *q) noexcept {
@@ -1323,32 +1412,55 @@ ZLAF_API int zlaf_metadata_parse_search_query(
     std::memset(out, 0, sizeof(*out));
     if (!query_utf8 || !query_utf8[0]) return ZLAF_OK;
 
-    const std::string cleaned = zlaf::sanitize_metadata_label(query_utf8, false);
-    std::string artist;
-    std::string title;
-    std::string featuring;
+    std::string pre(query_utf8);
+    zlaf::strip_leading_track_no(pre);
+    zlaf::strip_rip_tags(pre);
+
+    std::string raw_artist;
+    std::string raw_title;
+    zlaf::split_query_artist_title(raw_artist, raw_title, pre);
+
+    std::string feat_pre;
+    if (!raw_artist.empty()) {
+        zlaf::split_feat_credit(raw_artist, feat_pre);
+    }
+    std::string feat_title_pre;
+    if (!raw_title.empty()) {
+        zlaf::split_feat_credit(raw_title, feat_title_pre);
+    }
+
+    auto finalize_part = [](std::string s) {
+        zlaf::fold_punctuation_utf8(s);
+        zlaf::collapse_ws(s);
+        return s;
+    };
+
+    const std::string artist = finalize_part(std::move(raw_artist));
+    const std::string title = finalize_part(std::move(raw_title));
     if (is_album_entity) {
-        zlaf::split_query_artist_title(artist, title, cleaned);
         if (!artist.empty() && !title.empty()) {
             copy_cstr(out->artist, sizeof(out->artist), artist);
             copy_cstr(out->album, sizeof(out->album), title);
         } else {
-            copy_cstr(out->album, sizeof(out->album), cleaned);
+            copy_cstr(out->album, sizeof(out->album), !title.empty() ? title : artist);
         }
     } else {
-        zlaf::split_query_artist_title(artist, title, cleaned);
         copy_cstr(out->title, sizeof(out->title), title);
         copy_cstr(out->artist, sizeof(out->artist), artist);
     }
 
     std::string main_artist(out->artist);
-    std::string feat;
-    zlaf::split_feat_credit(main_artist, feat);
-    copy_cstr(out->artist, sizeof(out->artist), main_artist);
+    std::string feat = finalize_part(std::move(feat_pre));
+    if (feat.empty()) {
+        zlaf::split_feat_credit(main_artist, feat);
+        copy_cstr(out->artist, sizeof(out->artist), main_artist);
+    }
     std::string main_title(out->title);
-    std::string feat_title;
-    zlaf::split_feat_credit(main_title, feat_title);
-    copy_cstr(out->title, sizeof(out->title), main_title);
+    std::string feat_title = finalize_part(std::move(feat_title_pre));
+    if (feat_title.empty()) {
+        zlaf::split_feat_credit(main_title, feat_title);
+        copy_cstr(out->title, sizeof(out->title), main_title);
+    }
     if (!feat_title.empty() && feat.empty()) {
         feat = std::move(feat_title);
     }
@@ -1435,16 +1547,25 @@ ZLAF_API int zlaf_lookup_musicbrainz_discid(
 
     const std::string url = "https://musicbrainz.org/ws/2/discid/" + encoded_disc_id +
                             "?inc=recordings+artists+release-groups&fmt=json";
-    uint8_t *body = nullptr;
-    size_t body_len = 0;
+    std::vector<uint8_t> body_vec;
     uint32_t status = 0;
-    const int rc = zlaf_https_get_mb_caa(url.c_str(), 12000, &body, &body_len, &status, err_out, err_cap);
-    if (rc != ZLAF_OK) {
+    std::string mb_err;
+    const int rc = zlaf::https_get_mb_caa_with_retry(
+        url.c_str(),
+        "application/json, */*",
+        12000,
+        4u * 1024u * 1024u,
+        "musicbrainz.org",
+        body_vec,
+        status,
+        mb_err
+    );
+    if (rc != ZLAF_OK && status != 404u) {
+        set_err(err_out, err_cap, mb_err);
         return rc;
     }
 
-    std::string json_doc(reinterpret_cast<const char *>(body), body_len);
-    zlaf_free_buffer(body);
+    std::string json_doc(reinterpret_cast<const char *>(body_vec.data()), body_vec.size());
 
     if (status == 404) {
         out_release->found = 0;
@@ -1527,7 +1648,20 @@ ZLAF_API int zlaf_lookup_musicbrainz_discid(
     } else {
         copy_cstr(out_release->year, sizeof(out_release->year), best.date_str);
     }
-    if (!best.rel_id.empty()) {
+    auto is_strict_uuid = [](std::string_view s) noexcept {
+        if (s.size() != 36) return false;
+        for (size_t i = 0; i < 36; ++i) {
+            const char c = s[i];
+            if (i == 8 || i == 13 || i == 18 || i == 23) {
+                if (c != '-') return false;
+            } else {
+                const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!hex) return false;
+            }
+        }
+        return true;
+    };
+    if (is_strict_uuid(best.rel_id)) {
         const std::string ca_url = "https://coverartarchive.org/release/" + best.rel_id + "/front-500";
         copy_cstr(out_release->cover_art_url, sizeof(out_release->cover_art_url), ca_url);
     }

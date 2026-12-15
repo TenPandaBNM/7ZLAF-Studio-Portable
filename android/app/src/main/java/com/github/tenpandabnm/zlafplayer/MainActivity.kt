@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.provider.DocumentsContract
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -35,6 +36,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 import com.github.tenpandabnm.zlafplayer.decoder.SevenZlafV5TagWriter
 import com.github.tenpandabnm.zlafplayer.decoder.ZlafV5TagSave
 import com.github.tenpandabnm.zlafplayer.decoder.isSupportedAudioFile
@@ -50,6 +54,7 @@ import com.github.tenpandabnm.zlafplayer.ui.PlayerScreen
 import com.github.tenpandabnm.zlafplayer.ui.SettingsScreen
 import com.github.tenpandabnm.zlafplayer.ui.TagEditorDialog
 import com.github.tenpandabnm.zlafplayer.ui.TagEditorFields
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -61,12 +66,18 @@ class MainActivity : ComponentActivity() {
     private val queue = mutableStateListOf<QueueItem>()
     private var playback by mutableStateOf(PlaybackUiState())
     private var playerService: ZlafMediaSessionService? = null
+    private var mediaControllerFuture: ListenableFuture<MediaController>? = null
     private var bound = false
+    private val pendingViewItems = mutableListOf<QueueItem>()
 
+    private var showTagEditorState by mutableStateOf(false)
     private var pendingTagFields by mutableStateOf<TagEditorFields?>(null)
+    private var pendingSaveTargetIndex by mutableStateOf(-1)
+    private var pendingSaveItemSnapshot by mutableStateOf<QueueItem?>(null)
     private var pendingCoverBytes by mutableStateOf<ByteArray?>(null)
     private var removeCover by mutableStateOf(false)
     private var lookupRunning by mutableStateOf(false)
+    private var lookupAttempted by mutableStateOf(false)
     private var lookupCandidates by mutableStateOf<List<MetadataLookup.Candidate>>(emptyList())
 
     private val notificationPermission =
@@ -76,9 +87,32 @@ class MainActivity : ComponentActivity() {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             val service = (binder as ZlafMediaSessionService.LocalBinder).service
             playerService = service
-            service.applyPreferences()
-            service.setStateListener { playback = it }
-            service.setQueue(queue.toList())
+            if (service.hasActiveSessionState()) {
+                // Re-attaching across screen rotation / configuration change: adopt live service state!
+                val liveQueue = service.currentQueue()
+                if (liveQueue.isNotEmpty() && liveQueue != queue.toList()) {
+                    queue.clear()
+                    queue.addAll(liveQueue)
+                }
+                service.setStateListener { playback = it }
+            } else {
+                service.applyPreferences()
+                service.setStateListener { playback = it }
+                service.setQueue(queue.toList())
+            }
+            if (pendingViewItems.isNotEmpty()) {
+                var firstAddedIndex = -1
+                for (item in pendingViewItems) {
+                    val idx = queue.size
+                    queue.add(item)
+                    if (firstAddedIndex < 0) firstAddedIndex = idx
+                }
+                pendingViewItems.clear()
+                service.setQueue(queue.toList())
+                if (firstAddedIndex >= 0) {
+                    service.playAt(firstAddedIndex)
+                }
+            }
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
@@ -89,17 +123,20 @@ class MainActivity : ComponentActivity() {
 
     private val openFiles =
         registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-            val readable = uris.filter(::retainReadPermission)
-            appendToQueue(
-                readable.map { uri ->
-                    QueueItem(uri, getName(uri))
-                },
-            )
+            if (uris.isNotEmpty()) {
+                uris.forEach(::tryPersistReadPermission)
+                appendToQueue(
+                    uris.map { uri ->
+                        QueueItem(uri, getName(uri))
+                    },
+                )
+            }
         }
 
     private val openTree =
         registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-            if (uri != null && retainTreePermission(uri)) {
+            if (uri != null) {
+                tryPersistReadPermission(uri)
                 lifecycleScope.launch {
                     try {
                         val items = withContext(Dispatchers.IO) { scanTree(uri) }
@@ -113,10 +150,14 @@ class MainActivity : ComponentActivity() {
 
     private val pickCover =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null && retainReadPermission(uri)) {
+            if (uri != null) {
+                tryPersistReadPermission(uri)
                 lifecycleScope.launch {
                     try {
-                        pendingCoverBytes = playerService?.readDocument(uri)
+                        val bytes = withContext(Dispatchers.IO) {
+                            readBoundedUri(uri, SevenZlafV5TagWriter.MAX_COVER_BYTES)
+                        }
+                        pendingCoverBytes = bytes
                         removeCover = false
                     } catch (error: Exception) {
                         showError(error.message ?: "Unable to read cover art")
@@ -128,44 +169,64 @@ class MainActivity : ComponentActivity() {
     private val saveTaggedCopy =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
             val fields = pendingTagFields ?: return@registerForActivityResult
-            val index = playback.currentIndex
-            if (uri == null || index !in queue.indices) return@registerForActivityResult
+            val index = pendingSaveTargetIndex
+            val itemSnapshot = pendingSaveItemSnapshot
+            if (uri == null || itemSnapshot == null) {
+                pendingTagFields = null
+                pendingSaveTargetIndex = -1
+                pendingSaveItemSnapshot = null
+                return@registerForActivityResult
+            }
+            val capturedCover = pendingCoverBytes
+            val capturedRemoveCover = removeCover
             lifecycleScope.launch {
                 try {
                     val service = playerService ?: return@launch
-                    val item = queue[index]
-                    val source = service.readDocument(item.uri)
                     val artwork = when {
-                        removeCover -> SevenZlafV5TagWriter.ArtworkChange(keepExisting = false, remove = true)
-                        pendingCoverBytes != null -> SevenZlafV5TagWriter.ArtworkChange(
+                        capturedRemoveCover -> SevenZlafV5TagWriter.ArtworkChange(keepExisting = false, remove = true)
+                        capturedCover != null -> SevenZlafV5TagWriter.ArtworkChange(
                             keepExisting = false,
-                            newBytes = pendingCoverBytes,
+                            newBytes = capturedCover,
                         )
                         else -> SevenZlafV5TagWriter.ArtworkChange()
                     }
                     ZlafV5TagSave.writeNewDocument(
                         this@MainActivity,
                         uri,
-                        source,
+                        itemSnapshot.uri,
                         fields.toTagMap(),
                         artwork,
                     )
-                    retainReadPermission(uri)
+                    tryPersistReadPermission(uri)
                     val tagged = QueueItem(
                         uri,
                         getName(uri),
-                        item.artworkUri,
-                        item.treeUri,
-                        item.parentDocumentId,
+                        itemSnapshot.artworkUri,
+                        itemSnapshot.treeUri,
+                        itemSnapshot.parentDocumentId,
                     )
-                    queue[index] = tagged
-                    queueStore.save(queue.toList())
-                    service.replaceQueueItem(index, tagged)
-                    service.reloadCurrentTrack(playback.positionFrames)
+                    val resolvedIdx = if (index in queue.indices && queue[index].uri == itemSnapshot.uri) {
+                        index
+                    } else {
+                        queue.indexOfFirst { it.uri == itemSnapshot.uri }
+                    }
+                    if (resolvedIdx in queue.indices) {
+                        queue[resolvedIdx] = tagged
+                        queueStore.save(queue.toList())
+                        service.replaceQueueItem(resolvedIdx, tagged)
+                        if (playback.currentIndex == resolvedIdx) {
+                            service.reloadCurrentTrack(playback.positionFrames)
+                        }
+                    }
                     pendingTagFields = null
+                    pendingSaveTargetIndex = -1
+                    pendingSaveItemSnapshot = null
                     pendingCoverBytes = null
                     removeCover = false
+                    showTagEditorState = false
                     showError("Saved tagged copy")
+                } catch (oom: OutOfMemoryError) {
+                    showError("Not enough memory to save tagged copy on this device")
                 } catch (error: Exception) {
                     showError(error.message ?: "Unable to save tagged copy")
                 }
@@ -181,21 +242,35 @@ class MainActivity : ComponentActivity() {
             getString(R.string.demo_track_name),
         )
         queue.addAll(queueStore.load(listOf(demoTrack)))
-        bound = bindService(
-            Intent(this, ZlafMediaSessionService::class.java),
-            serviceConnection,
-            BIND_AUTO_CREATE,
-        )
+
+        // Start ZlafMediaSessionService explicitly and connect Media3 MediaController so screen rotations
+        // never destroy active playback and Media3 promotes the service to a foreground notification.
+        val serviceIntent = Intent(this, ZlafMediaSessionService::class.java)
+        runCatching { startService(serviceIntent) }
+        bound = bindService(serviceIntent, serviceConnection, BIND_AUTO_CREATE)
+        val sessionToken = SessionToken(this, ComponentName(this, ZlafMediaSessionService::class.java))
+        mediaControllerFuture = MediaController.Builder(this, sessionToken).buildAsync()
+
+        if (savedInstanceState == null) {
+            handleViewIntent(intent)
+        }
         requestNotificationPermissionIfNeeded()
 
         setContent {
             val expressiveSupported = supportsExpressiveUi(Build.VERSION.SDK_INT)
-            val expressiveEnabled = expressiveSupported && preferences.expressive
+            var expressivePref by remember { mutableStateOf(preferences.expressive) }
+            var spectrumPref by remember { mutableStateOf(preferences.spectrumEnabled) }
+            var loopPref by remember { mutableStateOf(preferences.loopMode) }
+            var shuffleDefaultPref by remember { mutableStateOf(preferences.shuffle) }
+            var eqEnabledPref by remember { mutableStateOf(preferences.eqEnabled) }
+            var eqPresetPref by remember { mutableStateOf(preferences.eqPreset) }
+            var eqGains by remember { mutableStateOf(preferences.effectiveEqGains()) }
+            var onlineLookupPref by remember { mutableStateOf(preferences.onlineLookupEnabled) }
+
+            val expressiveEnabled = expressiveSupported && expressivePref
             val lightSystemBars = expressiveEnabled && !isSystemInDarkTheme()
             var showAbout by remember { mutableStateOf(false) }
             var showSettings by remember { mutableStateOf(false) }
-            var showTagEditor by remember { mutableStateOf(false) }
-            var eqGains by remember { mutableStateOf(preferences.effectiveEqGains()) }
 
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = lightSystemBars
@@ -206,38 +281,52 @@ class MainActivity : ComponentActivity() {
                         showSettings -> SettingsScreen(
                             expressiveEnabled = expressiveEnabled,
                             expressiveSupported = expressiveSupported,
-                            spectrumEnabled = preferences.spectrumEnabled,
-                            loopMode = preferences.loopMode,
-                            shuffleDefault = preferences.shuffle,
-                            eqEnabled = preferences.eqEnabled,
-                            eqPreset = preferences.eqPreset,
+                            spectrumEnabled = spectrumPref,
+                            loopMode = loopPref,
+                            shuffleDefault = shuffleDefaultPref,
+                            eqEnabled = eqEnabledPref,
+                            eqPreset = eqPresetPref,
                             eqGains = eqGains,
-                            onlineLookupEnabled = preferences.onlineLookupEnabled,
+                            onlineLookupEnabled = onlineLookupPref,
                             onBack = { showSettings = false },
-                            onExpressiveChange = { preferences.expressive = it },
+                            onExpressiveChange = {
+                                expressivePref = it
+                                preferences.expressive = it
+                            },
                             onSpectrumChange = {
+                                spectrumPref = it
                                 preferences.spectrumEnabled = it
                                 playerService?.setSpectrumEnabled(it)
                             },
                             onLoopChange = {
+                                loopPref = it
                                 preferences.loopMode = it
                                 playerService?.setLoopMode(it)
                             },
-                            onShuffleDefaultChange = { preferences.shuffle = it },
+                            onShuffleDefaultChange = {
+                                shuffleDefaultPref = it
+                                preferences.shuffle = it
+                            },
                             onEqEnabledChange = {
+                                eqEnabledPref = it
                                 preferences.eqEnabled = it
                                 playerService?.setEqEnabled(it)
                             },
                             onEqPresetChange = {
+                                eqPresetPref = it
                                 preferences.eqPreset = it
-                                eqGains = preferences.effectiveEqGains()
                                 playerService?.setEqPreset(it)
+                                eqGains = preferences.effectiveEqGains()
                             },
                             onEqGainsChange = {
+                                eqPresetPref = com.github.tenpandabnm.zlafplayer.player.EqPreset.CUSTOM
                                 eqGains = it
                                 playerService?.setEqGains(it)
                             },
-                            onOnlineLookupChange = { preferences.onlineLookupEnabled = it },
+                            onOnlineLookupChange = {
+                                onlineLookupPref = it
+                                preferences.onlineLookupEnabled = it
+                            },
                         )
                         else -> PlayerScreen(
                             queue = queue,
@@ -262,22 +351,35 @@ class MainActivity : ComponentActivity() {
                             volume = playback.volume,
                             muted = playback.muted,
                             spectrumEnabled = playback.spectrumEnabled,
-                            taggableV5 = playback.taggableV5,
+                            taggableV5 = playback.taggableV5 && !playback.loading,
                             spectrumTap = playerService?.spectrumTap(),
                             error = playback.error,
                             expressiveEnabled = expressiveEnabled,
                             expressiveSupported = expressiveSupported,
                             showAbout = showAbout,
                             onAboutChange = { showAbout = it },
-                            onExpressiveChange = { preferences.expressive = it },
+                            onExpressiveChange = {
+                                expressivePref = it
+                                preferences.expressive = it
+                            },
                             onOpenSettings = { showSettings = true },
                             onOpenTagEditor = {
-                                pendingCoverBytes = null
-                                removeCover = false
-                                showTagEditor = true
+                                if (playback.taggableV5 && !playback.loading) {
+                                    pendingCoverBytes = null
+                                    removeCover = false
+                                    lookupAttempted = false
+                                    lookupCandidates = emptyList()
+                                    showTagEditorState = true
+                                }
                             },
-                            onCycleLoop = { playerService?.cycleLoopMode() },
-                            onToggleShuffle = { playerService?.setShuffle(!playback.shuffle) },
+                            onCycleLoop = {
+                                playerService?.cycleLoopMode()
+                                loopPref = preferences.loopMode
+                            },
+                            onToggleShuffle = {
+                                playerService?.setShuffle(!playback.shuffle)
+                                shuffleDefaultPref = preferences.shuffle
+                            },
                             onVolumeChange = { playerService?.setVolume(it) },
                             onToggleMute = { playerService?.toggleMute() },
                             onOpenFiles = { openFiles.launch(arrayOf("*/*")) },
@@ -290,28 +392,37 @@ class MainActivity : ComponentActivity() {
                             onSelect = { playerService?.playAt(it) },
                         )
                     }
-                    if (showTagEditor && playback.currentIndex in queue.indices) {
-                        val item = queue[playback.currentIndex]
+                    if (showTagEditorState && playback.currentIndex in queue.indices && playback.taggableV5 && !playback.loading) {
+                        val targetIndex = playback.currentIndex
+                        val item = queue[targetIndex]
                         TagEditorDialog(
                             fileName = item.name,
                             initial = TagEditorFields(
-                                title = playback.title,
+                                title = playback.rawTitle,
                                 artist = playback.artist,
                                 album = playback.album,
                                 year = playback.year,
                                 genre = playback.genre,
+                                trackNumber = playback.trackNumber,
+                                comment = playback.comment,
                             ),
-                            onlineLookupEnabled = preferences.onlineLookupEnabled,
+                            hasExistingCover = playback.artwork != null || playback.hasEmbeddedArtwork,
+                            hasPendingNewCover = pendingCoverBytes != null,
+                            removeCoverSelected = removeCover,
+                            onlineLookupEnabled = onlineLookupPref,
                             lookupRunning = lookupRunning,
+                            lookupAttempted = lookupAttempted,
                             lookupCandidates = lookupCandidates,
-                            onDismiss = { showTagEditor = false },
+                            onDismiss = { showTagEditorState = false },
                             onLookup = { fields ->
                                 lookupRunning = true
+                                lookupAttempted = true
                                 lookupCandidates = emptyList()
+                                val searchTitle = fields.title.ifBlank { item.name.substringBeforeLast('.') }
                                 lifecycleScope.launch {
                                     try {
                                         lookupCandidates = withContext(Dispatchers.IO) {
-                                            MetadataLookup.search(fields.title, fields.artist)
+                                            MetadataLookup.search(searchTitle, fields.artist)
                                         }
                                     } catch (error: Exception) {
                                         showError(error.message ?: "Lookup failed")
@@ -322,13 +433,21 @@ class MainActivity : ComponentActivity() {
                             },
                             onApplyCandidate = { candidate ->
                                 candidate.coverJpegOrPng?.let {
-                                    pendingCoverBytes = it
-                                    removeCover = false
+                                    if (it.size <= SevenZlafV5TagWriter.MAX_COVER_BYTES) {
+                                        pendingCoverBytes = it
+                                        removeCover = false
+                                    }
                                 }
                             },
                             onPickCover = { pickCover.launch(arrayOf("image/*")) },
+                            onToggleRemoveCover = {
+                                removeCover = !removeCover
+                                if (removeCover) pendingCoverBytes = null
+                            },
                             onSaveCopy = { fields ->
                                 pendingTagFields = fields
+                                pendingSaveTargetIndex = targetIndex
+                                pendingSaveItemSnapshot = item
                                 val suggested = item.name.substringBeforeLast('.') + "-tagged.7zlaf"
                                 saveTaggedCopy.launch(suggested)
                             },
@@ -339,10 +458,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleViewIntent(intent)
+    }
+
     override fun onDestroy() {
         playerService?.setStateListener(null)
-        if (bound) unbindService(serviceConnection)
+        if (bound) {
+            runCatching { unbindService(serviceConnection) }
+            bound = false
+        }
+        mediaControllerFuture?.let { MediaController.releaseFuture(it) }
+        mediaControllerFuture = null
         super.onDestroy()
+    }
+
+    private fun handleViewIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        tryPersistReadPermission(uri)
+        val item = QueueItem(uri, getName(uri))
+        val service = playerService
+        if (service != null) {
+            val firstNewIndex = queue.size
+            queue.add(item)
+            service.setQueue(queue.toList())
+            service.playAt(firstNewIndex)
+        } else {
+            pendingViewItems.add(item)
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -355,11 +501,12 @@ class MainActivity : ComponentActivity() {
 
     private fun appendToQueue(items: List<QueueItem>) {
         if (items.isEmpty()) return
+        val wasEmpty = queue.isEmpty()
         val firstNewIndex = queue.size
         queue.addAll(items)
         queueStore.save(queue.toList())
         playerService?.setQueue(queue.toList())
-        if (preferences.shuffle) playerService?.setShuffle(true)
+        if (wasEmpty && preferences.shuffle) playerService?.setShuffle(true)
         if (playback.currentIndex < 0) playerService?.playAt(firstNewIndex)
     }
 
@@ -369,32 +516,48 @@ class MainActivity : ComponentActivity() {
         playerService?.setQueue(emptyList())
     }
 
-    private fun retainReadPermission(uri: Uri): Boolean =
+    private fun tryPersistReadPermission(uri: Uri): Boolean =
         try {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             true
         } catch (error: SecurityException) {
-            showError(error.message ?: "The selected file permission could not be retained")
+            // One-shot ACTION_VIEW / DownloadProvider URIs may not grant persistable flags; keep readable for session.
+            Log.d("MainActivity", "Non-persistable URI permission for $uri: ${error.message}")
             false
         }
 
-    private fun retainTreePermission(uri: Uri): Boolean =
-        try {
-            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            true
-        } catch (error: SecurityException) {
-            showError(error.message ?: "The selected folder permission could not be retained")
-            false
+    private fun readBoundedUri(uri: Uri, maxBytes: Int): ByteArray {
+        val input = contentResolver.openInputStream(uri)
+            ?: throw IOException("Cannot open selected cover art")
+        input.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw IOException("Cover art exceeds ${maxBytes / (1024 * 1024)} MiB limit")
+                }
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
         }
+    }
 
     private fun getName(uri: Uri): String {
-        val cursor = contentResolver.query(
-            uri,
-            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-            null,
-            null,
-            null,
-        )
+        val cursor = try {
+            contentResolver.query(
+                uri,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )
+        } catch (_: Exception) {
+            null
+        }
         cursor?.use {
             if (it.moveToFirst()) {
                 it.getString(0)?.takeIf(String::isNotBlank)?.let { name -> return name }
@@ -457,15 +620,15 @@ class MainActivity : ComponentActivity() {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
-    private fun TagEditorFields.toTagMap(): Map<String, String> = buildMap {
-        if (title.isNotBlank()) put("title", title)
-        if (artist.isNotBlank()) put("artist", artist)
-        if (album.isNotBlank()) put("album", album)
-        if (year.isNotBlank()) put("year", year)
-        if (genre.isNotBlank()) put("genre", genre)
-        if (trackNumber.isNotBlank()) put("tracknumber", trackNumber)
-        if (comment.isNotBlank()) put("comment", comment)
-    }
+    private fun TagEditorFields.toTagMap(): Map<String, String> = mapOf(
+        "title" to title.trim(),
+        "artist" to artist.trim(),
+        "album" to album.trim(),
+        "year" to year.trim(),
+        "genre" to genre.trim(),
+        "tracknumber" to trackNumber.trim(),
+        "comment" to comment.trim(),
+    )
 }
 
 internal fun supportsExpressiveUi(sdkInt: Int): Boolean = sdkInt >= Build.VERSION_CODES.BAKLAVA

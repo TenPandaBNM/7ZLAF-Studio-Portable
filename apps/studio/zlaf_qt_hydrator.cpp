@@ -28,9 +28,15 @@ void MetadataHydrator::bump_generation() {
 
 bool MetadataHydrator::upgrade_field(HydratedField &field, const QString &value, MetaProvenance rank) {
     const QString v = value.trimmed();
+    if (rank == MetaProvenance::UserEdited) {
+        const bool changed = (field.value != v) || (field.rank != MetaProvenance::UserEdited);
+        field.value = v;
+        field.rank = MetaProvenance::UserEdited;
+        return changed;
+    }
     if (v.isEmpty()) return false;
     /* UserEdited accepts further UserEdited updates (live typing) but never auto sources. */
-    if (field.rank == MetaProvenance::UserEdited && rank != MetaProvenance::UserEdited) {
+    if (field.rank == MetaProvenance::UserEdited) {
         return false;
     }
     if (static_cast<int>(rank) < static_cast<int>(field.rank)) return false;
@@ -227,10 +233,13 @@ QString write_sidecar_7zart(
             sanitized[0] == '\0') {
             std::snprintf(sanitized, sizeof(sanitized), "album");
         }
-        basename = QString::fromUtf8(sanitized) + QStringLiteral("_cover.7zart");
-        if (zlaf_validate_art_filename(basename.toUtf8().constData()) != ZLAF_OK) {
-            basename = QStringLiteral("album_cover.7zart");
-        }
+        const QString stem = [sanitized]() {
+            const QString candidate = QString::fromUtf8(sanitized) + QStringLiteral("_cover.7zart");
+            return (zlaf_validate_art_filename(candidate.toUtf8().constData()) == ZLAF_OK)
+                ? QString::fromUtf8(sanitized)
+                : QStringLiteral("album");
+        }();
+        basename = stem + QStringLiteral("_cover.7zart");
         path = dir.filePath(basename);
         if (QFileInfo::exists(path)) {
             QFile f2(path);
@@ -238,6 +247,28 @@ QString write_sidecar_7zart(
                 if (sha256_hex_of(f2.readAll()) == new_sha) {
                     return basename;
                 }
+            }
+            bool found_slot = false;
+            for (int suffix = 2; suffix <= 999; ++suffix) {
+                const QString cand_base = QStringLiteral("%1_cover_%2.7zart").arg(stem).arg(suffix);
+                if (zlaf_validate_art_filename(cand_base.toUtf8().constData()) != ZLAF_OK) {
+                    continue;
+                }
+                const QString cand_path = dir.filePath(cand_base);
+                if (!QFileInfo::exists(cand_path)) {
+                    basename = cand_base;
+                    path = cand_path;
+                    found_slot = true;
+                    break;
+                }
+                QFile fn(cand_path);
+                if (fn.open(QIODevice::ReadOnly) && sha256_hex_of(fn.readAll()) == new_sha) {
+                    return cand_base;
+                }
+            }
+            if (!found_slot) {
+                if (error_out) *error_out = QStringLiteral("Exhausted unique sidecar cover filenames in %1").arg(output_dir);
+                return {};
             }
         }
     }

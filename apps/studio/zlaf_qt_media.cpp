@@ -196,8 +196,33 @@ QString read_windows_installer_reg_string(const wchar_t *value_name) {
 #endif
 } // namespace
 
+QSettings *active_studio_settings() {
+    return g_active_studio_settings;
+}
+
 void set_active_studio_settings(QSettings *settings) {
     g_active_studio_settings = settings;
+}
+
+bool has_configured_default_output_folder(QSettings *settings) {
+    QSettings *eff = settings ? settings : g_active_studio_settings;
+    if (eff) {
+        const QString cfg = eff->value(QStringLiteral("setup/default_output_dir")).toString().trimmed();
+        if (is_valid_absolute_output_path(cfg)) {
+            return true;
+        }
+        /* When running against an isolated IniFormat QSettings (e.g. --self-test), do not read ambient HKCU registry. */
+        if (eff->format() == QSettings::IniFormat) {
+            return false;
+        }
+    }
+#ifdef _WIN32
+    const QString reg_out = read_windows_installer_reg_string(L"OutputDirectory");
+    if (is_valid_absolute_output_path(reg_out)) {
+        return true;
+    }
+#endif
+    return false;
 }
 
 QString default_output_folder(QSettings *settings) {
@@ -206,6 +231,9 @@ QString default_output_folder(QSettings *settings) {
         const QString cfg = eff->value(QStringLiteral("setup/default_output_dir")).toString().trimmed();
         if (is_valid_absolute_output_path(cfg)) {
             return QDir::toNativeSeparators(QDir::cleanPath(cfg));
+        }
+        if (eff->format() == QSettings::IniFormat) {
+            return default_music_folder();
         }
     }
 #ifdef _WIN32
@@ -689,7 +717,27 @@ QByteArray download_first_available_artwork(const QStringList &urls, Cancellatio
     for (const QString &u : urls) {
         if (cancel.is_cancelled()) return {};
         if (!u.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)) continue;
-        const QByteArray bytes = https_get_bytes(u, 10000);
+        const QString host = QUrl(u).host().toLower();
+        const bool is_mb_caa =
+            host == QStringLiteral("musicbrainz.org") ||
+            host.endsWith(QStringLiteral(".musicbrainz.org")) ||
+            host == QStringLiteral("coverartarchive.org") ||
+            host.endsWith(QStringLiteral(".coverartarchive.org"));
+        QByteArray bytes;
+        if (is_mb_caa) {
+            uint8_t *body = nullptr;
+            size_t len = 0;
+            uint32_t st = 0;
+            char err[512]{};
+            const QByteArray u8 = u.toUtf8();
+            const int rc = zlaf_https_get_mb_caa(u8.constData(), 10000u, &body, &len, &st, err, sizeof(err));
+            if (rc == ZLAF_OK && st >= 200u && st < 300u && body && len > 0) {
+                bytes = QByteArray(reinterpret_cast<const char *>(body), static_cast<qsizetype>(len));
+            }
+            if (body) zlaf_free_buffer(body);
+        } else {
+            bytes = https_get_bytes(u, 10000);
+        }
         if (bytes.size() > 64) {
             return bytes;
         }
@@ -843,7 +891,7 @@ QByteArray mb_caa_https_get(const QString &url, int timeout_ms, QString *err) {
     }
     QByteArray out(reinterpret_cast<const char *>(body), static_cast<int>(len));
     zlaf_free_buffer(body);
-    if (status != 200) {
+    if (status < 200u || status >= 300u) {
         if (err) *err = QStringLiteral("HTTP %1").arg(status);
         return {};
     }
@@ -1098,6 +1146,54 @@ std::vector<OnlineMetadataCandidate> search_online_metadata(
     return results;
 }
 
+bool resolve_sidecar_7zart_artwork(const QString &track_path, TrackMetadataInfo &info, bool decode_pixels) {
+    const QFileInfo fi(track_path);
+    if (!fi.exists()) return false;
+    QString art_file = info.tags.value(QStringLiteral("art_file")).trimmed();
+    QString sibling;
+    if (!art_file.isEmpty()) {
+        const QByteArray art_u8 = art_file.toUtf8();
+        if (zlaf_validate_art_filename(art_u8.constData()) == ZLAF_OK) {
+            const QString cand = QDir(fi.absolutePath()).filePath(art_file);
+            const QFileInfo sib_fi(cand);
+            if (sib_fi.exists() && sib_fi.isFile() &&
+                QFileInfo(sib_fi.canonicalFilePath()).absolutePath() ==
+                    QFileInfo(fi.absolutePath()).canonicalFilePath()) {
+                sibling = cand;
+            }
+        }
+    }
+    if (sibling.isEmpty()) {
+        const QString stem_cand = QDir(fi.absolutePath()).filePath(fi.completeBaseName() + QStringLiteral(".7zart"));
+        const QFileInfo stem_fi(stem_cand);
+        if (stem_fi.exists() && stem_fi.isFile() &&
+            QFileInfo(stem_fi.canonicalFilePath()).absolutePath() ==
+                QFileInfo(fi.absolutePath()).canonicalFilePath()) {
+            sibling = stem_cand;
+            art_file = stem_fi.fileName();
+        }
+    }
+    if (sibling.isEmpty()) return false;
+    if (!decode_pixels) return true;
+
+    uint8_t *pix = nullptr;
+    size_t pix_len = 0;
+    char mime[32]{};
+    int32_t w = 0, h = 0;
+    const QByteArray path_u8 = sibling.toUtf8();
+    if (zlaf_decode_7zart_file(path_u8.constData(), &pix, &pix_len, mime, sizeof(mime), &w, &h) == ZLAF_OK &&
+        pix && pix_len > 0) {
+        info.art_bytes = QByteArray(reinterpret_cast<const char *>(pix), static_cast<qsizetype>(pix_len));
+        info.art_source = QStringLiteral("Sidecar 7ZART: %1").arg(art_file);
+        info.art_provenance = info.art_source;
+        if (info.art_codec.isEmpty()) info.art_codec = QStringLiteral("7ZART");
+        zlaf_free_buffer(pix);
+        return true;
+    }
+    if (pix) zlaf_free_buffer(pix);
+    return false;
+}
+
 TrackMetadataInfo inspect_audio_tags_and_art(const QString &path) {
     TrackMetadataInfo info;
     const QFileInfo fi(path);
@@ -1165,32 +1261,7 @@ TrackMetadataInfo inspect_audio_tags_and_art(const QString &path) {
     }
 
     if (info.art_bytes.isEmpty()) {
-        const QString art_file = info.tags.value(QStringLiteral("art_file")).trimmed();
-        if (!art_file.isEmpty()) {
-            const QByteArray art_u8 = art_file.toUtf8();
-            if (zlaf_validate_art_filename(art_u8.constData()) == ZLAF_OK) {
-                const QString sibling = QDir(fi.absolutePath()).filePath(art_file);
-                const QFileInfo sib_fi(sibling);
-                if (sib_fi.exists() &&
-                    QFileInfo(sib_fi.canonicalFilePath()).absolutePath() ==
-                        QFileInfo(fi.absolutePath()).canonicalFilePath()) {
-                    uint8_t *pix = nullptr;
-                    size_t pix_len = 0;
-                    char mime[32]{};
-                    int32_t w = 0, h = 0;
-                    const QByteArray path_u8 = sibling.toUtf8();
-                    if (zlaf_decode_7zart_file(path_u8.constData(), &pix, &pix_len, mime, sizeof(mime), &w, &h) ==
-                            ZLAF_OK &&
-                        pix && pix_len > 0) {
-                        info.art_bytes =
-                            QByteArray(reinterpret_cast<const char *>(pix), static_cast<qsizetype>(pix_len));
-                        info.art_source = QStringLiteral("Sidecar 7ZART: %1").arg(art_file);
-                        info.art_provenance = info.art_source;
-                        zlaf_free_buffer(pix);
-                    }
-                }
-            }
-        }
+        resolve_sidecar_7zart_artwork(path, info, true);
     }
 
     if (info.art_bytes.isEmpty()) {
@@ -1632,6 +1703,20 @@ void MediaController::play_index(int index) {
                 decoded_meta->art_bytes = QByteArray(reinterpret_cast<const char *>(dec.info.artwork_data), static_cast<qsizetype>(dec.info.artwork_len));
                 decoded_meta->art_source = QString::fromUtf8(dec.info.artwork_source);
             }
+            if (decoded_meta->art_bytes.isEmpty()) {
+                resolve_sidecar_7zart_artwork(item.file_path, *decoded_meta, true);
+            }
+            if (decoded_meta->art_bytes.isEmpty()) {
+                uint8_t *fart = nullptr;
+                size_t flen = 0;
+                char fsrc[64]{};
+                char fmime[32]{};
+                if (zlaf_find_folder_artwork(u8.constData(), &fart, &flen, fsrc, sizeof(fsrc), fmime, sizeof(fmime)) == ZLAF_OK && fart && flen > 0) {
+                    decoded_meta->art_bytes = QByteArray(reinterpret_cast<const char *>(fart), static_cast<qsizetype>(flen));
+                    decoded_meta->art_source = QString::fromUtf8(fsrc);
+                    zlaf_free_buffer(fart);
+                }
+            }
             decoded_pcm->assign(dec.pcm_data, dec.pcm_data + dec.pcm_len);
             enrich_track_file_metrics(*decoded_meta, item.file_path);
             zlaf_free_decoded_audio(&dec);
@@ -1711,6 +1796,7 @@ bool MediaController::start_pcm_stream(const QueueItem &item, const TrackMetadat
     {
         std::lock_guard<std::mutex> lk(pcm_mutex_);
         active_pcm_ = std::move(pcm);
+        active_pcm_base_frame_ = 0;
         stream_fatal_error_.clear();
     }
 
@@ -1928,6 +2014,7 @@ bool MediaController::start_primed_cd_stream(const QueueItem &item, PrimedCdStre
     {
         std::lock_guard<std::mutex> lk(pcm_mutex_);
         active_pcm_ = initial_pcm;
+        active_pcm_base_frame_ = 0;
         stream_fatal_error_.clear();
     }
 
@@ -2036,6 +2123,7 @@ bool MediaController::start_primed_cd_stream(const QueueItem &item, PrimedCdStre
             {
                 std::lock_guard<std::mutex> lk(pcm_mutex_);
                 active_pcm_.assign(sec_buf.data(), sec_buf.data() + chunk_bytes);
+                active_pcm_base_frame_ = cursor_frame;
             }
 
             bool bypass = true;
@@ -2376,7 +2464,10 @@ void MediaController::on_spectrum_tick() {
         const int sr_scale = std::max(
             1, static_cast<int>(std::lround(static_cast<double>(sample_rate) / 48000.0)));
         win_frames = static_cast<size_t>(4096) * static_cast<size_t>(sr_scale);
-        const size_t playhead_f = static_cast<size_t>(played_frames_.load());
+        const uint64_t global_playhead = played_frames_.load();
+        const size_t playhead_f = (global_playhead > active_pcm_base_frame_)
+            ? static_cast<size_t>(global_playhead - active_pcm_base_frame_)
+            : 0;
         const size_t half_n = win_frames / 2;
         const ptrdiff_t ideal_start = static_cast<ptrdiff_t>(playhead_f) - static_cast<ptrdiff_t>(half_n);
 
@@ -2392,14 +2483,14 @@ void MediaController::on_spectrum_tick() {
         const size_t max_copy = (scratch_off < win_frames) ? (win_frames - scratch_off) : 0;
         const size_t available = total_f - file_start;
         const size_t file_frames = std::min(max_copy, available);
-        if (file_frames == 0) return;
-
-        const uint8_t *base = active_pcm_.data() + file_start * frame_bytes;
-        for (size_t t = 0; t < file_frames; ++t) {
-            const uint8_t *row = base + t * frame_bytes;
-            float *dst = spectrum_scratch_.data() + (scratch_off + t) * ch;
-            for (uint16_t c = 0; c < ch; ++c) {
-                dst[c] = static_cast<float>(read_pcm_norm(row + static_cast<size_t>(c) * sw, sw));
+        if (file_frames > 0) {
+            const uint8_t *base = active_pcm_.data() + file_start * frame_bytes;
+            for (size_t t = 0; t < file_frames; ++t) {
+                const uint8_t *row = base + t * frame_bytes;
+                float *dst = spectrum_scratch_.data() + (scratch_off + t) * ch;
+                for (uint16_t c = 0; c < ch; ++c) {
+                    dst[c] = static_cast<float>(read_pcm_norm(row + static_cast<size_t>(c) * sw, sw));
+                }
             }
         }
     }
@@ -2427,7 +2518,6 @@ bool MediaController::shutdown() {
     closing_ = true;
     stop_playback_stream();
     cancel_jobs();
-    jobs_.clear();
 
     bool all_stopped = true;
     const QList<QThread *> active = active_threads_.values();
@@ -2444,7 +2534,20 @@ bool MediaController::shutdown() {
         th->disconnect();
         active_threads_.remove(th);
         thread_tokens_.remove(th);
+        for (auto it = jobs_.begin(); it != jobs_.end();) {
+            if (it->thread == th) {
+                it = jobs_.erase(it);
+            } else {
+                ++it;
+            }
+        }
         th->deleteLater();
+    }
+    if (all_stopped) {
+        jobs_.clear();
+    } else {
+        closing_ = false;
+        emit changed();
     }
     return all_stopped;
 }
@@ -2535,6 +2638,8 @@ bool AudioDeviceMonitor::stop() {
     timer_->stop();
     if (worker_) {
         if (worker_->isRunning() && !worker_->wait(5000)) {
+            stopping_ = false;
+            timer_->start();
             return false;
         }
         QThread *w = worker_;

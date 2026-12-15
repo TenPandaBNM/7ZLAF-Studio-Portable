@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="7ZLAF Studio 0.0.6.1-beta4" Manufacturer="TenPandaBNM" Version="0.6.12"
+  <Package Name="7ZLAF Studio 0.0.6.1-beta5" Manufacturer="TenPandaBNM" Version="0.6.13"
            UpgradeCode="6C9F0F19-76AF-4B10-8AE5-14654E2CB56C" Scope="perUser" InstallerVersion="500">
     <SummaryInformation Description="7ZLAF Studio Windows audio player and CD ripper" Manufacturer="TenPandaBNM" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of 7ZLAF Studio is already installed." />
@@ -21,6 +21,16 @@
     <Property Id="DEFAULTENCODERMODE" Secure="yes" />
     <Property Id="DEFAULTCDAUTOLOAD" Secure="yes" />
     <Property Id="DEFAULTONLINEART" Secure="yes" />
+    <Property Id="SKIP_VCREDIST_CHECK" Secure="yes" />
+
+    <!-- Verify MSVC 14.44+ x64 CRT (VS 2022 17.10+ mutex ABI requirement) via numeric PE FileSearch -->
+    <Property Id="VCREDIST_X64_OK">
+      <DirectorySearch Id="FindSystem64VcRedist" Path="[System64Folder]" Depth="0">
+        <FileSearch Id="FindVcRedistMsvcp140" Name="msvcp140.dll" MinVersion="14.44.35207.0" />
+      </DirectorySearch>
+    </Property>
+    <Launch Condition="Installed OR VCREDIST_X64_OK OR SKIP_VCREDIST_CHECK"
+            Message="7ZLAF Studio requires Microsoft Visual C++ 2015-2022 Redistributable (x64) 14.44.35207 or newer. Download and install it from https://aka.ms/vs/17/release/vc_redist.x64.exe" />
 
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch 7ZLAF Studio" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
@@ -181,8 +191,9 @@
       </Directory>
     </StandardDirectory>
 
+    <!-- Safe local starting directory for BrowseDlg only; OUTPUTFOLDER stays a pure string property so CostFinalize never fails with Error 1327 on unplugged external drives -->
     <StandardDirectory Id="PersonalFolder">
-      <Directory Id="OUTPUTFOLDER" Name="." />
+      <Directory Id="OUTPUTBROWSEDIR" Name="." />
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">

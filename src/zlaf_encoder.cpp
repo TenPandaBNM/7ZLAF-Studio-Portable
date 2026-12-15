@@ -1186,10 +1186,10 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
         ev.worker_threads = workers;
         ev.lzma_level = static_cast<int32_t>(cfg.preset);
         ev.dict_size_bytes = cfg.max_dict;
-        ev.lzma_lc = 3;
+        ev.lzma_lc = 4;
         ev.lzma_lp = 0;
-        ev.lzma_pb = 2;
-        copy_cstr_s(ev.match_finder, sizeof(ev.match_finder), "hc4");
+        ev.lzma_pb = 0;
+        copy_cstr_s(ev.match_finder, sizeof(ev.match_finder), (cfg.preset >= 4) ? "bt4" : "hc4");
         copy_cstr_s(ev.filter_chain, sizeof(ev.filter_chain), "Cov-LPC+Cross+LMS+LZMA2");
         ev.chunk_bytes = static_cast<uint32_t>(cfg.super_block) * channels * sample_width;
         emit_encode_event(options, ev);
@@ -1323,17 +1323,36 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
 
     report(std::string(budget.mode_label) + ": Stage 2/3 Rice + Bounded LZMA2 pilot & compression...");
 
+    const size_t n_blocks_count = blens.size();
+    const size_t n_orders_count = orders.size();
+    if (n_blocks_count > UINT32_MAX) return ZLAF_ERR_INVALID_ARG;
+
     uint32_t dict_small = std::min<uint32_t>(cfg.max_dict, 1024u * 1024u);
     std::vector<uint8_t> meta_blob, warm_plain, warm_delta;
     rc = zlaf::xz_compress_bounded(meta_raw.data(), meta_raw.size(), cfg.preset, cfg.nice_len, cfg.depth, dict_small, 0, 0, 0, 0, meta_blob, cancel_flag);
     if (rc != ZLAF_OK) return rc;
+    meta_raw.clear();
+    meta_raw.shrink_to_fit();
+    smodes.clear(); smodes.shrink_to_fit();
+    cb_flags.clear(); cb_flags.shrink_to_fit();
+    self_coeffs.clear(); self_coeffs.shrink_to_fit();
+    cross_coeffs.clear(); cross_coeffs.shrink_to_fit();
+
     rc = zlaf::xz_compress_bounded(warmup_raw.data(), warmup_raw.size(), cfg.preset, cfg.nice_len, cfg.depth, dict_small, 0, 0, 0, 0, warm_plain, cancel_flag);
     if (rc != ZLAF_OK) return rc;
     if (warmup_raw.size() >= 64) {
         rc = zlaf::xz_compress_bounded(warmup_raw.data(), warmup_raw.size(), cfg.preset, cfg.nice_len, cfg.depth, dict_small, 2, 0, 2, warm_elem, warm_delta, cancel_flag);
         if (rc != ZLAF_OK) return rc;
     }
-    const std::vector<uint8_t> &warmup_blob = (!warm_delta.empty() && warm_delta.size() < warm_plain.size()) ? warm_delta : warm_plain;
+    warmup_raw.clear();
+    warmup_raw.shrink_to_fit();
+    warmups.clear();
+    warmups.shrink_to_fit();
+    std::vector<uint8_t> warmup_blob = (!warm_delta.empty() && warm_delta.size() < warm_plain.size())
+        ? std::move(warm_delta)
+        : std::move(warm_plain);
+    warm_plain.clear(); warm_plain.shrink_to_fit();
+    warm_delta.clear(); warm_delta.shrink_to_fit();
 
     /* Evaluate 6 Rice candidates (3 part sizes x {Nibble, Crumb}) in parallel */
     struct PilotCand {
@@ -1431,10 +1450,26 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
         }
     }
 
-    const auto &winner = pilots[win_idx];
-    std::vector<uint8_t> rem_raw = pack_remainders(zz_flat, winner.plens, winner.all_k);
+    uint16_t chosen_psz = static_cast<uint16_t>(pilots[win_idx].psz);
+    uint8_t chosen_emode = pilots[win_idx].emode;
+    std::string winner_label = std::string(pilots[win_idx].kind_lbl) + "-Rice (psz=" + std::to_string(chosen_psz) + ", cal-k)";
+    std::vector<uint16_t> winner_plens = std::move(pilots[win_idx].plens);
+    std::vector<uint8_t> winner_all_k = std::move(pilots[win_idx].all_k);
+    for (auto &pc : pilots) {
+        pc.plens.clear(); pc.plens.shrink_to_fit();
+        pc.all_k.clear(); pc.all_k.shrink_to_fit();
+        pc.q_packed.clear(); pc.q_packed.shrink_to_fit();
+        pc.esc_raw.clear(); pc.esc_raw.shrink_to_fit();
+        pc.k_raw.clear(); pc.k_raw.shrink_to_fit();
+    }
+    blens.clear(); blens.shrink_to_fit();
+    orders.clear(); orders.shrink_to_fit();
+
+    std::vector<uint8_t> rem_raw = pack_remainders(zz_flat, winner_plens, winner_all_k);
+    winner_plens.clear(); winner_plens.shrink_to_fit();
+    winner_all_k.clear(); winner_all_k.shrink_to_fit();
     uint8_t rem_flag = 0;
-    std::vector<uint8_t> rem_blob = rem_raw;
+    std::vector<uint8_t> rem_blob;
     if (cfg.test_rem_lzma && rem_raw.size() > 4096) {
         auto rs = pilot_sample_bytes(rem_raw, 32768);
         std::vector<uint8_t> rp;
@@ -1450,14 +1485,17 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
             }
         }
     }
+    if (rem_flag == 0) {
+        rem_blob = std::move(rem_raw);
+    } else {
+        rem_raw.clear();
+        rem_raw.shrink_to_fit();
+    }
 
-    uint16_t chosen_psz = static_cast<uint16_t>(winner.psz);
-    uint8_t chosen_emode = winner.emode;
     uint8_t chosen_fbyte = rem_flag;
-    std::string winner_label = std::string(winner.kind_lbl) + "-Rice (psz=" + std::to_string(chosen_psz) + ", cal-k)";
     size_t rice_total = k_blob.size() + q_main_blob.size() + q_esc_blob.size() + rem_blob.size();
 
-    /* Byte-Planes check for silent / synthetic / low-bit signals */
+    /* Byte-Planes check for silent / synthetic / low-bit signals (4 strided 8192-sample slices) */
     int num_planes = 1;
     if (max_z > 0) {
         uint64_t tmp = max_z;
@@ -1466,12 +1504,26 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
         num_planes = std::max(1, (bits + 7) / 8);
     }
     if (!zz_flat.empty() && (num_planes <= 2 || rice_total < zz_flat.size() / 2)) {
-        size_t s_n = std::min<size_t>(zz_flat.size(), 32768);
+        constexpr size_t BP_SLICES = 4;
+        constexpr size_t BP_SLICE_LEN = 8192;
+        const bool strided_bp = zz_flat.size() > (BP_SLICES * BP_SLICE_LEN);
+        const size_t s_n = strided_bp ? (BP_SLICES * BP_SLICE_LEN) : zz_flat.size();
+        const size_t bp_stride = strided_bp ? ((zz_flat.size() - BP_SLICE_LEN) / (BP_SLICES - 1)) : 0;
         double scale_bp = static_cast<double>(zz_flat.size()) / static_cast<double>(s_n);
         size_t bp_est = 0;
         for (int p = 0; p < num_planes; ++p) {
             std::vector<uint8_t> ps(s_n);
-            for (size_t i = 0; i < s_n; ++i) ps[i] = static_cast<uint8_t>((zz_flat[i] >> (8 * p)) & 0xFFULL);
+            if (strided_bp) {
+                for (size_t sl = 0; sl < BP_SLICES; ++sl) {
+                    const size_t src_off = sl * bp_stride;
+                    const size_t dst_off = sl * BP_SLICE_LEN;
+                    for (size_t i = 0; i < BP_SLICE_LEN; ++i) {
+                        ps[dst_off + i] = static_cast<uint8_t>((zz_flat[src_off + i] >> (8 * p)) & 0xFFULL);
+                    }
+                }
+            } else {
+                for (size_t i = 0; i < s_n; ++i) ps[i] = static_cast<uint8_t>((zz_flat[i] >> (8 * p)) & 0xFFULL);
+            }
             std::vector<uint8_t> pc_out;
             rc = zlaf::xz_compress_bounded(ps.data(), ps.size(), 2, 64, 0, 131072, 0, 0, 0, 0, pc_out, cancel_flag);
             if (rc != ZLAF_OK) return rc;
@@ -1485,6 +1537,7 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
                 std::vector<uint8_t> pb_xz;
                 rc = zlaf::xz_compress_bounded(pb_in.data(), pb_in.size(), cfg.preset, cfg.nice_len, cfg.depth, cfg.max_dict, 0, 0, 0, 0, pb_xz, cancel_flag);
                 if (rc != ZLAF_OK) return rc;
+                if (pb_xz.size() > UINT32_MAX) return ZLAF_ERR_OOM;
                 wr_u32_le(packed_bp, static_cast<uint32_t>(pb_xz.size()));
                 packed_bp.insert(packed_bp.end(), pb_xz.begin(), pb_xz.end());
             }
@@ -1492,10 +1545,10 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
                 chosen_emode = 0;
                 chosen_fbyte = static_cast<uint8_t>(num_planes);
                 winner_label = "Byte-Planes (" + std::to_string(num_planes) + "P)";
-                k_blob.clear();
+                k_blob.clear(); k_blob.shrink_to_fit();
                 q_main_blob = std::move(packed_bp);
-                q_esc_blob.clear();
-                rem_blob.clear();
+                q_esc_blob.clear(); q_esc_blob.shrink_to_fit();
+                rem_blob.clear(); rem_blob.shrink_to_fit();
             }
         }
     }
@@ -1520,7 +1573,7 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
     std::vector<uint8_t> stored_art;
     std::string art_codec;
     size_t art_orig_bytes = 0;
-    std::string artwork_mode = "none";
+    std::string artwork_mode = sidecar_art ? "external_7zart" : "none";
     if (options && options->artwork_data && options->artwork_len > 0) {
         art_orig_bytes = options->artwork_len;
         auto mime = zlaf::detect_image_mime(options->artwork_data, options->artwork_len);
@@ -1529,6 +1582,7 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
             options->artwork_data, options->artwork_len,
             6, 128, 0, cfg.art_max_dict, 0, 0, 0, 0, xz_art, cancel_flag
         );
+        if (rc == ZLAF_ERR_CANCELLED) return ZLAF_ERR_CANCELLED;
         std::vector<uint8_t> encoded_7zart;
         if (rc == ZLAF_OK && 6 + xz_art.size() < options->artwork_len) {
             encoded_7zart.insert(encoded_7zart.end(), ART_MAGIC_LZMA, ART_MAGIC_LZMA + 6);
@@ -1580,7 +1634,7 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
         }
         copy_cstr_s(ev.artwork_mode, sizeof(ev.artwork_mode), artwork_mode);
         copy_cstr_s(ev.artwork_source, sizeof(ev.artwork_source),
-                    art_orig_bytes > 0 ? "user" : "none");
+                    art_orig_bytes > 0 ? "user" : (sidecar_art ? "external_7zart" : "none"));
         copy_cstr_s(ev.art_codec, sizeof(ev.art_codec), art_codec);
         ev.art_encoded_bytes = art_encoded_for_telem;
         if (sidecar_art) {
@@ -1625,10 +1679,18 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
     }
 
     std::string tag_json = zlaf::serialize_flat_json_object(clean_tags);
+    const size_t tag_json_bytes = tag_json.size();
+    const size_t stored_art_bytes = stored_art.size();
+    if (tag_json_bytes > UINT32_MAX || stored_art_bytes > UINT32_MAX) return ZLAF_ERR_OOM;
 
-    /* Assemble final .7ZLAF\x05 container */
+    std::vector<uint8_t> *blobs[6] = {&meta_blob, &k_blob, &warmup_blob, &q_main_blob, &q_esc_blob, &rem_blob};
+    for (const auto *b : blobs) {
+        if (b->size() > UINT32_MAX) return ZLAF_ERR_OOM;
+    }
+
+    /* Assemble final .7ZLAF\x05 container and release intermediate blob vectors before Stage-3 decode verify */
     std::vector<uint8_t> container;
-    size_t est_sz = 40 + tag_json.size() + stored_art.size() + 24 +
+    size_t est_sz = 40 + tag_json_bytes + stored_art_bytes + 24 +
                     meta_blob.size() + k_blob.size() + warmup_blob.size() +
                     q_main_blob.size() + q_esc_blob.size() + rem_blob.size();
     container.reserve(est_sz);
@@ -1637,24 +1699,31 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
     wr_u16_le(container, sample_width);
     wr_u32_le(container, sample_rate);
     wr_u64_le(container, num_frames);
-    wr_u32_le(container, static_cast<uint32_t>(blens.size()));
+    wr_u32_le(container, static_cast<uint32_t>(n_blocks_count));
     wr_u16_le(container, chosen_psz);
     container.push_back(chosen_emode);
     container.push_back(static_cast<uint8_t>(cross_rad));
     container.push_back(chosen_fbyte);
     container.push_back(0); /* reserved */
-    wr_u32_le(container, static_cast<uint32_t>(tag_json.size()));
-    wr_u32_le(container, static_cast<uint32_t>(stored_art.size()));
+    wr_u32_le(container, static_cast<uint32_t>(tag_json_bytes));
+    wr_u32_le(container, static_cast<uint32_t>(stored_art_bytes));
     if (!tag_json.empty()) {
         container.insert(container.end(), tag_json.begin(), tag_json.end());
+        tag_json.clear();
+        tag_json.shrink_to_fit();
     }
     if (!stored_art.empty()) {
         container.insert(container.end(), stored_art.begin(), stored_art.end());
+        stored_art.clear();
+        stored_art.shrink_to_fit();
     }
-    const std::vector<uint8_t> *blobs[6] = {&meta_blob, &k_blob, &warmup_blob, &q_main_blob, &q_esc_blob, &rem_blob};
-    for (const auto *b : blobs) {
+    for (auto *b : blobs) {
         wr_u32_le(container, static_cast<uint32_t>(b->size()));
-        if (!b->empty()) container.insert(container.end(), b->begin(), b->end());
+        if (!b->empty()) {
+            container.insert(container.end(), b->begin(), b->end());
+            b->clear();
+            b->shrink_to_fit();
+        }
     }
 
     /* VERIFY */
@@ -1715,17 +1784,17 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
         out_stats->budget = budget;
         out_stats->pcm_bytes = pcm_len;
         out_stats->output_bytes = container.size();
-        out_stats->audio_only_bytes = container.size() - tag_json.size() - stored_art.size();
+        out_stats->audio_only_bytes = container.size() - tag_json_bytes - stored_art_bytes;
         out_stats->artwork_orig_bytes = art_orig_bytes;
-        out_stats->artwork_stored_bytes = stored_art.size();
+        out_stats->artwork_stored_bytes = stored_art_bytes;
         copy_cstr_s(out_stats->artwork_codec, sizeof(out_stats->artwork_codec), art_codec);
         uint64_t wav_equiv = pcm_len + 44ULL;
         out_stats->savings_pct = (1.0 - static_cast<double>(out_stats->audio_only_bytes) / static_cast<double>(wav_equiv)) * 100.0;
-        out_stats->avg_lpc_order = orders.empty() ? 0.0 : (order_sum / static_cast<double>(orders.size()));
-        out_stats->cross_channel_pct = (channels == 2 && !blens.empty())
-            ? (static_cast<double>(cross_cnt) * 100.0 / static_cast<double>(blens.size()))
+        out_stats->avg_lpc_order = (n_orders_count == 0) ? 0.0 : (order_sum / static_cast<double>(n_orders_count));
+        out_stats->cross_channel_pct = (channels == 2 && n_blocks_count > 0)
+            ? (static_cast<double>(cross_cnt) * 100.0 / static_cast<double>(n_blocks_count))
             : 0.0;
-        out_stats->lms_pct = orders.empty() ? 0.0 : (static_cast<double>(lms_cnt) * 100.0 / static_cast<double>(orders.size()));
+        out_stats->lms_pct = (n_orders_count == 0) ? 0.0 : (static_cast<double>(lms_cnt) * 100.0 / static_cast<double>(n_orders_count));
         auto t1 = std::chrono::steady_clock::now();
         out_stats->elapsed_sec = std::chrono::duration<double>(t1 - t0).count();
         out_stats->lossless_verified = 1;

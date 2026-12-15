@@ -49,7 +49,11 @@ inline bool syncComboItemsIfChanged(QComboBox *combo, const QStringList &items, 
                                     bool defer_if_interacting = true) {
     if (!combo) return true;
     if (combo_item_texts(combo) == items) return true;
-    if (defer_if_interacting && (combo->hasFocus() || (combo->view() && combo->view()->isVisible()))) {
+    const bool popup_open = combo->view() &&
+                            (combo->view()->isVisible() ||
+                             (combo->view()->window() && combo->view()->window() != combo->window() &&
+                              combo->view()->window()->isVisible()));
+    if (defer_if_interacting && (combo->hasFocus() || popup_open)) {
         return false;
     }
 
@@ -103,7 +107,8 @@ public:
 
 inline bool table_is_editing(const QTableWidget *table) {
     if (!table) return false;
-    return static_cast<const TableStateAccess *>(table)->state() == TableStateAccess::EditingState;
+    constexpr auto state_fn = &TableStateAccess::state;
+    return (table->*state_fn)() == TableStateAccess::EditingState;
 }
 
 } // namespace zlaf::qt

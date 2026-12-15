@@ -1,5 +1,6 @@
 #include "zlaf/zlaf_core.h"
 
+#include "audio_ring.hpp"
 #include "sha256.hpp"
 #include "wav_io.hpp"
 #include "xz_codec.hpp"
@@ -177,6 +178,12 @@ void test_decoder_ram_budget_gate() {
     CHECK(zlaf_decode_to_pcm_buffer(zbytes, zlen, 1, nullptr, &dec) == ZLAF_OK, "decode succeeds after clearing RAM override");
     zlaf_free_decoded_audio(&dec);
     zlaf_free_buffer(zbytes);
+
+    /* NEW-M3: zlaf_decoder_format_budget_exceeded must saturate UINT64_MAX instead of wrapping to 0 B */
+    char bmsg[256]{};
+    zlaf_decoder_format_budget_exceeded(bmsg, sizeof(bmsg), std::numeric_limits<uint64_t>::max(), 1024ULL * MIB);
+    CHECK(bmsg[0] != '\0' && std::strstr(bmsg, "0.0 ") == nullptr,
+          "zlaf_decoder_format_budget_exceeded saturates UINT64_MAX without wraparound");
 }
 
 void test_codec_roundtrips_all_widths_and_modes() {
@@ -288,7 +295,7 @@ void test_first_party_multi_format_tagger() {
     write_t.artwork_len = art.size();
 
     auto verify_readback = [&](const std::filesystem::path &p, const char *label) {
-        std::string u8 = p.string();
+        std::string u8 = zlaf::path_to_utf8(p);
         CHECK(zlaf_write_media_tags(u8.c_str(), &write_t, 1, 1, 0) == ZLAF_OK, label);
         zlaf_media_tags_t rd{};
         CHECK(zlaf_read_media_tags(u8.c_str(), &rd) == ZLAF_OK, label);
@@ -310,7 +317,7 @@ void test_first_party_multi_format_tagger() {
     auto z7_p = tmp_dir / "sample.7zlaf";
     zlaf_encode_options_t eopts{};
     eopts.backend = ZLAF_BACKEND_V6_POTATO;
-    CHECK(zlaf_encode_wav_to_v5_file(wav_p.string().c_str(), z7_p.string().c_str(), 1, &eopts, nullptr) == ZLAF_OK, "write sample.7zlaf");
+    CHECK(zlaf_encode_wav_to_v5_file(zlaf::path_to_utf8(wav_p).c_str(), zlaf::path_to_utf8(z7_p).c_str(), 1, &eopts, nullptr) == ZLAF_OK, "write sample.7zlaf");
     verify_readback(z7_p, ".7ZLAF v5 tagger");
 
     /* 3. FLAC minimal valid container (fLaC + 34-byte STREAMINFO + dummy audio frame) */
@@ -774,7 +781,7 @@ void test_phase3_hwinfo_benchmark_and_tls_guards() {
     std::vector<uint8_t> zeros(44100 * 4, 0);
     zlaf::write_riff_wav_pcm(silent_wav, 2, 2, 44100, zeros.data(), zeros.size());
     zlaf_benchmark_result_t silent_res{};
-    CHECK(zlaf_run_encoder_benchmark(silent_wav.string().c_str(), ZLAF_BACKEND_V6_POTATO, "Fast", 5.0, nullptr, nullptr, nullptr, &silent_res) != ZLAF_OK, "refuse benchmark score on pure silence");
+    CHECK(zlaf_run_encoder_benchmark(zlaf::path_to_utf8(silent_wav).c_str(), ZLAF_BACKEND_V6_POTATO, "Fast", 5.0, nullptr, nullptr, nullptr, &silent_res) != ZLAF_OK, "refuse benchmark score on pure silence");
     CHECK(silent_res.passed == 0, "silent_res.passed == 0");
     std::error_code ec;
     std::filesystem::remove(silent_wav, ec);
@@ -792,6 +799,18 @@ void test_phase3_hwinfo_benchmark_and_tls_guards() {
     uint32_t http_st = 0;
     char herr[256]{};
     CHECK(zlaf_https_get("http://musicbrainz.org/ws/2/", 3000, &body, &body_len, &http_st, herr, sizeof(herr)) == ZLAF_ERR_INVALID_ARG, "reject cleartext http:// URL");
+    /* NEW-M2: Backslash authority confusion (https://musicbrainz.org\@evil.example/...) MUST fail closed */
+    CHECK(zlaf_https_get("https://musicbrainz.org\\@evil.example/ws/2/", 3000, &body, &body_len, &http_st, herr, sizeof(herr)) == ZLAF_ERR_INVALID_ARG,
+          "reject backslash-authority URL host confusion");
+    /* NEW-L2: zlaf_cd_compute_musicbrainz_discid must reject INT32_MAX + 150 signed overflow */
+    {
+        int32_t ov_lbas[100];
+        std::fill(std::begin(ov_lbas), std::end(ov_lbas), -1);
+        ov_lbas[1] = 0;
+        char ov_disc[40]{};
+        CHECK(zlaf_cd_compute_musicbrainz_discid(1, 1, std::numeric_limits<int32_t>::max(), ov_lbas, ov_disc) == ZLAF_ERR_INVALID_ARG,
+              "zlaf_cd_compute_musicbrainz_discid rejects leadout_lba + 150 overflow");
+    }
 
     /* 4. CTDB online path must surface actionable TLS wording (no insecure bypass) when lookup fails closed.
      * Offline CTDB unit coverage lives in test_ctdb_verify_and_gf16_rs_repair_offline; here we only assert
@@ -901,13 +920,13 @@ void test_7zart_v2_v3_folder_artwork_and_mode_labels() {
 
         uint8_t *found_art = nullptr;
         size_t found_len = 0;
-        CHECK(zlaf_find_folder_artwork(track_path.string().c_str(), &found_art, &found_len, nullptr, 0, nullptr, 0) == ZLAF_OK, "zlaf_find_folder_artwork locates cover.jpg");
+        CHECK(zlaf_find_folder_artwork(zlaf::path_to_utf8(track_path).c_str(), &found_art, &found_len, nullptr, 0, nullptr, 0) == ZLAF_OK, "zlaf_find_folder_artwork locates cover.jpg");
         CHECK(found_len == sizeof(kJpegBaseOrig) && std::memcmp(found_art, kJpegBaseOrig, sizeof(kJpegBaseOrig)) == 0, "folder cover.jpg bytes match");
         zlaf_free_buffer(found_art);
 
         zlaf_decoded_audio_t any_dec{};
         char derr[256]{};
-        CHECK(zlaf_decode_any_audio_file(track_path.string().c_str(), 1, nullptr, &any_dec, derr, sizeof(derr)) == ZLAF_OK, "decode_any_audio_file with folder cover fallback");
+        CHECK(zlaf_decode_any_audio_file(zlaf::path_to_utf8(track_path).c_str(), 1, nullptr, &any_dec, derr, sizeof(derr)) == ZLAF_OK, "decode_any_audio_file with folder cover fallback");
         CHECK(any_dec.info.artwork_len == sizeof(kJpegBaseOrig) &&
               std::memcmp(any_dec.info.artwork_data, kJpegBaseOrig, sizeof(kJpegBaseOrig)) == 0,
               "decode_any_audio_file attaches folder cover.jpg when track has no embedded art");
@@ -1180,7 +1199,7 @@ void test_legacy_v1_v4_and_hardening_guards() {
         int werr = 0;
         zlaf::write_file_bytes_atomic(bad_mp3, mp3.data(), mp3.size(), true, werr);
         zlaf_media_tags_t tags{};
-        CHECK(zlaf_read_media_tags(bad_mp3.string().c_str(), &tags) == ZLAF_OK, "malformed ID3v2.3 extended header handled safely");
+        CHECK(zlaf_read_media_tags(zlaf::path_to_utf8(bad_mp3).c_str(), &tags) == ZLAF_OK, "malformed ID3v2.3 extended header handled safely");
         CHECK(tags.title[0] == '\0', "wrapped ID3v2.3 extended header did not parse bogus frame");
         zlaf_free_media_tags(&tags);
         std::error_code ec;
@@ -1217,13 +1236,13 @@ void test_8bit_pcm_signedness_and_utf8_benchmark() {
 
     zlaf_encode_options_t eopts{};
     eopts.backend = ZLAF_BACKEND_V6_POTATO;
-    CHECK(zlaf_encode_wav_to_v5_file(wav_p.string().c_str(), z7_p.string().c_str(), 1, &eopts, nullptr) == ZLAF_OK, "encode 8-bit WAV -> .7zlaf");
+    CHECK(zlaf_encode_wav_to_v5_file(zlaf::path_to_utf8(wav_p).c_str(), zlaf::path_to_utf8(z7_p).c_str(), 1, &eopts, nullptr) == ZLAF_OK, "encode 8-bit WAV -> .7zlaf");
 
     /* 1. zlaf_decode_any_audio_file MUST return identical signed int8_t PCM for both .wav and .7zlaf */
     zlaf_decoded_audio_t dec_wav{}, dec_z7{};
     char err[256]{};
-    CHECK(zlaf_decode_any_audio_file(wav_p.string().c_str(), 1, nullptr, &dec_wav, err, sizeof(err)) == ZLAF_OK, "decode_any 8-bit WAV");
-    CHECK(zlaf_decode_any_audio_file(z7_p.string().c_str(), 1, nullptr, &dec_z7, err, sizeof(err)) == ZLAF_OK, "decode_any 8-bit .7zlaf");
+    CHECK(zlaf_decode_any_audio_file(zlaf::path_to_utf8(wav_p).c_str(), 1, nullptr, &dec_wav, err, sizeof(err)) == ZLAF_OK, "decode_any 8-bit WAV");
+    CHECK(zlaf_decode_any_audio_file(zlaf::path_to_utf8(z7_p).c_str(), 1, nullptr, &dec_z7, err, sizeof(err)) == ZLAF_OK, "decode_any 8-bit .7zlaf");
     CHECK(dec_wav.pcm_len == signed_pcm.size() && dec_z7.pcm_len == signed_pcm.size(), "decode_any 8-bit lengths match");
     CHECK(std::memcmp(dec_wav.pcm_data, signed_pcm.data(), signed_pcm.size()) == 0, "decode_any WAV outputs signed int8_t");
     CHECK(std::memcmp(dec_z7.pcm_data, signed_pcm.data(), signed_pcm.size()) == 0, "decode_any .7zlaf outputs signed int8_t");
@@ -1233,10 +1252,10 @@ void test_8bit_pcm_signedness_and_utf8_benchmark() {
 
     /* 2. zlaf_convert_any_audio_to_v5_file from 8-bit .7zlaf MUST NOT double-shift +128 */
     zlaf_encode_stats_t cstats{};
-    CHECK(zlaf_convert_any_audio_to_v5_file(z7_p.string().c_str(), conv_from_z7_p.string().c_str(), 1, &eopts, &cstats, err, sizeof(err)) == ZLAF_OK,
+    CHECK(zlaf_convert_any_audio_to_v5_file(zlaf::path_to_utf8(z7_p).c_str(), zlaf::path_to_utf8(conv_from_z7_p).c_str(), 1, &eopts, &cstats, err, sizeof(err)) == ZLAF_OK,
           "convert 8-bit .7zlaf -> .7zlaf");
     zlaf_decoded_audio_t raw_reconv{};
-    CHECK(zlaf_decode_file_to_pcm(conv_from_z7_p.string().c_str(), 1, nullptr, &raw_reconv) == ZLAF_OK, "raw decode reconverted 8-bit .7zlaf");
+    CHECK(zlaf_decode_file_to_pcm(zlaf::path_to_utf8(conv_from_z7_p).c_str(), 1, nullptr, &raw_reconv) == ZLAF_OK, "raw decode reconverted 8-bit .7zlaf");
     CHECK(raw_reconv.pcm_len == unsigned_pcm.size() &&
           std::memcmp(raw_reconv.pcm_data, unsigned_pcm.data(), unsigned_pcm.size()) == 0 &&
           unsigned_sha == raw_reconv.pcm_sha256,
@@ -1498,10 +1517,10 @@ void test_ctdb_verify_and_gf16_rs_repair_offline() {
     const auto t2_wav = dir / "track02.wav";
     const auto t1_rep = dir / "track01_repaired.wav";
     const auto t2_rep = dir / "track02_repaired.wav";
-    const std::string t1_s = t1_wav.string();
-    const std::string t2_s = t2_wav.string();
-    const std::string t1_rs = t1_rep.string();
-    const std::string t2_rs = t2_rep.string();
+    const std::string t1_s = zlaf::path_to_utf8(t1_wav);
+    const std::string t2_s = zlaf::path_to_utf8(t2_wav);
+    const std::string t1_rs = zlaf::path_to_utf8(t1_rep);
+    const std::string t2_rs = zlaf::path_to_utf8(t2_rep);
     const char *staged_paths[2] = {t1_s.c_str(), t2_s.c_str()};
     const char *repaired_paths[2] = {t1_rs.c_str(), t2_rs.c_str()};
     const int32_t start_lbas[2] = {0, 6};
@@ -1820,7 +1839,13 @@ void test_online_metadata_sanitizer_and_scorer() {
         {"03 - Artist - Song [FLAC]", "Artist", "[FLAC]"},
         {"01. Artist - Title (Remastered 2023).mp3", "Artist", "Remastered"},
         {"Artist - Title (Official Video)", "Title", "Official Video"},
+        {"Artist - Title (Official Music Video)", "Title", "Official Music Video"},
         {"[24-96] Artist - Album", "Album", "24-96"},
+        {"[24/96] Artist - Album", "Album", "24/96"},
+        {"[24-bit] Artist - Album", "Album", "24-bit"},
+        {"Artist - Song (Birthday Mix)", "Birthday Mix", nullptr},
+        {"Artist - Song (New Wave Mix)", "New Wave Mix", nullptr},
+        {"Artist - Song (Earthquake)", "Earthquake", nullptr},
         {"Artist feat. Guest - Song", "Artist", nullptr},
     };
     for (const auto &c : san_cases) {
@@ -1841,8 +1866,23 @@ void test_online_metadata_sanitizer_and_scorer() {
     zlaf_metadata_query_t q{};
     CHECK(zlaf_metadata_parse_search_query("01 - Daft Punk - Get Lucky feat. Pharrell", 0, &q) == ZLAF_OK, "parse query");
     CHECK(std::strstr(q.featuring, "Pharrell") != nullptr || std::strstr(q.artist, "Daft") != nullptr, "parse splits feat credit");
+    /* NEW-M1: Unicode en-dash " – " and adjacent bracketed "(feat. Guest)" must split cleanly */
+    zlaf_metadata_query_t q_endash{};
+    CHECK(zlaf_metadata_parse_search_query("Daft Punk \xE2\x80\x93 Get Lucky(feat. Pharrell Williams)", 0, &q_endash) == ZLAF_OK,
+          "parse en-dash and adjacent (feat. ...)");
+    CHECK(std::strcmp(q_endash.artist, "Daft Punk") == 0, "en-dash artist split");
+    CHECK(std::strcmp(q_endash.title, "Get Lucky") == 0, "adjacent (feat. ...) stripped from title");
+    CHECK(std::strstr(q_endash.featuring, "Pharrell") != nullptr, "adjacent (feat. ...) captured in featuring");
     CHECK(zlaf_metadata_similarity("Get Lucky", "Get Lucky") >= 0.99, "similarity identical");
     CHECK(zlaf_metadata_similarity("Get Lucky", "Get Lucky (Radio Edit)") >= 0.55, "similarity partial");
+    /* NEW-H3: Non-Latin UTF-8 strings must never both collapse to empty and score 1.0 */
+    CHECK(zlaf_metadata_similarity("\xE3\x82\xA2\xE3\x82\xA4\xE3\x83\x89\xE3\x83\xAB", "\xE5\xA4\x9C\xE3\x81\xAB\xE9\xA7\x86\xE3\x81\x91\xE3\x82\x8B") < 0.35,
+          "distinct Japanese titles do not score 1.0");
+    CHECK(zlaf_metadata_similarity("\xE3\x82\xA2\xE3\x82\xA4\xE3\x83\x89\xE3\x83\xAB", "\xE3\x82\xA2\xE3\x82\xA4\xE3\x83\x89\xE3\x83\xAB") >= 0.99,
+          "identical Japanese titles score 1.0");
+    /* NEW-H3: Repeated tokens must not exceed 1.0, and 1-char Jaro must not underflow size_t */
+    CHECK(zlaf_metadata_similarity("la la la", "la song") <= 1.0, "token_set_ratio bounded <= 1.0");
+    CHECK(zlaf_metadata_similarity("a", "b") == 0.0, "1-char distinct strings score 0.0 without size_t underflow");
 
     zlaf_metadata_query_t qref{};
     std::snprintf(qref.title, sizeof(qref.title), "%s", "Get Lucky");
@@ -1906,15 +1946,119 @@ void test_liblzma_version_gate() {
     CHECK(ok_ver, "lzma_version_string() reports older than 5.8.5");
 }
 
+void test_xz_decompression_bomb_and_7zart_bounds() {
+    /* 1. Compress 512 KiB of zeroes and verify xz_decompress rejects when max_output_bytes == 64 KiB */
+    std::vector<uint8_t> zeros(512 * 1024, 0);
+    std::vector<uint8_t> xz_blob;
+    CHECK(zlaf::xz_compress_bounded(zeros.data(), zeros.size(), 3, 64, 0, 1024 * 1024, 3, 0, 2, 0, xz_blob) == ZLAF_OK,
+          "compress 512 KiB zeros");
+    std::vector<uint8_t> out;
+    CHECK(zlaf::xz_decompress(xz_blob.data(), xz_blob.size(), out, nullptr, 32ull * 1024ull * 1024ull, 64 * 1024) == ZLAF_ERR_CORRUPT,
+          "xz_decompress rejects payload exceeding max_output_bytes");
+    CHECK(out.empty(), "rejected xz_decompress leaves output empty");
+
+    /* 2. Spoofed PNG header inside 7ZARTv1 with negative/huge dimensions leaves width/height == 0 */
+    std::vector<uint8_t> fake_png(32, 0);
+    fake_png[0] = 0x89u; fake_png[1] = 'P'; fake_png[2] = 'N'; fake_png[3] = 'G';
+    fake_png[4] = 0x0Du; fake_png[5] = 0x0Au; fake_png[6] = 0x1Au; fake_png[7] = 0x0Au;
+    std::memcpy(fake_png.data() + 12, "IHDR", 4);
+    fake_png[16] = 0xFFu; fake_png[17] = 0xFFu; fake_png[18] = 0xFFu; fake_png[19] = 0xFFu; /* -1 / 4e9 */
+    fake_png[20] = 0x00u; fake_png[21] = 0x00u; fake_png[22] = 0x00u; fake_png[23] = 0x10u;
+    std::vector<uint8_t> fake_xz;
+    CHECK(zlaf::xz_compress_bounded(fake_png.data(), fake_png.size(), 3, 64, 0, 65536, 3, 0, 2, 0, fake_xz) == ZLAF_OK,
+          "compress spoofed PNG");
+    std::vector<uint8_t> art_v1 = {'7', 'Z', 'A', 'R', 'T', 0x01};
+    art_v1.insert(art_v1.end(), fake_xz.begin(), fake_xz.end());
+    uint8_t *pix = nullptr;
+    size_t pix_len = 99;
+    int32_t w = -7, h = -7;
+    char mime[32] = "dirty";
+    CHECK(zlaf_decode_7zart_buffer(art_v1.data(), art_v1.size(), &pix, &pix_len, mime, sizeof(mime), &w, &h) == ZLAF_OK,
+          "decode 7ZARTv1 spoofed PNG");
+    CHECK(w == 0 && h == 0, "spoofed PNG IHDR dimensions > 32768 clamped to 0");
+    zlaf_free_buffer(pix);
+
+    /* 3. zlaf_decode_7zart_file zeroes out-parameters on missing file error */
+    pix = reinterpret_cast<uint8_t *>(0x1);
+    pix_len = 123;
+    w = 99;
+    h = 99;
+    CHECK(zlaf_decode_7zart_file("__nonexistent_7zart_test__.7zart", &pix, &pix_len, mime, sizeof(mime), &w, &h) == ZLAF_ERR_IO,
+          "missing 7zart file returns ZLAF_ERR_IO");
+    CHECK(pix == nullptr && pix_len == 0 && w == 0 && h == 0 && mime[0] == '\0',
+          "zlaf_decode_7zart_file zeroes all out-params on error");
+
+    /* 4. NEW-H1: ALSA S24_LE LSB-aligned 24-in-32 staging vs MSB-aligned S32_LE staging */
+    const uint8_t in24[6] = {0x12u, 0x34u, 0x56u, 0xFEu, 0xDCu, 0xBAu};
+    uint8_t out_msb[8]{}, out_lsb[8]{};
+    size_t wr = 0;
+    CHECK(zlaf::stage_bitperfect_pcm_ex(in24, 1, 2, 3, 2, 4, 24, false, out_msb, sizeof(out_msb), &wr) == ZLAF_OK && wr == 8,
+          "MSB 24-in-32 stage");
+    CHECK(out_msb[0] == 0x00u && out_msb[1] == 0x12u && out_msb[2] == 0x34u && out_msb[3] == 0x56u,
+          "MSB 24-in-32 puts sample in bytes 1..3");
+    CHECK(zlaf::stage_bitperfect_pcm_ex(in24, 1, 2, 3, 2, 4, 24, true, out_lsb, sizeof(out_lsb), &wr) == ZLAF_OK && wr == 8,
+          "ALSA S24_LE LSB 24-in-32 stage");
+    CHECK(out_lsb[0] == 0x12u && out_lsb[1] == 0x34u && out_lsb[2] == 0x56u && out_lsb[3] == 0x00u &&
+          out_lsb[4] == 0xFEu && out_lsb[5] == 0xDCu && out_lsb[6] == 0xBAu && out_lsb[7] == 0x00u,
+          "ALSA S24_LE LSB 24-in-32 puts sample in low bytes 0..2 with 0x00 top byte");
+
+    /* 5. NEW-H2: WAV uint16_t ch * sw overflow (ch=16384, bits=32 -> wrap to 0) rejected without SIGFPE */
+    {
+        auto wav_path = std::filesystem::temp_directory_path() / "zlaf_overflow_channels_test.wav";
+        std::vector<uint8_t> bad_wav = {
+            'R','I','F','F', 40,0,0,0, 'W','A','V','E',
+            'f','m','t',' ', 17,0,0,0, /* odd 17-byte fmt chunk + 1 pad byte! */
+            1,0, 0x00,0x40, /* ch = 16384 */
+            0x44,0xAC,0,0,  /* sr = 44100 */
+            0,0,0,0,
+            0,0,            /* block_align = 0 (wrapped!) */
+            32,0,           /* bits = 32 */
+            0x00,           /* 17th fmt byte */
+            0x00,           /* odd pad byte */
+            'd','a','t','a', 4,0,0,0, 0,0,0,0
+        };
+        int io_err = 0;
+        zlaf::write_file_bytes_atomic(wav_path, bad_wav.data(), bad_wav.size(), true, io_err);
+        zlaf::WavPcmData pinfo{};
+        zlaf::WavPcmData pdata{};
+        CHECK(zlaf::probe_riff_wav_pcm(wav_path, pinfo) == ZLAF_ERR_UNSUPPORTED,
+              "probe_riff_wav_pcm rejects ch=16384 without SIGFPE and skips odd fmt pad");
+        CHECK(zlaf::read_riff_wav_pcm(wav_path, pdata) == ZLAF_ERR_UNSUPPORTED,
+              "read_riff_wav_pcm rejects ch=16384 without SIGFPE");
+        std::error_code ec;
+        std::filesystem::remove(wav_path, ec);
+    }
+
+    /* 6. P1 2.4 & 2.5: Post-truncation trailing dot/space trim and Win32 device stem art_file rejection */
+    {
+        std::string long_in(119, 'a');
+        long_in += ".b"; /* 120th codepoint is '.'! */
+        char san[256]{};
+        CHECK(zlaf_sanitize_path_component(long_in.c_str(), san, sizeof(san)) == ZLAF_OK, "sanitize 120-char dot boundary");
+        CHECK(std::strlen(san) == 119 && san[118] == 'a', "trailing dot exposed by 120-char truncation is stripped");
+        CHECK(zlaf_validate_art_filename("CON.jpg") != ZLAF_OK, "CON.jpg rejected");
+        CHECK(zlaf_validate_art_filename("nul.7zart") != ZLAF_OK, "nul.7zart rejected");
+        CHECK(zlaf_validate_art_filename(".7zart") != ZLAF_OK, "empty stem .7zart rejected");
+        CHECK(zlaf_validate_art_filename("cover .jpg") != ZLAF_OK, "trailing-space stem rejected");
+        CHECK(zlaf_validate_art_filename("bad?name.png") != ZLAF_OK, "wildcard ? rejected");
+        CHECK(zlaf_validate_art_filename("cover.7zart") == ZLAF_OK, "valid cover.7zart accepted");
+    }
+}
+
 } // namespace
 
 int main() {
     std::printf("=== Running native lib7zlaf C++23 verification suite (%s) ===\n", zlaf_version_string());
-    if (std::strcmp(zlaf_version_string(), "0.0.6.1-beta4") != 0) {
-        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.6.1-beta4, got %s\n", zlaf_version_string());
+    if (std::strcmp(zlaf_version_string(), "0.0.6.1-beta5") != 0) {
+        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.6.1-beta5, got %s\n", zlaf_version_string());
+        return 1;
+    }
+    if (std::strstr(zlaf_license_notice(), "AceHercules1196") == nullptr) {
+        std::fprintf(stderr, "[FAIL] Expected zlaf_license_notice() to include AceHercules1196 copyright attribution\n");
         return 1;
     }
     test_liblzma_version_gate();
+    test_xz_decompression_bomb_and_7zart_bounds();
     test_sha256_vectors();
     test_v6_worker_budgets_and_labels();
     test_decoder_ram_budget_gate();

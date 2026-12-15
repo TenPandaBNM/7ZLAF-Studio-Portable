@@ -10,9 +10,9 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
-  <Bundle Name="7ZLAF Studio 0.0.6.1-beta4"
+  <Bundle Name="7ZLAF Studio 0.0.6.1-beta5"
           Manufacturer="TenPandaBNM"
-          Version="0.6.12"
+          Version="0.6.13"
           UpgradeCode="A7E4C2B1-9F38-4D6A-B1E0-2C8F5A91D473"
           IconSourceFile="..\..\assets\7zlaf-studio.ico"
           AboutUrl="https://github.com/TenPandaBNM/7ZLAF-Studio-Portable"
@@ -25,13 +25,22 @@
         ShowVersion="yes" />
     </BootstrapperApplication>
 
-    <!-- Detect unified VS 2015–2022 x64 runtime (Installed=1). -->
+    <!-- Detect unified VS 2015–2022 x64 runtime >= 14.44.35207 (MSVC 17.10+ mutex ABI floor). -->
     <util:RegistrySearch Id="FindVcRedistX64Installed"
                          Variable="VcRedistX64Installed"
                          Root="HKLM"
                          Key="SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"
                          Value="Installed"
                          Result="value"
+                         Format="raw"
+                         Bitness="always64" />
+    <util:RegistrySearch Id="FindVcRedistX64Bld"
+                         Variable="VcRedistX64Bld"
+                         Root="HKLM"
+                         Key="SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"
+                         Value="Bld"
+                         Result="value"
+                         Format="raw"
                          Bitness="always64" />
 
     <Chain DisableSystemRestore="no">
@@ -43,7 +52,7 @@
                   PerMachine="yes"
                   Permanent="yes"
                   Vital="yes"
-                  DetectCondition="VcRedistX64Installed = &quot;1&quot;"
+                  DetectCondition="VcRedistX64Installed = 1 AND VcRedistX64Bld &gt;= 35207"
                   Compressed="yes">
         <ExitCode Value="0" Behavior="success" />
         <ExitCode Value="1638" Behavior="success" />
@@ -51,8 +60,8 @@
       </ExePackage>
 
       <MsiPackage Id="StudioMsi"
-                  DisplayName="7ZLAF Studio 0.0.6.1-beta4"
-                  SourceFile="!(bindpath.MsiDir)7ZLAF-Studio-0.0.6.1-beta4-x64.msi"
+                  DisplayName="7ZLAF Studio 0.0.6.1-beta5"
+                  SourceFile="$(var.MsiFile)"
                   Vital="yes"
                   Compressed="yes"
                   Visible="yes" />

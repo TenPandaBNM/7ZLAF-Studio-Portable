@@ -194,7 +194,14 @@ int decompress_7zart(
     out.clear();
     if (!stored || stored_len == 0) return ZLAF_OK;
     if (stored_len >= 6 && std::memcmp(stored, ART_MAGIC_LZMA, 6) == 0) {
-        return zlaf::xz_decompress(stored + 6, stored_len - 6, out, cancel_flag);
+        return zlaf::xz_decompress(
+            stored + 6,
+            stored_len - 6,
+            out,
+            cancel_flag,
+            zlaf::kArtXzMemLimitBytes,
+            zlaf::kArtXzMaxOutputBytes
+        );
     }
     if (stored_len >= 16 && std::memcmp(stored, ART_MAGIC_PLANAR, 6) == 0) {
         uint32_t w = rd_u32(stored + 6);
@@ -204,10 +211,18 @@ int decompress_7zart(
         if (w == 0 || h == 0 || ch == 0 || ch > 4 || static_cast<uint64_t>(w) * h > 32000000ULL) {
             return ZLAF_ERR_CORRUPT;
         }
-        std::vector<uint8_t> raw;
-        int rc = zlaf::xz_decompress(stored + 16, stored_len - 16, raw, cancel_flag);
-        if (rc != ZLAF_OK) return rc;
         size_t plane_sz = static_cast<size_t>(w) * h;
+        const size_t max_planar_bytes = std::min<size_t>(zlaf::kArtXzMaxOutputBytes, plane_sz * ch + 4096u);
+        std::vector<uint8_t> raw;
+        int rc = zlaf::xz_decompress(
+            stored + 16,
+            stored_len - 16,
+            raw,
+            cancel_flag,
+            zlaf::kArtXzMemLimitBytes,
+            max_planar_bytes
+        );
+        if (rc != ZLAF_OK) return rc;
         if (raw.size() < plane_sz * ch) return ZLAF_ERR_CORRUPT;
         std::vector<std::vector<uint8_t>> planes(ch, std::vector<uint8_t>(plane_sz));
         for (uint8_t c = 0; c < ch; ++c) {
@@ -260,11 +275,18 @@ int decompress_7zart(
         }
 
         std::vector<uint8_t> meta_raw, dc_raw, ac_raw, sign_raw, mag_raw, misc_raw;
+        size_t rem_art_budget = zlaf::kArtXzMaxOutputBytes;
         auto dec_opt = [&](const uint8_t *p, uint32_t l, bool is_xz, std::vector<uint8_t> &dst) -> int {
             dst.clear();
             if (l == 0) return ZLAF_OK;
-            if (is_xz) return zlaf::xz_decompress(p, l, dst, cancel_flag);
-            dst.assign(p, p + l);
+            if (is_xz) {
+                int xrc = zlaf::xz_decompress(p, l, dst, cancel_flag, zlaf::kArtXzMemLimitBytes, rem_art_budget);
+                if (xrc != ZLAF_OK) return xrc;
+            } else {
+                if (l > rem_art_budget) return ZLAF_ERR_CORRUPT;
+                dst.assign(p, p + l);
+            }
+            rem_art_budget -= dst.size();
             return ZLAF_OK;
         };
         int rc = dec_opt(bptrs[0], blens[0], true, meta_raw);
@@ -419,6 +441,10 @@ int decompress_7zart(
                             sof.prog = (marker == 0xC2u);
                             sof.h = (static_cast<int>(pl[1]) << 8) | pl[2];
                             sof.w = (static_cast<int>(pl[3]) << 8) | pl[4];
+                            if (sof.w <= 0 || sof.h <= 0 ||
+                                static_cast<uint64_t>(sof.w) * static_cast<uint64_t>(sof.h) > 32000000ULL) {
+                                return ZLAF_ERR_CORRUPT;
+                            }
                             int nc = pl[5];
                             if (nc < 1 || nc > 4 || plen < static_cast<size_t>(6 + 3 * nc)) return ZLAF_ERR_CORRUPT;
                             sof.comps.clear();
@@ -428,18 +454,21 @@ int decompress_7zart(
                                 uint8_t cid = pl[6 + 3 * i];
                                 int hs = pl[7 + 3 * i] >> 4;
                                 int vs = pl[7 + 3 * i] & 0x0F;
-                                if (hs < 1 || vs < 1) return ZLAF_ERR_CORRUPT;
+                                if (hs < 1 || hs > 4 || vs < 1 || vs > 4) return ZLAF_ERR_CORRUPT;
                                 sof.max_h = std::max(sof.max_h, hs);
                                 sof.max_v = std::max(sof.max_v, vs);
                                 sof.comps.push_back(SofComp{cid, hs, vs});
                             }
                             sof.valid = true;
                             nz_maps.clear();
-                            for (const auto &c : sof.comps) {
-                                int cw = (sof.w * c.hs + sof.max_h - 1) / sof.max_h;
-                                int ch_dim = (sof.h * c.vs + sof.max_v - 1) / sof.max_v;
-                                size_t nzb = static_cast<size_t>((cw + 7) / 8) * static_cast<size_t>((ch_dim + 7) / 8) * 64u;
-                                nz_maps.emplace_back(nzb, uint8_t{0});
+                            if (sof.prog) {
+                                for (const auto &c : sof.comps) {
+                                    uint64_t cw = (static_cast<uint64_t>(sof.w) * static_cast<uint64_t>(c.hs) + static_cast<uint64_t>(sof.max_h) - 1ULL) / static_cast<uint64_t>(sof.max_h);
+                                    uint64_t ch_dim = (static_cast<uint64_t>(sof.h) * static_cast<uint64_t>(c.vs) + static_cast<uint64_t>(sof.max_v) - 1ULL) / static_cast<uint64_t>(sof.max_v);
+                                    uint64_t nzb64 = ((cw + 7ULL) / 8ULL) * ((ch_dim + 7ULL) / 8ULL) * 64ULL;
+                                    if (nzb64 > (256ULL * 1024ULL * 1024ULL)) return ZLAF_ERR_CORRUPT;
+                                    nz_maps.emplace_back(static_cast<size_t>(nzb64), uint8_t{0});
+                                }
                             }
                         } else if (marker == 0xC4u && pl) {
                             size_t hp = 0;
@@ -1435,34 +1464,50 @@ ZLAF_API int zlaf_decode_7zart_buffer(
           std::memcmp(data, ART_MAGIC_JPEG, 6) == 0)) {
         return ZLAF_ERR_CORRUPT;
     }
-    std::vector<uint8_t> art;
-    const int rc = decompress_7zart(data, len, art);
-    if (rc != ZLAF_OK) return rc;
-    if (art.empty()) return ZLAF_ERR_CORRUPT;
-    uint8_t *buf = static_cast<uint8_t *>(std::malloc(art.size()));
-    if (!buf) return ZLAF_ERR_OOM;
-    std::memcpy(buf, art.data(), art.size());
-    *out_pixels = buf;
-    *out_len = art.size();
-    if (mime_out && mime_cap > 0) {
-        const std::string mime = zlaf::detect_image_mime(art.data(), art.size());
-        copy_cstr_trunc(mime_out, mime_cap, mime);
+    try {
+        std::vector<uint8_t> art;
+        const int rc = decompress_7zart(data, len, art);
+        if (rc != ZLAF_OK) return rc;
+        if (art.empty()) return ZLAF_ERR_CORRUPT;
+        uint8_t *buf = static_cast<uint8_t *>(std::malloc(art.size()));
+        if (!buf) return ZLAF_ERR_OOM;
+        std::memcpy(buf, art.data(), art.size());
+        *out_pixels = buf;
+        *out_len = art.size();
+        if (mime_out && mime_cap > 0) {
+            const std::string mime = zlaf::detect_image_mime(art.data(), art.size());
+            copy_cstr_trunc(mime_out, mime_cap, mime);
+        }
+        /* Dimensions unknown for opaque image payloads; leave 0 unless valid PNG IHDR present. */
+        static constexpr uint8_t kPngSig[8] = {0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au};
+        if (width_out && height_out && art.size() >= 24 &&
+            std::memcmp(art.data(), kPngSig, 8) == 0 &&
+            std::memcmp(art.data() + 12, "IHDR", 4) == 0) {
+            const uint32_t pw =
+                (static_cast<uint32_t>(art[16]) << 24) |
+                (static_cast<uint32_t>(art[17]) << 16) |
+                (static_cast<uint32_t>(art[18]) << 8) |
+                static_cast<uint32_t>(art[19]);
+            const uint32_t ph =
+                (static_cast<uint32_t>(art[20]) << 24) |
+                (static_cast<uint32_t>(art[21]) << 16) |
+                (static_cast<uint32_t>(art[22]) << 8) |
+                static_cast<uint32_t>(art[23]);
+            if (pw > 0 && pw <= 32768u && ph > 0 && ph <= 32768u &&
+                static_cast<uint64_t>(pw) * static_cast<uint64_t>(ph) <= 32000000ULL) {
+                *width_out = static_cast<int32_t>(pw);
+                *height_out = static_cast<int32_t>(ph);
+            }
+        }
+        return ZLAF_OK;
+    } catch (const std::bad_alloc &) {
+        if (out_pixels && *out_pixels) {
+            std::free(*out_pixels);
+            *out_pixels = nullptr;
+        }
+        if (out_len) *out_len = 0;
+        return ZLAF_ERR_OOM;
     }
-    /* Dimensions unknown for opaque image payloads; leave 0 unless PNG IHDR present. */
-    if (width_out && height_out && art.size() >= 24 &&
-        art[0] == 0x89 && art[1] == 'P' && art[2] == 'N' && art[3] == 'G') {
-        *width_out = static_cast<int32_t>(
-            (static_cast<uint32_t>(art[16]) << 24) |
-            (static_cast<uint32_t>(art[17]) << 16) |
-            (static_cast<uint32_t>(art[18]) << 8) |
-            static_cast<uint32_t>(art[19]));
-        *height_out = static_cast<int32_t>(
-            (static_cast<uint32_t>(art[20]) << 24) |
-            (static_cast<uint32_t>(art[21]) << 16) |
-            (static_cast<uint32_t>(art[22]) << 8) |
-            static_cast<uint32_t>(art[23]));
-    }
-    return ZLAF_OK;
 }
 
 ZLAF_API int zlaf_decode_7zart_file(
@@ -1474,17 +1519,26 @@ ZLAF_API int zlaf_decode_7zart_file(
     int32_t *width_out,
     int32_t *height_out
 ) {
-    if (!utf8_path) return ZLAF_ERR_INVALID_ARG;
-    const auto path = zlaf::path_from_utf8(utf8_path);
-    std::error_code ec;
-    const auto sz = std::filesystem::file_size(path, ec);
-    if (ec) return ZLAF_ERR_IO;
-    if (sz == 0 || sz > (32ull * 1024ull * 1024ull)) return ZLAF_ERR_INVALID_ARG;
-    std::vector<uint8_t> raw;
-    if (!zlaf::read_file_bytes(path, raw)) return ZLAF_ERR_IO;
-    return zlaf_decode_7zart_buffer(
-        raw.data(), raw.size(), out_pixels, out_len, mime_out, mime_cap, width_out, height_out
-    );
+    if (out_pixels) *out_pixels = nullptr;
+    if (out_len) *out_len = 0;
+    if (width_out) *width_out = 0;
+    if (height_out) *height_out = 0;
+    if (mime_out && mime_cap) mime_out[0] = '\0';
+    if (!utf8_path || !out_pixels || !out_len) return ZLAF_ERR_INVALID_ARG;
+    try {
+        const auto path = zlaf::path_from_utf8(utf8_path);
+        std::error_code ec;
+        const auto sz = std::filesystem::file_size(path, ec);
+        if (ec) return ZLAF_ERR_IO;
+        if (sz == 0 || sz > (32ull * 1024ull * 1024ull)) return ZLAF_ERR_INVALID_ARG;
+        std::vector<uint8_t> raw;
+        if (!zlaf::read_file_bytes(path, raw)) return ZLAF_ERR_IO;
+        return zlaf_decode_7zart_buffer(
+            raw.data(), raw.size(), out_pixels, out_len, mime_out, mime_cap, width_out, height_out
+        );
+    } catch (const std::bad_alloc &) {
+        return ZLAF_ERR_OOM;
+    }
 }
 
 ZLAF_API int fast_decode_leb128(
@@ -1829,6 +1883,7 @@ ZLAF_API int zlaf_probe_buffer(
     if (!data || !out_info) return ZLAF_ERR_INVALID_ARG;
     std::memset(out_info, 0, sizeof(*out_info));
     if (len < 22 || std::memcmp(data, MAGIC_PREFIX, 5) != 0) return ZLAF_ERR_CORRUPT;
+    try {
 
     int ver = data[5];
     if (ver < 1 || ver > 5) return ZLAF_ERR_UNSUPPORTED;
@@ -1860,6 +1915,7 @@ ZLAF_API int zlaf_probe_buffer(
         if (40ULL + tlen + alen > len) return ZLAF_ERR_CORRUPT;
 
         std::string art_codec_tag;
+        bool has_valid_sidecar_art_tag = false;
         if (tlen > 0) {
             out_info->tags_json = static_cast<char *>(std::malloc(static_cast<size_t>(tlen) + 1));
             if (!out_info->tags_json) return ZLAF_ERR_OOM;
@@ -1871,6 +1927,10 @@ ZLAF_API int zlaf_probe_buffer(
             if (zlaf::parse_flat_json_object(std::string_view(out_info->tags_json, tlen), tmap)) {
                 auto ac_it = tmap.find("art_codec");
                 if (ac_it != tmap.end()) art_codec_tag = ac_it->second;
+                auto af_it = tmap.find("art_file");
+                if (af_it != tmap.end() && !af_it->second.empty() && zlaf_validate_art_filename(af_it->second.c_str()) == ZLAF_OK) {
+                    has_valid_sidecar_art_tag = true;
+                }
                 std::string bid, mlbl;
                 if (zlaf::resolve_stored_v6_provenance(tmap, bid, mlbl)) {
                     copy_cstr_trunc(out_info->encoder_generation, sizeof(out_info->encoder_generation), "V6");
@@ -1887,7 +1947,7 @@ ZLAF_API int zlaf_probe_buffer(
             uint32_t b0_len = rd_u32(data + b0_off);
             if (b0_len > 0 && b0_off + 4 + b0_len <= len) {
                 std::vector<uint8_t> mraw;
-                if (zlaf::xz_decompress(data + b0_off + 4, b0_len, mraw) == ZLAF_OK) {
+                if (zlaf::xz_decompress(data + b0_off + 4, b0_len, mraw, nullptr, 32ull * 1024ull * 1024ull, 32ull * 1024ull * 1024ull) == ZLAF_OK) {
                     size_t tch = static_cast<size_t>(out_info->num_blocks) * out_info->channels;
                     size_t od_off = static_cast<size_t>(out_info->num_blocks) * 3;
                     if (tch > 0 && mraw.size() >= od_off + tch) {
@@ -1944,9 +2004,15 @@ ZLAF_API int zlaf_probe_buffer(
                 std::string asrc = art_codec_tag.empty() ? "Embedded .7ZLAF" : ("Embedded (" + art_codec_tag + ")");
                 copy_cstr_trunc(out_info->artwork_source, sizeof(out_info->artwork_source), asrc);
             }
+        } else if (alen == 0 && has_valid_sidecar_art_tag) {
+            copy_cstr_trunc(out_info->artwork_source, sizeof(out_info->artwork_source), "external_7zart");
         }
     }
     return ZLAF_OK;
+    } catch (const std::bad_alloc &) {
+        zlaf_free_probe_info(out_info);
+        return ZLAF_ERR_OOM;
+    }
 }
 
 ZLAF_API int zlaf_probe_file(
@@ -1955,9 +2021,14 @@ ZLAF_API int zlaf_probe_file(
     zlaf_probe_info_t *out_info
 ) {
     if (!utf8_path || !out_info) return ZLAF_ERR_INVALID_ARG;
-    std::vector<uint8_t> raw;
-    if (!zlaf::read_file_bytes(zlaf::path_from_utf8(utf8_path), raw)) return ZLAF_ERR_IO;
-    return zlaf_probe_buffer(raw.data(), raw.size(), include_artwork, out_info);
+    std::memset(out_info, 0, sizeof(*out_info));
+    try {
+        std::vector<uint8_t> raw;
+        if (!zlaf::read_file_bytes(zlaf::path_from_utf8(utf8_path), raw)) return ZLAF_ERR_IO;
+        return zlaf_probe_buffer(raw.data(), raw.size(), include_artwork, out_info);
+    } catch (const std::bad_alloc &) {
+        return ZLAF_ERR_OOM;
+    }
 }
 
 ZLAF_API int zlaf_decode_to_pcm_buffer(
@@ -2055,9 +2126,14 @@ ZLAF_API int zlaf_decode_file_to_pcm(
     zlaf_decoded_audio_t *out_decoded
 ) {
     if (!utf8_path || !out_decoded) return ZLAF_ERR_INVALID_ARG;
-    std::vector<uint8_t> raw;
-    if (!zlaf::read_file_bytes(zlaf::path_from_utf8(utf8_path), raw)) return ZLAF_ERR_IO;
-    return zlaf_decode_to_pcm_buffer(raw.data(), raw.size(), n_threads, cancel_flag, out_decoded);
+    std::memset(out_decoded, 0, sizeof(*out_decoded));
+    try {
+        std::vector<uint8_t> raw;
+        if (!zlaf::read_file_bytes(zlaf::path_from_utf8(utf8_path), raw)) return ZLAF_ERR_IO;
+        return zlaf_decode_to_pcm_buffer(raw.data(), raw.size(), n_threads, cancel_flag, out_decoded);
+    } catch (const std::bad_alloc &) {
+        return ZLAF_ERR_OOM;
+    }
 }
 
 ZLAF_API int zlaf_decode_file_to_wav(
@@ -2067,19 +2143,23 @@ ZLAF_API int zlaf_decode_file_to_wav(
     volatile int *cancel_flag
 ) {
     if (!utf8_in_path || !utf8_out_wav_path) return ZLAF_ERR_INVALID_ARG;
-    zlaf_decoded_audio_t dec{};
-    int rc = zlaf_decode_file_to_pcm(utf8_in_path, n_threads, cancel_flag, &dec);
-    if (rc != ZLAF_OK) return rc;
-    rc = zlaf::write_riff_wav_pcm(
-        zlaf::path_from_utf8(utf8_out_wav_path),
-        dec.info.channels,
-        dec.info.sample_width,
-        dec.info.sample_rate,
-        dec.pcm_data,
-        dec.pcm_len
-    );
-    zlaf_free_decoded_audio(&dec);
-    return rc;
+    try {
+        zlaf_decoded_audio_t dec{};
+        int rc = zlaf_decode_file_to_pcm(utf8_in_path, n_threads, cancel_flag, &dec);
+        if (rc != ZLAF_OK) return rc;
+        rc = zlaf::write_riff_wav_pcm(
+            zlaf::path_from_utf8(utf8_out_wav_path),
+            dec.info.channels,
+            dec.info.sample_width,
+            dec.info.sample_rate,
+            dec.pcm_data,
+            dec.pcm_len
+        );
+        zlaf_free_decoded_audio(&dec);
+        return rc;
+    } catch (const std::bad_alloc &) {
+        return ZLAF_ERR_OOM;
+    }
 }
 
 ZLAF_API int zlaf_update_v5_metadata_buffer(
@@ -2095,6 +2175,7 @@ ZLAF_API int zlaf_update_v5_metadata_buffer(
     if (!in_bytes || !out_bytes || !out_len) return ZLAF_ERR_INVALID_ARG;
     *out_bytes = nullptr;
     *out_len = 0;
+    try {
     if (in_len < 40 + 24 || std::memcmp(in_bytes, "7ZLAF\x05", 6) != 0) {
         return ZLAF_ERR_UNSUPPORTED;
     }
@@ -2155,6 +2236,7 @@ ZLAF_API int zlaf_update_v5_metadata_buffer(
     }
 
     std::string tag_str = zlaf::serialize_flat_json_object(merged_tags);
+    if (tag_str.size() > UINT32_MAX || stored_art.size() > UINT32_MAX) return ZLAF_ERR_OOM;
     const uint8_t *audio_payload = in_bytes + 40 + old_tlen + old_alen;
     size_t audio_payload_len = in_len - (40 + old_tlen + old_alen);
 
@@ -2181,6 +2263,9 @@ ZLAF_API int zlaf_update_v5_metadata_buffer(
     *out_bytes = buf;
     *out_len = total_sz;
     return ZLAF_OK;
+    } catch (const std::bad_alloc &) {
+        return ZLAF_ERR_OOM;
+    }
 }
 
 ZLAF_API int zlaf_update_v5_metadata_file(
@@ -2193,29 +2278,33 @@ ZLAF_API int zlaf_update_v5_metadata_file(
     int remove_artwork
 ) {
     if (!utf8_in_path || !utf8_out_path) return ZLAF_ERR_INVALID_ARG;
-    std::vector<uint8_t> raw;
-    if (!zlaf::read_file_bytes(zlaf::path_from_utf8(utf8_in_path), raw)) return ZLAF_ERR_IO;
+    try {
+        std::vector<uint8_t> raw;
+        if (!zlaf::read_file_bytes(zlaf::path_from_utf8(utf8_in_path), raw)) return ZLAF_ERR_IO;
 
-    uint8_t *updated = nullptr;
-    size_t updated_len = 0;
-    int rc = zlaf_update_v5_metadata_buffer(
-        raw.data(), raw.size(),
-        new_tags_json,
-        new_artwork, new_artwork_len,
-        remove_artwork,
-        &updated, &updated_len
-    );
-    if (rc != ZLAF_OK) return rc;
+        uint8_t *updated = nullptr;
+        size_t updated_len = 0;
+        int rc = zlaf_update_v5_metadata_buffer(
+            raw.data(), raw.size(),
+            new_tags_json,
+            new_artwork, new_artwork_len,
+            remove_artwork,
+            &updated, &updated_len
+        );
+        if (rc != ZLAF_OK) return rc;
 
-    int io_err = ZLAF_OK;
-    bool ok = zlaf::write_file_bytes_atomic(
-        zlaf::path_from_utf8(utf8_out_path),
-        updated, updated_len,
-        overwrite != 0,
-        io_err
-    );
-    zlaf_free_buffer(updated);
-    return ok ? ZLAF_OK : io_err;
+        int io_err = ZLAF_OK;
+        bool ok = zlaf::write_file_bytes_atomic(
+            zlaf::path_from_utf8(utf8_out_path),
+            updated, updated_len,
+            overwrite != 0,
+            io_err
+        );
+        zlaf_free_buffer(updated);
+        return ok ? ZLAF_OK : io_err;
+    } catch (const std::bad_alloc &) {
+        return ZLAF_ERR_OOM;
+    }
 }
 
 } // extern "C"

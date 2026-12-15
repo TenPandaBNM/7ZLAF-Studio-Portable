@@ -455,25 +455,25 @@ struct AlsaFormatCand {
 };
 
 std::vector<AlsaFormatCand> alsa_format_candidates(uint16_t sample_width) {
-    // Prefer exact ALSA enums: S24_3LE (packed 24), S24_LE (24-in-32 LSB), S32_LE.
+    // Prefer exact/MSB-aligned ALSA enums first (S24_3LE packed 24, S32_LE MSB-aligned),
+    // falling back to S24_LE (24-in-32 LSB-aligned) only if S32_LE is rejected by the DAC.
     if (sample_width <= 2) {
         return {
             {ZLAF_SND_PCM_FORMAT_S16_LE, 2, 16},
             {ZLAF_SND_PCM_FORMAT_S24_3LE, 3, 24},
-            {ZLAF_SND_PCM_FORMAT_S24_LE, 4, 24},
-            {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 32}
+            {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 32},
+            {ZLAF_SND_PCM_FORMAT_S24_LE, 4, 24}
         };
     }
     if (sample_width == 3) {
         return {
             {ZLAF_SND_PCM_FORMAT_S24_3LE, 3, 24},
-            {ZLAF_SND_PCM_FORMAT_S24_LE, 4, 24},
-            {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 24}
+            {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 24},
+            {ZLAF_SND_PCM_FORMAT_S24_LE, 4, 24}
         };
     }
     return {
-        {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 32},
-        {ZLAF_SND_PCM_FORMAT_S24_LE, 4, 24}
+        {ZLAF_SND_PCM_FORMAT_S32_LE, 4, 32}
     };
 }
 
@@ -769,6 +769,7 @@ struct zlaf_audio_stream_s {
     uint16_t stream_valid_bits{16};
     bool exclusive{false};
     bool bitperfect{false};
+    bool lsb_aligned_24in32{false};
 
     std::atomic<bool> stop_requested{false};
     std::atomic<bool> paused{false};
@@ -1551,6 +1552,7 @@ ZLAF_API int zlaf_audio_stream_open(
         stream->backend_label = "Direct ALSA hw: (bit-perfect)";
         stream->alsa_pcm = pcm;
         stream->alsa_format = chosen_fmt;
+        stream->lsb_aligned_24in32 = (chosen_fmt == ZLAF_SND_PCM_FORMAT_S24_LE);
         stream->worker_running.store(true, std::memory_order_release);
 
         stream->worker = std::jthread([stream]() {
@@ -1734,7 +1736,7 @@ ZLAF_API int zlaf_audio_stream_write_pcm(
 
     if (stream->bitperfect) {
         size_t written_stage = 0;
-        const int rc = zlaf_stage_bitperfect_pcm(
+        const int rc = zlaf::stage_bitperfect_pcm_ex(
             pcm_data,
             frames_to_stage,
             stream->src_channels,
@@ -1742,6 +1744,7 @@ ZLAF_API int zlaf_audio_stream_write_pcm(
             stream->stream_channels,
             stream->stream_container_bytes,
             stream->stream_valid_bits,
+            stream->lsb_aligned_24in32,
             staged.data(),
             staged.size(),
             &written_stage

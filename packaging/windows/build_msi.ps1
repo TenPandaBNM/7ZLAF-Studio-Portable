@@ -198,6 +198,14 @@ if (-not $sbomDir) {
 if (-not $sbomDir) {
 	throw 'Qt 6 SPDX SBOM attribution directory (qtbase-*.spdx) not found. Ensure Qt 6 SDK sbom files or build\licenses are present.'
 }
+$deployedQtVer = $null
+$qtCoreDll = Join-Path $stageDir 'Qt6Core.dll'
+if (Test-Path -LiteralPath $qtCoreDll -PathType Leaf) {
+	$vi = (Get-Item -LiteralPath $qtCoreDll).VersionInfo
+	if ($vi.FileMajorPart -ge 6) {
+		$deployedQtVer = "$($vi.FileMajorPart).$($vi.FileMinorPart).$($vi.FileBuildPart)"
+	}
+}
 $spdxModules = @('qtbase-', 'qtimageformats-', 'qtsvg-')
 if (Test-Path -LiteralPath (Join-Path $stageDir 'translations') -PathType Container) {
 	$spdxModules += 'qttranslations-'
@@ -207,13 +215,20 @@ foreach ($spdxMod in $spdxModules) {
 	if ($matched.Count -eq 0) {
 		throw "Missing Qt 6 SPDX attribution file matching $spdxMod*.spdx in $sbomDir"
 	}
-	foreach ($spdxFile in $matched) {
-		Copy-Item -LiteralPath $spdxFile.FullName -Destination (Join-Path $licOut $spdxFile.Name)
+	$exact = $null
+	if ($deployedQtVer) {
+		$exact = $matched | Where-Object { $_.Name -eq "$spdxMod$deployedQtVer.spdx" } | Select-Object -First 1
 	}
+	if (-not $exact) {
+		$exact = $matched | Sort-Object {
+			if ($_.BaseName -match '(\d+\.\d+\.\d+)$') { [version]$Matches[1] } else { [version]'0.0.0' }
+		} -Descending | Select-Object -First 1
+	}
+	Copy-Item -LiteralPath $exact.FullName -Destination (Join-Path $licOut $exact.Name)
 }
 
 if (-not $OutputPath) {
-	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.1-beta4-x64.msi'
+	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.1-beta5-x64.msi'
 }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)
 New-Item -ItemType Directory -Path (Split-Path -Parent $OutputPath) -Force | Out-Null

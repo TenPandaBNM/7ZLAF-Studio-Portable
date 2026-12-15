@@ -42,6 +42,10 @@ bool resolve_stored_v6_provenance(const TagMap &tags, std::string &backend_id, s
 
 /* UTF-8 filesystem helpers (handles UTF-8 paths cleanly on Windows & POSIX) */
 std::filesystem::path path_from_utf8(const char *utf8_path);
+inline std::string path_to_utf8(const std::filesystem::path &path) {
+    const auto u8 = path.u8string();
+    return std::string(reinterpret_cast<const char *>(u8.data()), u8.size());
+}
 bool read_file_bytes(const std::filesystem::path &path, std::vector<uint8_t> &out);
 bool write_file_bytes_atomic(const std::filesystem::path &path, const uint8_t *data, size_t len, bool overwrite, int &err_code);
 bool find_folder_cover_art(

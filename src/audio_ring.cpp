@@ -83,6 +83,38 @@ ZLAF_API int zlaf_stage_bitperfect_pcm(
     size_t out_cap_bytes,
     size_t *out_written_bytes
 ) {
+    return zlaf::stage_bitperfect_pcm_ex(
+        in_pcm,
+        in_frames,
+        in_channels,
+        in_sample_width,
+        out_channels,
+        out_container_bytes,
+        out_valid_bits,
+        false,
+        out_pcm,
+        out_cap_bytes,
+        out_written_bytes
+    );
+}
+
+} // extern "C"
+
+namespace zlaf {
+
+int stage_bitperfect_pcm_ex(
+    const uint8_t *in_pcm,
+    size_t in_frames,
+    uint16_t in_channels,
+    uint16_t in_sample_width,
+    uint16_t out_channels,
+    uint16_t out_container_bytes,
+    uint16_t out_valid_bits,
+    bool lsb_aligned_24in32,
+    uint8_t *out_pcm,
+    size_t out_cap_bytes,
+    size_t *out_written_bytes
+) {
     if (out_written_bytes != nullptr) {
         *out_written_bytes = 0;
     }
@@ -121,8 +153,10 @@ ZLAF_API int zlaf_stage_bitperfect_pcm(
         return ZLAF_ERR_INVALID_ARG;
     }
 
+    const bool use_lsb24 = lsb_aligned_24in32 && out_container_bytes == 4 && out_valid_bits == 24 && in_sample_width <= 3;
+
     // Fast exact pass-through when channel count and container width are identical (16-in-16, 24-in-24, 32-in-32).
-    if (in_channels == out_channels && in_sample_width == out_container_bytes && in_sample_width >= 2) {
+    if (!use_lsb24 && in_channels == out_channels && in_sample_width == out_container_bytes && in_sample_width >= 2) {
         std::memcpy(out_pcm, in_pcm, needed);
         if (out_written_bytes != nullptr) {
             *out_written_bytes = needed;
@@ -143,7 +177,7 @@ ZLAF_API int zlaf_stage_bitperfect_pcm(
             uint8_t *d = dst_row + static_cast<size_t>(c) * static_cast<size_t>(out_container_bytes);
 
             if (in_sample_width == 1) {
-                // Signed 8-bit -> MSB-aligned signed 16/24/32-bit LE
+                // Signed 8-bit -> MSB-aligned signed 16/24/32-bit LE (or LSB-aligned 24-in-32 for ALSA S24_LE)
                 const uint8_t hi = s[0];
                 if (out_container_bytes == 2) {
                     d[0] = 0;
@@ -152,6 +186,11 @@ ZLAF_API int zlaf_stage_bitperfect_pcm(
                     d[0] = 0;
                     d[1] = 0;
                     d[2] = hi;
+                } else if (use_lsb24) {
+                    d[0] = 0;
+                    d[1] = 0;
+                    d[2] = hi;
+                    d[3] = 0;
                 } else {
                     d[0] = 0;
                     d[1] = 0;
@@ -166,6 +205,11 @@ ZLAF_API int zlaf_stage_bitperfect_pcm(
                     d[0] = 0;
                     d[1] = s[0];
                     d[2] = s[1];
+                } else if (use_lsb24) {
+                    d[0] = 0;
+                    d[1] = s[0];
+                    d[2] = s[1];
+                    d[3] = 0;
                 } else {
                     d[0] = 0;
                     d[1] = 0;
@@ -177,8 +221,14 @@ ZLAF_API int zlaf_stage_bitperfect_pcm(
                     d[0] = s[0];
                     d[1] = s[1];
                     d[2] = s[2];
+                } else if (use_lsb24) {
+                    // ALSA SND_PCM_FORMAT_S24_LE: 24-bit signed sample in low 3 bytes (bits 0..23), top byte 0
+                    d[0] = s[0];
+                    d[1] = s[1];
+                    d[2] = s[2];
+                    d[3] = 0;
                 } else {
-                    // 24-in-32 MSB-aligned (WAVEFORMATEXTENSIBLE wValidBitsPerSample=24, wBitsPerSample=32)
+                    // 24-in-32 MSB-aligned (WASAPI WAVEFORMATEXTENSIBLE / ALSA S32_LE)
                     d[0] = 0;
                     d[1] = s[0];
                     d[2] = s[1];
@@ -199,4 +249,4 @@ ZLAF_API int zlaf_stage_bitperfect_pcm(
     return ZLAF_OK;
 }
 
-} // extern "C"
+} // namespace zlaf

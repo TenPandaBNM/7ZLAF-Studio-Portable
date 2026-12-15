@@ -52,12 +52,20 @@ if(NOT ZLAF_LZMA_TARGET)
     set(XZ_TOOL_SYMLINKS_LZMA OFF CACHE BOOL "" FORCE)
     set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 
-    FetchContent_Declare(
-        xz_liblzma
-        GIT_REPOSITORY https://github.com/tukaani-project/xz.git
-        GIT_TAG v5.8.5
-        GIT_SHALLOW TRUE
-    )
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/xz/CMakeLists.txt")
+        message(STATUS "Using pre-staged xz v5.8.5 source tree at ${CMAKE_CURRENT_SOURCE_DIR}/external/xz")
+        FetchContent_Declare(
+            xz_liblzma
+            SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/xz"
+        )
+    else()
+        FetchContent_Declare(
+            xz_liblzma
+            GIT_REPOSITORY https://github.com/tukaani-project/xz.git
+            GIT_TAG v5.8.5
+            GIT_SHALLOW TRUE
+        )
+    endif()
     FetchContent_MakeAvailable(xz_liblzma)
     set(ZLAF_LZMA_TARGET liblzma)
     set(ZLAF_LZMA_INCLUDE_DIR "${xz_liblzma_SOURCE_DIR}/src/liblzma/api")
@@ -331,6 +339,7 @@ elseif(UNIX AND NOT APPLE AND NOT ANDROID)
     install(FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/flatpak/com.github.TenPandaBNM.ZLAFStudio.appdata.xml"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/metainfo"
+        RENAME com.github.TenPandaBNM.ZLAFStudio.metainfo.xml
     )
     install(FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/flatpak/com.github.TenPandaBNM.ZLAFStudio.xml"

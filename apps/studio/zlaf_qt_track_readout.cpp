@@ -238,7 +238,23 @@ void enrich_track_file_metrics(TrackMetadataInfo &info, const QString &path) {
             info.container_version = QStringLiteral("v6");
         }
 
-        const QString sidecar_path = fi.absoluteDir().absoluteFilePath(fi.completeBaseName() + QStringLiteral(".7zart"));
+        QString sidecar_path;
+        const QString art_file = info.tags.value(QStringLiteral("art_file")).trimmed();
+        if (!art_file.isEmpty()) {
+            const QByteArray art_u8 = art_file.toUtf8();
+            if (zlaf_validate_art_filename(art_u8.constData()) == ZLAF_OK) {
+                const QString cand = fi.absoluteDir().absoluteFilePath(art_file);
+                const QFileInfo cand_fi(cand);
+                if (cand_fi.exists() && cand_fi.isFile() &&
+                    QFileInfo(cand_fi.canonicalFilePath()).absolutePath() ==
+                        QFileInfo(fi.absolutePath()).canonicalFilePath()) {
+                    sidecar_path = cand;
+                }
+            }
+        }
+        if (sidecar_path.isEmpty()) {
+            sidecar_path = fi.absoluteDir().absoluteFilePath(fi.completeBaseName() + QStringLiteral(".7zart"));
+        }
         const QFileInfo sidecar_fi(sidecar_path);
         if (sidecar_fi.exists() && sidecar_fi.isFile()) {
             const uint64_t sc_size = static_cast<uint64_t>(sidecar_fi.size());

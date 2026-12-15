@@ -2,7 +2,7 @@
 <!--
   SPDX-License-Identifier: CC0-1.0
   AppStream upstream metainfo for 7ZLAF Studio (AppImage / Flatpak).
-  Installed as usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.appdata.xml
+  Installed as usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.metainfo.xml
 -->
 <component type="desktop-application">
   <id>com.github.TenPandaBNM.ZLAFStudio</id>
@@ -71,7 +71,18 @@
     </screenshot>
   </screenshots>
   <releases>
-    <release version="0.0.6.1-beta4" date="2026-12-11">
+    <release version="0.0.6.1-beta5" date="2026-12-15" type="development">
+      <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1-beta5</url>
+      <description>
+        <p>
+          Beta 5 audit remediation &amp; security hardening release: bounded LZMA2
+          and 7ZART decoding, Linux ALSA S24_LE LSB alignment, UTF-8 metadata
+          similarity, offline Flatpak xz v5.8.5 staging, MSI unplugged-drive
+          resilience, and Android 0.0.0.5-a disk-streamed playback.
+        </p>
+      </description>
+    </release>
+    <release version="0.0.6.1-beta4" date="2026-12-11" type="development">
       <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1-beta4</url>
       <description>
         <p>
