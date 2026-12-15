@@ -23,6 +23,26 @@ for _p in (str(PARITY_DIR), str(PREVIEW_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+try:
+    import PySide6.QtCore  # noqa: F401
+except ModuleNotFoundError:
+    import types
+
+    class _StubSignal:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+    class _StubQThread:
+        pass
+
+    _pyside6 = types.ModuleType("PySide6")
+    _qtcore = types.ModuleType("PySide6.QtCore")
+    _qtcore.QThread = _StubQThread
+    _qtcore.Signal = _StubSignal
+    _pyside6.QtCore = _qtcore
+    sys.modules["PySide6"] = _pyside6
+    sys.modules["PySide6.QtCore"] = _qtcore
+
 from low_end_encoder import (
     ENCODER_BACKEND_CLASSIC,
     ENCODER_BACKEND_V6_EXPERIMENTAL,

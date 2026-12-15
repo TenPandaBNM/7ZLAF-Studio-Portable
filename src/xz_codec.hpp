@@ -7,6 +7,7 @@
 namespace zlaf {
 
 inline constexpr uint64_t kDefaultXzMemLimitBytes = 256ull * 1024ull * 1024ull;
+/* Default per-blob output cap; whole-track legacy v1-v4 decoders pass their RAM-budget-validated PCM/plane size. */
 inline constexpr size_t   kDefaultXzMaxOutputBytes = 1024ull * 1024ull * 1024ull;
 inline constexpr uint64_t kArtXzMemLimitBytes = 64ull * 1024ull * 1024ull;
 inline constexpr size_t   kArtXzMaxOutputBytes = 64ull * 1024ull * 1024ull;
