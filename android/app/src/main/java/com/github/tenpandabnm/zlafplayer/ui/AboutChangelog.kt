@@ -1,6 +1,6 @@
 package com.github.tenpandabnm.zlafplayer.ui
 
-/** Offline Android release history displayed in the About page and Changelog dialog. */
+/** Offline Android release history displayed in Settings -> Software changelog and About 7ZLAF Player. */
 internal object AboutChangelog {
     data class ReleaseEntry(
         val version: String,
@@ -11,12 +11,14 @@ internal object AboutChangelog {
     val RELEASES: List<ReleaseEntry> = listOf(
         ReleaseEntry(
             version = "0.0.0.5-a",
-            title = "Universal Hardware-Aware Progressive Decode & Hi-Res DAP Hardening",
+            title = "Universal Hardware-Aware Decode, Android 8+–16+ Design Schemes & Hi-Res Hardening",
             highlights = listOf(
-                "Added runtime hardware topology and RAM discovery (/proc & /sys EAS CPU capacities, core affinity, and live ART/OS memory headroom) scaling dynamically across 1..128+ homogeneous, 4-core, and big.LITTLE / Prime+Mid+Little SoCs.",
-                "Pipelined streaming LZMA2 inflation with concurrent Rice early-start, 64 KiB slice buffering, zero-allocation fused LMS + Cross-FIR + LPC + PCM reconstruction, and zero-copy SAF FileDescriptor mmap.",
-                "Eliminated OutOfMemoryError on full-length and Hi-Res (96 kHz / 24-bit) .7ZLAF and WAV/FLAC tracks via disk-streamed PCM and bounded 7ZART v1-v3 / Rice k <= 32 checks.",
-                "Added dedicated URGENT_AUDIO AudioTrack writer (>= 1.0 s buffer, zero AudioFlinger underruns, pause/resume partial-write parking), extrapolating Media3 PositionSupplier, paused-seek retention, started-service rotation survival, unified Android Settings menu with live visual previews for all Android 8+ to 16+ design schemes (Dark & Light modes), responsive compact-DAP & tablet layouts, and R8 release minification.",
+                "Universal hardware-aware progressive .7ZLAF decode (1..128+ cores): runtime /proc & /sys EAS CPU capacity, affinity, and live ART/OS RAM discovery scaling dynamically across homogeneous, 4-core, and big.LITTLE / Prime+Mid+Little SoCs.",
+                "Pipelined streaming LZMA2 inflation with concurrent Rice early-start, 64 KiB slice buffering, zero-allocation fused LMS + Cross-FIR + LPC + PCM reconstruction, and zero-copy SAF FileDescriptor mmap (4.38x faster time-to-first-audio on HiBy M500).",
+                "Full compatibility with Android 8.0+ to 16+ design schemes (Auto OS match, Material 3 Expressive, Material You Dynamic Monet, Material 3 Classic, Google Material 2, Android 9 Pie, Material 1 Quantum Paper, and Holo Classic heritage), each with System, Light, and Dark modes, adaptive system-bar contrast, era-accurate shapes, and interactive dual-mode visual preview selection cards.",
+                "Unified hierarchical Android Settings menu with live Search settings pill bar and dedicated Display & appearance, Playback, Audio & equalizer, Security & privacy, Software changelog, About 7ZLAF Player, and Open-source licences sub-pages.",
+                "Eliminated OutOfMemoryError on full-length and Hi-Res (96 kHz / 24-bit) .7ZLAF and WAV/FLAC tracks via disk-streamed PCM, bounded 7ZART v1-v3 / Rice k <= 32 hardening, and R8 release minification.",
+                "Dedicated URGENT_AUDIO AudioTrack writer (>= 1.0 s buffer, zero AudioFlinger underruns), pause/resume zero- and partial-write parking (fixing One UI / Android 15-16 pause jump-to-end), extrapolating Media3 PositionSupplier, paused-seek retention, started-service rotation survival, and responsive compact-DAP & tablet layouts.",
             ),
         ),
         ReleaseEntry(
@@ -33,7 +35,7 @@ internal object AboutChangelog {
             title = "Zero-Copyleft Platform MediaCodec Pipeline & Licence Disclosures",
             highlights = listOf(
                 "Replaced bundled FFmpegKit native libraries with Android platform MediaExtractor + MediaCodec and UncompressedAudioReader (WAV/AIFF/CAF) so zero GPL/LGPL native binaries are shipped.",
-                "Added full open-source licence summary and bundled OPEN_SOURCE_LICENSES.txt viewer (MIT first-party with caveats, 0BSD XZ for Java 1.12, Apache-2.0 AndroidX/Compose/Media3/Kotlin) to the About dialog.",
+                "Added full open-source licence summary and bundled OPEN_SOURCE_LICENSES.txt viewer (MIT first-party with caveats, 0BSD XZ for Java 1.12, Apache-2.0 AndroidX/Compose/Media3/Kotlin) to the About page.",
             ),
         ),
         ReleaseEntry(

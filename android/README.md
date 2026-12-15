@@ -87,17 +87,22 @@ fails closed with a warning log and no cover image.
 
 The full offline Android release history (`0.0.0.1-a` through `0.0.0.5-a`) is
 bundled in `AboutChangelog.kt` and accessible directly in-app via **Settings
-(`⚙️`) → Changelog** (or **Settings → About 7ZLAF Player**):
+(`⚙️`) → Software changelog** (or **Settings → About 7ZLAF Player**):
 
 - **`0.0.0.5-a`**: Universal hardware-aware progressive `.7ZLAF` decode pipeline
   (`1..128+` homogeneous, 4-core, and big.LITTLE / Prime+Mid+Little SoCs),
   pipelined streaming LZMA2 + Rice early-start, zero-copy SAF `mmap`,
-  disk-streamed Hi-Res (`96 kHz / 24-bit`) PCM eliminating Dalvik heap OOMs,
-  dedicated `URGENT_AUDIO` `AudioTrack` writer (`0` `AudioFlinger` underruns),
-  extrapolating `Media3` `PositionSupplier`, paused-seek retention, started-service
-  rotation survival, unified Material 3 Settings menu (with `About`, `Changelog`,
-  and `Open-source licences` sub-pages), responsive compact-DAP & tablet layouts,
-  and R8 release minification.
+  full Android 8.0+–16+ design scheme compatibility (`Auto`, `Material 3
+  Expressive`, `Material You`, `Material 3 Classic`, `Google Material 2`,
+  `Android 9 Pie`, `Material 1 Quantum Paper`, `Holo Classic`) with `System` /
+  `Light` / `Dark` modes and interactive dual-mode visual preview selection
+  cards, searchable hierarchical `Settings` menu (integrating `About 7ZLAF
+  Player`, `Software changelog`, and `Open-source licences`), disk-streamed
+  Hi-Res (`96 kHz / 24-bit`) PCM eliminating Dalvik heap OOMs, dedicated
+  `URGENT_AUDIO` `AudioTrack` writer (`0` `AudioFlinger` underruns + pause/resume
+  zero/partial-write parking), extrapolating `Media3` `PositionSupplier`,
+  paused-seek retention, started-service rotation survival, responsive
+  compact-DAP & tablet layouts, and R8 release minification.
 - **`0.0.0.4-a`**: Loop/shuffle/volume/mute, 10-band RBJ peaking EQ, 15-band
   post-EQ spectrum visualizer, Settings screen, non-destructive `.7ZLAF` v5 SAF
   tag & `7ZART` writer, `art_file` / `.7zart` folder sidecars, V6 provenance
