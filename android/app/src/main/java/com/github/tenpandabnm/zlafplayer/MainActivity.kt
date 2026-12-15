@@ -269,7 +269,6 @@ class MainActivity : ComponentActivity() {
 
             val expressiveEnabled = expressiveSupported && expressivePref
             val lightSystemBars = expressiveEnabled && !isSystemInDarkTheme()
-            var showAbout by remember { mutableStateOf(false) }
             var showSettings by remember { mutableStateOf(false) }
 
             SideEffect {
@@ -355,13 +354,6 @@ class MainActivity : ComponentActivity() {
                             spectrumTap = playerService?.spectrumTap(),
                             error = playback.error,
                             expressiveEnabled = expressiveEnabled,
-                            expressiveSupported = expressiveSupported,
-                            showAbout = showAbout,
-                            onAboutChange = { showAbout = it },
-                            onExpressiveChange = {
-                                expressivePref = it
-                                preferences.expressive = it
-                            },
                             onOpenSettings = { showSettings = true },
                             onOpenTagEditor = {
                                 if (playback.taggableV5 && !playback.loading) {

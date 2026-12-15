@@ -30,7 +30,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.RepeatOne
 import androidx.compose.material.icons.outlined.Settings
@@ -48,10 +47,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -72,15 +68,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.VectorPath
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.github.tenpandabnm.zlafplayer.BuildConfig
 import com.github.tenpandabnm.zlafplayer.R
 import com.github.tenpandabnm.zlafplayer.player.SpectrumAnalyzer
 import com.github.tenpandabnm.zlafplayer.player.SpectrumTap
@@ -116,10 +107,6 @@ fun PlayerScreen(
     spectrumTap: SpectrumTap?,
     error: String?,
     expressiveEnabled: Boolean,
-    expressiveSupported: Boolean,
-    showAbout: Boolean,
-    onAboutChange: (Boolean) -> Unit,
-    onExpressiveChange: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenTagEditor: () -> Unit,
     onCycleLoop: () -> Unit,
@@ -135,66 +122,6 @@ fun PlayerScreen(
     onSeek: (Int) -> Unit,
     onSelect: (Int) -> Unit,
 ) {
-    val uriHandler = LocalUriHandler.current
-    val context = LocalContext.current
-    var showLicenses by remember { mutableStateOf(false) }
-    if (showLicenses) {
-        AlertDialog(
-            onDismissRequest = { showLicenses = false },
-            title = { Text("Open-source licences") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(AboutLicenses.readFullText(context), style = MaterialTheme.typography.bodySmall)
-                }
-            },
-            confirmButton = { TextButton(onClick = { showLicenses = false }) { Text("Close") } },
-        )
-    }
-    if (showAbout) {
-        AlertDialog(
-            onDismissRequest = { onAboutChange(false) },
-            title = { Text("About") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("7ZLAF Player v${BuildConfig.VERSION_NAME}")
-                    Text("A player port of 7ZLAF Studio")
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "INTERNET is used only when you enable online metadata lookup and tap Lookup in the tag editor.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Material 3 Expressive")
-                            if (!expressiveSupported) {
-                                Text("Requires Android 16 or newer", style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                        Switch(
-                            checked = expressiveEnabled,
-                            onCheckedChange = onExpressiveChange,
-                            enabled = expressiveSupported,
-                            modifier = Modifier.semantics { contentDescription = "Material 3 Expressive" },
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(AboutLicenses.SUMMARY_LINES.first(), style = MaterialTheme.typography.titleSmall)
-                    AboutLicenses.SUMMARY_LINES.drop(1).forEach { line ->
-                        Spacer(Modifier.height(4.dp))
-                        Text(line, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            },
-            confirmButton = {
-                Row {
-                    TextButton(onClick = { uriHandler.openUri("https://github.com/TenPandaBNM/7ZLAF-Studio-Portable") }) { Text("GitHub") }
-                    TextButton(onClick = { showLicenses = true }) { Text("Licences") }
-                    TextButton(onClick = { onAboutChange(false) }) { Text("Close") }
-                }
-            },
-        )
-    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val useTwoPane = maxWidth >= 840.dp || (maxWidth >= 700.dp && maxWidth > maxHeight)
         if (useTwoPane) {
@@ -205,7 +132,7 @@ fun PlayerScreen(
                     artwork, position, duration, sampleRate, bitDepth, playing, decoding, currentIndex,
                     loopMode, shuffle, volume, muted, spectrumEnabled, taggableV5, spectrumTap, error,
                     expressiveEnabled, onPlayPause, onPrevious, onNext, onSeek, onCycleLoop, onToggleShuffle,
-                    onVolumeChange, onToggleMute, { onAboutChange(true) }, onOpenSettings, onOpenTagEditor,
+                    onVolumeChange, onToggleMute, onOpenSettings, onOpenTagEditor,
                     Modifier.weight(0.64f).fillMaxHeight(),
                 )
             }
@@ -216,7 +143,7 @@ fun PlayerScreen(
                     artwork, position, duration, sampleRate, bitDepth, playing, decoding, currentIndex,
                     loopMode, shuffle, volume, muted, spectrumEnabled, taggableV5, spectrumTap, error,
                     expressiveEnabled, onPlayPause, onPrevious, onNext, onSeek, onCycleLoop, onToggleShuffle,
-                    onVolumeChange, onToggleMute, { onAboutChange(true) }, onOpenSettings, onOpenTagEditor,
+                    onVolumeChange, onToggleMute, onOpenSettings, onOpenTagEditor,
                     Modifier.fillMaxWidth().weight(0.68f),
                 )
                 QueuePanel(
@@ -264,7 +191,6 @@ private fun PlayerPanel(
     onToggleShuffle: () -> Unit,
     onVolumeChange: (Float) -> Unit,
     onToggleMute: () -> Unit,
-    onAbout: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenTagEditor: () -> Unit,
     modifier: Modifier,
@@ -336,9 +262,6 @@ private fun PlayerPanel(
                 }
                 OutlinedIconButton(onClick = onOpenSettings, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
                     Icon(Icons.Outlined.Settings, contentDescription = "Settings")
-                }
-                OutlinedIconButton(onClick = onAbout, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
-                    Icon(Icons.Outlined.Info, contentDescription = "About")
                 }
             }
 
