@@ -2,8 +2,8 @@
 
 7ZLAF Studio is a lossless audio compressor, desktop and mobile music player, real-time spectrum visualizer, 10-band equalizer, multi-format metadata/artwork editor, and Audio CD player/ripper built around the custom **`.7ZLAF`** (7-Zip Lossless Audio Format) container.
 
-**Current Desktop Architecture (`0.0.6.1-beta5` on `7ZLAF-in-C-Major`):**
-The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studio` on native Wayland Linux) is now a **100% native C11/C++23 + Qt 6 Widgets application** (`apps/studio/`) linked in-process against **`lib7zlaf`** (`7zlaf_core.dll` / `7zlaf_static` from `include/` and `src/`). It eliminates Python, PyInstaller, PySide6, NumPy, SciPy, OpenBLAS, GPL Mutagen, PortAudio, and Tcl/Tk from the shipped desktop runtime while preserving 1:1 visual and functional parity with the `0.0.6.0-rc1` Qt 6 design and all existing `QSettings("7ZLAF Studio", "Qt Preview")` user preferences.
+**Current Desktop Architecture (`0.0.6.1-beta5`):**
+The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studio` on Linux x86_64) is a **100% native C11/C++23 application** (`apps/studio/`) built over a toolkit-free **`zlaf_studio_logic`** + **`zlaf_studio_platform`** engine and linked in-process against **`lib7zlaf`** (`7zlaf_core.dll` / `7zlaf_static` from `include/` and `src/`). Across **both Windows x64 and Linux x86_64**, Studio uses statically linked **Ultimate++ (`v2026.1`, `BSD-2-Clause`)** (`-DZLAF_STUDIO_UI=upp`, zero `Qt6*.dll` / `libQt6*.so` runtime, see [ADR-001](adr/ADR-001-desktop-ui-toolkit.md)) with embedded **SVG Repo Orchid (`MIT`)** vector icons and automatic one-shot lossless migration of existing `QSettings("7ZLAF Studio", "Qt Preview")` preferences into atomic `settings.json`, while eliminating Python, PyInstaller, PySide6, NumPy, SciPy, OpenBLAS, GPL Mutagen, PortAudio, and Tcl/Tk.
 
 ---
 
@@ -21,7 +21,10 @@ The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studi
   - `src/online_lookup.cpp`: Strict TLS-verified HTTPS client (Windows WinHTTP + Schannel; Linux `libcurl` with `CURLOPT_SSL_VERIFYPEER=1` and `VERIFYHOST=2`, refusing cleartext `http://` fallback) with `User-Agent: 7ZLAF-Studio/0.0.6.1-beta5`.
   - `src/system_hwinfo.cpp` & `src/budget.cpp`: In-process `MIT` `lfreist/hwinfo` (2.0.0) + OS DXGI/sysfs hardware inventory and CPU/affinity/RAM-clamped V6 worker budget resolver.
   - `src/encoder_benchmark.cpp`: Deterministic local 1–10 `.7ZLAF` encoder benchmark (60% throughput vs `1.25 MiB/s`, 40% compression ratio vs `1.38x`, zero network uploads).
-  - `apps/studio/`: Complete C++23 Qt 6 Widgets desktop application (`zlaf_qt_styles.hpp`, `zlaf_qt_widgets.*`, `zlaf_qt_media.*`, `zlaf_qt_pages.*`, `zlaf_qt_window.*`, `zlaf_qt_win_media.*`, `zlaf_qt_studio.cpp`, `zlaf_qt_resources.qrc`, plus Windows `.rc`/`.manifest` and Win32 fallback in `apps/studio/win32/`).
+  - `apps/studio/logic/` (`zlaf_studio_logic`): Zero-UI-header C++23 desktop engine (`PlayerController`, `SettingsStore` with lossless `QSettings` Registry/INI importer, `AudioDevicePoller`, `MetadataHydrator`, `EncoderLogBuffer`, `AeroBackdropRenderer`, `UiDispatcher`, `AtomicSpectrumSnapshot`).
+  - `apps/studio/platform/` (`zlaf_studio_platform`): Pure Win32/WinRT `WinPlatformBridge` (`ISystemMediaTransportControls` + `ITaskbarList3` thumbnail buttons/progress + DWM Mica/Dark/Alpha + COM `IFileOpenDialog` + WIC image decoding) and `linux_platform_bridge` (XDG `.desktop`/MIME integration).
+  - `apps/studio/upp/`: Default unified Windows x64 & Linux x86_64 C++23 **Ultimate++ (`v2026.1`, `BSD-2-Clause`)** Studio frontend (`zlaf_upp_common.hpp`, `zlaf_upp_pages.*`, `zlaf_upp_dialogs.*`, `zlaf_upp_window.*`, `zlaf_upp_main.cpp`).
+  - `apps/studio/zlaf_qt_*`: Linux native-Wayland (and dual-track RC `-DZLAF_STUDIO_UI=qt`) C++23 Qt 6 Widgets Studio frontend, plus Windows `.rc`/`.manifest` and minimal Win32 fallback in `apps/studio/win32/`.
   - `apps/cli/zlaf_cli.cpp`: Standalone `7zlaf-cli` binary.
 - **`assets/` — Canonical Application Assets**
   - `7zlaf-studio.ico`, `7zlaf-studio-icon.png`, `7zlaf-studio.svg`, `default-album-art.png`, and `full-changelog.html` (embedded into `7ZLAF-Studio` via Qt `AUTORCC`).
@@ -123,11 +126,12 @@ Worker budgets query in-process `lfreist/hwinfo` logical CPUs (with OS fallback)
 
 | Component | License | Linkage in `7ZLAF-Studio` (`0.0.6.1-beta5`) |
 |---|---|---|
-| `lib7zlaf` (`7zlaf_core` + `gui_qt`) | `MIT` (first-party `LICENSE`; caveats in `NOTICE`) | In-process C11/C++23 (`7zlaf_core.dll` / `7zlaf_static`) |
+| `lib7zlaf` + `zlaf_studio_logic` + `zlaf_studio_platform` | `MIT` (first-party `LICENSE`; caveats in `NOTICE`) | In-process C11/C++23 (`7zlaf_core.dll` / `7zlaf_static`) |
+| Ultimate++ `v2026.1` (`Core`, `Draw`, `Painter`, `RichText`, `CtrlCore`, `CtrlLib`, `bmp`/`z`/`png`) | `BSD-2-Clause` (+ `Zlib` / `libpng-2.0`) | Statically compiled into Windows `7ZLAF-Studio.exe` (`-DZLAF_STUDIO_UI=upp`, zero Qt DLLs) |
 | Tukaani `liblzma` (`v5.8.5`, `third_party/licenses/liblzma-COPYING.0BSD.txt`) | `0BSD` (Zero-Clause BSD) | Statically compiled into `7zlaf_core` |
 | `lfreist/hwinfo` 2.0.0 + PCI IDs | `MIT` + `BSD-3-Clause` | Statically linked into `7zlaf_core` |
-| Qt 6 (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg`; latest SDK recommended) | `LGPL-3.0-only` / `LGPL-3.0-or-later` | Dynamically linked shared libraries (excludes GPL-only `Qt6VirtualKeyboard`) |
-| Windows / Linux OS APIs (WASAPI, Media Foundation, WinHTTP, DXGI, ALSA) | System runtime | Dynamic OS system interfaces |
+| Qt 6 (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg`, `Qt6WaylandClient`) | `LGPL-3.0-only` / `LGPL-3.0-or-later` | Dynamically linked shared libraries on **Linux native Wayland** (`-DZLAF_STUDIO_UI=qt`; excludes `Qt6VirtualKeyboard`) |
+| Windows / Linux OS APIs (WASAPI, Media Foundation, WinHTTP, DXGI, WinRT SMTC, ALSA) | System runtime | Dynamic OS system interfaces |
 
 *(GPL Mutagen, PyInstaller, CPython, NumPy/OpenBLAS, PortAudio, and bundled FFmpeg binaries are completely absent from the native C++23 desktop build.)*
 

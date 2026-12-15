@@ -274,6 +274,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     source_dir = Path(__file__).resolve().parent.parent
     parser.add_argument("--build-dir", type=Path, default=source_dir / "build")
+    parser.add_argument(
+        "--ui",
+        choices=("auto", "upp", "qt", "win32"),
+        default="auto",
+        help="Select desktop Studio GUI toolkit (-DZLAF_STUDIO_UI). Default 'auto' chooses Ultimate++ on Windows and Qt 6 Wayland on Linux.",
+    )
     parser.add_argument("--test", action="store_true", help="Run CTest verification suite after building.")
     parser.add_argument(
         "--refresh-deps",
@@ -308,7 +314,15 @@ def main() -> None:
     hwinfo_prebuilt = ensure_hwinfo(source_dir, build_dir, env)
     ensure_xz_fetchcontent(build_dir, refresh=args.refresh_deps)
 
-    cfg_cmd = [cmake, "-S", str(source_dir), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"]
+    cfg_cmd = [
+        cmake,
+        "-S",
+        str(source_dir),
+        "-B",
+        str(build_dir),
+        "-DCMAKE_BUILD_TYPE=Release",
+        f"-DZLAF_STUDIO_UI={args.ui}",
+    ]
     cached_xz = None
     for cand in _xz_src_candidates(build_dir):
         if (cand / "CMakeLists.txt").is_file() and _xz_cache_matches_required(cand):
@@ -330,7 +344,14 @@ def main() -> None:
     subprocess.run(cfg_cmd, env=env, check=True)
     subprocess.run([cmake, "--build", str(build_dir), "--config", "Release", "--parallel", "8"], env=env, check=True)
 
-    if sys.platform == "win32" and qt_prefix is not None:
+    effective_ui = args.ui
+    if effective_ui == "auto":
+        if (source_dir / "apps" / "studio" / "upp" / "zlaf_upp_main.cpp").is_file():
+            effective_ui = "upp"
+        else:
+            effective_ui = "qt"
+
+    if sys.platform == "win32" and effective_ui == "qt" and qt_prefix is not None:
         studio_exe = build_dir / "7ZLAF-Studio.exe"
         windeployqt = qt_prefix / "bin" / "windeployqt.exe"
         if studio_exe.is_file() and windeployqt.is_file():
@@ -364,9 +385,33 @@ def main() -> None:
                         f"after deploy (Qt6Core.dll is {core_ver})"
                     )
             _verify_windows_qt_deploy(build_dir)
+    elif sys.platform == "win32" and effective_ui != "qt":
+        # Purge any stale Qt DLLs or plugin folders from previous Qt builds in the same build directory.
+        for qt_dll in build_dir.glob("Qt6*.dll"):
+            qt_dll.unlink(missing_ok=True)
+        for stale_file in ("d3dcompiler_47.dll", "opengl32sw.dll", "vc_redist.x64.exe", "qt.conf"):
+            (build_dir / stale_file).unlink(missing_ok=True)
+        for qt_plug_dir in (
+            "generic",
+            "iconengines",
+            "imageformats",
+            "networkinformation",
+            "platforms",
+            "styles",
+            "tls",
+            "translations",
+        ):
+            plug_path = build_dir / qt_plug_dir
+            if plug_path.is_dir():
+                shutil.rmtree(plug_path, ignore_errors=True)
 
-    # Stage third-party license notices alongside build outputs (and Qt SPDX SBOMs when Qt SDK is present)
+    # Stage third-party license notices alongside build outputs (and Qt SPDX SBOMs only for Qt UI builds)
     lic_dst = build_dir / "licenses"
+    if lic_dst.is_dir() and effective_ui != "qt":
+        for stale_qt_lic in ("LGPL-3.0.txt", "GPL-3.0.txt", "Qt6-LGPL-NOTICE.txt"):
+            (lic_dst / stale_qt_lic).unlink(missing_ok=True)
+        for stale_spdx in lic_dst.glob("qt*.spdx"):
+            stale_spdx.unlink(missing_ok=True)
     lic_dst.mkdir(parents=True, exist_ok=True)
     license_src = source_dir / "LICENSE"
     if license_src.is_file():
@@ -374,11 +419,17 @@ def main() -> None:
     notice_src = source_dir / "NOTICE"
     if notice_src.is_file():
         shutil.copy2(notice_src, lic_dst / "NOTICE.txt")
+    qt_only_lics = {"LGPL-3.0.txt", "GPL-3.0.txt", "Qt6-LGPL-NOTICE.txt"}
     tp_lic_dir = source_dir / "third_party" / "licenses"
     if tp_lic_dir.is_dir():
         for lf in tp_lic_dir.iterdir():
-            if lf.is_file():
-                shutil.copy2(lf, lic_dst / lf.name)
+            if not lf.is_file():
+                continue
+            if effective_ui != "qt" and lf.name in qt_only_lics:
+                continue
+            if effective_ui == "qt" and lf.name == "UltimatePP-BSD-2-Clause.txt":
+                continue
+            shutil.copy2(lf, lic_dst / lf.name)
     hw_lic_dir = hwinfo_prebuilt / "licenses"
     if hw_lic_dir.is_dir():
         for lf in hw_lic_dir.iterdir():
@@ -390,7 +441,7 @@ def main() -> None:
     ):
         if fallback_lic.is_file() and not (lic_dst / fallback_lic.name).is_file():
             shutil.copy2(fallback_lic, lic_dst / fallback_lic.name)
-    if qt_prefix is not None and (qt_prefix / "sbom").is_dir():
+    if effective_ui == "qt" and qt_prefix is not None and (qt_prefix / "sbom").is_dir():
         for prefix_mod in ("qtbase-", "qtimageformats-", "qtsvg-", "qttranslations-"):
             for spdx in (qt_prefix / "sbom").glob(f"{prefix_mod}*.spdx"):
                 if spdx.is_file() and not spdx.name.endswith(".source.spdx"):

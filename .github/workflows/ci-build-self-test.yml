@@ -14,19 +14,16 @@ permissions:
 
 jobs:
   linux-build-self-test:
-    name: Linux build + CTest / self-test
+    name: Linux x86_64 Ultimate++ build + CTest / self-test
     runs-on: ubuntu-24.04
     env:
       CC: gcc-14
       CXX: g++-14
-      # Headless Qt self-test; physical optical / ALSA DAC hardware stays manual.
-      QT_QPA_PLATFORM: offscreen
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      # PR self-test links Ubuntu apt Qt 6; AppImage CI recommends/installs the latest listed Qt 6 via aqtinstall (no hard pin; see release-packages.yml).
-      - name: Install native C++23 and Qt 6 build dependencies
+      - name: Install native C11/C++23 and GTK3/X11/ALSA build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -38,16 +35,24 @@ jobs:
             pkg-config \
             python3 \
             python3-numpy \
-            qt6-base-dev \
-            qt6-wayland \
-            libqt6svg6 \
-            qt6-image-formats-plugins \
+            libgtk-3-dev \
+            libgdk-pixbuf-2.0-dev \
+            libfreetype-dev \
+            libfontconfig1-dev \
+            libpng-dev \
+            zlib1g-dev \
+            libx11-dev \
+            libxinerama-dev \
+            libxrender-dev \
+            libxft-dev \
+            libxext-dev \
             libasound2-dev \
             libcurl4-openssl-dev \
-            liblzma-dev
+            liblzma-dev \
+            xvfb
 
-      - name: Build native binaries and run CTest (--self-test)
-        run: python3 scripts/build.py --test
+      - name: Build unified Ultimate++ Studio, CLI & run CTest (--self-test)
+        run: xvfb-run -a python3 scripts/build.py --ui upp --test
 
       - name: Run lightweight Python parity checks (no hardware)
         run: |
@@ -57,4 +62,33 @@ jobs:
             tests.parity.test_verify_cli \
             tests.parity.test_audit_artifacts \
             tests.parity.test_native_c_major \
+            -v
+
+  windows-upp-build-self-test:
+    name: Windows x64 Ultimate++ build + CTest / self-test
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build pure C11/C++23 Ultimate++ Studio, CLI & run CTest (--self-test)
+        run: python scripts/build.py --ui upp --test
+
+      - name: Run Python parity & binary/licence audit unit tests
+        run: |
+          python -m unittest `
+            tests.parity.test_sync_changelog `
+            tests.parity.test_installer `
+            tests.parity.test_verify_cli `
+            tests.parity.test_audit_artifacts `
             -v

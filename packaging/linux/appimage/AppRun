@@ -5,7 +5,7 @@ APP_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 if [ "${1:-}" = "--gamescope" ]; then
     shift
     if ! command -v gamescope >/dev/null 2>&1; then
-        echo "gamescope is not installed; install it or launch normally on a Wayland desktop." >&2
+        echo "gamescope is not installed; install it or launch normally on a Wayland or X11 desktop." >&2
         exit 1
     fi
     exec gamescope --backend wayland --expose-wayland -- "$0" "$@"
@@ -19,11 +19,11 @@ while [ "$i" -lt "$n" ]; do
     case "$arg" in
         --qt-preview)
             ;;
-        --classic|-platform|--platform|-platform=*|--platform=*)
-            echo "This native Wayland build does not support the retired X11 classic UI or Qt platform overrides." >&2
+        --classic)
+            echo "This native C++23 Ultimate++ build does not support the retired Python/Tk classic UI." >&2
             exit 2
             ;;
-        --self-test|--first-run-setup)
+        --self-test|--first-run-setup|--no-glass|--software-render|--dump-screenshots|--demo-track)
             set -- "$@" "$arg"
             ;;
         -*)
@@ -37,24 +37,14 @@ while [ "$i" -lt "$n" ]; do
     i=$((i + 1))
 done
 
-if [ "${1:-}" != "--self-test" ]; then
-    if [ -z "${WAYLAND_DISPLAY:-}${WAYLAND_SOCKET:-}" ] && [ ! -S "${XDG_RUNTIME_DIR:-/nonexistent}/wayland-0" ]; then
-        echo "7ZLAF Studio requires an active Wayland compositor session (WAYLAND_DISPLAY is unset and no wayland-0 socket was found)." >&2
-        exit 1
-    fi
+if [ -z "${WAYLAND_DISPLAY:-}${WAYLAND_SOCKET:-}${DISPLAY:-}" ] && [ ! -S "${XDG_RUNTIME_DIR:-/nonexistent}/wayland-0" ]; then
+    echo "7ZLAF Studio requires an active Wayland or X11 graphical session (WAYLAND_DISPLAY and DISPLAY are unset)." >&2
+    exit 1
 fi
 
 if [ -d "$APP_DIR/usr/lib" ]; then
     export LD_LIBRARY_PATH="$APP_DIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
-if [ -d "$APP_DIR/usr/plugins" ]; then
-    export QT_PLUGIN_PATH="$APP_DIR/usr/plugins"
-fi
 
-unset DISPLAY
-if [ "${1:-}" = "--self-test" ]; then
-    export QT_QPA_PLATFORM=offscreen
-else
-    export QT_QPA_PLATFORM=wayland
-fi
+export GDK_BACKEND="${GDK_BACKEND:-wayland,x11}"
 exec "$APP_DIR/usr/bin/7zlaf-studio" "$@"

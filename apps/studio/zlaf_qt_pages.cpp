@@ -477,8 +477,7 @@ void ManualMetadataSearchWidget::showEvent(QShowEvent *event) {
 
 void ManualMetadataSearchWidget::update_buttons() {
     if (!isVisible()) return;
-    const bool busy = media_->has_job(QStringLiteral("Task")) ||
-                      media_->has_job(QStringLiteral("ManualArtPreview"));
+    const bool busy = media_->has_job(QStringLiteral("Task"));
     setEnabledIfChanged(query_edit_, !busy);
     setEnabledIfChanged(provider_combo_, !busy);
     setEnabledIfChanged(search_button_, !busy);
@@ -942,7 +941,7 @@ bool DiscPage::profile_should_be_enabled(bool busy) const {
 void DiscPage::update_format_ui() {
     const bool is_7z = selected_output_format() == QStringLiteral("7zlaf");
     const bool is_fast = selected_read_mode() == QStringLiteral("fast");
-    const bool busy = media_->has_job(QStringLiteral("Task")) || media_->has_job(QStringLiteral("DiscMonitor"));
+    const bool busy = media_->has_job(QStringLiteral("Task"));
     const bool prof_en = profile_should_be_enabled(busy);
     profile_->setEnabled(prof_en);
     profile_label_->setEnabled(prof_en);
@@ -979,7 +978,7 @@ void DiscPage::showEvent(QShowEvent *event) {
 
 void DiscPage::update_buttons() {
     if (!isVisible()) return;
-    const bool busy = media_->has_job(QStringLiteral("Task")) || media_->has_job(QStringLiteral("DiscMonitor"));
+    const bool busy = media_->has_job(QStringLiteral("Task"));
     for (auto *b : buttons_) setEnabledIfChanged(b, !busy);
     setEnabledIfChanged(drives_, !busy);
     setEnabledIfChanged(read_mode_, !busy);
@@ -994,7 +993,6 @@ void DiscPage::update_buttons() {
     setEnabledIfChanged(manual_search_toggle_, !busy);
     setEnabledIfChanged(cancel_button_, busy || media_->has_job(QStringLiteral("ManualArtPreview")));
     manual_search_->update_buttons();
-    if (on_disc_state_changed_) on_disc_state_changed_();
 }
 
 void DiscPage::select_drive(const QString &device) {

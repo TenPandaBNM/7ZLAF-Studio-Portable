@@ -35,7 +35,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Install native C11/C++23 & Qt 6 build dependencies
+      - name: Install native C11/C++23 & GTK3/X11 build dependencies
         if: matrix.language == 'c-cpp'
         run: |
           sudo apt-get update
@@ -47,9 +47,17 @@ jobs:
             ninja-build \
             pkg-config \
             python3 \
-            qt6-base-dev \
-            qt6-wayland \
-            libqt6svg6-dev \
+            libgtk-3-dev \
+            libgdk-pixbuf-2.0-dev \
+            libfreetype-dev \
+            libfontconfig1-dev \
+            libpng-dev \
+            zlib1g-dev \
+            libx11-dev \
+            libxinerama-dev \
+            libxrender-dev \
+            libxft-dev \
+            libxext-dev \
             libasound2-dev \
             libcurl4-openssl-dev \
             liblzma-dev
@@ -74,12 +82,12 @@ jobs:
           build-mode: ${{ matrix.build-mode }}
           config-file: ./.github/codeql/codeql-config.yml
 
-      - name: Build Native C11/C++23 Core, CLI & Qt 6 Studio
+      - name: Build Native C11/C++23 Core, CLI & Unified Ultimate++ Studio
         if: matrix.language == 'c-cpp'
         env:
           CC: gcc-14
           CXX: g++-14
-        run: python3 scripts/build.py
+        run: python3 scripts/build.py --ui upp
 
       - name: Build Android (Gradle)
         if: matrix.language == 'java-kotlin'

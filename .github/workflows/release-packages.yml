@@ -1,4 +1,4 @@
-name: Build Linux & Android Release Packages
+name: Build Windows, Linux & Android Release Packages
 
 on:
   push:
@@ -7,19 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Git tag to create or update as a Draft GitHub pre-release'
+        description: 'Git tag to create or update as a GitHub pre-release'
         required: false
         type: string
+      draft_only:
+        description: 'Keep release as Draft instead of publishing live'
+        required: false
+        default: false
+        type: boolean
       reuse_artifact_run_id:
         description: 'Optional earlier workflow run ID to reuse linux-x86_64-packages from'
-        required: false
-        type: string
-      msi_sha256:
-        description: 'Optional 64-hex SHA-256 of Windows x64 MSI to include in SHA256SUMS.txt'
-        required: false
-        type: string
-      apk_sha256:
-        description: 'Optional 64-hex SHA-256 override for Android APK in SHA256SUMS.txt'
         required: false
         type: string
 
@@ -28,8 +25,61 @@ permissions:
   actions: read
 
 jobs:
+  windows-msi:
+    name: Build & Audit Windows x64 MSI (Ultimate++)
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up .NET 8 & WiX Toolset v5.0.2
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          $wix = Join-Path $HOME '.dotnet\tools\wix.exe'
+          & $wix extension add -g WixToolset.UI.wixext/5.0.2
+
+      - name: Set up MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build pure C11/C++23 Ultimate++ Studio, CLI & run CTest
+        run: python scripts/build.py --ui upp --test
+
+      - name: Build & verify MSI-only Windows x64 installer
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\build_msi.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\test_msi.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/audit_artifacts.py --msi-stage packaging/windows/build/msi-stage --allow-missing --out-dir "$env:RUNNER_TEMP\win-audit"
+
+      - name: Compute Windows MSI SHA-256 checksum
+        run: |
+          $msi = Get-Item packaging\windows\dist\7ZLAF-Studio-*-x64.msi | Select-Object -First 1
+          if (-not $msi) { throw "Windows MSI not found in packaging\windows\dist" }
+          $hash = (Get-FileHash -LiteralPath $msi.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($msi.Name)" | Set-Content -LiteralPath packaging\windows\dist\SHA256SUMS-windows.txt -Encoding ascii
+          Get-Content packaging\windows\dist\SHA256SUMS-windows.txt
+
+      - name: Upload Windows MSI artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: windows-x64-msi-package
+          path: |
+            packaging/windows/dist/7ZLAF-Studio-*-x64.msi
+            packaging/windows/dist/SHA256SUMS-windows.txt
+          if-no-files-found: error
+
   linux-packages:
-    name: Build Linux x86_64 AppImage & Flatpak
+    name: Build Linux x86_64 AppImage & Flatpak (Ultimate++)
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -50,7 +100,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: packaging/linux/dist
 
-      - name: Install native C++23, Qt 6 Wayland, AppImage & Flatpak dependencies
+      - name: Install native C11/C++23, GTK3/Wayland/X11, AppImage & Flatpak dependencies
         if: ${{ inputs.reuse_artifact_run_id == '' }}
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
@@ -64,10 +114,17 @@ jobs:
             ninja-build \
             pkg-config \
             python3 \
-            qt6-base-dev \
-            qt6-wayland \
-            libqt6svg6 \
-            qt6-image-formats-plugins \
+            libgtk-3-dev \
+            libgdk-pixbuf-2.0-dev \
+            libfreetype-dev \
+            libfontconfig1-dev \
+            libpng-dev \
+            zlib1g-dev \
+            libx11-dev \
+            libxinerama-dev \
+            libxrender-dev \
+            libxft-dev \
+            libxext-dev \
             libasound2-dev \
             libcurl4-openssl-dev \
             liblzma-dev \
@@ -75,34 +132,14 @@ jobs:
             flatpak-builder \
             desktop-file-utils \
             file \
-            curl
+            curl \
+            xvfb
 
-      - name: Install latest available Qt 6 via aqtinstall
+      - name: Build native C11/C++23 Unified Ultimate++ Linux binaries & run CTest
         if: ${{ inputs.reuse_artifact_run_id == '' }}
-        run: |
-          set -euo pipefail
-          python3 -m pip install --user 'aqtinstall>=3.1'
-          AQT_ROOT="$RUNNER_TEMP/Qt"
-          QT_VER="$(python3 -m aqt list-qt linux desktop \
-            | tr ' ' '\n' | grep -E '^6\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
-          test -n "$QT_VER"
-          echo "Selected Qt ${QT_VER} (latest listed for linux desktop)"
-          python3 -m aqt install-qt linux desktop "$QT_VER" linux_gcc_64 -O "$AQT_ROOT" -m qtimageformats
-          QT_PREFIX="$(find "$AQT_ROOT" -type f -path '*/gcc_64/bin/qmake' | head -n 1 | xargs -r dirname | xargs -r dirname)"
-          if [[ -z "$QT_PREFIX" || ! -d "$QT_PREFIX" ]]; then
-            QT_PREFIX="$(echo "$AQT_ROOT"/*/gcc_64)"
-          fi
-          test -d "$QT_PREFIX"
-          echo "CMAKE_PREFIX_PATH=$QT_PREFIX" >> "$GITHUB_ENV"
-          echo "PATH=$QT_PREFIX/bin:$PATH" >> "$GITHUB_ENV"
-          echo "ZLAF_AQT_QT_ROOT=$QT_PREFIX" >> "$GITHUB_ENV"
-          echo "ZLAF_AQT_QT_VERSION=$QT_VER" >> "$GITHUB_ENV"
+        run: xvfb-run -a python3 scripts/build.py --ui upp --test
 
-      - name: Build native C11/C++23 Linux binaries & run CTest verification suite
-        if: ${{ inputs.reuse_artifact_run_id == '' }}
-        run: python3 scripts/build.py --test
-
-      - name: Stage LGPL-3.0 Qt 6 Wayland runtime & build Linux x86_64 AppImage
+      - name: Build & Audit Linux x86_64 AppImage
         if: ${{ inputs.reuse_artifact_run_id == '' }}
         run: |
           set -euo pipefail
@@ -114,70 +151,20 @@ jobs:
           echo "${APPIMAGETOOL_SHA256}  ${APPIMAGETOOL_BIN}" | sha256sum -c -
           chmod +x "$APPIMAGETOOL_BIN"
 
-          QT_PREFIX="${ZLAF_AQT_QT_ROOT:-}"
-          if [[ -z "$QT_PREFIX" || ! -d "$QT_PREFIX" ]]; then
-            QT_PREFIX="$(qmake6 -query QT_INSTALL_PREFIX)"
-          fi
-          QT_LIBS="$QT_PREFIX/lib"
-          QT_PLUGINS="$QT_PREFIX/plugins"
-          if [[ ! -d "$QT_LIBS" ]]; then
-            QT_LIBS="$(qmake6 -query QT_INSTALL_LIBS)"
-            QT_PLUGINS="$(qmake6 -query QT_INSTALL_PLUGINS)"
-          fi
-          QT_STAGE="$RUNNER_TEMP/qt6-wayland-runtime"
-          mkdir -p "$QT_STAGE/lib" "$QT_STAGE/plugins"
-          if [[ -d "$QT_PREFIX/sbom" ]]; then
-            cp -a "$QT_PREFIX/sbom" "$QT_STAGE/sbom"
-          fi
-
-          for mod in Core Gui Widgets DBus Network OpenGL Svg WaylandClient WaylandEglClientHwIntegration WlShellIntegration; do
-            cp -a "$QT_LIBS"/libQt6${mod}.so* "$QT_STAGE/lib/" 2>/dev/null || true
-          done
-
-          for pdir in platforms wayland-shell-integration wayland-graphics-integration-client wayland-decoration-client imageformats iconengines tls; do
-            if [[ -d "$QT_PLUGINS/$pdir" ]]; then
-              cp -a "$QT_PLUGINS/$pdir" "$QT_STAGE/plugins/"
-            fi
-          done
-          rm -f \
-            "$QT_STAGE/plugins/platforms/libqxcb.so" \
-            "$QT_STAGE/plugins/platforms/libqlinuxfb.so" \
-            "$QT_STAGE/plugins/platforms/libqvnc.so" \
-            "$QT_STAGE/plugins/imageformats/libqtiff.so"
-
-          # Bundle permissive non-driver leaf dependencies (ICU, JPEG, WebP/sharpyuv, PNG, xkbcommon, PCRE2, b2, md4c, double-conversion)
-          for pass in 1 2; do
-            while IFS= read -r resolved; do
-              base="$(basename "$resolved")"
-              case "$base" in
-                libicu*.so*|libdouble-conversion.so*|libb2.so*|libmd4c.so*|libpcre2-16.so*|libjpeg.so*|libwebp*.so*|libsharpyuv.so*|libpng16.so*|libxkbcommon.so*)
-                  dest="$QT_STAGE/lib/$base"
-                  [[ "$resolved" -ef "$dest" ]] || cp -aL "$resolved" "$dest"
-                  ;;
-              esac
-            done < <(
-              ldd build/7zlaf-studio "$QT_STAGE"/lib/*.so* "$QT_STAGE"/plugins/*/*.so 2>/dev/null \
-                | awk '/=> \// { print $3 }' \
-                | sort -u
-            )
-          done
-
-          python3 scripts/audit_artifacts.py --linux-stage "$QT_STAGE" --allow-missing --out-dir "$RUNNER_TEMP/linux-audit"
-
-          ZLAF_QT_RUNTIME_DIR="$QT_STAGE" APPIMAGETOOL="$APPIMAGETOOL_BIN" \
+          ZLAF_AUDIT_STAGE=1 ZLAF_AUDIT_OUT_DIR="$RUNNER_TEMP/linux-audit" APPIMAGETOOL="$APPIMAGETOOL_BIN" \
             bash packaging/linux/build_linux_appimage.sh
 
           APPIMAGE_PATH="$(ls -1 packaging/linux/dist/*.AppImage | head -n 1)"
           test -f "$APPIMAGE_PATH"
           chmod +x "$APPIMAGE_PATH"
-          APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE_PATH" --self-test
+          xvfb-run -a env APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE_PATH" --self-test
 
-      - name: Build Linux x86_64 Flatpak (org.kde.Platform 6.11)
+      - name: Build Linux x86_64 Flatpak (org.freedesktop.Platform 24.08)
         if: ${{ inputs.reuse_artifact_run_id == '' }}
         run: |
           set -euo pipefail
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y --noninteractive flathub org.kde.Platform//6.11 org.kde.Sdk//6.11
+          flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
           ZLAF_FLATPAK_USER=1 ZLAF_FLATPAK_DISABLE_ROFILES=1 \
             bash packaging/linux/build_linux_flatpak.sh
           FLATPAK_PATH="$(ls -1 packaging/linux/dist/*.flatpak | head -n 1)"
@@ -244,13 +231,19 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    name: Publish Draft GitHub Pre-Release
-    needs: [linux-packages, android-apk]
+    name: Publish GitHub Pre-Release (MSI, AppImage, Flatpak & APK)
+    needs: [windows-msi, linux-packages, android-apk]
     if: ${{ github.ref_type == 'tag' || inputs.release_tag != '' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - name: Download built Windows MSI package
+        uses: actions/download-artifact@v5
+        with:
+          name: windows-x64-msi-package
+          path: release-dist
+
       - name: Download built Linux packages
         uses: actions/download-artifact@v5
         with:
@@ -263,12 +256,11 @@ jobs:
           name: android-apk-package
           path: release-dist
 
-      - name: Create or Update Draft GitHub Pre-Release
+      - name: Create or Update GitHub Pre-Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.release_tag }}
-          MSI_SHA256: ${{ inputs.msi_sha256 }}
-          APK_SHA256: ${{ inputs.apk_sha256 }}
+          DRAFT_ONLY: ${{ inputs.draft_only }}
         run: |
           set -euo pipefail
           TAG=""
@@ -279,79 +271,78 @@ jobs:
           fi
           test -n "$TAG"
 
-          if [[ -n "${MSI_SHA256:-}" ]] && ! [[ "${MSI_SHA256}" =~ ^[0-9a-fA-F]{64}$ ]]; then
-            echo "ERROR: msi_sha256 must be an exact 64-character hex SHA-256 digest." >&2
-            exit 1
-          fi
-          if [[ -n "${APK_SHA256:-}" ]] && ! [[ "${APK_SHA256}" =~ ^[0-9a-fA-F]{64}$ ]]; then
-            echo "ERROR: apk_sha256 must be an exact 64-character hex SHA-256 digest." >&2
-            exit 1
-          fi
-
           cd release-dist
+          MSI_FILE="$(basename "$(ls -1 7ZLAF-Studio-*-x64.msi | head -n 1)")"
           APPIMAGE_FILE="$(basename "$(ls -1 *.AppImage | head -n 1)")"
           FLATPAK_FILE="$(basename "$(ls -1 *.flatpak | head -n 1)")"
           APK_FILE="$(basename "$(ls -1 7ZLAF-Player-V*.apk | head -n 1)")"
+
+          MSI_SHA="$(sha256sum "$MSI_FILE" | awk '{print $1}')"
           APPIMAGE_SHA="$(sha256sum "$APPIMAGE_FILE" | awk '{print $1}')"
           FLATPAK_SHA="$(sha256sum "$FLATPAK_FILE" | awk '{print $1}')"
-          BUILT_APK_SHA="$(sha256sum "$APK_FILE" | awk '{print $1}')"
-          FINAL_APK_SHA="${BUILT_APK_SHA}"
-          if [[ -n "${APK_SHA256:-}" ]]; then
-            FINAL_APK_SHA="${APK_SHA256,,}"
-          fi
+          APK_SHA="$(sha256sum "$APK_FILE" | awk '{print $1}')"
 
-          sha256sum "$APPIMAGE_FILE" "$FLATPAK_FILE" > SHA256SUMS.txt
-          if [[ -n "${MSI_SHA256:-}" ]]; then
-            printf '%s  7ZLAF-Studio-0.0.6.1-beta5-x64.msi\n' "${MSI_SHA256,,}" >> SHA256SUMS.txt
-          fi
-          printf '%s  %s\n' "$FINAL_APK_SHA" "$APK_FILE" >> SHA256SUMS.txt
+          sha256sum "$MSI_FILE" "$APPIMAGE_FILE" "$FLATPAK_FILE" "$APK_FILE" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-          TITLE="7ZLAF Studio 0.0.6.1-beta5 | Beta 5 — Security & Hardware Audit Remediation (C++23 & Android 0.0.0.5-a)"
+          TITLE="7ZLAF Studio 0.0.6.1-beta5 | Beta 5 — Unified C++23 Ultimate++ Desktop UI, Security Audit & Android 0.0.0.5-a"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES_FILE" <<EOF
-          ## 7ZLAF Studio \`0.0.6.1-beta5\` — Beta 5 (Audit Remediation & Hardware Hardening)
+          ## 7ZLAF Studio \`0.0.6.1-beta5\` — Beta 5 (Unified Ultimate++ Desktop UI & Hardware Hardening)
 
-          **Beta 5** of the native **C11/C++23 + Qt 6** rewrite line (\`0.0.6.1-beta5\`, MSI \`ProductVersion\` \`0.6.13\`), published alongside **7ZLAF Player for Android** (\`0.0.0.5-a\`).
+          **Beta 5** of the native **C11/C++23** rewrite line (\`0.0.6.1-beta5\`, MSI \`ProductVersion\` \`0.6.13\`), unifying **Windows x64** and **Linux x86_64** onto a single pure-C++ **Ultimate++ \`v2026.1\` (\`BSD-2-Clause\`)** desktop frontend with **SVG Repo Orchid (\`MIT\`)** vector icons over decoupled \`zlaf_studio_logic\`, published alongside **7ZLAF Player for Android** (\`0.0.0.5-a\`).
 
           ### Highlights
-          - **Codec & ABI Security Hardening (\`lib7zlaf\`):** Bounded LZMA2 dictionary and output caps, strict \`.7ZART\` v3 SOF & PNG header validation, Linux ALSA \`S24_LE\` LSB staging, UTF-8 codepoint metadata similarity, and Windows reserved device-stem rejection.
-          - **Packaging & Offline Sandboxing:** Offline Flatpak \`xz\` \`v5.8.5\` source staging (no build-time \`--share=network\`), AppImage Qt 6 SPDX + system library copyright bundling, and Windows MSI unplugged-drive \`CostFinalize\` resilience + MSVC 14.44+ runtime check.
-          - **Android \`0.0.0.5-a\` DAP & Tablet Hardening:** Disk-streamed \`.7ZLAF\` PCM decode eliminating \`128 MiB\` heap OOMs, Media3 \`MediaController\` background rotation survival, HiBy M500 360x640 adaptive transport dock, Kindle Fire HD 8 portrait layout, lock-free biquad EQ updates, and streaming \`.7ZLAF\` v5 SAF tag editing.
+          - **Unified Cross-Platform Ultimate++ \`v2026.1\` (\`BSD-2-Clause\`) Desktop UI:** Retires the ~41 MB Qt 6 \`LGPL-3.0\` DLL/plugin runtime across Windows (\`~4.2 MB\` self-contained executable + \`7zlaf_core.dll\` MSI) and Linux (\`AppImage\` & lightweight \`org.freedesktop.Platform//24.08\` \`Flatpak\` via GTK3 \`wayland,x11\`), with theme-tinted vector SVG icons from **SVG Repo** (\`Orchid Line Interface Icons\`, \`MIT\`), uninterrupted focus-safe text/dropdown editing, Win32 SMTC + taskbar controls, DWM Mica + Frutiger Aero glass, and \`gdk-pixbuf\` / WIC \`.7ZART\` artwork decoding.
+          - **Codec & ABI Security Hardening (\`lib7zlaf\`):** Bounded LZMA2 dictionary and output caps (\`xz\` \`v5.8.5\`), strict \`.7ZART\` v3 SOF & PNG header validation, Linux ALSA \`S24_LE\` LSB staging, UTF-8 codepoint metadata similarity, Windows reserved device-stem rejection, and MSI unplugged-drive \`CostFinalize\` resilience + MSVC 14.44+ runtime check (**Microsoft Visual C++ 2015–2022 Redistributable x64** prerequisite).
+          - **Android \`0.0.0.5-a\` Universal Hardware-Aware Playback:** Hardware-scaled progressive \`.7ZLAF\` decode across 4-core to 8+-core devices, disk-streamed Hi-Res PCM playback eliminating \`128 MiB\` heap OOMs and pause/resume jump bugs, unified Android Settings/About/Changelog/Licences menu, and Android 8+ to 16+ Dark/Light design schemes with live preview cards (verified on HiBy M500, Kindle Fire HD 8, and Galaxy S26 Ultra).
 
           ### Package Checksums (SHA-256)
           | Package | Platform | SHA-256 |
           |---|---|---|
+          | \`${MSI_FILE}\` | Windows 10/11 x64 (MSI only) | \`${MSI_SHA}\` |
+          | \`${APPIMAGE_FILE}\` | Linux x86_64 (AppImage, GTK3 Wayland/X11) | \`${APPIMAGE_SHA}\` |
+          | \`${FLATPAK_FILE}\` | Linux x86_64 (Flatpak \`org.freedesktop.Platform//24.08\`) | \`${FLATPAK_SHA}\` |
+          | \`${APK_FILE}\` | Android 8.0+ (\`minSdk 26\`) | \`${APK_SHA}\` |
           EOF
 
-          if [[ -n "${MSI_SHA256:-}" ]]; then
-            printf '| `7ZLAF-Studio-0.0.6.1-beta5-x64.msi` | Windows 10/11 x64 | `%s` |\n' "${MSI_SHA256,,}" >> "$NOTES_FILE"
+          DRAFT_FLAG=()
+          if [[ "${DRAFT_ONLY:-false}" == "true" ]]; then
+            DRAFT_FLAG=(--draft)
           fi
-          printf '| `%s` | Linux x86_64 (Wayland AppImage) | `%s` |\n' "$APPIMAGE_FILE" "$APPIMAGE_SHA" >> "$NOTES_FILE"
-          printf '| `%s` | Linux x86_64 (Flatpak `org.kde.Platform//6.11`) | `%s` |\n' "$FLATPAK_FILE" "$FLATPAK_SHA" >> "$NOTES_FILE"
-          printf '| `%s` | Android 8.0+ (`minSdk 26`) | `%s` |\n' "$APK_FILE" "$FINAL_APK_SHA" >> "$NOTES_FILE"
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release edit "$TAG" \
-              --repo "$GITHUB_REPOSITORY" \
-              --draft \
-              --prerelease \
-              --title "$TITLE" \
-              --notes-file "$NOTES_FILE"
             gh release upload "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
+              "$MSI_FILE" \
               "$APPIMAGE_FILE" \
               "$FLATPAK_FILE" \
               "$APK_FILE" \
               SHA256SUMS.txt \
               --clobber
+            if [[ "${DRAFT_ONLY:-false}" == "true" ]]; then
+              gh release edit "$TAG" \
+                --repo "$GITHUB_REPOSITORY" \
+                --draft \
+                --prerelease \
+                --title "$TITLE" \
+                --notes-file "$NOTES_FILE"
+            else
+              gh release edit "$TAG" \
+                --repo "$GITHUB_REPOSITORY" \
+                --draft=false \
+                --prerelease \
+                --title "$TITLE" \
+                --notes-file "$NOTES_FILE"
+            fi
           else
             gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
-              --draft \
+              "${DRAFT_FLAG[@]}" \
               --prerelease \
               --title "$TITLE" \
               --notes-file "$NOTES_FILE" \
+              "$MSI_FILE" \
               "$APPIMAGE_FILE" \
               "$FLATPAK_FILE" \
               "$APK_FILE" \

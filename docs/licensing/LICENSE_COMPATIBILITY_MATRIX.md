@@ -1,7 +1,8 @@
 # Project licence compatibility matrix (`0.0.6.1-beta5` post-remediation)
 
-**Updated:** 2026-12-09. Following the removal of GPL-2.0+ `Mutagen`, GPL-3.0 `Qt6VirtualKeyboard`, nonfree Linux `ffmpeg.bin`, and Android LGPLv3 `ffmpeg-kit-min` on `7ZLAF-in-C-Major`, the active third-party dependency stack consists solely of:
-- **Desktop (`7ZLAF-Studio` & `7zlaf-cli`):** `0BSD` (`liblzma`), `MIT` (`lfreist/hwinfo`), `BSD-3-Clause` (PCI IDs), and **dynamically linked** `LGPL-3.0` Qt 6 shared libraries (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg` & standard plugins).
+**Updated:** 2026-12-15. Following the Windows migration to statically linked **Ultimate++ (`v2026.1`, `BSD-2-Clause`)** (see [ADR-001](../adr/ADR-001-desktop-ui-toolkit.md)) and earlier removal of GPL-2.0+ `Mutagen`, GPL-3.0 `Qt6VirtualKeyboard`, nonfree Linux `ffmpeg.bin`, and Android LGPLv3 `ffmpeg-kit-min`, the active third-party dependency stack consists solely of:
+- **Windows Desktop (`7ZLAF-Studio.exe` & `7zlaf-cli.exe`):** 100% permissive static/in-process stack — `BSD-2-Clause` (`Ultimate++ v2026.1`, `LZ4`, `xxHash`), `0BSD` (`liblzma`), `MIT` (`lfreist/hwinfo`), `BSD-3-Clause` (PCI IDs), `Zlib` (`zlib`), and `libpng-2.0` (`libpng`) — **zero LGPL/GPL runtime DLLs shipped**.
+- **Linux Desktop (`7zlaf-studio` & `7zlaf-cli` on native Wayland):** `0BSD` (`liblzma`), `MIT` (`lfreist/hwinfo`), `BSD-3-Clause` (PCI IDs), and **dynamically linked** `LGPL-3.0` Qt 6 Wayland shared libraries (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg`, `Qt6WaylandClient` & standard plugins).
 - **Android (`7ZLAF Player`):** `0BSD` (`org.tukaani:xz`) and `Apache-2.0` (AndroidX, Jetpack Compose, Media3, Kotlin).
 
 Subject to confirming first-party contributor/artwork ownership and online API terms (not legal advice):

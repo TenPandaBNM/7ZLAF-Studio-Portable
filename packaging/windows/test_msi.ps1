@@ -148,6 +148,14 @@ Check ($directories -notcontains 'PREVIEWFOLDER') 'Unexpected legacy PREVIEWFOLD
 $launchConditions = @(Rows 'SELECT `Condition` FROM `LaunchCondition`' 1 | ForEach-Object { $_[0] })
 Check ([bool]($launchConditions -match 'VCREDIST_X64_OK')) 'Missing VC++ 14.44+ Redistributable LaunchCondition'
 
+# Verify MajorUpgrade table & RemoveExistingProducts action so upgrading from older Qt 6 MSIs removes all legacy Qt6*.dll / platforms\ components cleanly
+$upgradeRows = @(Rows 'SELECT `UpgradeCode`, `VersionMin`, `VersionMax`, `Attributes` FROM `Upgrade`' 4)
+Check ($upgradeRows.Count -ge 1) 'Missing Upgrade table rows for MajorUpgrade cleanup of prior Qt6 MSI components'
+Check ([bool]($upgradeRows | Where-Object { $_[0] -eq '{6C9F0F19-76AF-4B10-8AE5-14654E2CB56C}' -and $_[2] -eq '0.6.13' })) 'Missing MajorUpgrade rule targeting prior < 0.6.13 installations'
+$execActions = @(Rows 'SELECT `Action` FROM `InstallExecuteSequence`' 1 | ForEach-Object { $_[0] })
+Check ($execActions -contains 'FindRelatedProducts') 'Missing FindRelatedProducts in InstallExecuteSequence'
+Check ($execActions -contains 'RemoveExistingProducts') 'Missing RemoveExistingProducts in InstallExecuteSequence (required to purge old Qt6*.dll on upgrade)'
+
 $features = @(Rows 'SELECT `Feature` FROM `Feature`' 1 | ForEach-Object { $_[0] })
 Check ($features -contains 'MainFeature') 'Missing MainFeature'
 Check ($features -notcontains 'PreviewFeature') 'Unexpected legacy PreviewFeature'
@@ -176,23 +184,33 @@ $cliExes = @($files | Where-Object { $_ -match '(^|\|)7zlaf-cli\.exe$' })
 Check ($cliExes.Count -eq 1) "Expected single 7zlaf-cli.exe in MSI (no duplicate from AppFiles), found $($cliExes.Count)"
 Check ([bool](-not ($files -match '(^|\|)7ZLAF Qt Preview\.exe$'))) 'Unexpected legacy 7ZLAF Qt Preview.exe in Windows installer'
 Check ([bool](-not ($files -match '(^|\|)(_tkinter\.pyd|tcl86t\.dll|tk86t\.dll|python3.*\.dll|Qt6VirtualKeyboard\.dll|dxcompiler\.dll|dxil\.dll)$'))) 'Unexpected Python, Tcl/Tk, GPL QtVirtualKeyboard, or DirectX shader compiler runtime bundled in native C++23 MSI'
-Check ([bool]($files -match '(^|\|)qwindows\.dll$')) 'Missing required Qt Windows platform plugin platforms\qwindows.dll in MSI payload'
-Check ([bool](-not ($files -match '(^|\|)qoffscreen\.dll$'))) 'Unexpected platforms\qoffscreen.dll in MSI payload (CI-only plugin; GUI installs need qwindows.dll)'
+Check ([bool](-not ($files -match '(^|\|)qoffscreen\.dll$'))) 'Unexpected platforms\qoffscreen.dll in MSI payload (CI-only plugin)'
 foreach ($name in @(
-	'7zlaf_core.dll', '7zlaf-cli.exe', 'Qt6Widgets.dll',
+	'7zlaf_core.dll', '7zlaf-cli.exe',
 	'full-changelog.html', 'default-album-art.png',
-	'LICENSE.txt', 'NOTICE.txt', 'LGPL-3.0.txt', 'GPL-3.0.txt', 'Qt6-LGPL-NOTICE.txt',
+	'LICENSE.txt', 'NOTICE.txt',
 	'liblzma-COPYING.0BSD.txt', 'lfreist-hwinfo-MIT.txt', 'PCI-IDS-LICENSE.txt', 'pci.ids-source.txt'
 )) {
 	Check ([bool]($files -match ('(^|\|)' + [regex]::Escape($name) + '$'))) "Missing required native runtime or attribution file: $name"
 }
-$requiredSpdx = @('qtbase-', 'qtimageformats-', 'qtsvg-')
-if (($directories -contains 'translations') -or [bool]($files -match '\.qm$')) {
-	$requiredSpdx += 'qttranslations-'
-}
-foreach ($spdxPrefix in $requiredSpdx) {
-	$spdxMatches = @($files | Where-Object { $_ -match ('(^|\|)' + [regex]::Escape($spdxPrefix) + '[^|]+\.spdx$') })
-	Check ($spdxMatches.Count -eq 1) "Expected single Qt 6 SPDX attribution manifest for $spdxPrefix*.spdx, found $($spdxMatches.Count)"
+$hasQtPayload = [bool]($files -match '(^|\|)Qt6Widgets\.dll$')
+if ($hasQtPayload) {
+	Check ([bool]($files -match '(^|\|)qwindows\.dll$')) 'Missing required Qt Windows platform plugin platforms\qwindows.dll in Qt MSI payload'
+	foreach ($qtLic in @('LGPL-3.0.txt', 'GPL-3.0.txt', 'Qt6-LGPL-NOTICE.txt')) {
+		Check ([bool]($files -match ('(^|\|)' + [regex]::Escape($qtLic) + '$'))) "Missing Qt license file: $qtLic"
+	}
+	$requiredSpdx = @('qtbase-', 'qtimageformats-', 'qtsvg-')
+	if (($directories -contains 'translations') -or [bool]($files -match '\.qm$')) {
+		$requiredSpdx += 'qttranslations-'
+	}
+	foreach ($spdxPrefix in $requiredSpdx) {
+		$spdxMatches = @($files | Where-Object { $_ -match ('(^|\|)' + [regex]::Escape($spdxPrefix) + '[^|]+\.spdx$') })
+		Check ($spdxMatches.Count -eq 1) "Expected single Qt 6 SPDX attribution manifest for $spdxPrefix*.spdx, found $($spdxMatches.Count)"
+	}
+} else {
+	Check ([bool](-not ($files -match '(^|\|)Qt6.*\.dll$'))) 'Unexpected Qt6*.dll in pure C++23 Ultimate++ Windows MSI payload'
+	Check ([bool](-not ($files -match '(^|\|)qwindows\.dll$'))) 'Unexpected qwindows.dll in pure C++23 Ultimate++ Windows MSI payload'
+	Check ([bool]($files -match '(^|\|)UltimatePP-BSD-2-Clause\.txt$')) 'Missing required UltimatePP-BSD-2-Clause.txt attribution in Ultimate++ Windows MSI payload'
 }
 
 $registry = @(Rows 'SELECT `Key`, `Name`, `Value` FROM `Registry`' 3 | ForEach-Object { $_ -join '|' })

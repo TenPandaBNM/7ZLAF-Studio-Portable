@@ -5,6 +5,8 @@ option(ZLAF_BUILD_CLI "Build standalone 7zlaf-cli native executable" ON)
 option(ZLAF_BUILD_GUI "Build standalone C++23 7ZLAF-Studio desktop GUI" ON)
 option(ZLAF_BUILD_TESTS "Build native C++23 CTest verification suite" ON)
 option(ZLAF_USE_SYSTEM_LZMA "Prefer system-installed liblzma before FetchContent" OFF)
+set(ZLAF_STUDIO_UI "auto" CACHE STRING "Desktop Studio UI frontend: auto, upp, qt, or win32")
+set_property(CACHE ZLAF_STUDIO_UI PROPERTY STRINGS auto upp qt win32)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -183,13 +185,95 @@ if(ZLAF_BUILD_CLI)
     endif()
 endif()
 
-if(ZLAF_BUILD_GUI AND NOT ANDROID)
-    find_package(Qt6 COMPONENTS Widgets QUIET)
-    if(Qt6Widgets_FOUND)
-        message(STATUS "Building Studio against Qt ${Qt6_VERSION}")
-        message(STATUS "Recommend the latest Qt 6 Widgets SDK available for your platform (no hard version pin).")
+# Toolkit-free C++23 Studio domain logic & OS platform bridges (built whenever GUI or Tests are enabled)
+if((ZLAF_BUILD_GUI OR ZLAF_BUILD_TESTS) AND NOT ANDROID)
+    add_library(zlaf_studio_logic STATIC
+        apps/studio/logic/studio_json.cpp
+        apps/studio/logic/studio_settings.cpp
+        apps/studio/logic/studio_track_readout.cpp
+        apps/studio/logic/studio_hydrator.cpp
+        apps/studio/logic/studio_encoder_log.cpp
+        apps/studio/logic/aero_backdrop_renderer.cpp
+        apps/studio/logic/studio_player.cpp
+    )
+    target_include_directories(zlaf_studio_logic PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/apps/studio"
+    )
+    if(WIN32)
+        set_target_properties(zlaf_studio_logic PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL"
+        )
+        target_compile_definitions(zlaf_studio_logic
+            PUBLIC ZLAF_USE_SHARED
+            PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
+        )
+        target_link_libraries(zlaf_studio_logic PUBLIC 7zlaf_core PRIVATE shell32 ole32 advapi32 user32)
+        if(MSVC)
+            target_compile_options(zlaf_studio_logic PRIVATE /W4 /utf-8 $<$<NOT:$<CONFIG:Debug>>:/O2> /EHsc)
+        endif()
+    else()
+        target_link_libraries(zlaf_studio_logic PUBLIC 7zlaf_static Threads::Threads)
+        target_compile_options(zlaf_studio_logic PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
     endif()
-    if(Qt6Widgets_FOUND)
+
+    add_library(zlaf_studio_platform STATIC
+        apps/studio/platform/win_platform_bridge.cpp
+        apps/studio/platform/linux_platform_bridge.cpp
+    )
+    target_include_directories(zlaf_studio_platform PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/apps/studio"
+    )
+    target_link_libraries(zlaf_studio_platform PUBLIC zlaf_studio_logic)
+    if(WIN32)
+        set_target_properties(zlaf_studio_platform PROPERTIES
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL"
+        )
+        target_compile_definitions(zlaf_studio_platform PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(zlaf_studio_platform PUBLIC dwmapi shell32 ole32 oleaut32 runtimeobject windowscodecs user32 gdi32)
+        if(MSVC)
+            target_compile_options(zlaf_studio_platform PRIVATE /W4 /utf-8 $<$<NOT:$<CONFIG:Debug>>:/O2> /EHsc)
+        endif()
+    else()
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(ZLAF_GDK_PIXBUF QUIET gdk-pixbuf-2.0)
+        endif()
+        if(ZLAF_GDK_PIXBUF_FOUND)
+            target_include_directories(zlaf_studio_platform SYSTEM PRIVATE ${ZLAF_GDK_PIXBUF_INCLUDE_DIRS})
+            target_compile_definitions(zlaf_studio_platform PRIVATE ZLAF_HAS_GDK_PIXBUF=1)
+            target_link_libraries(zlaf_studio_platform PUBLIC ${ZLAF_GDK_PIXBUF_LIBRARIES})
+            target_link_directories(zlaf_studio_platform PUBLIC ${ZLAF_GDK_PIXBUF_LIBRARY_DIRS})
+        endif()
+        target_compile_options(zlaf_studio_platform PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
+    endif()
+endif()
+
+if(ZLAF_BUILD_GUI AND NOT ANDROID)
+    string(TOLOWER "${ZLAF_STUDIO_UI}" ZLAF_EFF_STUDIO_UI)
+    if(ZLAF_EFF_STUDIO_UI STREQUAL "auto")
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/upp/uppsrc/CtrlLib/CtrlLib.upp" AND
+           EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/studio/upp/zlaf_upp_main.cpp")
+            set(ZLAF_EFF_STUDIO_UI "upp")
+        else()
+            find_package(Qt6 COMPONENTS Widgets QUIET)
+            if(Qt6Widgets_FOUND)
+                set(ZLAF_EFF_STUDIO_UI "qt")
+            elseif(WIN32)
+                set(ZLAF_EFF_STUDIO_UI "win32")
+            else()
+                message(FATAL_ERROR "Neither vendored Ultimate++ nor Qt6Widgets was found.")
+            endif()
+        endif()
+    endif()
+    message(STATUS "Selected 7ZLAF Studio UI frontend: ${ZLAF_EFF_STUDIO_UI} (from ZLAF_STUDIO_UI=${ZLAF_STUDIO_UI})")
+
+    if(ZLAF_EFF_STUDIO_UI STREQUAL "upp")
+        include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/UppGui.cmake")
+    elseif(ZLAF_EFF_STUDIO_UI STREQUAL "qt")
+        find_package(Qt6 COMPONENTS Widgets REQUIRED)
+        message(STATUS "Building Studio against Qt ${Qt6_VERSION}")
         set(ZLAF_QT_SOURCES
             apps/studio/zlaf_qt_studio.cpp
             apps/studio/zlaf_qt_widgets.cpp
@@ -235,7 +319,7 @@ if(ZLAF_BUILD_GUI AND NOT ANDROID)
                 "${CMAKE_CURRENT_SOURCE_DIR}/include"
                 "${CMAKE_CURRENT_SOURCE_DIR}/apps/studio"
             )
-            target_link_libraries(7ZLAF-Studio PRIVATE 7zlaf_core Qt6::Widgets dwmapi shell32 ole32 oleaut32 runtimeobject user32)
+            target_link_libraries(7ZLAF-Studio PRIVATE zlaf_studio_logic zlaf_studio_platform 7zlaf_core Qt6::Widgets dwmapi shell32 ole32 oleaut32 runtimeobject user32)
             if(MSVC)
                 target_compile_options(7ZLAF-Studio PRIVATE /W4 /utf-8 $<$<NOT:$<CONFIG:Debug>>:/O2> /EHsc)
             endif()
@@ -249,10 +333,10 @@ if(ZLAF_BUILD_GUI AND NOT ANDROID)
                 "${CMAKE_CURRENT_SOURCE_DIR}/include"
                 "${CMAKE_CURRENT_SOURCE_DIR}/apps/studio"
             )
-            target_link_libraries(7zlaf-studio PRIVATE 7zlaf_static Qt6::Widgets)
+            target_link_libraries(7zlaf-studio PRIVATE zlaf_studio_logic zlaf_studio_platform 7zlaf_static Qt6::Widgets)
             target_compile_options(7zlaf-studio PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
         endif()
-    elseif(WIN32)
+    elseif(ZLAF_EFF_STUDIO_UI STREQUAL "win32" AND WIN32)
         add_executable(7ZLAF-Studio WIN32
             apps/studio/win32/zlaf_win32_studio.cpp
             apps/studio/win32/zlaf_studio.rc
@@ -279,6 +363,8 @@ if(ZLAF_BUILD_GUI AND NOT ANDROID)
             target_compile_definitions(7ZLAF-Studio PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
             target_compile_options(7ZLAF-Studio PRIVATE /W4 /utf-8 $<$<NOT:$<CONFIG:Debug>>:/O2> /EHsc)
         endif()
+    else()
+        message(FATAL_ERROR "Unsupported ZLAF_STUDIO_UI='${ZLAF_STUDIO_UI}' for current platform.")
     endif()
 endif()
 
@@ -294,7 +380,25 @@ if(ZLAF_BUILD_TESTS)
         target_compile_options(test_lib7zlaf PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
     endif()
     add_test(NAME test_lib7zlaf COMMAND test_lib7zlaf)
-    if(TARGET 7ZLAF-Studio)
+
+    if(TARGET zlaf_studio_logic AND TARGET zlaf_studio_platform)
+        add_executable(test_studio_logic tests/cpp/test_studio_logic.cpp)
+        target_link_libraries(test_studio_logic PRIVATE zlaf_studio_logic zlaf_studio_platform)
+        if(WIN32)
+            set_target_properties(test_studio_logic PROPERTIES
+                MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL"
+            )
+            if(MSVC)
+                target_compile_definitions(test_studio_logic PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+                target_compile_options(test_studio_logic PRIVATE /W4 /utf-8 $<$<NOT:$<CONFIG:Debug>>:/O2> /EHsc)
+            endif()
+        else()
+            target_compile_options(test_studio_logic PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
+        endif()
+        add_test(NAME test_studio_logic COMMAND test_studio_logic)
+    endif()
+
+    if(TARGET 7ZLAF-Studio AND NOT ZLAF_EFF_STUDIO_UI STREQUAL "win32")
         add_test(NAME test_7zlaf_studio_gui COMMAND 7ZLAF-Studio --self-test)
     elseif(TARGET 7zlaf-studio)
         add_test(NAME test_7zlaf_studio_gui COMMAND 7zlaf-studio --self-test)
@@ -367,11 +471,18 @@ elseif(UNIX AND NOT APPLE AND NOT ANDROID)
     )
     install(FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/liblzma-COPYING.0BSD.txt"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/LGPL-3.0.txt"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/GPL-3.0.txt"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/Qt6-LGPL-NOTICE.txt"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/UltimatePP-BSD-2-Clause.txt"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/lfreist-hwinfo-MIT.txt"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/SVGRepo-Orchid-MIT.txt"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/hwinfo/PCI-IDS-LICENSE.txt"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/com.github.TenPandaBNM.ZLAFStudio"
     )
+    if(ZLAF_EFF_STUDIO_UI STREQUAL "qt")
+        install(FILES
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/LGPL-3.0.txt"
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/GPL-3.0.txt"
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/Qt6-LGPL-NOTICE.txt"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/com.github.TenPandaBNM.ZLAFStudio"
+        )
+    endif()
 endif()

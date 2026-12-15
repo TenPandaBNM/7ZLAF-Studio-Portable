@@ -153,12 +153,14 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
         self.assertIn("com.github.TenPandaBNM.ZLAFStudio.metainfo.xml", flatpak_yaml)
 
     def test_cpp_studio_honors_msi_and_linux_default_output_folder(self):
-        media_cpp = (self.REPO / "apps" / "studio" / "zlaf_qt_media.cpp").read_text(encoding="utf-8")
-        pages_cpp = (self.REPO / "apps" / "studio" / "zlaf_qt_pages.cpp").read_text(encoding="utf-8")
-        self.assertIn("Software\\\\TenPandaBNM\\\\7ZLAFStudio", media_cpp)
-        self.assertIn("OutputDirectory", media_cpp)
-        self.assertIn("has_configured_default_output_folder", media_cpp)
-        self.assertGreaterEqual(pages_cpp.count("has_configured_default_output_folder()"), 3)
+        settings_cpp = (self.REPO / "apps" / "studio" / "logic" / "studio_settings.cpp").read_text(encoding="utf-8")
+        upp_pages_cpp = (self.REPO / "apps" / "studio" / "upp" / "zlaf_upp_pages.cpp").read_text(encoding="utf-8")
+        qt_pages_cpp = (self.REPO / "apps" / "studio" / "zlaf_qt_pages.cpp").read_text(encoding="utf-8")
+        self.assertIn("Software\\\\TenPandaBNM\\\\7ZLAFStudio", settings_cpp)
+        self.assertIn("OutputDirectory", settings_cpp)
+        self.assertIn("has_configured_default_output_folder", settings_cpp)
+        self.assertGreaterEqual(upp_pages_cpp.count("has_configured_default_output_folder("), 3)
+        self.assertGreaterEqual(qt_pages_cpp.count("has_configured_default_output_folder()"), 3)
 
 
 if __name__ == "__main__":

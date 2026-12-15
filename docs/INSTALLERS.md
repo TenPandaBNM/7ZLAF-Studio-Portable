@@ -1,13 +1,13 @@
 # Installer Builds (`0.0.6.1-beta5`)
 
-Starting in `0.0.6.1-beta2-cpp` (branch `7ZLAF-in-C-Major`), the primary desktop application is a 100% native C11/C++23 + Qt 6 Widgets executable (`apps/studio/`) linked in-process against `lib7zlaf` (`7zlaf_core.dll` / `lib7zlaf_core.so` from `include/` and `src/`), with zero Python, PyInstaller, PySide6, NumPy, SciPy, OpenBLAS, GPL Mutagen, PortAudio, or Tcl/Tk runtime dependencies:
+Starting in `0.0.6.1-beta2-cpp` and enhanced in `0.0.6.1-beta5` (see [ADR-001](adr/ADR-001-desktop-ui-toolkit.md)), the primary desktop application is a 100% native C11/C++23 executable (`apps/studio/` over toolkit-free `zlaf_studio_logic` + `zlaf_studio_platform`, using statically linked `BSD-2-Clause` **Ultimate++ `v2026.1`** on Windows x64 and dynamically linked `LGPL-3.0` **Qt 6 native Wayland** on Linux x86_64) linked in-process against `lib7zlaf` (`7zlaf_core.dll` / `lib7zlaf_core.so` from `include/` and `src/`), with zero Python, PyInstaller, PySide6, NumPy, SciPy, OpenBLAS, GPL Mutagen, PortAudio, or Tcl/Tk runtime dependencies:
 
-- `CMakeLists.txt`, `include/`, `src/`, `apps/` — C11/C++23 `lib7zlaf` core, `7ZLAF-Studio` Qt 6 UI, and `7zlaf-cli`
-- `assets/` — Icons (`7zlaf-studio.ico`, `7zlaf-studio-icon.png`), `default-album-art.png`, and `full-changelog.html`
-- `third_party/` — Pinned MIT `lfreist/hwinfo` 2.0.0 CMake builder (`third_party/hwinfo/`) and `0BSD` `liblzma` license notice (`third_party/licenses/`)
+- `CMakeLists.txt`, `cmake/UppGui.cmake`, `include/`, `src/`, `apps/` — C11/C++23 `lib7zlaf` core, decoupled `zlaf_studio_logic` + `zlaf_studio_platform`, Windows Ultimate++ & Linux Qt 6 `7ZLAF-Studio` frontends (`-DZLAF_STUDIO_UI=auto|upp|qt|win32`), and `7zlaf-cli`
+- `assets/` — Icons (`7zlaf-studio.ico`, `7zlaf-studio-icon.png`, `7zlaf-studio-icon-512.png`), `default-album-art.png`, and `full-changelog.html`
+- `third_party/` — Vendored minimal `BSD-2-Clause` Ultimate++ `v2026.1` packages (`third_party/upp/uppsrc/`), pinned MIT `lfreist/hwinfo` 2.0.0 CMake builder (`third_party/hwinfo/`), and third-party license notices (`third_party/licenses/`)
 - `packaging/windows/` — WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`)
 - `packaging/linux/` — Native-Wayland Flatpak & AppImage packaging (`build_linux_flatpak.sh`, `build_linux_appimage.sh`, `linux-flatpak.yaml`)
-- `scripts/build.py` — Unified CMake + Ninja + `hwinfo` + `windeployqt` builder and CTest runner
+- `scripts/build.py` — Unified CMake + Ninja + `hwinfo` (`--ui auto|upp|qt|win32`) builder and CTest runner
 
 Following `0.0.6.0-rc1`, Windows MSI, Linux Flatpak, and Linux AppImage installers package **only** the Qt 6 Studio interface (retiring the legacy Tk/X11 UI and the separate `Qt Preview` subfolder/shortcut).
 
@@ -15,12 +15,12 @@ Following `0.0.6.0-rc1`, Windows MSI, Linux Flatpak, and Linux AppImage installe
 
 ## Windows MSI (`0.0.6.1-beta5`, run from `packaging\windows\`)
 
-1. Install CMake >= 3.22, Ninja, Visual Studio 2022/2026 C++ build tools + Windows SDK, and an official Qt 6 MSVC x64 Widgets SDK (`qtbase`, `qtimageformats`, `qtsvg`; latest available recommended; auto-detected from `QT_ROOT_DIR`, `CMAKE_PREFIX_PATH`, `F:\Qt`, or `C:\Qt`).
-2. From the repository root, build and verify the native C11/C++23 + Qt 6 suite:
+1. Install CMake >= 3.22, Ninja, and Visual Studio 2022/2026 C++ build tools + Windows SDK (no Qt SDK is required for the default Windows Ultimate++ build; an optional Qt 6 MSVC x64 SDK is only needed when testing `--ui qt`).
+2. From the repository root, build and verify the native C11/C++23 + Ultimate++ suite:
    ```powershell
    python scripts\build.py --test
    ```
-   This builds `third_party/hwinfo/prebuilt` (if not yet cached), compiles `7zlaf_core.dll`, `7ZLAF-Studio.exe`, and `7zlaf-cli.exe` into `build\`, deploys Qt 6 DLLs/plugins via `windeployqt.exe`, and runs both `test_lib7zlaf` and `test_7zlaf_studio_gui` via CTest.
+   This builds `third_party/hwinfo/prebuilt` (if not yet cached), compiles `7zlaf_core.dll`, single-executable Ultimate++ `7ZLAF-Studio.exe`, and `7zlaf-cli.exe` into `build\`, and runs `test_lib7zlaf`, `test_studio_logic`, and `test_7zlaf_studio_gui` via CTest.
 3. Install WiX Toolset CLI 5.0.2 with `dotnet tool install --global wix --version 5.0.2`, then run `wix extension add WixToolset.UI.wixext/5.0.2` inside `packaging\windows`.
 4. From `packaging\windows\`, run:
    ```powershell
@@ -53,15 +53,15 @@ See [packaging/windows/WINDOWS_BUILD.md](../packaging/windows/WINDOWS_BUILD.md).
 
 ---
 
-## Linux Native Wayland Build, Flatpak & AppImage (`0.0.6.1-beta5`)
+## Linux Build, Flatpak & AppImage (`0.0.6.1-beta5`)
 
-To compile the native C11/C++23 + Qt 6 Linux binaries (`build/7zlaf-studio` and `build/7zlaf-cli`) on x86_64 Linux:
-1. Install CMake >= 3.22, Ninja, GCC 14/15 or Clang 18+, Qt 6 Widgets + Wayland development packages (`qt6-base-dev`, `qt6-wayland`, `qt6-svg-dev`, `qt6-image-formats-plugins`), ALSA headers (`libasound2-dev`), and `libcurl` runtime (`libcurl4`).
+To compile the unified native C11/C++23 + Ultimate++ Linux binaries (`build/7zlaf-studio` and `build/7zlaf-cli`) on x86_64 Linux:
+1. Install CMake >= 3.22, Ninja, GCC 14/15 or Clang 18+, GTK3 / X11 / Fontconfig / Freetype headers (`libgtk-3-dev`, `libgdk-pixbuf-2.0-dev`, `libfreetype-dev`, `libfontconfig1-dev`, `libpng-dev`, `zlib1g-dev`, `libx11-dev`, `libxinerama-dev`, `libxrender-dev`, `libxft-dev`, `libxext-dev`), ALSA headers (`libasound2-dev`), and `libcurl` (`libcurl4-openssl-dev`).
 2. From the repository root, run:
    ```sh
-   python3 scripts/build.py --test
+   python3 scripts/build.py --ui upp --test
    ```
 
-Linux Qt builds target **native Wayland only** (`QT_QPA_PLATFORM=wayland` / `wayland-egl`, including `gamescope --expose-wayland`); X11 and XWayland (`xcb`) fallback is refused at startup. On a **fresh Linux install** (when `QSettings` has no prior keys and `setup/initial_setup_completed` is unset), `7zlaf-studio` opens the one-time **Initial Linux Setup** dialog (`apps/studio/zlaf_qt_setup.*`, also previewable manually via `--first-run-setup`) to configure the default rip/conversion output folder (`setup/default_output_dir`), Wayland color theme and client translucency, PipeWire/PulseAudio vs direct ALSA (`hw:CARD=...,DEV=...`) bit-perfect output, default V6 lossless encoder mode, CD auto-load and online HTTPS TOC lookup, and optional user `~/.local/share` `.desktop` + `.7ZLAF` MIME integration (auto-managed inside Flatpak when `FLATPAK_ID` is present). Existing Linux installations with saved `QSettings` keys skip the first-run dialog automatically on upgrade without overwriting user preferences.
+Linux Ultimate++ builds prefer **Wayland** (`flagWAYLAND` / `GDK_BACKEND=wayland,x11`, including `gamescope --expose-wayland`) with automatic X11 fallback. On a **fresh Linux install** (when `settings.json` has no prior keys and `setup/initial_setup_completed` is unset), `7zlaf-studio` opens the one-time **Initial Linux Setup** dialog (`UppFirstRunSetupDialog`, also previewable manually via `--first-run-setup`) to configure the default rip/conversion output folder, color theme, V6 parallel lossless encoder mode, CD auto-load and online HTTPS TOC lookup, and optional user `~/.local/share` `.desktop` + `.7ZLAF` MIME integration. Existing Linux installations with saved `QSettings` (`~/.config/7ZLAF Studio/Qt Preview.conf`) or `settings.json` keys migrate seamlessly and skip the first-run dialog automatically on upgrade without overwriting user preferences.
 
-The `packaging/linux/build_linux_flatpak.sh` (targeting `org.kde.Platform` `6.11`; release builds compile offline inside `org.kde.Sdk//6.11` with pre-staged `xz` `v5.8.5`) and `packaging/linux/build_linux_appimage.sh` scripts package the native C11/C++23 `build/7zlaf-studio` and `build/7zlaf-cli` binaries along with the project `LICENSE.txt` (MIT), `NOTICE.txt` caveats, and complete third-party license notices (`LGPL-3.0.txt`, `GPL-3.0.txt`, `Qt6-LGPL-NOTICE.txt`, `liblzma-COPYING.0BSD.txt`, `lfreist-hwinfo-MIT.txt`, `PCI-IDS-LICENSE.txt`, and `pci.ids-source.txt`) into `packaging/linux/dist/7ZLAF-Studio-0.0.6.1-beta5-x86_64.flatpak` and `packaging/linux/dist/7ZLAF-Studio-0.0.6.1-beta5-x86_64.AppImage`. Retired `legacy/linux_portable/` and `legacy/archives/` binary trees have been removed from the branch; see [docs/licensing/LICENSE_REVIEW.md](licensing/LICENSE_REVIEW.md).
+The `packaging/linux/build_linux_flatpak.sh` (targeting `org.freedesktop.Platform` `24.08`; release builds compile offline inside `org.freedesktop.Sdk//24.08` with pre-staged `xz` `v5.8.5`) and `packaging/linux/build_linux_appimage.sh` scripts package the native C11/C++23 `build/7zlaf-studio` and `build/7zlaf-cli` binaries along with the project `LICENSE.txt` (MIT), `NOTICE.txt` caveats, and complete third-party license notices (`UltimatePP-BSD-2-Clause.txt`, `SVGRepo-Orchid-MIT.txt`, `liblzma-COPYING.0BSD.txt`, `lfreist-hwinfo-MIT.txt`, `PCI-IDS-LICENSE.txt`, and `pci.ids-source.txt`) into `packaging/linux/dist/7ZLAF-Studio-0.0.6.1-beta5-x86_64.flatpak` and `packaging/linux/dist/7ZLAF-Studio-0.0.6.1-beta5-x86_64.AppImage`. Retired `legacy/linux_portable/` and `legacy/archives/` binary trees have been removed from the branch; see [docs/licensing/LICENSE_REVIEW.md](licensing/LICENSE_REVIEW.md).
