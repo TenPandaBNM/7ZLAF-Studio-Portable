@@ -29,9 +29,8 @@ void   TTFReader::Maxp::Serialize(TTFStream& s)
 
 void   TTFReader::Post::Serialize(TTFStream& s)
 {
-	reserved = 0;
 	s % format % italicAngle % underlinePosition % underlineThickness % isFixedPitch
-	  % reserved % minMemType42 % maxMemType42 % minMemType1 % maxMemType1;
+	  % minMemType42 % maxMemType42 % minMemType1 % maxMemType1;
 }
 
 }

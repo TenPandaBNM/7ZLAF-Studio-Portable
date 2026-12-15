@@ -795,7 +795,14 @@ int decode_v1(
     if (!checked_mul3_size(frames, ch, sw, want)) return ZLAF_ERR_CORRUPT;
 
     std::vector<uint8_t> pcm;
-    int rc = zlaf::xz_decompress(data + 23, len - 23, pcm, cancel_flag);
+    int rc = zlaf::xz_decompress(
+        data + 23,
+        len - 23,
+        pcm,
+        cancel_flag,
+        zlaf::kDefaultXzMemLimitBytes,
+        want
+    );
     if (rc != ZLAF_OK) return rc;
     if (pcm.size() < want) return ZLAF_ERR_CORRUPT;
 
@@ -883,7 +890,14 @@ int decode_v2(
         uint32_t plen = rd_u32(data + pos); pos += 4;
         if (pos + plen > len) return ZLAF_ERR_CORRUPT;
         std::vector<uint8_t> plane;
-        rc = zlaf::xz_decompress(data + pos, plen, plane, cancel_flag);
+        rc = zlaf::xz_decompress(
+            data + pos,
+            plen,
+            plane,
+            cancel_flag,
+            zlaf::kDefaultXzMemLimitBytes,
+            std::max(zlaf::kDefaultXzMaxOutputBytes, zz.size())
+        );
         if (rc != ZLAF_OK) return rc;
         pos += plen;
         size_t lim = std::min(plane.size(), zz.size());
@@ -1078,7 +1092,14 @@ int decode_v3_v4(
             uint32_t plen = rd_u32(blob_ptrs[3] + ppos); ppos += 4;
             if (ppos + plen > blob_lens[3]) return ZLAF_ERR_CORRUPT;
             std::vector<uint8_t> plane;
-            int rc = zlaf::xz_decompress(blob_ptrs[3] + ppos, plen, plane, cancel_flag);
+            int rc = zlaf::xz_decompress(
+                blob_ptrs[3] + ppos,
+                plen,
+                plane,
+                cancel_flag,
+                zlaf::kDefaultXzMemLimitBytes,
+                std::max(zlaf::kDefaultXzMaxOutputBytes, zz.size())
+            );
             if (rc != ZLAF_OK) return rc;
             ppos += plen;
             size_t lim = std::min(plane.size(), zz.size());
@@ -1361,7 +1382,14 @@ int decode_v5(
             uint32_t plen = rd_u32(blob_ptrs[3] + ppos); ppos += 4;
             if (ppos + plen > blob_lens[3]) return ZLAF_ERR_CORRUPT;
             std::vector<uint8_t> plane;
-            int rc = zlaf::xz_decompress(blob_ptrs[3] + ppos, plen, plane, cancel_flag);
+            int rc = zlaf::xz_decompress(
+                blob_ptrs[3] + ppos,
+                plen,
+                plane,
+                cancel_flag,
+                zlaf::kDefaultXzMemLimitBytes,
+                std::max(zlaf::kDefaultXzMaxOutputBytes, zz.size())
+            );
             if (rc != ZLAF_OK) return rc;
             ppos += plen;
             size_t lim = std::min(plane.size(), zz.size());

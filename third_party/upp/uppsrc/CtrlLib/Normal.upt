@@ -19,7 +19,7 @@ using namespace Upp;
 using namespace Upp;<:.:>
 <:?myapp:>
 struct MyApp : TopWindow {
-	void Paint(Draw& w) override;
+	void Paint(Draw& w) override { w.DrawRect(GetSize(), SColorPaper()); }
 };
 <:.:>
 GUI_APP_MAIN

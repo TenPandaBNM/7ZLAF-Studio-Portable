@@ -14,16 +14,17 @@ void ImageGdk::Free()
 
 bool ImageGdk::Set(const Image& m)
 {
-	Free();
 	if(m.GetSerialId() != img.GetSerialId()) {
-		img = Unmultiply(m);
+		Free();
+		img = m;
 		if(!IsNull(img)) {
+			Image straight = Unmultiply(img);
 			Size sz = img.GetSize();
 			pixbuf = gdk_pixbuf_new(GDK_COLORSPACE_RGB, true, 8, sz.cx, sz.cy);
 			byte *l = (byte *)gdk_pixbuf_get_pixels(pixbuf);
 			int stride = gdk_pixbuf_get_rowstride(pixbuf);
 			for(int y = 0; y < sz.cy; y++) {
-				const RGBA *s = img[y];
+				const RGBA *s = straight[y];
 				const RGBA *e = s + sz.cx;
 				byte *t = l;
 				while(s < e) {

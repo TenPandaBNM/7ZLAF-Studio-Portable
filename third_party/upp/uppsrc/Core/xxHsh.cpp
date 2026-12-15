@@ -12,6 +12,7 @@ xxHashStream::xxHashStream(dword seed)
 
 void xxHashStream::Reset(dword seed)
 {
+	Flush();
 	XXH32_reset((XXH32_state_t *)context, seed);
 }
 
@@ -46,6 +47,7 @@ xxHash64Stream::xxHash64Stream(dword seed)
 
 void xxHash64Stream::Reset(dword seed)
 {
+	Flush();
 	XXH64_reset((XXH64_state_t *)context, seed);
 }
 

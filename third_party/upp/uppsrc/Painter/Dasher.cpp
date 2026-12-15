@@ -41,9 +41,16 @@ void Dasher::Init(const Vector<double>& p, double distance)
 {
 	pattern = &p;
 	sum = Sum(p);
-	if(sum == 0)
+	for(double v : p)
+		if(v < 0) {
+			sum = 0;
+			return;
+		}
+	if(sum <= 0) {
+		sum = 0;
 		return;
-	distance -= int(distance / sum) * sum;
+	}
+	distance -= floor(distance / sum) * sum;
 	patterni = 0;
 	flag = false;
 	for(;;) {

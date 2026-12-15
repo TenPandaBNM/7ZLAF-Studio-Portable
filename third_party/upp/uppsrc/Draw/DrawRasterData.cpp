@@ -23,6 +23,10 @@ void cDrawRasterData::Open(const String& data, int _cx, int cy)
 
 void cDrawRasterData::Render(ImageBuffer& ib)
 {
+	if(!raster) {
+		Fill(ib, RGBAZero(), ib.GetLength());
+		return;
+	}
 	for(int y = 0; y < ib.GetHeight(); y++)
 		si.Get(ib[y]);
 }

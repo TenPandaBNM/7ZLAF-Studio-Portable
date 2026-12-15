@@ -200,8 +200,7 @@ public:
 		int32   italicAngle;
 		int16   underlinePosition;
 		int16   underlineThickness;
-		uint16  isFixedPitch;
-		uint16  reserved;
+		uint32  isFixedPitch;
 		uint32  minMemType42;
 		uint32  maxMemType42;
 		uint32  minMemType1;
