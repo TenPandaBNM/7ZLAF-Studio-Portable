@@ -87,7 +87,7 @@ inline Upp::Image rgba_to_upp_image(const zlaf::studio::RgbaImageBuffer &src) {
             }
         }
     }
-    return ib;
+    return Upp::Image(ib);
 }
 
 inline Upp::Image decode_upp_image_from_bytes(std::span<const uint8_t> raw) {
