@@ -260,6 +260,15 @@ private:
     Upp::Label edge_lbl_;
     AeroSliderCtrl edge_slider_;
 
+    /* Legacy 31 toggles indexed by key (must precede subpanels whose callbacks query get_toggle) */
+    struct ToggleBinding {
+        int tab_index = 0;
+        std::string key;
+        bool default_val = false;
+        std::unique_ptr<Upp::Option> ctrl;
+    };
+    std::vector<ToggleBinding> toggles_;
+
     /* Tab 1: Playback */
     UppPlaybackOutputPanel output_panel_;
 
@@ -286,15 +295,6 @@ private:
     Upp::Button sysinfo_copy_btn_;
     Upp::Label sysinfo_status_lbl_;
     Upp::DocEdit sysinfo_view_;
-
-    /* Legacy 31 toggles indexed by key */
-    struct ToggleBinding {
-        int tab_index = 0;
-        std::string key;
-        bool default_val = false;
-        std::unique_ptr<Upp::Option> ctrl;
-    };
-    std::vector<ToggleBinding> toggles_;
 
     /* Footer */
     Upp::Button about_btn_;

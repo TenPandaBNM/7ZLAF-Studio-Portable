@@ -249,8 +249,6 @@ UppPlaybackOutputPanel::UppPlaybackOutputPanel(
         sync_to_player();
     };
     refresh_btn_.WhenAction = [this]() { refresh_devices_now(); };
-
-    refresh_devices_now();
 }
 
 void UppPlaybackOutputPanel::set_endpoints(const std::vector<zlaf::studio::AudioEndpointChoice> &endpoints) {
@@ -1176,6 +1174,7 @@ void UppSettingsDialog::reload_from_store() {
 
     sync_appearance_labels();
     update_encoder_budget_label();
+    output_panel_.refresh_devices_now();
     output_panel_.sync_to_player();
 }
 
