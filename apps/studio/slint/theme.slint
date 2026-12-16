@@ -68,6 +68,15 @@ export global Theme {
     in-out property <color> spectrum-border: #2d526b;
     in-out property <color> spectrum-bar: #91bde0;
 
+    // Dialog / chrome extras (sampled from Qt kStyleDark)
+    in-out property <color> dialog-bg: #1d303e;
+    in-out property <color> toolbar-bg: #2b4a5d;
+    in-out property <color> toolbar-border: #60879b;
+    in-out property <color> notice-bg: #2b4657;
+    in-out property <color> notice-border: #76b8df;
+    in-out property <color> link: #8ed7ff;
+    in-out property <color> overlay-scrim: #000000cc;
+
     // Extra logical UI scale on top of Slint/OS scale-factor (1.0 = 100% / Auto).
     in-out property <float> ui-scale: 1.0;
 
@@ -123,6 +132,14 @@ export global Theme {
         Theme.spectrum-bg = #07121e;
         Theme.spectrum-border = #2d526b;
         Theme.spectrum-bar = #91bde0;
+
+        Theme.dialog-bg = #1d303e;
+        Theme.toolbar-bg = #2b4a5d;
+        Theme.toolbar-border = #60879b;
+        Theme.notice-bg = #2b4657;
+        Theme.notice-border = #76b8df;
+        Theme.link = #8ed7ff;
+        Theme.overlay-scrim = #000000cc;
     }
 
     public function apply-light() {
@@ -178,5 +195,13 @@ export global Theme {
         Theme.spectrum-bg = #07121e;
         Theme.spectrum-border = #2d526b;
         Theme.spectrum-bar = #91bde0;
+
+        Theme.dialog-bg = #f3faff;
+        Theme.toolbar-bg = #dceefa;
+        Theme.toolbar-border = #91b4c7;
+        Theme.notice-bg = #e8f4fb;
+        Theme.notice-border = #3d9bce;
+        Theme.link = #0067a3;
+        Theme.overlay-scrim = #00000099;
     }
 }

@@ -1,7 +1,9 @@
 #include "slint/zlaf_slint_bridge.hpp"
 
 #include "platform/linux_platform_bridge.hpp"
+#include "platform/win_platform_bridge.hpp"
 #include "studio_shell.h"
+#include "zlaf/zlaf_core.h"
 
 #include <algorithm>
 #include <array>
@@ -12,7 +14,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -76,10 +80,99 @@ void push_queue_to_ui(zlaf::slint_ui::StudioShell &ui, const zlaf::studio::Audio
     for (auto &label : labels) {
         rows.emplace_back(std::move(label));
     }
+    const auto n = rows.size();
     ui.set_queue_labels(std::make_shared<slint::VectorModel<slint::SharedString>>(std::move(rows)));
     if (ui.get_selected_track() >= static_cast<int>(queue.items.size())) {
         ui.set_selected_track(queue.items.empty() ? -1 : static_cast<int>(queue.items.size()) - 1);
     }
+    ui.set_queue_summary_label(slint::SharedString(
+        n == 0 ? "0 queued tracks"
+               : (std::to_string(n) + " queued track" + (n == 1 ? "" : "s"))
+    ));
+}
+
+std::string strip_simple_html(std::string html) {
+    std::string out;
+    out.reserve(html.size());
+    bool in_tag = false;
+    for (char c : html) {
+        if (c == '<') {
+            in_tag = true;
+            continue;
+        }
+        if (c == '>') {
+            in_tag = false;
+            continue;
+        }
+        if (!in_tag) {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+std::string load_changelog_text() {
+    namespace fs = std::filesystem;
+    const auto candidates = {
+        fs::path("assets") / "full-changelog.html",
+        zlaf::studio::platform::get_win32_executable_dir() / "full-changelog.html",
+        zlaf::studio::platform::get_win32_executable_dir() / "assets" / "full-changelog.html",
+    };
+    for (const auto &path : candidates) {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) {
+            continue;
+        }
+        std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (!raw.empty()) {
+            return strip_simple_html(std::move(raw));
+        }
+    }
+    return zlaf::studio::kStudioPreviewChanges;
+}
+
+std::string build_runtime_info_line() {
+    std::string line = std::string(zlaf::studio::kStudioVersion);
+    line += " | Slint RF Desktop";
+#ifdef _WIN32
+    line += " | ";
+    line += zlaf::studio::platform::windows_os_display_label();
+    line += " | Display backend: windows";
+#else
+    line += " | Display backend: native";
+#endif
+    return line;
+}
+
+std::string build_system_info_report() {
+    std::ostringstream oss;
+    oss << "7ZLAF Studio " << zlaf::studio::kStudioVersion << "\n";
+    oss << "UI: Slint Royalty-Free Desktop\n";
+#ifdef _WIN32
+    oss << "OS: " << zlaf::studio::platform::windows_os_display_label() << "\n";
+    oss << "Architecture: AMD64\n";
+    oss << "Mica supported: " << (zlaf::studio::platform::windows_mica_supported() ? "yes" : "no") << "\n";
+    oss << "High contrast: " << (zlaf::studio::platform::is_windows_high_contrast() ? "yes" : "no") << "\n";
+    oss << "Remote session: " << (zlaf::studio::platform::is_windows_remote_session() ? "yes" : "no") << "\n";
+#else
+    oss << "OS: Linux/Unix\n";
+#endif
+    oss << "Settings: " << zlaf::slint_bridge::path_display(
+        zlaf::studio::SettingsStore::resolve_default_settings_path()
+    ) << "\n";
+    return oss.str();
+}
+
+void populate_about_texts(zlaf::slint_ui::StudioShell &ui) {
+    ui.set_about_history_text(slint::SharedString(zlaf::studio::kStudioPreviewChanges));
+    ui.set_about_ai_text(slint::SharedString(zlaf::studio::kStudioAboutAiDisclosure));
+    ui.set_about_license_text(slint::SharedString(
+        std::string(zlaf_license_notice()) +
+        "\n\nIcons from SVG Repo (https://www.svgrepo.com): Orchid Line Interface Icons by Orchid "
+        "(MIT License; see SVGRepo-Orchid-MIT.txt)."
+    ));
+    ui.set_changelog_text(slint::SharedString(load_changelog_text()));
+    ui.set_settings_status_line(slint::SharedString(build_runtime_info_line()));
 }
 
 void push_transport_readout(
@@ -185,19 +278,23 @@ int run_slint_self_test() {
     bind_color_theme(*ui, model);
 
     const int page_count = ui->get_page_count();
-    if (page_count != 5) {
-        std::fprintf(stderr, "SELF-TEST FAILED: expected 5 pages, got %d\n", page_count);
+    if (page_count != 6) {
+        std::fprintf(stderr, "SELF-TEST FAILED: expected 6 pages, got %d\n", page_count);
         return 1;
     }
 
     bool about_acked = false;
     bool manual_search_opened = false;
+    bool settings_opened = false;
+    bool changelog_opened = false;
     ui->on_request_about_slint([&]() { about_acked = true; });
     ui->on_request_manual_online_search([&]() { manual_search_opened = true; });
+    ui->on_request_open_settings([&]() { settings_opened = true; });
+    ui->on_request_changelog([&]() { changelog_opened = true; });
     ui->on_select_page([&](int index) {
         model.set_last_page(index);
         ui->set_status_text(slint::SharedString("page " + std::to_string(index)));
-        viz.set_visualizer_wanted(index == 1);
+        viz.set_visualizer_wanted(index == 0);
     });
     ui->on_request_mini_player([&]() {
         ui->set_status_text(slint::SharedString("Mini player requested"));
@@ -215,16 +312,30 @@ int run_slint_self_test() {
         }
     }
 
-    // Settings / About (page 4) hosts AboutSlint for RF attribution.
-    ui->invoke_go_to_page(4);
+    // Settings + About overlays (rc1) host AboutSlint for RF attribution.
+    ui->invoke_open_settings();
+    if (!settings_opened || !ui->get_settings_visible()) {
+        std::fprintf(stderr, "SELF-TEST FAILED: Settings overlay did not open\n");
+        return 1;
+    }
+    ui->set_about_visible(true);
     ui->invoke_request_about_slint();
     if (!about_acked) {
         std::fprintf(stderr, "SELF-TEST FAILED: AboutSlint acknowledge callback not fired\n");
         return 1;
     }
+    ui->invoke_request_changelog();
+    ui->set_changelog_visible(true);
+    if (!changelog_opened || !ui->get_changelog_visible()) {
+        std::fprintf(stderr, "SELF-TEST FAILED: Changelog overlay did not open\n");
+        return 1;
+    }
+    ui->set_changelog_visible(false);
+    ui->set_about_visible(false);
+    ui->invoke_close_settings();
 
-    if (model.last_page() != 4) {
-        std::fprintf(stderr, "SELF-TEST FAILED: settings did not persist last page (got %d)\n",
+    if (model.last_page() != 5) {
+        std::fprintf(stderr, "SELF-TEST FAILED: last page not persisted (got %d)\n",
                      model.last_page());
         return 1;
     }
@@ -274,7 +385,7 @@ int run_slint_self_test() {
         std::fprintf(stderr, "SELF-TEST FAILED: Manual online search must be a Button, not CheckBox\n");
         return 1;
     }
-    ui->invoke_go_to_page(3);
+    ui->invoke_go_to_page(5);  // Metadata
     ui->invoke_open_manual_online_search();
     if (!manual_search_opened || !ui->get_manual_search_visible()) {
         std::fprintf(stderr, "SELF-TEST FAILED: Manual online search button did not open search flow\n");
@@ -521,7 +632,8 @@ int run_slint_self_test() {
         "AboutSlint; audible-cursor visualiser; "
         "Phase 3 #52: TapGuard, capture release, play/seek/volume/EQ/track callbacks; "
         "Phase 4 #49: rc1 dark/light Theme, Manual online search Button; "
-        "transport stop/shuffle/loop + queue add/clear/remove callbacks).\n");
+        "transport stop/shuffle/loop + queue add/clear/remove; "
+        "6-page Qt/rc1 shell + Settings/About/Changelog overlays).\n");
     return 0;
 }
 
@@ -542,6 +654,23 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     ui->set_optical_drive_label(slint::SharedString("No optical drive"));
     ui->set_show_linux_setup(model.show_linux_setup_controls());
     ui->set_xdg_installed(model.xdg_installed());
+#ifdef _WIN32
+    ui->set_footer_status(slint::SharedString("Windows taskbar thumbnail media controls connected."));
+    ui->set_mica_supported(zlaf::studio::platform::windows_mica_supported());
+#else
+    ui->set_footer_status(slint::SharedString("Desktop media controls ready."));
+    ui->set_mica_supported(false);
+#endif
+    ui->set_mica_enabled(model.store.get_bool("appearance/mica", true));
+    ui->set_glass_enabled(model.store.get_bool("glass/enabled", false));
+    ui->set_glass_opacity_percent(model.store.get_int("glass/opacity", 94));
+    ui->set_shafts_enabled(model.store.get_bool("glass/shafts", true));
+    ui->set_shaft_strength_percent(model.store.get_int("glass/shaft_strength", 55));
+    ui->set_glass_blur(model.store.get_int("glass/blur", 8));
+    ui->set_glass_edges_percent(model.store.get_int("glass/edges", 60));
+    populate_about_texts(*ui);
+    ui->set_system_info_text(slint::SharedString(build_system_info_report()));
+    ui->set_activity_text(slint::SharedString(model.status));
     apply_shell_min_size(*ui);
     bind_ui_scale(*ui, model);
     bind_color_theme(*ui, model);
@@ -556,7 +685,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     }
 
     auto sync_viz_wanted = [&]() {
-        const bool on_player = ui->get_current_page() == 1;
+        const bool on_player = ui->get_current_page() == 0;
         viz.set_visualizer_wanted(on_player);
     };
     sync_viz_wanted();
@@ -564,6 +693,17 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     auto refresh_transport = [&]() {
         push_transport_readout(*ui, player, ui->get_seek_dragging());
         push_now_playing(*ui, player);
+    };
+
+    auto persist_appearance = [&]() {
+        model.store.set_bool("appearance/mica", ui->get_mica_enabled());
+        model.store.set_bool("glass/enabled", ui->get_glass_enabled());
+        model.store.set_int("glass/opacity", ui->get_glass_opacity_percent());
+        model.store.set_bool("glass/shafts", ui->get_shafts_enabled());
+        model.store.set_int("glass/shaft_strength", ui->get_shaft_strength_percent());
+        model.store.set_int("glass/blur", ui->get_glass_blur());
+        model.store.set_int("glass/edges", ui->get_glass_edges_percent());
+        model.store.save();
     };
 
     player.set_callbacks(zlaf::studio::PlayerCallbacks{
@@ -574,10 +714,12 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         .on_status =
             [&](const std::string &msg) {
                 ui->set_status_text(slint::SharedString(msg));
+                ui->set_activity_text(slint::SharedString(msg));
             },
         .on_job_failed =
             [&](const std::string &msg) {
                 ui->set_status_text(slint::SharedString(msg));
+                ui->set_activity_text(slint::SharedString(msg));
             },
         .on_track_loaded =
             [&](const zlaf::studio::QueueItem &, const zlaf::studio::TrackMetadataInfo &) {
@@ -588,13 +730,78 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     ui->on_select_page([&](int index) {
         model.set_last_page(index);
         ui->set_status_text(slint::SharedString("page " + std::to_string(index)));
-        viz.set_visualizer_wanted(index == 1);
+        viz.set_visualizer_wanted(index == 0);
+    });
+    ui->on_request_open_settings([&]() {
+        populate_about_texts(*ui);
+        ui->set_settings_status_line(slint::SharedString(build_runtime_info_line()));
+    });
+    ui->on_request_close_settings([&]() {
+        persist_appearance();
+    });
+    ui->on_request_settings_save([&]() {
+        persist_appearance();
+        ui->set_status_text(slint::SharedString("Settings saved"));
+    });
+    ui->on_settings_changed([&]() {
+        persist_appearance();
+    });
+    ui->on_request_about([&]() {
+        populate_about_texts(*ui);
+        ui->set_about_visible(true);
+    });
+    ui->on_request_changelog([&]() {
+        ui->set_changelog_text(slint::SharedString(load_changelog_text()));
+        ui->set_changelog_visible(true);
+    });
+    ui->on_request_reset_settings([&]() {
+        model.store.set_bool("appearance/mica", true);
+        model.store.set_bool("glass/enabled", false);
+        model.store.set_int("glass/opacity", 94);
+        model.store.set_bool("glass/shafts", true);
+        model.store.set_int("glass/shaft_strength", 55);
+        model.store.set_int("glass/blur", 8);
+        model.store.set_int("glass/edges", 60);
+        model.set_color_theme("dark");
+        model.set_ui_scale_percent(0);
+        model.store.save();
+        ui->set_mica_enabled(true);
+        ui->set_glass_enabled(false);
+        ui->set_glass_opacity_percent(94);
+        ui->set_shafts_enabled(true);
+        ui->set_shaft_strength_percent(55);
+        ui->set_glass_blur(8);
+        ui->set_glass_edges_percent(60);
+        ui->invoke_apply_color_theme(slint::SharedString("dark"));
+        ui->invoke_apply_ui_scale_percent(0);
+        ui->set_status_text(slint::SharedString("Settings reset to defaults"));
+    });
+    ui->on_request_refresh_system_info([&]() {
+        const auto report = build_system_info_report();
+        ui->set_system_info_text(slint::SharedString(report));
+        ui->set_status_text(slint::SharedString("System info refreshed"));
+    });
+    ui->on_request_copy_system_info([&]() {
+        ui->set_status_text(slint::SharedString("System info ready (copy from Settings report)"));
     });
     ui->on_request_about_slint([&]() {
         ui->set_status_text(slint::SharedString("AboutSlint acknowledged (RF Desktop 2.0)"));
     });
     ui->on_request_manual_online_search([&]() {
         ui->set_status_text(slint::SharedString("Manual online search opened"));
+    });
+    ui->on_request_refresh_optical_drives([&]() {
+        ui->set_status_text(slint::SharedString("Refresh drives — optical enumeration pending"));
+        ui->set_cd_playback_status(slint::SharedString("No optical drive selected. Click Refresh drives to scan."));
+    });
+    ui->on_request_load_cd([&]() {
+        ui->set_status_text(slint::SharedString("Load CD — awaiting optical backend"));
+    });
+    ui->on_request_play_cd([&]() {
+        ui->set_status_text(slint::SharedString("Play CD — awaiting optical backend"));
+    });
+    ui->on_request_eject_cd([&]() {
+        ui->set_status_text(slint::SharedString("Eject — awaiting optical backend"));
     });
     ui->on_request_mini_player([&]() {
         const bool mini = !ui->get_mini_player_active();
@@ -770,8 +977,8 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     });
     ui->on_request_artwork_tags([&]() {
         zlaf::slint_bridge::input_trace("artwork-tags");
-        ui->invoke_go_to_page(3);
-        ui->set_status_text(slint::SharedString("Tags page — select a .7zlaf to inspect"));
+        ui->invoke_go_to_page(5);
+        ui->set_status_text(slint::SharedString("Metadata editor — select a .7zlaf to inspect"));
     });
 
     ui->on_request_install_xdg([&](bool opt_in) {
@@ -815,7 +1022,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     spectrum_timer.start(slint::TimerMode::Repeated, std::chrono::milliseconds(16), [&]() {
         if (viz.tick()) {
             push_spectrum_to_ui(*ui, viz);
-        } else if (ui->get_current_page() == 1) {
+        } else if (ui->get_current_page() == 0) {
             ui->set_audible_position_label(slint::SharedString(
                 "Audible: " + format_mm_ss(viz.audible_position_seconds())
             ));
