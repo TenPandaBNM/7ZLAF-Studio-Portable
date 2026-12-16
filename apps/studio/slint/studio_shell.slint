@@ -389,8 +389,9 @@ export component StudioShell inherits Window {
 
     in-out property <int> ui-scale-percent: 0;
     in-out property <int> ui-scale-index: 0;
+    in-out property <[string]> optical-drives: ["No optical drive"];
     in-out property <string> optical-drive-label: "No optical drive";
-    in-out property <string> cd-playback-status: "No audio CD loaded.";
+    in-out property <string> cd-playback-status: "No optical drive selected. Click Refresh drives to scan.";
     in-out property <string> output-status-label: "Default output device — configure in Settings > Playback.";
     in-out property <string> activity-text: "Ready. Add audio files, then double-click a queued track to play.";
     in-out property <string> queue-summary-label: "0 queued tracks";
@@ -456,10 +457,14 @@ export component StudioShell inherits Window {
     in-out property <string> batch-input-folder: "";
     in-out property <string> batch-output-folder: "";
     in-out property <bool> batch-include-subfolders: true;
+    in-out property <string> meta-source-path: "";
+    in-out property <string> meta-output-path: "";
+    in-out property <string> meta-artwork-path: "";
     in-out property <string> meta-title: "";
     in-out property <string> meta-artist: "";
     in-out property <string> meta-album: "";
     in-out property <string> meta-year: "";
+    in-out property <string> meta-status: "Select a queued file or browse a .7ZLAF to load tags.";
 
     callback select-page(int);
     callback request-about-slint();
@@ -495,6 +500,17 @@ export component StudioShell inherits Window {
     callback request-load-cd();
     callback request-play-cd();
     callback request-eject-cd();
+    callback request-browse-single-source();
+    callback request-browse-single-output();
+    callback request-start-single-encode();
+    callback request-browse-batch-input();
+    callback request-browse-batch-output();
+    callback request-start-batch-encode();
+    callback request-browse-meta-source();
+    callback request-load-metadata();
+    callback request-browse-meta-output();
+    callback request-browse-artwork();
+    callback request-save-metadata();
     callback ui-scale-changed(int);
     callback color-theme-changed(string);
     callback request-install-xdg(bool);
@@ -574,7 +590,7 @@ export component StudioShell inherits Window {
         padding: 0;
         spacing: 0;
 
-        Rectangle {
+        if !root.mini-player-active: Rectangle {
             height: 46px * Theme.ui-scale;
             background: Theme.header-bg;
             border-width: 1px;
@@ -615,7 +631,7 @@ export component StudioShell inherits Window {
             }
         }
 
-        Rectangle {
+        if !root.mini-player-active: Rectangle {
             height: 36px * Theme.ui-scale;
             background: Theme.toolbar-bg;
             border-width: 1px;
@@ -643,7 +659,7 @@ export component StudioShell inherits Window {
             }
         }
 
-        HorizontalBox {
+        if !root.mini-player-active: HorizontalBox {
             spacing: 0;
             vertical-stretch: 1;
 
@@ -751,8 +767,8 @@ export component StudioShell inherits Window {
                                         HorizontalBox {
                                             spacing: 6px * Theme.ui-scale;
                                             ComboBox {
-                                                model: [root.optical-drive-label];
-                                                current-value: root.optical-drive-label;
+                                                model: root.optical-drives;
+                                                current-value <=> root.optical-drive-label;
                                                 horizontal-stretch: 1;
                                                 min-width: 140px * Theme.ui-scale;
                                             }
@@ -894,8 +910,8 @@ export component StudioShell inherits Window {
                             spacing: 8px;
                             Text { text: "Optical drive"; color: Theme.text-primary; vertical-alignment: center; }
                             ComboBox {
-                                model: [root.optical-drive-label];
-                                current-value: root.optical-drive-label;
+                                model: root.optical-drives;
+                                current-value <=> root.optical-drive-label;
                                 horizontal-stretch: 1;
                                 min-width: 200px * Theme.ui-scale;
                             }
@@ -905,11 +921,19 @@ export component StudioShell inherits Window {
                             Button { text: "Eject"; clicked => { root.request-eject-cd(); } }
                         }
                         PanelCard {
-                            title: "Rip options (stubs)";
-                            CheckBox { text: "Verify with CTDB"; }
-                            CheckBox { text: "Embed cover art in .7ZLAF"; }
-                            CheckBox { text: "Eject when finished"; }
-                            CheckBox { text: "Save rip log alongside album"; }
+                            title: "Direct CD";
+                            Text {
+                                text: root.cd-playback-status;
+                                color: Theme.text-primary;
+                                font-size: 12px * Theme.ui-scale;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "Load CD reads the disc into the play queue. Play CD starts the first audio track. Writing a ripped WAV or .7ZLAF file is not connected in this shell yet.";
+                                color: Theme.text-muted;
+                                font-size: 11px * Theme.ui-scale;
+                                wrap: word-wrap;
+                            }
                         }
                         Button { text: "Manual online search..."; clicked => { root.open-manual-online-search(); } }
                         if root.manual-search-visible: ManualSearchPanel {
@@ -931,11 +955,19 @@ export component StudioShell inherits Window {
                         PanelCard {
                             title: "Conversion";
                             Text { text: "Source file"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
-                            LineEdit { text <=> root.single-source-path; placeholder-text: "Path to source audio"; }
+                            HorizontalBox {
+                                spacing: 6px;
+                                LineEdit { text <=> root.single-source-path; placeholder-text: "Path to source audio"; horizontal-stretch: 1; }
+                                Button { text: "Browse..."; clicked => { root.request-browse-single-source(); } }
+                            }
                             Text { text: "Output .7ZLAF"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
-                            LineEdit { text <=> root.single-output-path; placeholder-text: "Destination path"; }
+                            HorizontalBox {
+                                spacing: 6px;
+                                LineEdit { text <=> root.single-output-path; placeholder-text: "Destination path"; horizontal-stretch: 1; }
+                                Button { text: "Browse..."; clicked => { root.request-browse-single-output(); } }
+                            }
                             Button { text: "Manual online search..."; clicked => { root.open-manual-online-search(); } }
-                            Button { text: "Start conversion"; }
+                            Button { text: "Start conversion"; clicked => { root.request-start-single-encode(); } }
                         }
                         if root.manual-search-visible: ManualSearchPanel {
                             query <=> root.manual-search-query;
@@ -956,11 +988,19 @@ export component StudioShell inherits Window {
                         PanelCard {
                             title: "Batch job";
                             Text { text: "Input folder"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
-                            LineEdit { text <=> root.batch-input-folder; placeholder-text: "Folder containing source audio"; }
+                            HorizontalBox {
+                                spacing: 6px;
+                                LineEdit { text <=> root.batch-input-folder; placeholder-text: "Folder containing source audio"; horizontal-stretch: 1; }
+                                Button { text: "Browse..."; clicked => { root.request-browse-batch-input(); } }
+                            }
                             Text { text: "Output folder"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
-                            LineEdit { text <=> root.batch-output-folder; placeholder-text: "Destination folder"; }
+                            HorizontalBox {
+                                spacing: 6px;
+                                LineEdit { text <=> root.batch-output-folder; placeholder-text: "Destination folder"; horizontal-stretch: 1; }
+                                Button { text: "Browse..."; clicked => { root.request-browse-batch-output(); } }
+                            }
                             CheckBox { text: "Include subfolders"; checked <=> root.batch-include-subfolders; }
-                            Button { text: "Start conversion"; }
+                            Button { text: "Start conversion"; clicked => { root.request-start-batch-encode(); } }
                         }
                     }
                 }
@@ -975,12 +1015,32 @@ export component StudioShell inherits Window {
                         PageHeading { title: "Metadata"; subtitle: "Non-destructive metadata copy editor (.7ZLAF v5)." ; }
                         PanelCard {
                             title: "Tags";
+                            Text { text: "Source"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                            HorizontalBox {
+                                spacing: 6px;
+                                LineEdit { text <=> root.meta-source-path; placeholder-text: "Audio file"; horizontal-stretch: 1; }
+                                Button { text: "Browse..."; clicked => { root.request-browse-meta-source(); } }
+                                Button { text: "Load"; clicked => { root.request-load-metadata(); } }
+                            }
                             LineEdit { text <=> root.meta-title; placeholder-text: "Title"; }
                             LineEdit { text <=> root.meta-artist; placeholder-text: "Artist"; }
                             LineEdit { text <=> root.meta-album; placeholder-text: "Album"; }
                             LineEdit { text <=> root.meta-year; placeholder-text: "Year"; }
+                            Text { text: "Artwork"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                            HorizontalBox {
+                                spacing: 6px;
+                                LineEdit { text <=> root.meta-artwork-path; placeholder-text: "Replacement image (optional)"; horizontal-stretch: 1; }
+                                Button { text: "Browse..."; clicked => { root.request-browse-artwork(); } }
+                            }
+                            Text { text: "Output .7ZLAF copy"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                            HorizontalBox {
+                                spacing: 6px;
+                                LineEdit { text <=> root.meta-output-path; placeholder-text: "New .7ZLAF (source is not overwritten)"; horizontal-stretch: 1; }
+                                Button { text: "Browse..."; clicked => { root.request-browse-meta-output(); } }
+                            }
+                            Text { text: root.meta-status; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; wrap: word-wrap; }
                             Button { text: "Manual online search..."; clicked => { root.open-manual-online-search(); } }
-                            Button { text: "Save metadata copy"; clicked => { root.request-artwork-tags(); } }
+                            Button { text: "Save metadata copy"; clicked => { root.request-save-metadata(); } }
                         }
                         if root.manual-search-visible: ManualSearchPanel {
                             query <=> root.manual-search-query;
@@ -988,6 +1048,40 @@ export component StudioShell inherits Window {
                             close-search => { root.manual-search-visible = false; }
                         }
                     }
+                }
+            }
+        }
+
+        if root.mini-player-active: Rectangle {
+            height: 64px * Theme.ui-scale;
+            background: Theme.header-bg;
+            border-width: 1px;
+            border-color: Theme.toolbar-border;
+            HorizontalBox {
+                padding-left: 12px;
+                padding-right: 10px;
+                spacing: 10px * Theme.ui-scale;
+                alignment: center;
+                VerticalBox {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: root.now-playing-title;
+                        color: Theme.text-title;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.now-playing-detail;
+                        color: Theme.text-muted;
+                        font-size: 11px * Theme.ui-scale;
+                        overflow: elide;
+                    }
+                }
+                TextLink {
+                    text: "Full window";
+                    clicked => { root.request-mini-player(); }
                 }
             }
         }
@@ -1064,7 +1158,7 @@ export component StudioShell inherits Window {
             }
         }
 
-        Rectangle {
+        if !root.mini-player-active: Rectangle {
             height: 22px * Theme.ui-scale;
             background: Theme.notice-bg;
             border-width: 1px;
