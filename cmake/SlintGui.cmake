@@ -102,6 +102,12 @@ if(WIN32)
     )
 else()
     find_package(Fontconfig REQUIRED)
+    # Attach Fontconfig to the corrosion static target so GNU ld sees
+    # -lfontconfig *after* libslint_cpp.a (fontique Fc* refs). Linking
+    # Fontconfig only on 7zlaf-studio lets CMake place it before the archive.
+    if(TARGET slint_cpp)
+        target_link_libraries(slint_cpp INTERFACE Fontconfig::Fontconfig)
+    endif()
     add_executable(7zlaf-studio ${ZLAF_SLINT_SOURCES})
     target_include_directories(7zlaf-studio PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -112,8 +118,11 @@ else()
         zlaf_studio_platform
         7zlaf_static
         Slint::Slint
-        Fontconfig::Fontconfig
     )
+    if(NOT TARGET slint_cpp)
+        # Installed Slint package path: keep an explicit trailing link.
+        target_link_libraries(7zlaf-studio PRIVATE Fontconfig::Fontconfig)
+    endif()
     target_compile_options(7zlaf-studio PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
     # mini_player.slint is re-exported by studio_shell.slint (one compilation unit).
     slint_target_sources(7zlaf-studio

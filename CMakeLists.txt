@@ -417,8 +417,16 @@ if(ZLAF_BUILD_TESTS)
 
     if(TARGET 7ZLAF-Studio AND NOT ZLAF_EFF_STUDIO_UI STREQUAL "win32")
         add_test(NAME test_7zlaf_studio_gui COMMAND 7ZLAF-Studio --self-test)
+        # Changelog / license assets live under the source tree; CTest's default
+        # cwd is the build dir, so pin WORKING_DIRECTORY for asset discovery.
+        set_tests_properties(test_7zlaf_studio_gui PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        )
     elseif(TARGET 7zlaf-studio)
         add_test(NAME test_7zlaf_studio_gui COMMAND 7zlaf-studio --self-test)
+        set_tests_properties(test_7zlaf_studio_gui PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        )
     endif()
 endif()
 

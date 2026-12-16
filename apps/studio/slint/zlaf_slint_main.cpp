@@ -668,8 +668,9 @@ bool open_file_with_shell(const std::filesystem::path &path) {
     const std::string native = path.string();
     char *argv[] = {const_cast<char *>("xdg-open"), const_cast<char *>(native.c_str()), nullptr};
     pid_t pid = 0;
-    extern char **environ;
-    return posix_spawnp(&pid, "xdg-open", nullptr, nullptr, argv, environ) == 0;
+    // Must qualify ::environ — a bare extern inside anonymous namespace
+    // resolves to (anonymous)::environ and fails to link on GCC/Linux.
+    return posix_spawnp(&pid, "xdg-open", nullptr, nullptr, argv, ::environ) == 0;
 #endif
 }
 
@@ -3459,6 +3460,28 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
 #ifdef _WIN32
     apply_window_app_icon(ui->window().win32_hwnd());
 #endif
+    // Optional first-paint navigation for screenshot / demos (WSLg cannot inject clicks).
+    if (const char *shot = std::getenv("ZLAF_SCREENSHOT_PAGE")) {
+        const std::string page(shot);
+        if (page == "settings") {
+            ui->invoke_open_settings();
+        } else if (page == "about") {
+            ui->invoke_open_settings();
+            ui->invoke_open_about();
+        } else if (page == "changelog") {
+            ui->invoke_open_settings();
+            ui->invoke_open_about();
+            ui->invoke_open_changelog();
+        } else if (page == "mini") {
+            ui->invoke_request_mini_player();
+        } else if (page == "player" || page == "0") {
+            ui->invoke_go_to_page(0);
+        } else if (page == "queue" || page == "1") {
+            ui->invoke_go_to_page(1);
+        } else if (page == "cd" || page == "2") {
+            ui->invoke_go_to_page(2);
+        }
+    }
     slint::run_event_loop();
     if (mini_window) {
         (*mini_window)->hide();

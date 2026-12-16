@@ -77,17 +77,21 @@ std::filesystem::path resolve_linux_xdg_data_home(std::string_view override_dir)
 }
 
 std::filesystem::path resolve_linux_executable_for_xdg(std::string_view hint_path) {
-    const std::string appimage = trim_ascii(getenv_str("APPIMAGE"));
-    if (!appimage.empty()) {
-        const auto p = u8_to_path(appimage);
-        if (path_is_usable_executable(p)) {
-            return p.lexically_normal();
-        }
-    }
-
+    // Explicit Exec path: validate only that candidate. Do not substitute
+    // $APPIMAGE or /proc/self/exe — callers (and tests) that pass a missing
+    // path must get a hard failure instead of silently rewriting Exec=.
     const std::string hint = trim_ascii(hint_path);
     if (!hint.empty()) {
         const auto p = u8_to_path(hint);
+        if (path_is_usable_executable(p)) {
+            return p.lexically_normal();
+        }
+        return {};
+    }
+
+    const std::string appimage = trim_ascii(getenv_str("APPIMAGE"));
+    if (!appimage.empty()) {
+        const auto p = u8_to_path(appimage);
         if (path_is_usable_executable(p)) {
             return p.lexically_normal();
         }

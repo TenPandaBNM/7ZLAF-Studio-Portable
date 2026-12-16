@@ -126,11 +126,12 @@ std::shared_ptr<slint::VectorModel<zlaf::slint_ui::CdRipTrackRow>> empty_tracks(
     return std::make_shared<slint::VectorModel<zlaf::slint_ui::CdRipTrackRow>>();
 }
 
-void append_log(zlaf::slint_ui::StudioShell &ui, const std::string &line) {
+void append_log(slint::ComponentHandle<zlaf::slint_ui::StudioShell> ui, const std::string &line) {
     if (line.empty()) {
         return;
     }
-    std::string log = ss(ui.get_cd_rip_log());
+    // Take ComponentHandle by value so const captures (worker lambdas) can still call setters.
+    std::string log = ss(ui->get_cd_rip_log());
     if (!log.empty() && log.back() != '\n') {
         log.push_back('\n');
     }
@@ -138,7 +139,7 @@ void append_log(zlaf::slint_ui::StudioShell &ui, const std::string &line) {
     if (log.size() > 48000) {
         log.erase(0, log.size() - 48000);
     }
-    ui.set_cd_rip_log(slint::SharedString(log));
+    ui->set_cd_rip_log(slint::SharedString(log));
 }
 
 void safe_post(zlaf::studio::UiDispatcher &dispatcher, std::move_only_function<void()> task) {
@@ -366,7 +367,7 @@ void bind_cd_rip_controls(
         player.cancel_job("CdRip");
         ui->set_status_text(slint::SharedString("Cancelling CD rip..."));
         ui->set_cd_rip_progress_label(slint::SharedString("Cancelling..."));
-        append_log(*ui, "Cancel requested. The in-progress track will be discarded.");
+        append_log(ui, "Cancel requested. The in-progress track will be discarded.");
     });
     ui->on_request_cd_rip_start([&ui, &player, &queue, &store, &dispatcher, on_queue_changed, on_disc_ejected]() mutable {
         if (player.is_closing()) {
@@ -488,7 +489,7 @@ void bind_cd_rip_controls(
                         ui->set_cd_rip_progress(static_cast<float>(std::clamp(percent, 0, 100)));
                         ui->set_cd_rip_progress_label(slint::SharedString(std::to_string(percent) + "%  " + msg));
                         if (log_line) {
-                            append_log(*ui, msg);
+                            append_log(ui, msg);
                         }
                     });
                 };

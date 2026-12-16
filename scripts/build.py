@@ -410,6 +410,13 @@ def main() -> None:
             if plug_path.is_dir():
                 shutil.rmtree(plug_path, ignore_errors=True)
 
+    # Stage changelog for out-of-tree builds (self-test / About look under build_dir/assets/).
+    changelog_src = source_dir / "assets" / "full-changelog.html"
+    if changelog_src.is_file():
+        assets_dst = build_dir / "assets"
+        assets_dst.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(changelog_src, assets_dst / "full-changelog.html")
+
     # Stage third-party license notices alongside build outputs (and Qt SPDX SBOMs only for Qt UI builds)
     lic_dst = build_dir / "licenses"
     if lic_dst.is_dir() and effective_ui != "qt":
