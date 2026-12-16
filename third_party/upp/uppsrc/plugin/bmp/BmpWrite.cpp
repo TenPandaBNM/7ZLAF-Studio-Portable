@@ -72,14 +72,14 @@ void BMPEncoder::Start(Size size)
 	int h = sizeof(BMP_INFOHEADER) + sizeof(BMP_RGB) * ncolors;
 	GetStream().Put(&header, h);
 	soff = GetStream().GetPos();
-	GetStream().SetSize(sizeof(bmfh) + h + size.cy * row_bytes);
+	GetStream().SetSize(static_cast<int64>(sizeof(bmfh) + static_cast<size_t>(h) + static_cast<size_t>(size.cy) * static_cast<size_t>(row_bytes)));
 	linei = size.cy;
 	linebytes = format.GetByteCount(size.cx);
 }
 
 void BMPEncoder::WriteLineRaw(const byte *s)
 {
-	GetStream().Seek(soff + row_bytes * --linei);
+	GetStream().Seek(soff + static_cast<int64>(row_bytes) * static_cast<int64>(--linei));
 	memcpy(scanline, s, linebytes);
 	GetStream().Put(scanline, row_bytes);
 }

@@ -90,7 +90,7 @@ void LogOut::Create(bool append)
 	if(append)
 		filesize = (int)SetFilePointer(hfile, 0, NULL, FILE_END);
 #else
-	hfile = open(filepath, append ? O_CREAT|O_RDWR|O_APPEND : O_CREAT|O_RDWR|O_TRUNC, 0644);
+	hfile = open(filepath, append ? O_CREAT|O_RDWR|O_APPEND : O_CREAT|O_RDWR|O_TRUNC, 0600);
 	if(append)
 		filesize = (int)lseek(hfile, 0, SEEK_END);
 #endif
@@ -100,30 +100,24 @@ void LogOut::Create(bool append)
 #else
 	char exe[512];
 #endif
-	char user[500];
-	*user = 0;
+	*exe = 0;
 
 #ifdef PLATFORM_WIN32
 	GetModuleFileName(AppGetHandle(), exe, 512);
-#ifndef PLATFORM_WINCE
-	dword w = 2048;
-	::GetUserNameA(user, &w);
-#endif
+	exe[511] = '\0';
 #else //#
 	const char *procexepath_(void);
-	strcpy(exe, procexepath_());
-	const char *uenv = getenv("USER");
-	strcpy(user, uenv ? uenv : "boot");
+	snprintf(exe, sizeof(exe), "%s", procexepath_());
 #endif
 
 	char h[1200];
-	snprintf(h, 1200, "* %s %02d.%02d.%04d %02d:%02d:%02d, user: %s\n",
-	         exe, t.day, t.month, t.year, t.hour, t.minute, t.second, user);
+	snprintf(h, sizeof(h), "* %s %02d.%02d.%04d %02d:%02d:%02d\n",
+	         exe, t.day, t.month, t.year, t.hour, t.minute, t.second);
 #ifdef PLATFORM_WIN32
 	dword n;
 	WriteFile(hfile, h, (dword)strlen(h), &n, NULL);
 	if(part) {
-		sprintf(h, ", #%d", part);
+		snprintf(h, sizeof(h), ", #%d", part);
 		WriteFile(hfile, h, (dword)strlen(h) , &n, NULL);
 	}
 	WriteFile(hfile, "\r\n", 2, &n, NULL);
@@ -132,7 +126,7 @@ void LogOut::Create(bool append)
 		write(hfile, h, strlen(h))
 	);
 	if(part) {
-		snprintf(h, 1200, ", #%d", part);
+		snprintf(h, sizeof(h), ", #%d", part);
 		IGNORE_RESULT(
 			write(hfile, h, strlen(h))
 		);

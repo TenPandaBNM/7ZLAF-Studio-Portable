@@ -17,7 +17,11 @@ namespace Upp {
 
 static voidpf zalloc_new(voidpf opaque, uInt items, uInt size)
 {
-	return MemoryAlloc(items * size);
+	size_t n = static_cast<size_t>(items);
+	size_t sz = static_cast<size_t>(size);
+	if(n != 0 && sz > static_cast<size_t>(-1) / n)
+		return NULL;
+	return MemoryAlloc(n * sz);
 }
 
 static void zfree_new(voidpf opaque, voidpf address)

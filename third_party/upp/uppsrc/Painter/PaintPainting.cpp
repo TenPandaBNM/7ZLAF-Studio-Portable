@@ -209,8 +209,10 @@ void Painter::Paint(const Painting& pic)
 				n = ss.Get32();
 				hasdx = ss.Get();
 				sGet(fnt, ss);
-				Buffer<wchar> txt(n);
-				Buffer<double> dx(hasdx * n);
+				if(n < 0)
+					n = 0;
+				Buffer<wchar> txt(static_cast<size_t>(n));
+				Buffer<double> dx(static_cast<size_t>(hasdx) * static_cast<size_t>(n));
 				for(int i = 0; i < n; i++) {
 					txt[i] = ss.Get32();
 					if(hasdx)

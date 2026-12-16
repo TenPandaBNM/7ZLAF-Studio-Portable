@@ -148,7 +148,7 @@ Image RescaleFilter(const Image& img, Size sz, const Rect& sr,
 	ImageFilterKernel kx(kfn, a, isz.cx, sz.cx);
 	ImageFilterKernel ky(kfn, a, isz.cy, sz.cy);
 	
-	Buffer<int> px(sz.cx * 2 * kx.n * 2 * ky.n * 2);
+	Buffer<int> px(static_cast<size_t>(sz.cx) * 2 * static_cast<size_t>(kx.n) * 2 * static_cast<size_t>(ky.n) * 2);
 	int *xd = px;
 	Size cr = (Size(1 << kx.shift, 1 << ky.shift) -
 	           Size(isz.cx << kx.shift, isz.cy << ky.shift) / sz) >> 1;

@@ -383,7 +383,7 @@ void RescaleImage::Create(Size _tsz, Raster& _src, const Rect& src_rc)
 	step = vert[MAP_STEP];
 	segspan = (segment - 1) * step + 1;
 	bigseg = (segment == MAXAA);
-	row_buffers.Alloc(cx4 * segment);
+	row_buffers.Alloc(static_cast<size_t>(cx4) * static_cast<size_t>(segment));
 	first = vert[4];
 	full = 0;
 	offsets = vert.GetIter(4);

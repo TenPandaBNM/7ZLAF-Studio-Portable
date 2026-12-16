@@ -138,7 +138,7 @@ String WriteIcon(const Vector<Image>& icons, int flags)
 	if(flags & WI_4BIT) bpp.Add(4);
 	if(flags & WI_MONO) bpp.Add(1);
 	ASSERT(!bpp.IsEmpty());
-	int hdrsize =  sizeof(BMP_ICONDIR) + icons.GetCount() * bpp.GetCount() * sizeof(BMP_ICONDIRENTRY);
+	int hdrsize = static_cast<int>(sizeof(BMP_ICONDIR) + static_cast<size_t>(icons.GetCount()) * static_cast<size_t>(bpp.GetCount()) * sizeof(BMP_ICONDIRENTRY));
 	StringBuffer out;
 	out.SetCount(hdrsize);
 	memset(~out, 0, hdrsize);

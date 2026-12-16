@@ -149,6 +149,13 @@ def ensure_hwinfo(source_dir: Path, build_dir: Path, env: dict[str, str]) -> Pat
         if os.name == "nt"
         else hw_prebuilt / "lib" / "libhwinfo_cpu.a"
     )
+    foreign_lib = (
+        hw_prebuilt / "lib" / "libhwinfo_cpu.a"
+        if os.name == "nt"
+        else hw_prebuilt / "lib" / "hwinfo_cpu.lib"
+    )
+    if foreign_lib.is_file():
+        shutil.rmtree(hw_prebuilt, ignore_errors=True)
     hwinfo_builder = source_dir / "third_party" / "hwinfo" / "build_hwinfo.py"
     if hwinfo_builder.is_file() and not expected_lib.is_file():
         subprocess.run(
