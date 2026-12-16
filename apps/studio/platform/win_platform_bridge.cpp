@@ -570,6 +570,24 @@ std::string apply_win32_window_chrome(
 #endif
 }
 
+void apply_win32_app_icon(void *raw_hwnd) {
+#ifdef _WIN32
+    HWND hwnd = static_cast<HWND>(raw_hwnd);
+    if (!hwnd || !IsWindow(hwnd)) {
+        return;
+    }
+    // Resource 101 ICON from apps/studio/win32/zlaf_studio.rc (LoadIcon shares; do not DestroyIcon).
+    HICON icon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101));
+    if (!icon) {
+        return;
+    }
+    SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
+    SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
+#else
+    (void)raw_hwnd;
+#endif
+}
+
 std::vector<MonitorWorkArea> enumerate_win32_monitors() {
     std::vector<MonitorWorkArea> out;
 #ifdef _WIN32

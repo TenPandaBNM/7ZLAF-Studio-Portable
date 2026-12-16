@@ -90,6 +90,9 @@ if(WIN32)
         apps/studio/slint/studio_shell.slint
         NAMESPACE zlaf::slint_ui
     )
+    # Embed @image-url assets (Window.icon SVG, Orchid icons) so title-bar /
+    # taskbar icons work without the source-tree path surviving into MSI builds.
+    set_property(TARGET 7ZLAF-Studio PROPERTY SLINT_EMBED_RESOURCES embed-files)
     # Copy Slint (and other) runtime DLLs next to the executable on Windows.
     add_custom_command(TARGET 7ZLAF-Studio POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -117,4 +120,5 @@ else()
         apps/studio/slint/studio_shell.slint
         NAMESPACE zlaf::slint_ui
     )
+    set_property(TARGET 7zlaf-studio PROPERTY SLINT_EMBED_RESOURCES embed-files)
 endif()

@@ -492,6 +492,10 @@ export struct CdRipTrackRow {
 export component StudioShell inherits Window {
 
     title: "7ZLAF Studio";
+    // Title-bar / taskbar icon (winit). SVG is embedded by the Slint compiler.
+    // Windows EXE also embeds assets/7zlaf-studio.ico via zlaf_studio.rc; C++
+    // apply_win32_app_icon() reinforces caption/taskbar from that resource.
+    icon: @image-url("../../../assets/7zlaf-studio.svg");
     preferred-width: 1200px;
     preferred-height: 800px;
     in-out property <length> shell-min-width: 860px;

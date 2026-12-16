@@ -1599,6 +1599,14 @@ void *shell_owner_hwnd(zlaf::slint_ui::StudioShell &ui) {
 #endif
 }
 
+void apply_window_app_icon(void *hwnd) {
+#ifdef _WIN32
+    zlaf::studio::platform::apply_win32_app_icon(hwnd);
+#else
+    (void)hwnd;
+#endif
+}
+
 constexpr const char *kNoOpticalDrive = "No optical drive";
 
 std::string selected_optical_device(const slint::SharedString &label) {
@@ -2801,6 +2809,9 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         // Show the studio before hiding the mini player so the event loop
         // never sees zero visible windows and quits mid-playback.
         ui->show();
+#ifdef _WIN32
+        apply_window_app_icon(ui->window().win32_hwnd());
+#endif
         if (mini_window) {
             (*mini_window)->hide();
         }
@@ -2833,6 +2844,9 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         ensure_mini_player();
         sync_open_mini(true, true);
         (*mini_window)->show();
+#ifdef _WIN32
+        apply_window_app_icon((*mini_window)->window().win32_hwnd());
+#endif
         if (!(*mini_window)->window().is_visible()) {
             ui->set_mini_player_active(false);
             ui->set_status_text(slint::SharedString("Mini player could not open"));
@@ -3442,6 +3456,9 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         return slint::CloseRequestResponse::HideWindow;
     });
     ui->show();
+#ifdef _WIN32
+    apply_window_app_icon(ui->window().win32_hwnd());
+#endif
     slint::run_event_loop();
     if (mini_window) {
         (*mini_window)->hide();

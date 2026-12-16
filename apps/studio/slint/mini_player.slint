@@ -90,6 +90,8 @@ component MiniTextAction inherits Rectangle {
 
 export component MiniPlayerWindow inherits Window {
     title: "7ZLAF Studio — Mini Player";
+    // Same embedded app icon as StudioShell (caption + taskbar).
+    icon: @image-url("../../../assets/7zlaf-studio.svg");
     // Design size read by --self-test. Preferred size follows UI scale.
     out property <length> portrait-width: 300px;
     out property <length> portrait-height: 590px;
