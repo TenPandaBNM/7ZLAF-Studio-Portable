@@ -1,5 +1,6 @@
 #include "slint/zlaf_slint_bridge.hpp"
 
+#include "logic/studio_json.hpp"
 #include "logic/studio_track_readout.hpp"
 #include "platform/linux_platform_bridge.hpp"
 #include "platform/win_platform_bridge.hpp"
@@ -393,6 +394,77 @@ void SlintUiDispatcher::post(std::move_only_function<void()> task) {
             (*shared)();
         }
     });
+}
+
+std::string_view online_metadata_provider_id(int provider_index) noexcept {
+    return provider_index == 1 ? "itunes" : "musicbrainz";
+}
+
+std::string seed_online_search_query(
+    std::string_view artist,
+    std::string_view album,
+    std::string_view title
+) {
+    std::string query;
+    const auto add = [&](std::string_view part) {
+        const std::string trimmed = zlaf::studio::trim_ascii(part);
+        if (trimmed.empty()) {
+            return;
+        }
+        if (!query.empty()) {
+            query.push_back(' ');
+        }
+        query += trimmed;
+    };
+    add(artist);
+    add(album);
+    add(title);
+    return query;
+}
+
+OnlineTagFields tags_from_online_candidate(const zlaf::studio::OnlineMetadataCandidate &candidate) {
+    OnlineTagFields fields;
+    fields.title = zlaf::studio::trim_ascii(candidate.title);
+    fields.artist = zlaf::studio::trim_ascii(candidate.artist);
+    fields.album = zlaf::studio::trim_ascii(candidate.album);
+    fields.year = zlaf::studio::trim_ascii(candidate.year);
+    fields.source = zlaf::studio::trim_ascii(candidate.source);
+    if (fields.source.empty()) {
+        fields.source = "online";
+    }
+    fields.has_artwork = !candidate.art_bytes.empty() || !candidate.art_urls.empty();
+    return fields;
+}
+
+std::string format_online_candidate_label(const zlaf::studio::OnlineMetadataCandidate &candidate) {
+    const OnlineTagFields fields = tags_from_online_candidate(candidate);
+    std::string label = "[";
+    label += (fields.source == "online" && zlaf::studio::trim_ascii(candidate.source).empty())
+                 ? "Online"
+                 : fields.source;
+    label += "]";
+    if (!fields.artist.empty()) {
+        label.push_back(' ');
+        label += fields.artist;
+    }
+    if (!fields.title.empty()) {
+        label += " - ";
+        label += fields.title;
+    }
+    if (!fields.album.empty()) {
+        label += " (";
+        label += fields.album;
+        if (!fields.year.empty()) {
+            label += ", ";
+            label += fields.year;
+        }
+        label += ")";
+    } else if (!fields.year.empty()) {
+        label += " (";
+        label += fields.year;
+        label += ")";
+    }
+    return label;
 }
 
 }  // namespace zlaf::slint_bridge

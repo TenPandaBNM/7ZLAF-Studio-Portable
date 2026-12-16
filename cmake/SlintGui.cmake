@@ -77,10 +77,13 @@ if(WIN32)
         Slint::Slint
         # winit (Slint backend) needs Imm* from imm32 on Windows static link
         imm32
+        shell32
     )
     if(MSVC)
         target_compile_options(7ZLAF-Studio PRIVATE /W4 /utf-8 $<$<NOT:$<CONFIG:Debug>>:/O2> /EHsc)
     endif()
+    # mini_player.slint is re-exported by studio_shell.slint (one compilation
+    # unit). Do not add it as a second root or Theme/Palette will split.
     slint_target_sources(7ZLAF-Studio
         apps/studio/slint/studio_shell.slint
         NAMESPACE zlaf::slint_ui
@@ -107,6 +110,7 @@ else()
         Fontconfig::Fontconfig
     )
     target_compile_options(7zlaf-studio PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
+    # mini_player.slint is re-exported by studio_shell.slint (one compilation unit).
     slint_target_sources(7zlaf-studio
         apps/studio/slint/studio_shell.slint
         NAMESPACE zlaf::slint_ui

@@ -170,4 +170,29 @@ struct SlintUiDispatcher final : zlaf::studio::UiDispatcher {
     void post(std::move_only_function<void()> task) override;
 };
 
+/** Tag fields copied from one online catalogue hit. Empty strings are left unchanged on apply. */
+struct OnlineTagFields {
+    std::string title;
+    std::string artist;
+    std::string album;
+    std::string year;
+    std::string source;
+    bool has_artwork = false;
+};
+
+/** "musicbrainz" (default, TLS-pinned) or "itunes". */
+std::string_view online_metadata_provider_id(int provider_index) noexcept;
+
+/** Artist, album, then title, skipping blanks. Used to pre-fill the search box. */
+std::string seed_online_search_query(
+    std::string_view artist,
+    std::string_view album,
+    std::string_view title
+);
+
+OnlineTagFields tags_from_online_candidate(const zlaf::studio::OnlineMetadataCandidate &candidate);
+
+/** One result row: `[Source] Artist - Title (Album, Year)`. */
+std::string format_online_candidate_label(const zlaf::studio::OnlineMetadataCandidate &candidate);
+
 }  // namespace zlaf::slint_bridge

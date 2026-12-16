@@ -5,6 +5,9 @@ import { AboutSlint, Button, CheckBox, ComboBox, HorizontalBox, VerticalBox, Lin
 import { OrchidIcons } from "icons.slint";
 import { DragSlider, QueueTrackRow } from "touch_controls.slint";
 import { Theme } from "theme.slint";
+// Same compilation unit as MiniPlayerWindow so Theme stays one Slint library.
+// Do not also list mini_player.slint in slint_target_sources.
+export { MiniPlayerWindow } from "mini_player.slint";
 
 component IconGlyph inherits Image {
     in property <image> glyph;
@@ -199,6 +202,31 @@ component PanelCard inherits Rectangle {
     }
 }
 
+component CoverArtWell inherits Rectangle {
+    in property <image> artwork;
+    in property <bool> has-artwork: false;
+    in property <length> side: 108px;
+    width: root.side;
+    height: root.side;
+    background: #142433;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Theme.panel-border;
+    clip: true;
+    if root.has-artwork: Image {
+        source: root.artwork;
+        width: 100%;
+        height: 100%;
+        image-fit: contain;
+    }
+    if !root.has-artwork: Text {
+        text: "7ZLAF";
+        color: Theme.accent;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 component PageHeading inherits VerticalBox {
     in property <string> title;
     in property <string> subtitle;
@@ -304,14 +332,61 @@ component ModalCard inherits Rectangle {
     }
 }
 
+// Fixed card centered on a full-window scrim. ScrollView and AboutSlint both prefer
+// 100% height; leaving them unconstrained pushes Close and the change-log control
+// off the window. body-width is the wrap width for text inside the card.
+component CenteredDialog inherits Rectangle {
+    in property <string> title;
+    out property <length> body-width: max(120px, card.width - 40px);
+
+    width: 100%;
+    height: 100%;
+    background: Theme.overlay-scrim;
+
+    TouchArea { }
+
+    card := Rectangle {
+        width: max(300px, min(680px * Theme.ui-scale, parent.width - 32px));
+        height: max(280px, min(560px * Theme.ui-scale, parent.height - 40px));
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.dialog-bg;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.panel-border;
+        clip: true;
+
+        VerticalBox {
+            padding: 14px * Theme.ui-scale;
+            spacing: 8px * Theme.ui-scale;
+            alignment: start;
+            if root.title != "": Text {
+                text: root.title;
+                color: Theme.text-title;
+                font-size: 17px * Theme.ui-scale;
+                font-weight: 700;
+                wrap: word-wrap;
+                width: parent.width;
+            }
+            @children
+        }
+    }
+}
+
 component ManualSearchPanel inherits PanelCard {
     in-out property <string> query;
+    in property <string> status-text;
+    in property <[string]> results;
+    in-out property <int> selected-index: -1;
+    in property <bool> busy: false;
+    in-out property <int> provider-index: 0;
     callback search();
+    callback apply-selected();
     callback close-search();
 
     title: "Manual online search";
     Text {
-        text: "Queries metadata/artwork catalogues only (never uploads audio). Preview candidates, then apply explicitly.";
+        text: "Queries metadata/artwork catalogues only (never uploads audio). Pick a result, then Apply selected to fill Tags.";
         color: Theme.text-muted;
         font-size: 12px * Theme.ui-scale;
         wrap: word-wrap;
@@ -319,10 +394,57 @@ component ManualSearchPanel inherits PanelCard {
     LineEdit {
         placeholder-text: "Artist / album / title query";
         text <=> root.query;
+        enabled: !root.busy;
+        horizontal-stretch: 1;
+    }
+    ComboBox {
+        model: ["MusicBrainz + Cover Art Archive", "iTunes"];
+        current-index: root.provider-index;
+        enabled: !root.busy;
+        horizontal-stretch: 1;
+        selected(value) => {
+            root.provider-index = value == "iTunes" ? 1 : 0;
+        }
+    }
+    Text {
+        text: root.status-text;
+        color: Theme.text-muted;
+        font-size: 12px * Theme.ui-scale;
+        wrap: word-wrap;
+    }
+    if root.results.length > 0: ScrollView {
+        height: 148px * Theme.ui-scale;
+        VerticalBox {
+            alignment: start;
+            spacing: 2px;
+            for label[index] in root.results: QueueTrackRow {
+                label: label;
+                selected: root.selected-index == index;
+                text-color: Theme.text-primary;
+                muted-color: Theme.text-muted;
+                selected-bg: Theme.nav-selected;
+                hover-bg: Theme.nav-hover;
+                ui-scale: Theme.ui-scale;
+                select-clicked => { root.selected-index = index; }
+                activate-double-clicked => {
+                    root.selected-index = index;
+                    root.apply-selected();
+                }
+            }
+        }
     }
     HorizontalBox {
         spacing: 8px * Theme.ui-scale;
-        Button { text: "Search"; clicked => { root.search(); } }
+        Button {
+            text: root.busy ? "Searching..." : "Search";
+            enabled: !root.busy;
+            clicked => { root.search(); }
+        }
+        Button {
+            text: "Apply selected";
+            enabled: !root.busy && root.selected-index >= 0;
+            clicked => { root.apply-selected(); }
+        }
         Button { text: "Close search"; clicked => { root.close-search(); } }
     }
 }
@@ -385,6 +507,12 @@ export component StudioShell inherits Window {
     in-out property <string> about-ai-text: "(AI disclosure)";
     in-out property <string> about-license-text: "(licence summary)";
     in-out property <string> changelog-text: "(changelog)";
+    in-out property <string> changelog-source: "";
+    out property <string> changelog-action-label: "Full change log";
+    in-out property <bool> licenses-visible: false;
+    in-out property <int> license-doc-index: 0;
+    in-out property <[string]> license-doc-labels: ["7ZLAF Studio — MIT License (LICENSE)"];
+    in-out property <string> license-doc-text: "";
     in-out property <string> system-info-text: "";
 
     in-out property <int> ui-scale-percent: 0;
@@ -418,6 +546,11 @@ export component StudioShell inherits Window {
 
     in-out property <bool> manual-search-visible: false;
     in-out property <string> manual-search-query: "";
+    in-out property <string> manual-search-status: "Enter an artist, album, or title. Nothing is written until you apply a result.";
+    in-out property <[string]> manual-search-results: [];
+    in-out property <int> manual-search-selected: -1;
+    in-out property <bool> manual-search-busy: false;
+    in-out property <int> manual-search-provider-index: 0;
     out property <bool> manual-search-is-button: true;
 
     in-out property <[int]> spectrum-bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -435,9 +568,22 @@ export component StudioShell inherits Window {
     in-out property <string> queue-empty-label: "Queue empty — Add audio files or a folder.";
     in-out property <string> now-playing-title: "No track loaded";
     in-out property <string> now-playing-detail: "Select a queued track to play.";
+    in-out property <image> now-playing-artwork;
+    in-out property <bool> now-playing-has-artwork: false;
+    in-out property <[string]> encoder-backend-labels: [
+        "V6 - Standard (8 Threads mode)",
+        "V6 - Potato (1 Thread Mode)",
+        "V6 - High (1/2 CPU Mode)",
+        "V6 - Experimental (ALL THE THREADS)",
+        "Standard v5 (multi-core)",
+    ];
+    in-out property <int> encoder-backend-index: 0;
+    in-out property <string> encoder-backend-note: "";
+    callback encoder-backend-selected(string);
     in-out property <string> transport-time-label: "0:00 / 0:00";
     in-out property <string> track-status-label: "No track loaded";
     in-out property <bool> full-screen-active: false;
+    // True while the separate portrait MiniPlayerWindow is open. Does not collapse this shell.
     in-out property <bool> mini-player-active: false;
     in-out property <float> eq-band-0: 0.0;
     in-out property <float> eq-band-1: 0.0;
@@ -472,6 +618,9 @@ export component StudioShell inherits Window {
     callback request-close-settings();
     callback request-about();
     callback request-changelog();
+    callback request-open-changelog-file();
+    callback request-licenses();
+    callback request-license-doc(string);
     callback request-reset-settings();
     callback request-refresh-system-info();
     callback request-copy-system-info();
@@ -496,6 +645,9 @@ export component StudioShell inherits Window {
     callback request-remove-selected();
     callback request-artwork-tags();
     callback request-manual-online-search();
+    callback request-run-online-search();
+    callback request-apply-online-search();
+    callback request-cancel-online-search();
     callback request-refresh-optical-drives();
     callback request-load-cd();
     callback request-play-cd();
@@ -577,6 +729,21 @@ export component StudioShell inherits Window {
         root.request-close-settings();
     }
 
+    public function open-about() {
+        root.request-about();
+        root.about-visible = true;
+    }
+
+    public function open-changelog() {
+        root.request-changelog();
+        root.changelog-visible = true;
+    }
+
+    public function open-licenses() {
+        root.request-licenses();
+        root.licenses-visible = true;
+    }
+
     function pick-settings-category(index: int) {
         root.settings-category-index = index;
         root.settings-changed();
@@ -590,7 +757,7 @@ export component StudioShell inherits Window {
         padding: 0;
         spacing: 0;
 
-        if !root.mini-player-active: Rectangle {
+        Rectangle {
             height: 46px * Theme.ui-scale;
             background: Theme.header-bg;
             border-width: 1px;
@@ -631,7 +798,7 @@ export component StudioShell inherits Window {
             }
         }
 
-        if !root.mini-player-active: Rectangle {
+        Rectangle {
             height: 36px * Theme.ui-scale;
             background: Theme.toolbar-bg;
             border-width: 1px;
@@ -659,7 +826,7 @@ export component StudioShell inherits Window {
             }
         }
 
-        if !root.mini-player-active: HorizontalBox {
+        HorizontalBox {
             spacing: 0;
             vertical-stretch: 1;
 
@@ -718,19 +885,10 @@ export component StudioShell inherits Window {
                                 title: "";
                                 HorizontalBox {
                                     spacing: 12px * Theme.ui-scale;
-                                    Rectangle {
-                                        width: 120px * Theme.ui-scale;
-                                        height: 120px * Theme.ui-scale;
-                                        background: #142433;
-                                        border-radius: 4px;
-                                        border-width: 1px;
-                                        border-color: Theme.panel-border;
-                                        Text {
-                                            text: "7ZLAF";
-                                            color: Theme.accent;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
-                                        }
+                                    CoverArtWell {
+                                        artwork: root.now-playing-artwork;
+                                        has-artwork: root.now-playing-has-artwork;
+                                        side: 120px * Theme.ui-scale;
                                     }
                                     VerticalBox {
                                         spacing: 6px;
@@ -798,6 +956,11 @@ export component StudioShell inherits Window {
                             alignment: start;
                             PanelCard {
                                 title: "Now playing";
+                                CoverArtWell {
+                                    artwork: root.now-playing-artwork;
+                                    has-artwork: root.now-playing-has-artwork;
+                                    side: 108px * Theme.ui-scale;
+                                }
                                 Text { text: root.now-playing-title; color: Theme.text-primary; font-weight: 600; wrap: word-wrap; }
                                 Text { text: root.now-playing-detail; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; wrap: word-wrap; }
                                 Text { text: "Play queue"; color: Theme.text-primary; font-weight: 600; font-size: 12px * Theme.ui-scale; }
@@ -938,8 +1101,17 @@ export component StudioShell inherits Window {
                         Button { text: "Manual online search..."; clicked => { root.open-manual-online-search(); } }
                         if root.manual-search-visible: ManualSearchPanel {
                             query <=> root.manual-search-query;
-                            search => { root.request-manual-online-search(); }
-                            close-search => { root.manual-search-visible = false; }
+                            status-text: root.manual-search-status;
+                            results: root.manual-search-results;
+                            selected-index <=> root.manual-search-selected;
+                            busy: root.manual-search-busy;
+                            provider-index <=> root.manual-search-provider-index;
+                            search => { root.request-run-online-search(); }
+                            apply-selected => { root.request-apply-online-search(); }
+                            close-search => {
+                                root.manual-search-visible = false;
+                                root.request-cancel-online-search();
+                            }
                         }
                     }
                 }
@@ -971,8 +1143,17 @@ export component StudioShell inherits Window {
                         }
                         if root.manual-search-visible: ManualSearchPanel {
                             query <=> root.manual-search-query;
-                            search => { root.request-manual-online-search(); }
-                            close-search => { root.manual-search-visible = false; }
+                            status-text: root.manual-search-status;
+                            results: root.manual-search-results;
+                            selected-index <=> root.manual-search-selected;
+                            busy: root.manual-search-busy;
+                            provider-index <=> root.manual-search-provider-index;
+                            search => { root.request-run-online-search(); }
+                            apply-selected => { root.request-apply-online-search(); }
+                            close-search => {
+                                root.manual-search-visible = false;
+                                root.request-cancel-online-search();
+                            }
                         }
                     }
                 }
@@ -1044,44 +1225,19 @@ export component StudioShell inherits Window {
                         }
                         if root.manual-search-visible: ManualSearchPanel {
                             query <=> root.manual-search-query;
-                            search => { root.request-manual-online-search(); }
-                            close-search => { root.manual-search-visible = false; }
+                            status-text: root.manual-search-status;
+                            results: root.manual-search-results;
+                            selected-index <=> root.manual-search-selected;
+                            busy: root.manual-search-busy;
+                            provider-index <=> root.manual-search-provider-index;
+                            search => { root.request-run-online-search(); }
+                            apply-selected => { root.request-apply-online-search(); }
+                            close-search => {
+                                root.manual-search-visible = false;
+                                root.request-cancel-online-search();
+                            }
                         }
                     }
-                }
-            }
-        }
-
-        if root.mini-player-active: Rectangle {
-            height: 64px * Theme.ui-scale;
-            background: Theme.header-bg;
-            border-width: 1px;
-            border-color: Theme.toolbar-border;
-            HorizontalBox {
-                padding-left: 12px;
-                padding-right: 10px;
-                spacing: 10px * Theme.ui-scale;
-                alignment: center;
-                VerticalBox {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 2px;
-                    Text {
-                        text: root.now-playing-title;
-                        color: Theme.text-title;
-                        font-weight: 600;
-                        overflow: elide;
-                    }
-                    Text {
-                        text: root.now-playing-detail;
-                        color: Theme.text-muted;
-                        font-size: 11px * Theme.ui-scale;
-                        overflow: elide;
-                    }
-                }
-                TextLink {
-                    text: "Full window";
-                    clicked => { root.request-mini-player(); }
                 }
             }
         }
@@ -1158,7 +1314,7 @@ export component StudioShell inherits Window {
             }
         }
 
-        if !root.mini-player-active: Rectangle {
+        Rectangle {
             height: 22px * Theme.ui-scale;
             background: Theme.notice-bg;
             border-width: 1px;
@@ -1296,8 +1452,23 @@ export component StudioShell inherits Window {
 
                                     if root.settings-category-index == 3: VerticalBox {
                                         spacing: 6px;
-                                        Text { text: "Encoder backend (single-track, batch, CD rip)"; color: Theme.text-primary; font-weight: 600; }
-                                        ComboBox { model: ["V6 Standard", "V6 Fast", "Legacy"]; selected => { root.settings-changed(); } }
+                                        Text {
+                                            text: "Encoder backend (single-track, batch conversion and .7ZLAF CD ripping):";
+                                            color: Theme.text-primary;
+                                            font-weight: 600;
+                                            wrap: word-wrap;
+                                        }
+                                        ComboBox {
+                                            model: root.encoder-backend-labels;
+                                            current-index: root.encoder-backend-index;
+                                            selected(value) => { root.encoder-backend-selected(value); }
+                                        }
+                                        Text {
+                                            text: root.encoder-backend-note;
+                                            color: Theme.text-muted;
+                                            font-size: 12px * Theme.ui-scale;
+                                            wrap: word-wrap;
+                                        }
                                         CheckBox { text: "Write sidecar cover art during conversion"; toggled => { root.settings-changed(); } }
                                     }
 
@@ -1363,7 +1534,8 @@ export component StudioShell inherits Window {
                         }
                         HorizontalBox {
                             spacing: 8px;
-                            Button { text: "About 7ZLAF Studio"; clicked => { root.request-about(); root.about-visible = true; } }
+                            Button { text: "About 7ZLAF Studio"; clicked => { root.open-about(); } }
+                            Button { text: root.changelog-action-label; clicked => { root.open-changelog(); } }
                             Button { text: "Reset all settings..."; clicked => { root.request-reset-settings(); } }
                             Rectangle { horizontal-stretch: 1; }
                             Button {
@@ -1374,77 +1546,6 @@ export component StudioShell inherits Window {
                                 }
                             }
                         }
-                    }
-                }
-            }
-        }
-    }
-
-    if root.about-visible: Rectangle {
-        width: 100%;
-        height: 100%;
-        background: Theme.overlay-scrim;
-        VerticalBox {
-            alignment: center;
-            ScrollView {
-                preferred-width: 600px * Theme.ui-scale;
-                preferred-height: 640px * Theme.ui-scale;
-                ModalCard {
-                    title: "About 7ZLAF Studio";
-                    Text {
-                        text: "7ZLAF Studio " + root.version-label;
-                        color: Theme.text-primary;
-                        font-weight: 600;
-                    }
-                    Text { text: root.about-history-text; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; wrap: word-wrap; }
-                    Text { text: "AI Disclosure"; color: Theme.accent; font-weight: 600; }
-                    Text { text: root.about-ai-text; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; wrap: word-wrap; }
-                    Text { text: "Licences"; color: Theme.accent; font-weight: 600; }
-                    Text { text: root.about-license-text; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; wrap: word-wrap; }
-                    AboutSlint { }
-                    Button { text: "Acknowledge AboutSlint"; clicked => { root.request-about-slint(); } }
-                    TextLink {
-                        text: "View full change log";
-                        clicked => { root.request-changelog(); root.changelog-visible = true; }
-                    }
-                    HorizontalBox {
-                        alignment: end;
-                        Button { text: "Close"; clicked => { root.about-visible = false; } }
-                    }
-                }
-            }
-        }
-    }
-
-    if root.changelog-visible: Rectangle {
-        width: 100%;
-        height: 100%;
-        background: Theme.overlay-scrim;
-        VerticalBox {
-            alignment: center;
-            Rectangle {
-                width: 760px * Theme.ui-scale;
-                height: 560px * Theme.ui-scale;
-                background: Theme.dialog-bg;
-                border-radius: 6px;
-                border-width: 1px;
-                border-color: Theme.panel-border;
-                VerticalBox {
-                    padding: 14px;
-                    spacing: 8px;
-                    Text { text: "7ZLAF Studio — Full change log"; color: Theme.text-title; font-weight: 700; font-size: 16px * Theme.ui-scale; }
-                    ScrollView {
-                        vertical-stretch: 1;
-                        Text {
-                            text: root.changelog-text;
-                            color: Theme.text-muted;
-                            font-size: 12px * Theme.ui-scale;
-                            wrap: word-wrap;
-                        }
-                    }
-                    HorizontalBox {
-                        alignment: end;
-                        Button { text: "Close"; clicked => { root.changelog-visible = false; } }
                     }
                 }
             }
@@ -1462,7 +1563,7 @@ export component StudioShell inherits Window {
                 ModalCard {
                     title: "Welcome to 7ZLAF Studio";
                     Text {
-                        text: "Choose defaults, then optionally install a user desktop launcher.";
+                        text: "Choose defaults, then optionally install a user desktop launcher. The full change log is available offline.";
                         color: Theme.text-muted;
                         font-size: 13px * Theme.ui-scale;
                         wrap: word-wrap;
@@ -1475,6 +1576,10 @@ export component StudioShell inherits Window {
                         spacing: 8px;
                         alignment: end;
                         Button {
+                            text: root.changelog-action-label;
+                            clicked => { root.open-changelog(); }
+                        }
+                        Button {
                             text: "Skip";
                             clicked => { root.first-run-visible = false; root.first-run-completed(false); }
                         }
@@ -1485,6 +1590,149 @@ export component StudioShell inherits Window {
                     }
                 }
             }
+        }
+    }
+
+    if root.about-visible: about-dialog := CenteredDialog {
+        title: "About 7ZLAF Studio";
+        Text {
+            text: "7ZLAF Studio " + root.version-label + " — native C++23 (Slint)";
+            color: Theme.text-primary;
+            font-weight: 600;
+            wrap: word-wrap;
+            width: about-dialog.body-width;
+        }
+        Text {
+            text: root.settings-status-line;
+            color: Theme.text-muted;
+            font-size: 12px * Theme.ui-scale;
+            wrap: word-wrap;
+            width: about-dialog.body-width;
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalBox {
+                width: about-dialog.body-width;
+                spacing: 8px;
+                alignment: start;
+                Text { text: "Release history"; color: Theme.accent; font-weight: 600; }
+                Text {
+                    text: root.about-history-text;
+                    color: Theme.text-muted;
+                    font-size: 12px * Theme.ui-scale;
+                    wrap: word-wrap;
+                    width: parent.width;
+                }
+                Text { text: "AI Disclosure"; color: Theme.accent; font-weight: 600; }
+                Text {
+                    text: root.about-ai-text;
+                    color: Theme.text-muted;
+                    font-size: 12px * Theme.ui-scale;
+                    wrap: word-wrap;
+                    width: parent.width;
+                }
+                Text { text: "Licences"; color: Theme.accent; font-weight: 600; }
+                Text {
+                    text: root.about-license-text;
+                    color: Theme.text-muted;
+                    font-size: 12px * Theme.ui-scale;
+                    wrap: word-wrap;
+                    width: parent.width;
+                }
+            }
+        }
+        HorizontalBox {
+            spacing: 10px;
+            alignment: start;
+            // Explicit size overrides AboutSlint's preferred 100% width/height, which
+            // otherwise expands to the whole window and covers the dialog controls.
+            AboutSlint {
+                width: 268px;
+                height: 104px;
+                horizontal-stretch: 0;
+                vertical-stretch: 0;
+            }
+            VerticalBox {
+                alignment: start;
+                spacing: 4px;
+                horizontal-stretch: 1;
+                Text {
+                    text: "Slint Royalty-Free Desktop 2.0. AboutSlint attribution is required; 7ZLAF Studio stays MIT licensed.";
+                    color: Theme.text-muted;
+                    font-size: 11px * Theme.ui-scale;
+                    wrap: word-wrap;
+                }
+                Button { text: "Acknowledge AboutSlint"; clicked => { root.request-about-slint(); } }
+            }
+        }
+        HorizontalBox {
+            spacing: 8px;
+            alignment: start;
+            Button { text: root.changelog-action-label; clicked => { root.open-changelog(); } }
+            Button { text: "View full licence texts"; clicked => { root.open-licenses(); } }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Close"; clicked => { root.about-visible = false; } }
+        }
+    }
+
+    if root.changelog-visible: changelog-dialog := CenteredDialog {
+        title: "7ZLAF Studio — Full change log";
+        Text {
+            text: root.changelog-source == ""
+                ? "In-app release notes. The offline HTML page was not found next to the application."
+                : ("Offline page: " + root.changelog-source);
+            color: Theme.text-muted;
+            font-size: 11px * Theme.ui-scale;
+            wrap: word-wrap;
+            width: changelog-dialog.body-width;
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalBox {
+                width: changelog-dialog.body-width;
+                alignment: start;
+                Text {
+                    text: root.changelog-text;
+                    color: Theme.text-muted;
+                    font-size: 12px * Theme.ui-scale;
+                    wrap: word-wrap;
+                    width: parent.width;
+                }
+            }
+        }
+        HorizontalBox {
+            spacing: 8px;
+            alignment: start;
+            Button { text: "Open HTML change log"; clicked => { root.request-open-changelog-file(); } }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: "Close"; clicked => { root.changelog-visible = false; } }
+        }
+    }
+
+    if root.licenses-visible: license-dialog := CenteredDialog {
+        title: "7ZLAF Studio — Full licence texts";
+        ComboBox {
+            model: root.license-doc-labels;
+            current-index <=> root.license-doc-index;
+            selected(value) => { root.request-license-doc(value); }
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalBox {
+                width: license-dialog.body-width;
+                alignment: start;
+                Text {
+                    text: root.license-doc-text;
+                    color: Theme.text-muted;
+                    font-size: 11px * Theme.ui-scale;
+                    wrap: word-wrap;
+                    width: parent.width;
+                }
+            }
+        }
+        HorizontalBox {
+            alignment: end;
+            Button { text: "Close"; clicked => { root.licenses-visible = false; } }
         }
     }
 }
