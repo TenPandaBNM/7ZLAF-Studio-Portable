@@ -1,5 +1,7 @@
 #include "slint/zlaf_slint_bridge.hpp"
+#include "slint/zlaf_slint_cd_rip.hpp"
 
+#include "logic/studio_cd_rip.hpp"
 #include "logic/studio_json.hpp"
 #include "logic/studio_track_readout.hpp"
 #include "platform/linux_platform_bridge.hpp"
@@ -1491,6 +1493,74 @@ int run_slint_self_test() {
         }
     }
 
+    // === CD RIP WORKSTREAM (beta6) BEGIN ===
+    {
+        auto cd_status_text = [](const slint::SharedString &value) {
+            const char *data = value.data();
+            return data ? std::string(data) : std::string{};
+        };
+        zlaf::slint_bridge::bind_cd_rip_controls(
+            ui,
+            player,
+            queue,
+            model.store,
+            dispatcher,
+            []() {},
+            [](const std::string &) {},
+            []() -> void * { return nullptr; }
+        );
+        ui->set_cd_output_format_index(1);
+        ui->invoke_request_cd_rip_options_changed();
+        if (ui->get_cd_profile_selectable()) {
+            std::fprintf(stderr, "SELF-TEST FAILED: V6 backend should not enable the CD compression profile\n");
+            return 1;
+        }
+        zlaf::studio::CdDiscToc toc;
+        toc.device = "TESTDRIVE";
+        toc.audio_leadout_lba = 400;
+        toc.musicbrainz_disc_id = "testdisc";
+        zlaf::studio::CdTrackEntry first;
+        first.track_number = 1;
+        first.start_lba = 0;
+        first.sectors = 50;
+        first.duration_sec = 65.2;
+        toc.tracks.push_back(first);
+        zlaf::studio::CdTrackEntry second = first;
+        second.track_number = 2;
+        second.start_lba = 50;
+        toc.tracks.push_back(second);
+        zlaf::slint_bridge::publish_cd_rip_disc(*ui, toc);
+        if (!ui->get_cd_rip_tracks() || ui->get_cd_rip_tracks()->row_count() != 2) {
+            std::fprintf(stderr, "SELF-TEST FAILED: CD rip track table was not published\n");
+            return 1;
+        }
+        ui->invoke_request_cd_rip_toggle(0);
+        const auto row0 = ui->get_cd_rip_tracks()->row_data(0);
+        if (!row0 || row0->rip || ui->get_cd_rip_select_all()) {
+            std::fprintf(stderr, "SELF-TEST FAILED: CD rip track toggle\n");
+            return 1;
+        }
+        ui->invoke_request_cd_rip_select_all(true);
+        ui->set_cd_output_folder(slint::SharedString(""));
+        ui->invoke_request_cd_rip_start();
+        if (cd_status_text(ui->get_status_text()).find("output folder") == std::string::npos) {
+            std::fprintf(stderr, "SELF-TEST FAILED: CD rip did not require an output folder\n");
+            return 1;
+        }
+        ui->set_cd_output_folder(slint::SharedString(zlaf::studio::path_to_u8(tmp.path)));
+        ui->invoke_request_cd_rip_select_all(false);
+        ui->invoke_request_cd_rip_start();
+        if (cd_status_text(ui->get_status_text()).find("at least one") == std::string::npos) {
+            std::fprintf(stderr, "SELF-TEST FAILED: CD rip did not require a selected track\n");
+            return 1;
+        }
+        if (player.has_job("CdRip")) {
+            std::fprintf(stderr, "SELF-TEST FAILED: CD rip started without a drive\n");
+            return 1;
+        }
+    }
+    // === CD RIP WORKSTREAM (beta6) END ===
+
     std::printf(
         "7ZLAF-Studio Slint C++23 self-test passed "
         "(Phase 1: icons/contrast, UI scale, compact scroll mins, XDG bridge; "
@@ -1500,6 +1570,7 @@ int run_slint_self_test() {
         "transport stop/shuffle/loop + queue add/clear/remove; "
         "encoder backend read/write; now-playing cover art; "
         "portrait MiniPlayerWindow; "
+        "CD rip to WAV/.7ZLAF; "
         "About screen + Full change log action and licence texts; "
         "6-page Qt/rc1 shell + Settings/About/Changelog overlays).\n");
     return 0;
@@ -2195,6 +2266,8 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             [&](const std::string &msg) {
                 ui->set_status_text(slint::SharedString(msg));
                 ui->set_activity_text(slint::SharedString(msg));
+                // CD rip workstream: re-enable the form if the worker failed before its UI guard ran.
+                ui->set_cd_rip_busy(false);
             },
         .on_track_loaded =
             [&](const zlaf::studio::QueueItem &, const zlaf::studio::TrackMetadataInfo &) {
@@ -2564,7 +2637,8 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     };
 
     auto refresh_optical = [&]() {
-        if (player.has_job("CdLoad") || player.has_job("CdEject")) {
+        // CD rip workstream: don't rescan the drive while a rip holds it.
+        if (player.has_job("CdLoad") || player.has_job("CdEject") || player.has_job("CdRip")) {
             ui->set_status_text(slint::SharedString("Optical drive is busy."));
             return;
         }
@@ -2604,6 +2678,10 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             queue_cd(*loaded_toc, play);
             return;
         }
+        if (player.has_job("CdRip")) {
+            ui->set_status_text(slint::SharedString("Cancel the CD rip before loading the disc."));
+            return;
+        }
         if (player.has_job("CdLoad")) {
             ui->set_status_text(slint::SharedString("CD load already running."));
             return;
@@ -2633,6 +2711,8 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             [&, holder, play]() {
                 if (!holder->tracks.empty()) {
                     queue_cd(*holder, play);
+                    // CD rip workstream: fill the rip table only for a fresh scan.
+                    zlaf::slint_bridge::publish_cd_rip_disc(*ui, *holder);
                 }
             }
         );
@@ -2647,6 +2727,10 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             ui->set_status_text(slint::SharedString("Select an optical drive first."));
             return;
         }
+        if (player.has_job("CdRip")) {
+            ui->set_status_text(slint::SharedString("Cancel the CD rip before ejecting."));
+            return;
+        }
         if (player.has_job("CdEject")) {
             return;
         }
@@ -2659,6 +2743,8 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 zlaf::studio::normalize_optical_device_id(dev)) {
             loaded_toc.reset();
         }
+        // CD rip workstream: drop the rip table with the ejected disc.
+        zlaf::slint_bridge::clear_cd_rip_disc(*ui);
         queue.remove_cd_tracks(dev);
         push_queue_to_ui(*ui, queue);
         player.queue_changed();
@@ -2681,6 +2767,33 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             }
         );
     });
+
+    // === CD RIP WORKSTREAM (beta6) BEGIN ===
+    zlaf::slint_bridge::bind_cd_rip_controls(
+        ui,
+        player,
+        queue,
+        model.store,
+        dispatcher,
+        [&]() {
+            push_queue_to_ui(*ui, queue);
+            player.queue_changed();
+            refresh_transport();
+        },
+        [&](const std::string &dev) {
+            if (loaded_toc &&
+                zlaf::studio::normalize_optical_device_id(loaded_toc->device) ==
+                    zlaf::studio::normalize_optical_device_id(dev)) {
+                loaded_toc.reset();
+            }
+            queue.remove_cd_tracks(dev);
+            push_queue_to_ui(*ui, queue);
+            player.queue_changed();
+            refresh_transport();
+        },
+        [&]() { return shell_owner_hwnd(*ui); }
+    );
+    // === CD RIP WORKSTREAM (beta6) END ===
 
     auto restore_studio = [&](bool fullscreen) {
         ui->set_mini_player_active(false);

@@ -1,4 +1,5 @@
 #include "logic/aero_backdrop_renderer.hpp"
+#include "logic/studio_cd_rip.hpp"
 #include "logic/studio_dispatcher.hpp"
 #include "logic/studio_encoder_log.hpp"
 #include "logic/studio_hydrator.hpp"
@@ -573,6 +574,70 @@ bool test_passive_poll_quietness() {
     return true;
 }
 
+bool test_cd_rip_plan() {
+    const auto root = std::filesystem::temp_directory_path() / "zlaf_cd_rip_plan_test";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(root, ec);
+    REQUIRE_TRUE(!ec, "Could not create CD rip plan test directory");
+
+    REQUIRE_TRUE(cd_rip_track_filename(1, false, "Hello") == "01 - Hello.wav", "WAV filename");
+    REQUIRE_TRUE(cd_rip_track_filename(1, true, "Hello") == "01 - Hello.7ZLAF", ".7ZLAF filename");
+    REQUIRE_TRUE(cd_rip_track_filename(3, false, "") == "Track 03.wav", "empty title filename");
+    const std::string album = cd_album_subfolder_name("A:B", "disc");
+    REQUIRE_TRUE(album.find(':') == std::string::npos, "album folder keeps a colon");
+
+    CdRipJob job;
+    job.output_root = path_to_u8(root);
+    job.album = "Plan Album";
+    job.musicbrainz_disc_id = "disc";
+    job.format = CdRipFormat::Both;
+    job.device = "TESTDRIVE";
+    CdRipSelection track;
+    track.track.track_number = 1;
+    track.track.start_lba = 0;
+    track.track.sectors = 10;
+    track.title = "Hello";
+    job.selected.push_back(track);
+    job.disc_tracks.push_back(track.track);
+
+    CdRipPlan plan;
+    std::string err;
+    REQUIRE_TRUE(plan_cd_rip_outputs(job, plan, err), "plan both formats");
+    REQUIRE_TRUE(plan.tracks.size() == 1, "one planned track");
+    REQUIRE_TRUE(!plan.tracks[0].wav_path.empty() && !plan.tracks[0].zlaf_path.empty(), "WAV and .7ZLAF paths");
+
+    CdRipSelection duplicate = track;
+    job.selected.push_back(duplicate);
+    REQUIRE_TRUE(!plan_cd_rip_outputs(job, plan, err), "duplicate filename must be refused");
+    REQUIRE_TRUE(err.find("duplicate") != std::string::npos, "duplicate error text");
+    job.selected.pop_back();
+
+    const auto wav = u8_to_path(job.output_root) / u8_to_path(cd_album_subfolder_name(job.album, job.musicbrainz_disc_id)) /
+                     u8_to_path("01 - Hello.wav");
+    std::filesystem::create_directories(wav.parent_path(), ec);
+    {
+        std::ofstream existing(wav, std::ios::binary);
+        existing << "x";
+    }
+    REQUIRE_TRUE(!plan_cd_rip_outputs(job, plan, err), "existing output must be refused");
+    REQUIRE_TRUE(err.find("already exists") != std::string::npos, "overwrite error text");
+
+    job.album = "Ctdb Album";
+    job.use_ctdb = true;
+    CdTrackEntry extra = track.track;
+    extra.track_number = 2;
+    extra.start_lba = 10;
+    job.disc_tracks.push_back(extra);
+    CancellationToken cancel;
+    CdRipOutcome outcome;
+    REQUIRE_TRUE(!rip_selected_cd_tracks(job, cancel, {}, outcome, err), "partial CTDB selection must fail closed");
+    REQUIRE_TRUE(err.find("CTDB") != std::string::npos, "CTDB error text");
+
+    std::filesystem::remove_all(root, ec);
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -587,6 +652,8 @@ int main() {
     std::printf("  [PASS] test_job_cancellation\n");
     if (!test_passive_poll_quietness()) return 1;
     std::printf("  [PASS] test_passive_poll_quietness\n");
+    if (!test_cd_rip_plan()) return 1;
+    std::printf("  [PASS] test_cd_rip_plan\n");
     std::printf("All zlaf_studio_logic tests passed.\n");
     return 0;
 }

@@ -476,6 +476,19 @@ component SettingsCategoryBtn inherits Rectangle {
     ]
 }
 
+// === CD RIP WORKSTREAM (beta6) BEGIN ===
+export struct CdRipTrackRow {
+    rip: bool,
+    audio: bool,
+    number: int,
+    start-lba: int,
+    sectors: int,
+    track-label: string,
+    duration-label: string,
+    title: string,
+}
+// === CD RIP WORKSTREAM (beta6) END ===
+
 export component StudioShell inherits Window {
 
     title: "7ZLAF Studio";
@@ -520,6 +533,36 @@ export component StudioShell inherits Window {
     in-out property <[string]> optical-drives: ["No optical drive"];
     in-out property <string> optical-drive-label: "No optical drive";
     in-out property <string> cd-playback-status: "No optical drive selected. Click Refresh drives to scan.";
+    // === CD RIP WORKSTREAM (beta6) BEGIN ===
+    in-out property <[CdRipTrackRow]> cd-rip-tracks: [];
+    in-out property <bool> cd-rip-select-all: true;
+    in-out property <string> cd-rip-device: "";
+    in-out property <int> cd-rip-leadout: 0;
+    in-out property <string> cd-rip-ctdb-toc: "";
+    in-out property <string> cd-rip-discid: "";
+    in-out property <string> cd-artist: "";
+    in-out property <string> cd-album: "";
+    in-out property <string> cd-year: "";
+    in-out property <string> cd-rip-meta-status: "No online disc metadata loaded.";
+    in-out property <int> cd-read-mode-index: 0;
+    in-out property <int> cd-output-format-index: 0;
+    in-out property <int> cd-profile-index: 0;
+    in-out property <bool> cd-profile-selectable: false;
+    in-out property <string> cd-output-folder: "";
+    in-out property <string> cd-read-offset-text: "0";
+    in-out property <bool> cd-use-c2: false;
+    in-out property <bool> cd-use-ctdb: false;
+    in-out property <bool> cd-embed-art: true;
+    in-out property <bool> cd-rip-busy: false;
+    in-out property <float> cd-rip-progress: 0;
+    in-out property <string> cd-rip-progress-label: "Idle";
+    in-out property <string> cd-rip-log: "";
+    private property <string> cd-output-folder-caption: root.cd-output-format-index == 1 ? "Save .7ZLAF tracks to" : (root.cd-output-format-index == 2 ? "Save WAV and .7ZLAF tracks to" : "Save WAV tracks to");
+    private property <string> cd-rip-action-label: root.cd-output-format-index == 1 ? "Rip selected tracks to .7ZLAF" : (root.cd-output-format-index == 2 ? "Rip selected tracks to WAV + .7ZLAF" : "Rip selected tracks to WAV");
+    private property <string> cd-format-notice: root.cd-output-format-index == 0
+        ? "Output: uncompressed 16-bit/44.1 kHz WAV with track metadata and optional artwork. Existing files are never overwritten."
+        : "Output: verified lossless .7ZLAF with track metadata and optional artwork. Existing files are never overwritten.";
+    // === CD RIP WORKSTREAM (beta6) END ===
     in-out property <string> output-status-label: "Default output device — configure in Settings > Playback.";
     in-out property <string> activity-text: "Ready. Add audio files, then double-click a queued track to play.";
     in-out property <string> queue-summary-label: "0 queued tracks";
@@ -652,6 +695,16 @@ export component StudioShell inherits Window {
     callback request-load-cd();
     callback request-play-cd();
     callback request-eject-cd();
+    // === CD RIP WORKSTREAM (beta6) BEGIN ===
+    callback request-lookup-disc-online();
+    callback request-cd-rip-start();
+    callback request-cancel-cd-rip();
+    callback request-cd-rip-browse-output();
+    callback request-cd-rip-options-changed();
+    callback request-cd-rip-toggle(int);
+    callback request-cd-rip-set-title(int, string);
+    callback request-cd-rip-select-all(bool);
+    // === CD RIP WORKSTREAM (beta6) END ===
     callback request-browse-single-source();
     callback request-browse-single-output();
     callback request-start-single-encode();
@@ -1061,6 +1114,7 @@ export component StudioShell inherits Window {
                     }
                 }
 
+                // === CD RIP WORKSTREAM (beta6) BEGIN ===
                 if root.current-page == 2: ScrollView {
                     vertical-stretch: 1;
                     horizontal-stretch: 1;
@@ -1068,37 +1122,229 @@ export component StudioShell inherits Window {
                         padding: 16px;
                         spacing: 10px * Theme.ui-scale;
                         alignment: start;
-                        PageHeading { title: "CD ripper"; subtitle: "Select an optical drive, then Load CD. Hardware C2 / CTDB stay in lib7zlaf."; }
+                        PageHeading { title: "CD ripper"; subtitle: "Rip selected audio tracks to WAV and/or .7ZLAF. Existing files are never overwritten."; }
                         HorizontalBox {
                             spacing: 8px;
-                            Text { text: "Optical drive"; color: Theme.text-primary; vertical-alignment: center; }
+                            Text { text: "Optical drive"; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
                             ComboBox {
                                 model: root.optical-drives;
                                 current-value <=> root.optical-drive-label;
+                                enabled: !root.cd-rip-busy;
                                 horizontal-stretch: 1;
                                 min-width: 200px * Theme.ui-scale;
                             }
-                            Button { text: "Refresh"; clicked => { root.request-refresh-optical-drives(); } }
-                            Button { text: "Load CD"; clicked => { root.request-load-cd(); } }
-                            Button { text: "Play CD"; clicked => { root.request-play-cd(); } }
-                            Button { text: "Eject"; clicked => { root.request-eject-cd(); } }
                         }
-                        PanelCard {
-                            title: "Direct CD";
-                            Text {
-                                text: root.cd-playback-status;
-                                color: Theme.text-primary;
-                                font-size: 12px * Theme.ui-scale;
-                                wrap: word-wrap;
-                            }
-                            Text {
-                                text: "Load CD reads the disc into the play queue. Play CD starts the first audio track. Writing a ripped WAV or .7ZLAF file is not connected in this shell yet.";
-                                color: Theme.text-muted;
-                                font-size: 11px * Theme.ui-scale;
-                                wrap: word-wrap;
+                        HorizontalBox {
+                            spacing: 8px;
+                            Text { text: "CD read mode"; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
+                            ComboBox {
+                                model: ["Secure (re-read & verify sectors)", "Fast / Burst (single pass, unverified)"];
+                                current-index: root.cd-read-mode-index;
+                                enabled: !root.cd-rip-busy;
+                                horizontal-stretch: 1;
+                                selected(value) => {
+                                    root.cd-read-mode-index = value == "Fast / Burst (single pass, unverified)" ? 1 : 0;
+                                    root.request-cd-rip-options-changed();
+                                }
                             }
                         }
-                        Button { text: "Manual online search..."; clicked => { root.open-manual-online-search(); } }
+                        HorizontalBox {
+                            spacing: 8px;
+                            Text { text: "Output format"; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
+                            ComboBox {
+                                model: ["WAV (uncompressed PCM)", ".7ZLAF (lossless compressed)", "Both (WAV + .7ZLAF)"];
+                                current-index: root.cd-output-format-index;
+                                enabled: !root.cd-rip-busy;
+                                horizontal-stretch: 1;
+                                selected(value) => {
+                                    root.cd-output-format-index = value == ".7ZLAF (lossless compressed)" ? 1 : (value == "Both (WAV + .7ZLAF)" ? 2 : 0);
+                                    root.request-cd-rip-options-changed();
+                                }
+                            }
+                        }
+                        HorizontalBox {
+                            spacing: 8px;
+                            Text { text: "Compression profile (.7ZLAF)"; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
+                            ComboBox {
+                                model: ["Fast", "Aggressive", "Insane"];
+                                current-index: root.cd-profile-index;
+                                enabled: !root.cd-rip-busy && root.cd-output-format-index != 0 && root.cd-profile-selectable;
+                                horizontal-stretch: 1;
+                                selected(value) => {
+                                    root.cd-profile-index = value == "Insane" ? 2 : (value == "Aggressive" ? 1 : 0);
+                                    root.request-cd-rip-options-changed();
+                                }
+                            }
+                        }
+                        if root.cd-output-format-index != 0 && !root.cd-profile-selectable: Text {
+                            text: "Compression profile is chosen by the V6 encoder backend (Settings > Conversion).";
+                            color: Theme.text-muted;
+                            font-size: 11px * Theme.ui-scale;
+                            wrap: word-wrap;
+                        }
+                        HorizontalBox {
+                            spacing: 8px;
+                            Text { text: root.cd-output-folder-caption; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
+                            LineEdit {
+                                text <=> root.cd-output-folder;
+                                enabled: !root.cd-rip-busy;
+                                horizontal-stretch: 1;
+                                edited(value) => { root.cd-output-folder = value; root.request-cd-rip-options-changed(); }
+                            }
+                            Button {
+                                text: "Browse...";
+                                enabled: !root.cd-rip-busy;
+                                clicked => { root.request-cd-rip-browse-output(); }
+                            }
+                        }
+                        HorizontalBox {
+                            spacing: 8px;
+                            Text { text: "Drive read offset"; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
+                            LineEdit {
+                                text <=> root.cd-read-offset-text;
+                                enabled: !root.cd-rip-busy;
+                                horizontal-stretch: 1;
+                                placeholder-text: "0";
+                                edited(value) => { root.cd-read-offset-text = value; root.request-cd-rip-options-changed(); }
+                            }
+                            Text { text: "samples"; color: Theme.text-muted; vertical-alignment: center; }
+                        }
+                        Text {
+                            text: root.cd-format-notice + (root.cd-read-mode-index == 1 ? " Fast / Burst is a single unverified pass." : "");
+                            color: Theme.text-muted;
+                            font-size: 11px * Theme.ui-scale;
+                            wrap: word-wrap;
+                        }
+                        HorizontalBox {
+                            spacing: 8px;
+                            Button { text: "Refresh drives"; enabled: !root.cd-rip-busy; horizontal-stretch: 1; clicked => { root.request-refresh-optical-drives(); } }
+                            Button { text: "Load / scan audio CD"; enabled: !root.cd-rip-busy; horizontal-stretch: 1; clicked => { root.request-load-cd(); } }
+                            Button { text: "Look up disc online"; enabled: !root.cd-rip-busy; horizontal-stretch: 1; clicked => { root.request-lookup-disc-online(); } }
+                        }
+                        HorizontalBox {
+                            spacing: 8px;
+                            Button { text: "Eject"; enabled: !root.cd-rip-busy; horizontal-stretch: 1; clicked => { root.request-eject-cd(); } }
+                            Button { text: root.cd-rip-action-label; enabled: !root.cd-rip-busy; horizontal-stretch: 1; clicked => { root.request-cd-rip-start(); } }
+                            Button { text: "Manual online search..."; enabled: !root.cd-rip-busy; horizontal-stretch: 1; clicked => { root.open-manual-online-search(); } }
+                        }
+                        Button { text: "Play CD"; enabled: !root.cd-rip-busy; clicked => { root.request-play-cd(); } }
+                        HorizontalBox {
+                            spacing: 8px;
+                            Text { text: "Artist"; color: Theme.text-muted; vertical-alignment: center; }
+                            LineEdit { text <=> root.cd-artist; enabled: !root.cd-rip-busy; placeholder-text: "Artist"; horizontal-stretch: 1; }
+                            Text { text: "Album"; color: Theme.text-muted; vertical-alignment: center; }
+                            LineEdit { text <=> root.cd-album; enabled: !root.cd-rip-busy; placeholder-text: "Album"; horizontal-stretch: 1; }
+                            Text { text: "Year"; color: Theme.text-muted; vertical-alignment: center; }
+                            LineEdit { text <=> root.cd-year; enabled: !root.cd-rip-busy; placeholder-text: "Year"; min-width: 72px; }
+                        }
+                        Text {
+                            text: root.cd-rip-meta-status;
+                            color: Theme.text-muted;
+                            font-size: 12px * Theme.ui-scale;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: root.cd-playback-status;
+                            color: Theme.text-primary;
+                            font-size: 12px * Theme.ui-scale;
+                            wrap: word-wrap;
+                        }
+                        HorizontalBox {
+                            spacing: 12px;
+                            CheckBox { text: "C2 error pointers"; checked <=> root.cd-use-c2; enabled: !root.cd-rip-busy; toggled => { root.request-cd-rip-options-changed(); } }
+                            CheckBox { text: "CTDB whole-disc verify and repair"; checked <=> root.cd-use-ctdb; enabled: !root.cd-rip-busy; toggled => { root.request-cd-rip-options-changed(); } }
+                            CheckBox { text: "Embed cover art"; checked <=> root.cd-embed-art; enabled: !root.cd-rip-busy; toggled => { root.request-cd-rip-options-changed(); } }
+                        }
+                        CheckBox {
+                            text: "Select all";
+                            checked <=> root.cd-rip-select-all;
+                            enabled: !root.cd-rip-busy && root.cd-rip-tracks.length > 0;
+                            toggled => { root.request-cd-rip-select-all(root.cd-rip-select-all); }
+                        }
+                        Rectangle {
+                            background: Theme.list-bg;
+                            border-width: 1px;
+                            border-color: Theme.list-border;
+                            border-radius: 4px;
+                            VerticalBox {
+                                padding: 8px;
+                                spacing: 4px;
+                                alignment: start;
+                                HorizontalBox {
+                                    spacing: 8px;
+                                    Text { text: "Rip"; min-width: 36px; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                    Text { text: "Track"; min-width: 48px; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                    Text { text: "Duration"; min-width: 72px; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                    Text { text: "Track title"; horizontal-stretch: 1; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                }
+                                if root.cd-rip-tracks.length == 0: Text {
+                                    text: "Load / scan an audio CD to list tracks.";
+                                    color: Theme.text-muted;
+                                    font-size: 12px * Theme.ui-scale;
+                                    wrap: word-wrap;
+                                }
+                                for track[index] in root.cd-rip-tracks: HorizontalBox {
+                                    spacing: 8px;
+                                    CheckBox {
+                                        checked: track.rip;
+                                        enabled: track.audio && !root.cd-rip-busy;
+                                        toggled => { root.request-cd-rip-toggle(index); }
+                                    }
+                                    Text { text: track.track-label; min-width: 48px; color: Theme.text-primary; vertical-alignment: center; }
+                                    Text { text: track.duration-label; min-width: 72px; color: Theme.text-primary; vertical-alignment: center; }
+                                    LineEdit {
+                                        text: track.title;
+                                        enabled: !root.cd-rip-busy;
+                                        horizontal-stretch: 1;
+                                        edited(value) => { root.request-cd-rip-set-title(index, value); }
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            text: root.cd-rip-progress-label;
+                            color: Theme.text-primary;
+                            font-size: 12px * Theme.ui-scale;
+                            wrap: word-wrap;
+                        }
+                        Rectangle {
+                            height: 10px * Theme.ui-scale;
+                            background: Theme.list-bg;
+                            border-radius: 4px;
+                            border-width: 1px;
+                            border-color: Theme.list-border;
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                height: parent.height;
+                                width: parent.width * (root.cd-rip-progress.clamp(0, 100) / 100.0);
+                                background: Theme.accent;
+                            }
+                        }
+                        Rectangle {
+                            min-height: 96px * Theme.ui-scale;
+                            background: Theme.list-bg;
+                            border-width: 1px;
+                            border-color: Theme.list-border;
+                            border-radius: 4px;
+                            ScrollView {
+                                VerticalBox {
+                                    padding: 8px;
+                                    alignment: start;
+                                    Text {
+                                        text: root.cd-rip-log == "" ? "Rip log" : root.cd-rip-log;
+                                        color: Theme.text-muted;
+                                        font-size: 11px * Theme.ui-scale;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                        Button {
+                            text: "Cancel operation";
+                            enabled: root.cd-rip-busy;
+                            clicked => { root.request-cancel-cd-rip(); }
+                        }
                         if root.manual-search-visible: ManualSearchPanel {
                             query <=> root.manual-search-query;
                             status-text: root.manual-search-status;
@@ -1115,6 +1361,7 @@ export component StudioShell inherits Window {
                         }
                     }
                 }
+                // === CD RIP WORKSTREAM (beta6) END ===
 
                 if root.current-page == 3: ScrollView {
                     vertical-stretch: 1;
