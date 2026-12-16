@@ -12,6 +12,11 @@ void Dasher::Put(const Pointf& p)
 
 void Dasher::Move(const Pointf& p)
 {
+	if(sum > 0) {
+		patterni = init_patterni;
+		rem = init_rem;
+		flag = init_flag;
+	}
 	PutMove(p);
 	p0 = p;
 }
@@ -63,6 +68,9 @@ void Dasher::Init(const Vector<double>& p, double distance)
 		}
 		distance -= rem;
 	}
+	init_patterni = patterni;
+	init_rem = rem;
+	init_flag = flag;
 	p0 = Pointf(0, 0);
 }
 

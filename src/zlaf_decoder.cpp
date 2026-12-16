@@ -1010,7 +1010,14 @@ int decode_v3_v4(
         if (i == 5 && !rem_comp) {
             dec[5].assign(blob_ptrs[5], blob_ptrs[5] + blob_lens[5]);
         } else if (blob_lens[i] > 0) {
-            int rc = zlaf::xz_decompress(blob_ptrs[i], blob_lens[i], dec[i], cancel_flag);
+            int rc = zlaf::xz_decompress(
+                blob_ptrs[i],
+                blob_lens[i],
+                dec[i],
+                cancel_flag,
+                zlaf::kDefaultXzMemLimitBytes,
+                std::max(zlaf::kDefaultXzMaxOutputBytes, pcm_bytes)
+            );
             if (rc != ZLAF_OK) return rc;
         }
     }

@@ -43,6 +43,27 @@ except ModuleNotFoundError:
     sys.modules["PySide6"] = _pyside6
     sys.modules["PySide6.QtCore"] = _qtcore
 
+try:
+    import sounddevice  # noqa: F401
+except (ModuleNotFoundError, OSError):
+    import types
+
+    sys.modules["sounddevice"] = types.ModuleType("sounddevice")
+
+try:
+    import tkinter  # noqa: F401
+except ModuleNotFoundError:
+    import types
+
+    _tk = types.ModuleType("tkinter")
+    for _sub in ("filedialog", "messagebox", "simpledialog", "ttk"):
+        _mod = types.ModuleType(f"tkinter.{_sub}")
+        setattr(_tk, _sub, _mod)
+        sys.modules[f"tkinter.{_sub}"] = _mod
+    for _cls in ("Tk", "Toplevel", "Frame", "Canvas", "StringVar", "BooleanVar", "IntVar", "DoubleVar"):
+        setattr(_tk, _cls, type(_cls, (), {}))
+    sys.modules["tkinter"] = _tk
+
 from low_end_encoder import (
     ENCODER_BACKEND_CLASSIC,
     ENCODER_BACKEND_V6_EXPERIMENTAL,

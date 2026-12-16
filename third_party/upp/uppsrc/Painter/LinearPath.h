@@ -59,9 +59,9 @@ public:
 
 private:
 	const Vector<double> *pattern;
-	int            patterni;
-	double         sum, rem;
-	bool           flag;
+	int            patterni, init_patterni = 0;
+	double         sum, rem, init_rem = 0;
+	bool           flag, init_flag = false;
 	Pointf         p0;
 
 	void    Put(const Pointf& p);

@@ -36,6 +36,7 @@ jobs:
             python3 \
             python3-numpy \
             python3-pil \
+            python3-tk \
             libgtk-3-dev \
             libgdk-pixbuf-2.0-dev \
             libfreetype-dev \
