@@ -1,5 +1,14 @@
 // Orchid Line Interface Icons (SVG Repo) — MIT. See third_party/licenses/SVGRepo-Orchid-MIT.txt
 // and assets/icons/svgrepo/manifest.json for provenance.
+//
+// App branding (window icon / header / About) uses the canonical original mark:
+// assets/7zlaf-studio-icon-512.png (+ assets/7zlaf-studio.ico for Win32 RC / MSI).
+// Keep default-album-art.png separate — it is player artwork fallback, not chrome.
+
+export global BrandAssets {
+    // Original 7ZLAF Studio mark (headphones + glass "7" sphere). Prefer 512 for embed size.
+    out property <image> app-logo: @image-url("../../../assets/7zlaf-studio-icon-512.png");
+}
 
 export global OrchidIcons {
     out property <image> prev: @image-url("../../../assets/icons/svgrepo/prev.svg");

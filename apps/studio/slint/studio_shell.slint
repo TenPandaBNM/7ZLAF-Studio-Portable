@@ -2,7 +2,7 @@
 // Slint Studio shell — rc1/Qt parity layout (6 pages), settings/about/changelog modals.
 
 import { AboutSlint, Button, CheckBox, ComboBox, HorizontalBox, VerticalBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
-import { OrchidIcons } from "icons.slint";
+import { BrandAssets, OrchidIcons } from "icons.slint";
 import { DragSlider, QueueTrackRow } from "touch_controls.slint";
 import { Theme } from "theme.slint";
 // Same compilation unit as MiniPlayerWindow so Theme stays one Slint library.
@@ -492,10 +492,10 @@ export struct CdRipTrackRow {
 export component StudioShell inherits Window {
 
     title: "7ZLAF Studio";
-    // Title-bar / taskbar icon (winit). SVG is embedded by the Slint compiler.
+    // Title-bar / taskbar icon (winit). Original mark embedded by Slint compiler.
     // Windows EXE also embeds assets/7zlaf-studio.ico via zlaf_studio.rc; C++
     // apply_win32_app_icon() reinforces caption/taskbar from that resource.
-    icon: @image-url("../../../assets/7zlaf-studio.svg");
+    icon: BrandAssets.app-logo;
     preferred-width: 1200px;
     preferred-height: 800px;
     in-out property <length> shell-min-width: 860px;
@@ -824,6 +824,13 @@ export component StudioShell inherits Window {
                 padding-right: 10px;
                 spacing: 10px * Theme.ui-scale;
                 alignment: center;
+                Image {
+                    source: BrandAssets.app-logo;
+                    width: 28px * Theme.ui-scale;
+                    height: 28px * Theme.ui-scale;
+                    image-fit: contain;
+                    accessible-label: "7ZLAF Studio logo";
+                }
                 Text {
                     text: "7ZLAF Studio";
                     color: Theme.text-title;
@@ -1846,12 +1853,25 @@ export component StudioShell inherits Window {
 
     if root.about-visible: about-dialog := CenteredDialog {
         title: "About 7ZLAF Studio";
-        Text {
-            text: "7ZLAF Studio " + root.version-label + " — native C++23 (Slint)";
-            color: Theme.text-primary;
-            font-weight: 600;
-            wrap: word-wrap;
+        HorizontalBox {
+            spacing: 12px;
+            alignment: start;
             width: about-dialog.body-width;
+            Image {
+                source: BrandAssets.app-logo;
+                width: 64px * Theme.ui-scale;
+                height: 64px * Theme.ui-scale;
+                image-fit: contain;
+                accessible-label: "7ZLAF Studio logo";
+            }
+            Text {
+                text: "7ZLAF Studio " + root.version-label + " — native C++23 (Slint)";
+                color: Theme.text-primary;
+                font-weight: 600;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
         }
         Text {
             text: root.settings-status-line;

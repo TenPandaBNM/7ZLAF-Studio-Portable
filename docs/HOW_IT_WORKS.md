@@ -27,7 +27,7 @@ The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studi
   - `apps/studio/zlaf_qt_*`: Dual-track Qt 6 Widgets frontend, plus Windows `.rc`/`.manifest` and minimal Win32 fallback in `apps/studio/win32/`.
   - `apps/cli/zlaf_cli.cpp`: Standalone `7zlaf-cli` binary.
 - **`assets/` — Canonical Application Assets**
-  - `7zlaf-studio.ico`, `7zlaf-studio-icon.png`, `7zlaf-studio.svg`, `default-album-art.png`, and `full-changelog.html` (embedded into `7ZLAF-Studio` via Qt `AUTORCC`).
+  - Canonical app mark: `7zlaf-studio.ico`, `7zlaf-studio-icon.png`, `7zlaf-studio-icon-512.png` (same original branding). `default-album-art.png` is player artwork fallback only. Also `full-changelog.html` (embedded into `7ZLAF-Studio` via Qt `AUTORCC`).
 - **`third_party/` — Pinned Native C/C++ Builders & License Notices**
   - `third_party/hwinfo/`: CMake builder for pinned `MIT` `lfreist/hwinfo` 2.0.0 + `PCI-IDS-LICENSE.txt`.
   - `third_party/licenses/`: Tracked third-party license texts including `liblzma-COPYING.0BSD.txt` (`0BSD` license notice for Tukaani `liblzma` `v5.8.5`), `lfreist-hwinfo-MIT.txt`, `LGPL-3.0.txt`, `GPL-3.0.txt`, and `Qt6-LGPL-NOTICE.txt`.

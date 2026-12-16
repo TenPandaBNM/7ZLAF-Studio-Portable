@@ -8,7 +8,7 @@
 // An empty frame shows a small transport glyph until that image is set.
 
 import { HorizontalBox, Palette, VerticalBox } from "std-widgets.slint";
-import { OrchidIcons } from "icons.slint";
+import { BrandAssets, OrchidIcons } from "icons.slint";
 import { DragSlider } from "touch_controls.slint";
 import { Theme } from "theme.slint";
 
@@ -90,8 +90,8 @@ component MiniTextAction inherits Rectangle {
 
 export component MiniPlayerWindow inherits Window {
     title: "7ZLAF Studio — Mini Player";
-    // Same embedded app icon as StudioShell (caption + taskbar).
-    icon: @image-url("../../../assets/7zlaf-studio.svg");
+    // Same embedded original app mark as StudioShell (caption + taskbar).
+    icon: BrandAssets.app-logo;
     // Design size read by --self-test. Preferred size follows UI scale.
     out property <length> portrait-width: 300px;
     out property <length> portrait-height: 590px;
