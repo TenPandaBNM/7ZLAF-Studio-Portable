@@ -1,5 +1,6 @@
 #include "slint/zlaf_slint_bridge.hpp"
 
+#include "logic/studio_track_readout.hpp"
 #include "platform/linux_platform_bridge.hpp"
 #include "platform/win_platform_bridge.hpp"
 
@@ -11,6 +12,7 @@
 #include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <sstream>
 
 namespace zlaf::slint_bridge {
 
@@ -255,6 +257,62 @@ void clamp_shell_min_size(int &min_width, int &min_height) {
     if (wa.height > 0) {
         min_height = std::min(min_height, std::max(240, wa.height));
     }
+}
+
+namespace {
+
+std::vector<zlaf::studio::platform::FileDialogFilter> audio_open_filters() {
+    std::ostringstream pattern;
+    const auto &exts = zlaf::studio::supported_audio_extensions();
+    for (size_t i = 0; i < exts.size(); ++i) {
+        if (i) {
+            pattern << ';';
+        }
+        pattern << '*' << exts[i];
+    }
+    return {
+        zlaf::studio::platform::FileDialogFilter{"Audio files", pattern.str()},
+        zlaf::studio::platform::FileDialogFilter{"All files", "*.*"},
+    };
+}
+
+}  // namespace
+
+std::vector<std::string> pick_audio_files(void *owner_hwnd) {
+    return zlaf::studio::platform::pick_open_files_win32(
+        owner_hwnd,
+        "Add audio files",
+        {},
+        audio_open_filters(),
+        true
+    );
+}
+
+std::string pick_audio_folder(void *owner_hwnd) {
+    return zlaf::studio::platform::pick_folder_win32(
+        owner_hwnd,
+        "Add audio folder",
+        {}
+    );
+}
+
+std::vector<std::string> queue_display_labels(const zlaf::studio::AudioQueue &queue) {
+    std::vector<std::string> labels;
+    labels.reserve(queue.items.size());
+    for (const auto &item : queue.items) {
+        labels.push_back(item.display_name());
+    }
+    return labels;
+}
+
+std::string loop_mode_label(std::string_view mode) {
+    if (mode == "all") {
+        return "Loop: All";
+    }
+    if (mode == "one") {
+        return "Loop: One";
+    }
+    return "Loop: Off";
 }
 
 void clear_levels_into(std::array<int, VisualiserBridge::kBandCount> &bands, float &l, float &r) noexcept {

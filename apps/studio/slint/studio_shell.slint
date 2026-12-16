@@ -260,11 +260,13 @@ export component StudioShell inherits Window {
     in-out property <length> shell-min-height: 620px;
     min-width: root.shell-min-width;
     min-height: root.shell-min-height;
+    // Bound from C++ / header actions — matches Qt/rc1 Mini player + Full screen.
+    full-screen: root.full-screen-active;
     background: Theme.window-bg;
     default-font-size: 13px * Theme.ui-scale;
 
     in-out property <string> version-label: "0.0.6.1-beta5";
-    in-out property <string> status-text: "Phase 1 Slint shell";
+    in-out property <string> status-text: "Ready";
     in-out property <string> settings-path: "";
     in-out property <int> current-page: 0;
     out property <int> page-count: 5;
@@ -299,10 +301,19 @@ export component StudioShell inherits Window {
 
     // Phase 3 (#52) transport / queue / EQ — bridge applies TapGuard + capture tracing.
     in-out property <bool> transport-playing: false;
+    in-out property <bool> shuffle-enabled: false;
+    in-out property <string> loop-mode-label: "Loop: Off";
     in-out property <float> seek-position: 0.0;     // 0..1000
     in-out property <float> volume-percent: 70.0;   // 0..100
     in-out property <int> selected-track: -1;
-    in-out property <[string]> queue-labels: ["Demo track A", "Demo track B", "Demo track C"];
+    in-out property <[string]> queue-labels: [];
+    in-out property <string> queue-empty-label: "Queue empty — Add audio files or a folder.";
+    in-out property <string> now-playing-title: "No track loaded";
+    in-out property <string> now-playing-detail: "Select a queued track to play.";
+    in-out property <string> transport-time-label: "0:00 / 0:00";
+    in-out property <string> track-status-label: "No track loaded";
+    in-out property <bool> full-screen-active: false;
+    in-out property <bool> mini-player-active: false;
     in-out property <float> eq-band-0: 0.0;
     in-out property <float> eq-band-1: 0.0;
     in-out property <float> eq-band-2: 0.0;
@@ -323,6 +334,9 @@ export component StudioShell inherits Window {
     callback request-prev-track();
     callback request-next-track();
     callback request-play-pause();
+    callback request-stop();
+    callback request-shuffle();
+    callback request-loop();
     callback request-seek(float);
     callback request-volume(float);
     callback request-eq-band(int, float);
@@ -330,6 +344,8 @@ export component StudioShell inherits Window {
     callback request-activate-track(int);
     callback request-add-files();
     callback request-add-folder();
+    callback request-clear-queue();
+    callback request-remove-selected();
     callback request-artwork-tags();
     callback request-manual-online-search();
     callback ui-scale-changed(int);
@@ -503,7 +519,7 @@ export component StudioShell inherits Window {
                             font-weight: 600;
                         }
                         Text {
-                            text: "Conversion / encode stage. Stage buttons are content-measured (≥36px) with Orchid icons.";
+                            text: "Add audio, manage the play queue, then convert or play. Double-click a track in Player to play.";
                             color: Theme.text-muted;
                             font-size: 13px * Theme.ui-scale;
                             wrap: word-wrap;
@@ -548,12 +564,46 @@ export component StudioShell inherits Window {
                             IconButton { icon: OrchidIcons.eject; }
                         }
                         PanelCard {
-                            title: "Queue";
-                            min-height: 120px * Theme.ui-scale;
+                            title: "Play queue";
+                            min-height: 160px * Theme.ui-scale;
                             Text {
-                                text: "(empty — wire encoder queue in later phases)";
+                                text: root.queue-labels.length == 0
+                                    ? root.queue-empty-label
+                                    : (root.queue-labels.length + " queued track" + (root.queue-labels.length == 1 ? "" : "s") + " — open Player to select.");
                                 color: Theme.text-muted;
                                 font-size: 12px * Theme.ui-scale;
+                                wrap: word-wrap;
+                            }
+                            for label[index] in root.queue-labels: QueueTrackRow {
+                                label: label;
+                                selected: root.selected-track == index;
+                                text-color: Theme.text-primary;
+                                muted-color: Theme.text-muted;
+                                selected-bg: Theme.nav-selected;
+                                hover-bg: Theme.nav-hover;
+                                ui-scale: Theme.ui-scale;
+                                select-clicked => {
+                                    root.selected-track = index;
+                                    root.request-select-track(index);
+                                }
+                                activate-double-clicked => {
+                                    root.selected-track = index;
+                                    root.request-activate-track(index);
+                                }
+                            }
+                            HorizontalBox {
+                                spacing: 8px * Theme.ui-scale;
+                                alignment: start;
+                                Button {
+                                    text: "Remove";
+                                    enabled: root.selected-track >= 0;
+                                    clicked => { root.request-remove-selected(); }
+                                }
+                                Button {
+                                    text: "Clear queue";
+                                    enabled: root.queue-labels.length > 0;
+                                    clicked => { root.request-clear-queue(); }
+                                }
                             }
                         }
                     }
@@ -573,10 +623,29 @@ export component StudioShell inherits Window {
                             font-weight: 600;
                         }
                         Text {
-                            text: "Spectrum/waveform follow the audible playhead. Scroll to reach Now playing and Equalizer at 860×620.";
+                            text: "A place for your music collection. Spectrum follows the audible playhead.";
                             color: Theme.text-muted;
                             font-size: 13px * Theme.ui-scale;
                             wrap: word-wrap;
+                        }
+                        HorizontalBox {
+                            spacing: 8px * Theme.ui-scale;
+                            alignment: start;
+                            IconTextButton {
+                                icon: OrchidIcons.plus;
+                                label: "Add audio files";
+                                clicked => { root.request-add-files(); }
+                            }
+                            IconTextButton {
+                                icon: OrchidIcons.folder;
+                                label: "Add folder";
+                                clicked => { root.request-add-folder(); }
+                            }
+                            IconTextButton {
+                                icon: OrchidIcons.metadata;
+                                label: "Artwork & tags";
+                                clicked => { root.request-artwork-tags(); }
+                            }
                         }
                         SpectrumVisualiser {
                             bands: root.spectrum-bands;
@@ -589,15 +658,17 @@ export component StudioShell inherits Window {
                             title: "Now playing";
                             min-height: 100px * Theme.ui-scale;
                             Text {
-                                text: "—";
+                                text: root.now-playing-title;
                                 color: Theme.accent;
                                 font-size: 13px * Theme.ui-scale;
                                 font-weight: 600;
+                                wrap: word-wrap;
                             }
                             Text {
-                                text: "Track readout stub";
+                                text: root.now-playing-detail;
                                 color: Theme.text-muted;
                                 font-size: 12px * Theme.ui-scale;
+                                wrap: word-wrap;
                             }
                         }
                         PanelCard {
@@ -696,10 +767,12 @@ export component StudioShell inherits Window {
                             }
                         }
                         PanelCard {
-                            title: "Queue list";
+                            title: "Play queue";
                             min-height: 160px * Theme.ui-scale;
                             Text {
-                                text: "Single-tap selects · double-tap activates (touch or mouse).";
+                                text: root.queue-labels.length == 0
+                                    ? root.queue-empty-label
+                                    : "Single-tap selects · double-tap activates (touch or mouse).";
                                 color: Theme.text-muted;
                                 font-size: 12px * Theme.ui-scale;
                                 wrap: word-wrap;
@@ -719,6 +792,20 @@ export component StudioShell inherits Window {
                                 activate-double-clicked => {
                                     root.selected-track = index;
                                     root.request-activate-track(index);
+                                }
+                            }
+                            HorizontalBox {
+                                spacing: 8px * Theme.ui-scale;
+                                alignment: start;
+                                Button {
+                                    text: "Remove";
+                                    enabled: root.selected-track >= 0;
+                                    clicked => { root.request-remove-selected(); }
+                                }
+                                Button {
+                                    text: "Clear queue";
+                                    enabled: root.queue-labels.length > 0;
+                                    clicked => { root.request-clear-queue(); }
                                 }
                             }
                         }
@@ -757,7 +844,7 @@ export component StudioShell inherits Window {
                             font-weight: 600;
                         }
                         Text {
-                            text: "Optical CD ripper stub. Hardware C2 / CTDB stay in lib7zlaf.";
+                            text: "Select an optical drive, then Load CD. Hardware C2 / CTDB stay in lib7zlaf.";
                             color: Theme.text-muted;
                             font-size: 13px * Theme.ui-scale;
                             wrap: word-wrap;
@@ -813,7 +900,7 @@ export component StudioShell inherits Window {
                             font-weight: 600;
                         }
                         Text {
-                            text: "Metadata / artwork editor stub over the first-party multi-format tagger.";
+                            text: "Inspect and copy tags/artwork for a queued .7zlaf (or open Artwork & tags from Stage/Player).";
                             color: Theme.text-muted;
                             font-size: 13px * Theme.ui-scale;
                             wrap: word-wrap;
@@ -1035,7 +1122,19 @@ export component StudioShell inherits Window {
                 HorizontalBox {
                     spacing: 8px * Theme.ui-scale;
                     alignment: center;
-                    IconButton { icon: OrchidIcons.shuffle; }
+                    Text {
+                        text: root.track-status-label;
+                        color: Theme.text-muted;
+                        font-size: 11px * Theme.ui-scale;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    IconButton {
+                        icon: OrchidIcons.shuffle;
+                        accent: root.shuffle-enabled;
+                        clicked => { root.request-shuffle(); }
+                    }
                     IconButton {
                         icon: OrchidIcons.prev;
                         clicked => { root.request-prev-track(); }
@@ -1050,12 +1149,25 @@ export component StudioShell inherits Window {
                         preferred-height: 44px * Theme.ui-scale;
                         clicked => { root.request-play-pause(); }
                     }
-                    IconButton { icon: OrchidIcons.stop; }
+                    IconButton {
+                        icon: OrchidIcons.stop;
+                        clicked => { root.request-stop(); }
+                    }
                     IconButton {
                         icon: OrchidIcons.next;
                         clicked => { root.request-next-track(); }
                     }
-                    IconButton { icon: OrchidIcons.loop; }
+                    IconButton {
+                        icon: OrchidIcons.loop;
+                        accent: root.loop-mode-label != "Loop: Off";
+                        clicked => { root.request-loop(); }
+                    }
+                    Text {
+                        text: root.loop-mode-label;
+                        color: Theme.text-muted;
+                        font-size: 11px * Theme.ui-scale;
+                        vertical-alignment: center;
+                    }
                     Rectangle { horizontal-stretch: 1; background: transparent; }
                     Text {
                         text: "Vol";
@@ -1077,7 +1189,7 @@ export component StudioShell inherits Window {
                         released(v) => { root.volume-dragging = false; root.request-volume(v); }
                     }
                     Text {
-                        text: "0:00 / 0:00";
+                        text: root.transport-time-label;
                         color: Theme.text-primary;
                         font-size: 12px * Theme.ui-scale;
                         vertical-alignment: center;

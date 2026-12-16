@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace zlaf::slint_bridge {
 
@@ -70,7 +71,7 @@ private:
 struct ShellModel {
     zlaf::studio::SettingsStore store;
     std::string version{zlaf::studio::kStudioVersion};
-    std::string status{"Phase 1 Slint shell"};
+    std::string status{"Ready"};
     std::filesystem::path settings_path;
 
     explicit ShellModel(std::filesystem::path json_path, bool allow_ambient_migration = false);
@@ -102,6 +103,18 @@ std::string path_display(const std::filesystem::path &path);
 
 /** Clamp preferred min window size to the primary monitor work area when known. */
 void clamp_shell_min_size(int &min_width, int &min_height);
+
+/** Native multi-select open-file dialog for supported audio extensions (Win32 COM; empty elsewhere). */
+std::vector<std::string> pick_audio_files(void *owner_hwnd = nullptr);
+
+/** Native folder picker for Add folder (Win32 COM; empty elsewhere). */
+std::string pick_audio_folder(void *owner_hwnd = nullptr);
+
+/** Build queue row labels from AudioQueue items (display_name). */
+std::vector<std::string> queue_display_labels(const zlaf::studio::AudioQueue &queue);
+
+/** Human loop-mode label for transport UI ("Loop: Off|All|One"). */
+std::string loop_mode_label(std::string_view mode);
 
 /**
  * Slint visualiser bind (#54): drives spectrum/waveform from PlayerController's

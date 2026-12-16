@@ -69,6 +69,74 @@ void push_spectrum_to_ui(
     ));
 }
 
+void push_queue_to_ui(zlaf::slint_ui::StudioShell &ui, const zlaf::studio::AudioQueue &queue) {
+    auto labels = zlaf::slint_bridge::queue_display_labels(queue);
+    std::vector<slint::SharedString> rows;
+    rows.reserve(labels.size());
+    for (auto &label : labels) {
+        rows.emplace_back(std::move(label));
+    }
+    ui.set_queue_labels(std::make_shared<slint::VectorModel<slint::SharedString>>(std::move(rows)));
+    if (ui.get_selected_track() >= static_cast<int>(queue.items.size())) {
+        ui.set_selected_track(queue.items.empty() ? -1 : static_cast<int>(queue.items.size()) - 1);
+    }
+}
+
+void push_transport_readout(
+    zlaf::slint_ui::StudioShell &ui,
+    zlaf::studio::PlayerController &player,
+    bool seek_dragging
+) {
+    const bool has = player.has_loaded_track();
+    const double pos = player.position_seconds();
+    const double dur = player.duration_seconds();
+    ui.set_transport_time_label(slint::SharedString(
+        format_mm_ss(has ? pos : 0.0) + " / " + format_mm_ss(has ? dur : 0.0)
+    ));
+    if (!seek_dragging && has && dur > 0.0) {
+        ui.set_seek_position(static_cast<float>(std::clamp((pos / dur) * 1000.0, 0.0, 1000.0)));
+    } else if (!seek_dragging && !has) {
+        ui.set_seek_position(0.0f);
+    }
+    ui.set_transport_playing(player.is_playing() && !player.is_paused());
+    ui.set_shuffle_enabled(player.shuffle_enabled());
+    ui.set_loop_mode_label(slint::SharedString(zlaf::slint_bridge::loop_mode_label(player.loop_mode())));
+}
+
+void push_now_playing(zlaf::slint_ui::StudioShell &ui, zlaf::studio::PlayerController &player) {
+    if (!player.has_loaded_track()) {
+        ui.set_now_playing_title(slint::SharedString("No track loaded"));
+        ui.set_now_playing_detail(slint::SharedString("Select a queued track to play."));
+        ui.set_track_status_label(slint::SharedString("No track loaded"));
+        return;
+    }
+    const auto &item = player.current_item();
+    const auto &meta = player.current_meta();
+    const auto meta_title = meta.tag_value("TITLE");
+    const auto meta_artist = meta.tag_value("ARTIST");
+    const auto meta_album = meta.tag_value("ALBUM");
+    const std::string title = !item.title.empty()
+                                  ? item.title
+                                  : (!meta_title.empty() ? meta_title : item.display_name());
+    std::string detail;
+    const std::string artist = !item.artist.empty() ? item.artist : meta_artist;
+    const std::string album = !item.album.empty() ? item.album : meta_album;
+    if (!artist.empty()) {
+        detail = artist;
+        if (!album.empty()) {
+            detail += " — ";
+            detail += album;
+        }
+    } else if (!album.empty()) {
+        detail = album;
+    } else {
+        detail = item.tooltip_text();
+    }
+    ui.set_now_playing_title(slint::SharedString(title));
+    ui.set_now_playing_detail(slint::SharedString(detail));
+    ui.set_track_status_label(slint::SharedString(title));
+}
+
 void apply_shell_min_size(zlaf::slint_ui::StudioShell &ui) {
     int min_w = 860;
     int min_h = 620;
@@ -399,8 +467,51 @@ int run_slint_self_test() {
         std::fprintf(stderr, "SELF-TEST FAILED: seek/volume/EQ callback values\n");
         return 1;
     }
+    /* Live queue starts empty; seed labels to verify model round-trip. */
+    {
+        std::vector<slint::SharedString> demo{
+            slint::SharedString("Demo track A"),
+            slint::SharedString("Demo track B"),
+            slint::SharedString("Demo track C"),
+        };
+        ui->set_queue_labels(std::make_shared<slint::VectorModel<slint::SharedString>>(std::move(demo)));
+    }
     if (ui->get_queue_labels()->row_count() < 1) {
         std::fprintf(stderr, "SELF-TEST FAILED: queue-labels model empty\n");
+        return 1;
+    }
+
+    int stop_fires = 0;
+    int shuffle_fires = 0;
+    int loop_fires = 0;
+    int clear_fires = 0;
+    int remove_fires = 0;
+    int add_files_fires = 0;
+    int add_folder_fires = 0;
+    ui->on_request_stop([&]() { stop_fires += 1; });
+    ui->on_request_shuffle([&]() { shuffle_fires += 1; });
+    ui->on_request_loop([&]() { loop_fires += 1; });
+    ui->on_request_clear_queue([&]() { clear_fires += 1; });
+    ui->on_request_remove_selected([&]() { remove_fires += 1; });
+    ui->on_request_add_files([&]() { add_files_fires += 1; });
+    ui->on_request_add_folder([&]() { add_folder_fires += 1; });
+    ui->invoke_request_stop();
+    ui->invoke_request_shuffle();
+    ui->invoke_request_loop();
+    ui->invoke_request_clear_queue();
+    ui->invoke_request_remove_selected();
+    ui->invoke_request_add_files();
+    ui->invoke_request_add_folder();
+    if (stop_fires != 1 || shuffle_fires != 1 || loop_fires != 1 || clear_fires != 1 ||
+        remove_fires != 1 || add_files_fires != 1 || add_folder_fires != 1) {
+        std::fprintf(stderr, "SELF-TEST FAILED: transport/queue action callbacks\n");
+        return 1;
+    }
+
+    if (zlaf::slint_bridge::loop_mode_label("off") != "Loop: Off" ||
+        zlaf::slint_bridge::loop_mode_label("all") != "Loop: All" ||
+        zlaf::slint_bridge::loop_mode_label("one") != "Loop: One") {
+        std::fprintf(stderr, "SELF-TEST FAILED: loop_mode_label mapping\n");
         return 1;
     }
 
@@ -409,13 +520,15 @@ int run_slint_self_test() {
         "(Phase 1: icons/contrast, UI scale, compact scroll mins, XDG bridge; "
         "AboutSlint; audible-cursor visualiser; "
         "Phase 3 #52: TapGuard, capture release, play/seek/volume/EQ/track callbacks; "
-        "Phase 4 #49: rc1 dark/light Theme, Manual online search Button).\n");
+        "Phase 4 #49: rc1 dark/light Theme, Manual online search Button; "
+        "transport stop/shuffle/loop + queue add/clear/remove callbacks).\n");
     return 0;
 }
 
 int run_interactive(int /*argc*/, char ** /*argv*/) {
     const auto settings_path = zlaf::studio::SettingsStore::resolve_default_settings_path();
     zlaf::slint_bridge::ShellModel model(settings_path, true);
+    model.status = "Ready — add audio files, then double-click a queued track to play.";
 
     zlaf::slint_bridge::SlintUiDispatcher dispatcher;
     zlaf::studio::AudioQueue queue;
@@ -433,6 +546,9 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     bind_ui_scale(*ui, model);
     bind_color_theme(*ui, model);
     push_spectrum_to_ui(*ui, viz);
+    push_queue_to_ui(*ui, queue);
+    push_now_playing(*ui, player);
+    push_transport_readout(*ui, player, false);
 
     const int restored = model.last_page();
     if (restored >= 0 && restored < ui->get_page_count()) {
@@ -444,6 +560,30 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         viz.set_visualizer_wanted(on_player);
     };
     sync_viz_wanted();
+
+    auto refresh_transport = [&]() {
+        push_transport_readout(*ui, player, ui->get_seek_dragging());
+        push_now_playing(*ui, player);
+    };
+
+    player.set_callbacks(zlaf::studio::PlayerCallbacks{
+        .on_changed =
+            [&]() {
+                refresh_transport();
+            },
+        .on_status =
+            [&](const std::string &msg) {
+                ui->set_status_text(slint::SharedString(msg));
+            },
+        .on_job_failed =
+            [&](const std::string &msg) {
+                ui->set_status_text(slint::SharedString(msg));
+            },
+        .on_track_loaded =
+            [&](const zlaf::studio::QueueItem &, const zlaf::studio::TrackMetadataInfo &) {
+                refresh_transport();
+            },
+    });
 
     ui->on_select_page([&](int index) {
         model.set_last_page(index);
@@ -457,10 +597,26 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         ui->set_status_text(slint::SharedString("Manual online search opened"));
     });
     ui->on_request_mini_player([&]() {
-        ui->set_status_text(slint::SharedString("Mini player (stub)"));
+        const bool mini = !ui->get_mini_player_active();
+        ui->set_mini_player_active(mini);
+        if (mini) {
+            ui->set_full_screen_active(false);
+            ui->set_shell_min_width(420.0f);
+            ui->set_shell_min_height(180.0f);
+            ui->set_status_text(slint::SharedString("Mini player"));
+        } else {
+            apply_shell_min_size(*ui);
+            ui->set_status_text(slint::SharedString("Full window"));
+        }
     });
     ui->on_request_full_screen([&]() {
-        ui->set_status_text(slint::SharedString("Full screen (stub)"));
+        const bool fs = !ui->get_full_screen_active();
+        ui->set_full_screen_active(fs);
+        if (fs) {
+            ui->set_mini_player_active(false);
+            apply_shell_min_size(*ui);
+        }
+        ui->set_status_text(slint::SharedString(fs ? "Full screen" : "Windowed"));
     });
 
     zlaf::slint_bridge::TapGuard play_tap_guard;
@@ -475,19 +631,46 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             return;
         }
         zlaf::slint_bridge::input_trace("play-pause");
-        player.toggle_play_pause();
-        ui->set_transport_playing(player.is_playing() && !player.is_paused());
+        if (!player.has_loaded_track() && !queue.items.empty()) {
+            const int idx = ui->get_selected_track() >= 0 ? ui->get_selected_track() : 0;
+            player.play_index(idx);
+        } else {
+            player.toggle_play_pause();
+        }
+        refresh_transport();
         ui->set_status_text(slint::SharedString(
             ui->get_transport_playing() ? "Playing" : "Paused"
         ));
     });
+    ui->on_request_stop([&]() {
+        zlaf::slint_bridge::input_trace("stop");
+        player.stop();
+        refresh_transport();
+        ui->set_status_text(slint::SharedString("Stopped"));
+    });
+    ui->on_request_shuffle([&]() {
+        zlaf::slint_bridge::input_trace("shuffle");
+        player.toggle_shuffle();
+        ui->set_shuffle_enabled(player.shuffle_enabled());
+        model.store.set_bool("playback/shuffle", player.shuffle_enabled());
+        model.store.save();
+    });
+    ui->on_request_loop([&]() {
+        zlaf::slint_bridge::input_trace("loop");
+        player.cycle_loop_mode();
+        ui->set_loop_mode_label(slint::SharedString(zlaf::slint_bridge::loop_mode_label(player.loop_mode())));
+        model.store.set_string("playback/loop_mode", player.loop_mode());
+        model.store.save();
+    });
     ui->on_request_prev_track([&]() {
         zlaf::slint_bridge::input_trace("prev-track");
         player.skip(-1);
+        refresh_transport();
     });
     ui->on_request_next_track([&]() {
         zlaf::slint_bridge::input_trace("next-track");
         player.skip(1);
+        refresh_transport();
     });
     ui->on_request_seek([&](float v) {
         zlaf::slint_bridge::input_trace("seek", std::to_string(static_cast<int>(v)));
@@ -519,14 +702,76 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     ui->on_request_select_track([&](int index) {
         zlaf::slint_bridge::input_trace("select-track", std::to_string(index));
         ui->set_selected_track(index);
-        ui->set_status_text(slint::SharedString("Selected track " + std::to_string(index)));
+        ui->set_status_text(slint::SharedString("Selected track " + std::to_string(index + 1)));
     });
     ui->on_request_activate_track([&](int index) {
         zlaf::slint_bridge::input_trace("activate-track", std::to_string(index));
         ui->set_selected_track(index);
         player.play_index(index);
-        ui->set_transport_playing(true);
-        ui->set_status_text(slint::SharedString("Activated track " + std::to_string(index)));
+        refresh_transport();
+        ui->set_status_text(slint::SharedString("Playing track " + std::to_string(index + 1)));
+    });
+
+    auto after_queue_change = [&](int added) {
+        push_queue_to_ui(*ui, queue);
+        player.queue_changed();
+        if (added > 0) {
+            ui->set_status_text(slint::SharedString(
+                "Added " + std::to_string(added) + " track" + (added == 1 ? "" : "s")
+            ));
+        } else {
+            ui->set_status_text(slint::SharedString("No new audio files added"));
+        }
+    };
+
+    ui->on_request_add_files([&]() {
+        zlaf::slint_bridge::input_trace("add-files");
+        const auto paths = zlaf::slint_bridge::pick_audio_files(nullptr);
+        if (paths.empty()) {
+            ui->set_status_text(slint::SharedString("Add files cancelled"));
+            return;
+        }
+        after_queue_change(queue.add_files(paths));
+    });
+    ui->on_request_add_folder([&]() {
+        zlaf::slint_bridge::input_trace("add-folder");
+        const auto folder = zlaf::slint_bridge::pick_audio_folder(nullptr);
+        if (folder.empty()) {
+            ui->set_status_text(slint::SharedString("Add folder cancelled"));
+            return;
+        }
+        after_queue_change(queue.add_folder(folder, true));
+    });
+    ui->on_request_clear_queue([&]() {
+        zlaf::slint_bridge::input_trace("clear-queue");
+        player.stop();
+        queue.clear();
+        push_queue_to_ui(*ui, queue);
+        ui->set_selected_track(-1);
+        player.queue_changed();
+        refresh_transport();
+        ui->set_status_text(slint::SharedString("Queue cleared"));
+    });
+    ui->on_request_remove_selected([&]() {
+        const int idx = ui->get_selected_track();
+        zlaf::slint_bridge::input_trace("remove-selected", std::to_string(idx));
+        if (idx < 0 || idx >= static_cast<int>(queue.items.size())) {
+            ui->set_status_text(slint::SharedString("No track selected"));
+            return;
+        }
+        if (player.current_index() == idx) {
+            player.stop();
+        }
+        queue.remove_rows({idx});
+        push_queue_to_ui(*ui, queue);
+        player.queue_changed();
+        refresh_transport();
+        ui->set_status_text(slint::SharedString("Removed selected track"));
+    });
+    ui->on_request_artwork_tags([&]() {
+        zlaf::slint_bridge::input_trace("artwork-tags");
+        ui->invoke_go_to_page(3);
+        ui->set_status_text(slint::SharedString("Tags page — select a .7zlaf to inspect"));
     });
 
     ui->on_request_install_xdg([&](bool opt_in) {
@@ -547,6 +792,20 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         ui->set_status_text(slint::SharedString(model.status));
     });
 
+    if (model.store.get_bool("playback/shuffle", false) && !player.shuffle_enabled()) {
+        player.toggle_shuffle();
+    }
+    {
+        const auto saved_loop = model.store.get_string("playback/loop_mode", "off");
+        for (int i = 0; i < 3 && player.loop_mode() != saved_loop; ++i) {
+            player.cycle_loop_mode();
+        }
+        ui->set_shuffle_enabled(player.shuffle_enabled());
+        ui->set_loop_mode_label(
+            slint::SharedString(zlaf::slint_bridge::loop_mode_label(player.loop_mode()))
+        );
+    }
+
     if (model.should_show_first_run()) {
         ui->set_first_run_visible(true);
         ui->set_show_linux_setup(model.show_linux_setup_controls());
@@ -561,6 +820,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 "Audible: " + format_mm_ss(viz.audible_position_seconds())
             ));
         }
+        push_transport_readout(*ui, player, ui->get_seek_dragging());
     });
 
     ui->show();
