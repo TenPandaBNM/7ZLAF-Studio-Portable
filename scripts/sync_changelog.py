@@ -61,6 +61,10 @@ def commit_dates_equivalent(left, right):
 
 
 PREVIEW_HISTORY = (
+    ("0.0.6.1-beta6", (
+        "Slint parity finish: Studio UI parity with Qt/rc1 pages (player, queue, Settings, About, changelog), transport/queue wired to studio logic, and CD/conversion/metadata controls connected to existing lib7zlaf APIs.",
+        "Synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta6 (MSI ProductVersion 0.6.14).",
+    )),
     ("0.0.6.1-beta5", (
         "Slint Royalty-Free Desktop 2.0 ship UI (AboutSlint required; app stays MIT) & SVG Repo Orchid (MIT) vector icons: sole default Studio frontend on Windows x64 (MSI) and Linux x86_64 (AppImage & org.freedesktop.Platform//24.08 Flatpak) over decoupled C++23 zlaf_studio_logic; Ultimate++ retired/removed.",
         "Audit remediation & hardware hardening: bounded LZMA2 dictionary/output caps, strict 7ZART v3 SOF & PNG header validation, Linux ALSA S24_LE LSB alignment, UTF-8 codepoint metadata similarity, and Windows reserved device-stem rejection.",

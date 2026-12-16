@@ -13,9 +13,10 @@
 
 namespace zlaf::studio {
 
-inline constexpr const char *kStudioVersion = "0.0.6.1-beta5";
+inline constexpr const char *kStudioVersion = "0.0.6.1-beta6";
 
 inline constexpr const char *kStudioPreviewChanges =
+    "0.0.6.1-beta6: Slint parity finish — Studio UI parity with Qt/rc1 pages (player, queue, Settings, About, changelog), transport/queue wired to studio logic, CD/conversion/metadata controls connected to lib7zlaf APIs, and synchronized app/lib7zlaf/benchmark/MusicBrainz/Windows PE identity (MSI ProductVersion 0.6.14).\n"
     "0.0.6.1-beta5: Audit remediation & unified Ultimate++ desktop UI: bounded LZMA2/7ZART decode, Linux ALSA S24_LE LSB alignment, UTF-8 metadata similarity, offline org.freedesktop.Platform//24.08 Flatpak xz v5.8.5 staging, MSI unplugged-drive resilience + VC++ 14.44+ check, unified Windows & Linux Ultimate++ (v2026.1, BSD-2-Clause) desktop frontend with SVG Repo Orchid (MIT) vector icons over decoupled C++23 zlaf_studio_logic, and Android Player 0.0.0.5-a universal hardware-aware progressive .7ZLAF decode, disk-streamed Hi-Res playback with pause/resume parking, unified Settings/About/Changelog menu, and Android 8+ to 16+ Dark/Light design schemes with live preview cards (MSI ProductVersion 0.6.13).\n"
     "0.0.6.1-beta4: Studio Eight Fixes (UI refresh guard, rate-scaled spectrum, encode telemetry, ranked online search, art_file/.7ZART sidecar, CD album subfolders) plus fourth C++ rewrite beta identity sync (MSI ProductVersion 0.6.12).\n"
     "0.0.6.1-beta3: Latest security patch / third C++ rewrite beta; synchronizes app, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI identity (ProductVersion 0.6.11).\n"

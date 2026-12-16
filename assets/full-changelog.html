@@ -2,6 +2,10 @@
 <h1>7ZLAF Studio - Full change log</h1>
 <h2>Release candidate and Experimental Qt preview test builds</h2>
 <p>Release candidate and historical preview notes describe each build at that stage; hardware acceptance items remain noted explicitly.</p>
+<h3>0.0.6.1-beta6</h3><ul>
+<li>Slint parity finish: Studio UI parity with Qt/rc1 pages (player, queue, Settings, About, changelog), transport/queue wired to studio logic, and CD/conversion/metadata controls connected to existing lib7zlaf APIs.</li>
+<li>Synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta6 (MSI ProductVersion 0.6.14).</li>
+</ul>
 <h3>0.0.6.1-beta5</h3><ul>
 <li>Slint Royalty-Free Desktop 2.0 ship UI (AboutSlint required; app stays MIT) &amp; SVG Repo Orchid (MIT) vector icons: sole default Studio frontend on Windows x64 (MSI) and Linux x86_64 (AppImage &amp; org.freedesktop.Platform//24.08 Flatpak) over decoupled C++23 zlaf_studio_logic; Ultimate++ retired/removed.</li>
 <li>Audit remediation &amp; hardware hardening: bounded LZMA2 dictionary/output caps, strict 7ZART v3 SOF &amp; PNG header validation, Linux ALSA S24_LE LSB alignment, UTF-8 codepoint metadata similarity, and Windows reserved device-stem rejection.</li>
@@ -93,7 +97,7 @@
 <li>Added native Wayland review packages and an AppImage, window transparency, the About dialog, and appearance fixes.</li>
 <li>These builds were experimental and did not connect the preview media controls.</li>
 </ul>
-<p>Master build source: 04108638114a4a3bbe200b9b19e0e2401f7c4197<br>Commit date: 2026-12-16T21:19:06Z</p>
+<p>Master build source: c403898853510dcafd860058ac4c414ae83d8348<br>Commit date: 2026-12-16T02:49:23Z</p>
 <p>Release notes and benchmarks reproduced from master. These describe the production player, not features connected in the experimental Qt preview.</p>
 <h2>Windows and Linux release history</h2>
 <h3>v5.37 - Bit-Perfect S16_LE 44.1kHz Audio CD Playback Unified Into Main File Player UI</h3>

@@ -290,17 +290,17 @@ jobs:
           sha256sum "$MSI_FILE" "$APPIMAGE_FILE" "$FLATPAK_FILE" "$APK_FILE" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-          TITLE="7ZLAF Studio 0.0.6.1-beta5 | Beta 5 — Slint Desktop UI, Security Audit & Android 0.0.0.5-a"
+          TITLE="7ZLAF Studio 0.0.6.1-beta6 | Beta 6 — Slint Parity Finish"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES_FILE" <<EOF
-          ## 7ZLAF Studio \`0.0.6.1-beta5\` — Beta 5 (Slint Desktop UI & Hardware Hardening)
+          ## 7ZLAF Studio \`0.0.6.1-beta6\` — Beta 6 (Slint Parity Finish)
 
-          **Beta 5** of the native **C11/C++23** rewrite line (\`0.0.6.1-beta5\`, MSI \`ProductVersion\` \`0.6.13\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`, published alongside **7ZLAF Player for Android** (\`0.0.0.5-a\`). Ultimate++ is retired.
+          **Beta 6** of the native **C11/C++23** rewrite line (\`0.0.6.1-beta6\`, MSI \`ProductVersion\` \`0.6.14\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`. Ultimate++ remains retired. Android Player stays at \`0.0.0.5-a\` (unchanged).
 
           ### Highlights
-          - **Slint Royalty-Free Desktop 2.0 UI:** Default ship Studio shell on Windows MSI and Linux AppImage/Flatpak, with mandatory AboutSlint attribution, \`licenses/Slint-Royalty-Free-2.0.txt\`, and SVG Repo Orchid (\`MIT\`) vector icons over \`zlaf_studio_logic\`.
-          - **Codec & ABI Security Hardening (\`lib7zlaf\`):** Bounded LZMA2 dictionary and output caps (\`xz\` \`v5.8.5\`), strict \`.7ZART\` v3 SOF & PNG header validation, Linux ALSA \`S24_LE\` LSB staging, UTF-8 codepoint metadata similarity, Windows reserved device-stem rejection, and MSI unplugged-drive \`CostFinalize\` resilience + MSVC 14.44+ runtime check (**Microsoft Visual C++ 2015–2022 Redistributable x64** prerequisite).
-          - **Android \`0.0.0.5-a\` Universal Hardware-Aware Playback:** Hardware-scaled progressive \`.7ZLAF\` decode across 4-core to 8+-core devices, disk-streamed Hi-Res PCM playback eliminating \`128 MiB\` heap OOMs and pause/resume jump bugs, unified Android Settings/About/Changelog/Licences menu, and Android 8+ to 16+ Dark/Light design schemes with live preview cards (verified on HiBy M500, Kindle Fire HD 8, and Galaxy S26 Ultra).
+          - **Slint parity finish:** Studio UI parity with Qt/rc1 pages (player, queue, Settings, About, changelog), transport/queue wired to studio logic, and CD/conversion/metadata controls connected to existing \`lib7zlaf\` APIs.
+          - **Synchronized identity:** Application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version strings share \`0.0.6.1-beta6\` (MSI \`ProductVersion\` \`0.6.14\`).
+          - **Ship UI unchanged:** Slint Royalty-Free Desktop 2.0 remains the sole default Studio frontend on Windows MSI and Linux AppImage/Flatpak, with mandatory AboutSlint attribution and SVG Repo Orchid (\`MIT\`) vector icons.
 
           ### Package Checksums (SHA-256)
           | Package | Platform | SHA-256 |
