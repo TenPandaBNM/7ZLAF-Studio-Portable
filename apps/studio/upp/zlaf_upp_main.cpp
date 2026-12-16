@@ -472,6 +472,27 @@ int run_upp_self_test(zlaf::upp::UppStudioWindow &win, const std::filesystem::pa
         }
     }
 
+    /* 10. Security regression: crafted QTF object pointer strings and untrusted metadata labels */
+    {
+        const Upp::RichText qtf_rt = Upp::ParseQTF("@@#0;@@#18446744073709551615;@@#42");
+        (void)qtf_rt.GetLength();
+
+        const std::string crafted = std::string("&\x01@@#0;R&B & Soul", 17);
+        Upp::Label probe_lbl;
+        zlaf::upp::set_plain_label(probe_lbl, crafted);
+        if (zlaf::upp::to_std(probe_lbl.GetText()) != "&@@#0;R&B & Soul" || probe_lbl.GetAccessKeys() != 0) {
+            std::fprintf(
+                stderr,
+                "SELF-TEST FAILED: set_plain_label did not strip QTF prefix or preserve literal '&' ('%s')\n",
+                zlaf::upp::to_std(probe_lbl.GetText()).c_str()
+            );
+            return 1;
+        }
+        probe_lbl.SetRect(0, 0, 220, 28);
+        Upp::ImageDraw idw(220, 28);
+        probe_lbl.Paint(idw);
+    }
+
     win.Close();
     pump_upp_events(4);
     std::printf(

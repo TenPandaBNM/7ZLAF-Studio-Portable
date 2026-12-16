@@ -112,7 +112,7 @@ void TrivialHtmlParser::ReadStyle(Style& fmt, const String& style)
 			if(p.IsDouble()) {
 				l = p.ReadDoubleNoE();
 				if(p.Char('%'))
-					l *= l * psize / 100;
+					l *= psize / 100;
 				else
 				if(p.Id("em"))
 					l *= parent_fmt.GetHeight();

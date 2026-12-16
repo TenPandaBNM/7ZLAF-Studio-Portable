@@ -43,6 +43,31 @@ inline Upp::String to_upp(std::string_view utf8) {
     return Upp::String(utf8.data(), static_cast<int>(utf8.size()));
 }
 
+/**
+ * Sanitize dynamic/untrusted UTF-8 display strings so Ultimate++ SmartText / StdDisplay
+ * never enters QTF RichText parsing on a leading '\x01' byte or renders C0 control bytes.
+ */
+inline Upp::String to_upp_display(std::string_view utf8) {
+    if (utf8.empty()) return Upp::String();
+    Upp::String out;
+    out.Reserve(static_cast<int>(utf8.size()));
+    for (const char ch : utf8) {
+        const auto uc = static_cast<unsigned char>(ch);
+        if (uc == 0x01u || (uc < 0x20u && uc != '\n' && uc != '\r' && uc != '\t')) {
+            continue;
+        }
+        out.Cat(ch);
+    }
+    return out;
+}
+
+/**
+ * Set plain literal UTF-8 text on a Upp::Label without '&' mnemonic stripping or '\x01' QTF parsing.
+ */
+inline void set_plain_label(Upp::Label &lbl, std::string_view utf8) {
+    lbl.SetText(to_upp_display(utf8));
+}
+
 inline Upp::String u8s(const char8_t *lit) {
     if (!lit) return Upp::String();
     const auto *p = reinterpret_cast<const char *>(lit);
@@ -898,7 +923,7 @@ inline bool sync_droplist_if_changed(
     if (same_items) {
         for (size_t i = 0; i < items.size(); ++i) {
             if (to_std(dl.GetKey(static_cast<int>(i))) != items[i].first ||
-                to_std(dl.GetValue(static_cast<int>(i))) != items[i].second) {
+                dl.GetValue(static_cast<int>(i)).ToString() != to_upp_display(items[i].second)) {
                 same_items = false;
                 break;
             }
@@ -925,7 +950,7 @@ inline bool sync_droplist_if_changed(
 
     dl.Clear();
     for (const auto &[k, lbl] : items) {
-        dl.Add(to_upp(k), to_upp(lbl));
+        dl.Add(to_upp(k), to_upp_display(lbl));
     }
     if (dl.HasKey(to_upp(desired_key))) {
         dl.SetData(to_upp(desired_key));

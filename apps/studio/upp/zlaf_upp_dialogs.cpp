@@ -308,7 +308,7 @@ void UppPlaybackOutputPanel::sync_to_player() {
 
 void UppPlaybackOutputPanel::update_status_text() {
     if (!player_) return;
-    status_lbl_.SetText(to_upp(player_->last_output_status()));
+    set_plain_label(status_lbl_, player_->last_output_status());
 }
 
 void UppPlaybackOutputPanel::apply_theme(const UppAeroPalette &pal) {
@@ -1061,7 +1061,7 @@ UppSettingsDialog::UppSettingsDialog(
         if (callbacks_.on_export_diagnostics_now) {
             const std::string p = callbacks_.on_export_diagnostics_now();
             if (!p.empty()) {
-                diag_export_lbl_.SetLabel(to_upp("Saved diagnostics log: " + p));
+                set_plain_label(diag_export_lbl_, "Saved diagnostics log: " + p);
             }
         }
     };
@@ -1285,7 +1285,7 @@ void UppSettingsDialog::set_diagnostics_log_text(std::string_view session_log, s
         diag_session_view_.Set(to_upp(session_log));
     }
     if (!export_path.empty()) {
-        diag_export_lbl_.SetLabel(to_upp(std::string("Log folder: ") + std::string(export_path)));
+        set_plain_label(diag_export_lbl_, std::string("Log folder: ") + std::string(export_path));
     }
 }
 
@@ -1662,14 +1662,14 @@ void UppMiniPlayerWindow::refresh_transport() {
         const std::string al = meta.tag_value("album");
         if (!a.empty() && !al.empty()) a += " -- " + al;
         else if (a.empty()) a = al;
-        title_lbl_.SetLabel(to_upp(t));
-        artist_lbl_.SetLabel(to_upp(a.empty() ? "7ZLAF Studio" : a));
+        set_plain_label(title_lbl_, t);
+        set_plain_label(artist_lbl_, a.empty() ? "7ZLAF Studio" : a);
         const bool is_zlaf = !item.is_cd_track && zlaf::studio::ascii_iends_with(item.file_path, ".7zlaf");
-        format_lbl_.SetLabel(to_upp(zlaf::studio::format_track_codec_line(meta, is_zlaf)));
+        set_plain_label(format_lbl_, zlaf::studio::format_track_codec_line(meta, is_zlaf));
     } else {
-        title_lbl_.SetLabel("No track loaded");
-        artist_lbl_.SetLabel("Add audio files in Studio");
-        format_lbl_.SetLabel("Ready");
+        title_lbl_.SetText("No track loaded");
+        artist_lbl_.SetText("Add audio files in Studio");
+        format_lbl_.SetText("Ready");
     }
 
     const double dur = player_->has_loaded_track() ? std::max(0.0, player_->duration_seconds()) : 0.0;
@@ -1870,16 +1870,16 @@ void UppFullScreenWindow::refresh_transport() {
         const std::string al = meta.tag_value("album");
         if (!a.empty() && !al.empty()) a += " -- " + al;
         else if (a.empty()) a = al;
-        title_lbl_.SetLabel(to_upp(t));
-        artist_lbl_.SetLabel(to_upp(a.empty() ? "7ZLAF Studio" : a));
+        set_plain_label(title_lbl_, t);
+        set_plain_label(artist_lbl_, a.empty() ? "7ZLAF Studio" : a);
         const bool is_zlaf = !item.is_cd_track && zlaf::studio::ascii_iends_with(item.file_path, ".7zlaf");
-        format_lbl_.SetLabel(to_upp(zlaf::studio::format_track_codec_line(meta, is_zlaf)));
-        metrics_lbl_.SetLabel(to_upp(zlaf::studio::format_track_size_metrics(meta)));
+        set_plain_label(format_lbl_, zlaf::studio::format_track_codec_line(meta, is_zlaf));
+        set_plain_label(metrics_lbl_, zlaf::studio::format_track_size_metrics(meta));
     } else {
-        title_lbl_.SetLabel("7ZLAF Studio -- Full Screen Stage");
-        artist_lbl_.SetLabel("No track loaded");
-        format_lbl_.SetLabel(to_upp(player_->last_output_status()));
-        metrics_lbl_.SetLabel("");
+        title_lbl_.SetText("7ZLAF Studio -- Full Screen Stage");
+        artist_lbl_.SetText("No track loaded");
+        set_plain_label(format_lbl_, player_->last_output_status());
+        metrics_lbl_.SetText("");
     }
 
     const double dur = player_->has_loaded_track() ? std::max(0.0, player_->duration_seconds()) : 0.0;

@@ -624,14 +624,14 @@ UppStudioWindow::UppStudioWindow(
         win_bridge_.refresh();
     };
     pcb.on_status = [this](const std::string &msg) {
-        status_line_lbl_.SetLabel(to_upp(msg));
-        activity_box_.set_text(to_upp(msg));
+        set_plain_label(status_line_lbl_, msg);
+        activity_box_.set_text(to_upp_display(msg));
         append_diagnostic_line(classify_status_category(msg), msg);
     };
     pcb.on_job_failed = [this](const std::string &msg) {
         const std::string full = "Operation failed: " + msg;
-        status_line_lbl_.SetLabel(to_upp(full));
-        activity_box_.set_text(to_upp(full));
+        set_plain_label(status_line_lbl_, full);
+        activity_box_.set_text(to_upp_display(full));
         append_diagnostic_line(classify_status_category(msg), full);
         win_bridge_.set_taskbar_progress(0, 0, false, false, false);
     };
@@ -656,7 +656,7 @@ UppStudioWindow::UppStudioWindow(
     device_poller_.set_callbacks(
         [this](const std::vector<zlaf::studio::AudioEndpointChoice> &eps) {
             if (settings_dlg_) settings_dlg_->output_panel().set_endpoints(eps);
-            out_status_lbl_.SetLabel(to_upp(player_.last_output_status()));
+            set_plain_label(out_status_lbl_, player_.last_output_status());
         },
         [this](const zlaf::studio::AudioEndpointChoice &added) {
             append_diagnostic_line(
@@ -786,13 +786,13 @@ void UppStudioWindow::open_paths(const std::vector<std::string> &paths, bool pla
                 const std::string al = meta.tag_value("album");
                 if (!a.empty() && !al.empty()) a += " -- " + al;
                 else if (a.empty()) a = al;
-                stage_title_.SetLabel(to_upp(t));
-                stage_artist_.SetLabel(to_upp(a.empty() ? "Queued (ready to play)" : a));
-                stage_codec_.SetLabel(to_upp(zlaf::studio::format_track_codec_line(
+                set_plain_label(stage_title_, t);
+                set_plain_label(stage_artist_, a.empty() ? "Queued (ready to play)" : a);
+                set_plain_label(stage_codec_, zlaf::studio::format_track_codec_line(
                     meta,
                     zlaf::studio::ascii_iends_with(first.file_path, ".7zlaf")
-                )));
-                stage_metrics_.SetLabel(to_upp(zlaf::studio::format_track_size_metrics(meta)));
+                ));
+                set_plain_label(stage_metrics_, zlaf::studio::format_track_size_metrics(meta));
                 zlaf::studio::RgbaImageBuffer decoded;
                 if (!meta.art_bytes.empty() &&
                     zlaf::studio::platform::decode_image_bytes_rgba(meta.art_bytes, decoded) &&
@@ -1050,22 +1050,22 @@ void UppStudioWindow::refresh_player_ui() {
         else if (artist.empty()) artist = album;
 
         const bool is_zlaf = !item.is_cd_track && zlaf::studio::ascii_iends_with(item.file_path, ".7zlaf");
-        stage_title_.SetLabel(to_upp(title));
-        stage_artist_.SetLabel(to_upp(artist.empty() ? "7ZLAF Studio" : artist));
-        stage_codec_.SetLabel(to_upp(zlaf::studio::format_track_codec_line(meta, is_zlaf)));
-        stage_metrics_.SetLabel(to_upp(zlaf::studio::format_track_size_metrics(meta)));
-        now_track_lbl_.SetLabel(to_upp(title));
-        transport_track_lbl_.SetLabel(to_upp(title));
+        set_plain_label(stage_title_, title);
+        set_plain_label(stage_artist_, artist.empty() ? "7ZLAF Studio" : artist);
+        set_plain_label(stage_codec_, zlaf::studio::format_track_codec_line(meta, is_zlaf));
+        set_plain_label(stage_metrics_, zlaf::studio::format_track_size_metrics(meta));
+        set_plain_label(now_track_lbl_, title);
+        set_plain_label(transport_track_lbl_, title);
     } else if (queue_.items.empty()) {
-        stage_title_.SetLabel("No track loaded");
-        stage_artist_.SetLabel("Open an audio file, folder, or audio CD to begin");
-        stage_codec_.SetLabel(default_audio_stack_banner());
-        stage_metrics_.SetLabel("");
-        now_track_lbl_.SetLabel("Stopped");
-        transport_track_lbl_.SetLabel("No track loaded");
+        stage_title_.SetText("No track loaded");
+        stage_artist_.SetText("Open an audio file, folder, or audio CD to begin");
+        stage_codec_.SetText(default_audio_stack_banner());
+        stage_metrics_.SetText("");
+        now_track_lbl_.SetText("Stopped");
+        transport_track_lbl_.SetText("No track loaded");
     } else {
-        now_track_lbl_.SetLabel(to_upp(queue_.items.front().display_name()));
-        transport_track_lbl_.SetLabel(to_upp(queue_.items.front().display_name()));
+        set_plain_label(now_track_lbl_, queue_.items.front().display_name());
+        set_plain_label(transport_track_lbl_, queue_.items.front().display_name());
     }
 
     const double dur = player_.has_loaded_track() ? std::max(0.0, player_.duration_seconds()) : 0.0;
@@ -1098,7 +1098,7 @@ void UppStudioWindow::refresh_player_ui() {
     for (auto &sl : eq_sliders_) sl.Enable(eq_active);
     eq_flat_btn_.Enable(eq_active);
 
-    out_status_lbl_.SetLabel(to_upp(player_.last_output_status()));
+    set_plain_label(out_status_lbl_, player_.last_output_status());
     if (settings_dlg_) settings_dlg_->output_panel().update_status_text();
     if (mini_player_ && mini_player_->IsOpen()) mini_player_->refresh_transport();
     if (full_screen_ && full_screen_->IsOpen()) full_screen_->refresh_transport();
@@ -1117,12 +1117,12 @@ void UppStudioWindow::refresh_queue_views() {
         const std::string disp = it.display_name();
         const std::string len = it.duration_sec > 0.0 ? format_mm_ss(it.duration_sec) : std::string("--:--");
 
-        mini_queue_list_.Add(to_upp(std::string(idx_buf) + " - " + disp));
+        mini_queue_list_.Add(to_upp_display(std::string(idx_buf) + " - " + disp));
         queue_table_.Add(
             to_upp(idx_buf),
-            to_upp(disp),
-            to_upp(it.artist),
-            to_upp(it.album),
+            to_upp_display(disp),
+            to_upp_display(it.artist),
+            to_upp_display(it.album),
             to_upp(len)
         );
     }
@@ -1164,13 +1164,13 @@ void UppStudioWindow::refresh_cd_player_card() {
                 line += " (" + m.artist + (m.artist.empty() || m.album.empty() ? "" : " -- ") + m.album + ")";
             }
         }
-        cd_card_status_.SetLabel(to_upp(line));
+        set_plain_label(cd_card_status_, line);
         if (!disc_page_->disc_artwork().empty()) {
             const Upp::Image dimg = decode_upp_image_from_bytes(disc_page_->disc_artwork());
             if (!dimg.IsEmpty()) cd_card_icon_.set_image(dimg);
         }
     } else {
-        cd_card_status_.SetLabel(to_upp((sel.empty() ? std::string("Optical drive") : sel) + ": No audio CD loaded."));
+        set_plain_label(cd_card_status_, (sel.empty() ? std::string("Optical drive") : sel) + ": No audio CD loaded.");
         cd_card_icon_.set_image(default_art_img_);
     }
 

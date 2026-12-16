@@ -326,7 +326,7 @@ void UppManualSearchPanel::clear_results(std::string_view message) {
     current_preview_art_.clear();
     results_list_.Clear();
     preview_art_.set_image(Upp::Image());
-    preview_text_.SetLabel(to_upp(message));
+    set_plain_label(preview_text_, message);
     update_buttons();
 }
 
@@ -387,7 +387,7 @@ void UppManualSearchPanel::run_search() {
             current_preview_art_.clear();
             results_list_.Clear();
             for (const auto &c : candidates_) {
-                results_list_.Add(to_upp(format_candidate_row(c, mode_)));
+                results_list_.Add(to_upp_display(format_candidate_row(c, mode_)));
             }
             preview_art_.set_image(Upp::Image());
             if (!candidates_.empty()) {
@@ -421,7 +421,7 @@ void UppManualSearchPanel::on_selection_changed() {
         "\nAlbum: " + (cand.album.empty() ? "(none)" : cand.album) +
         "\nTitle: " + (cand.title.empty() ? "(none)" : cand.title) +
         "\nYear: " + (cand.year.empty() ? "(none)" : cand.year);
-    preview_text_.SetLabel(to_upp(summary));
+    set_plain_label(preview_text_, summary);
 
     const bool want_art = !embed_art_fn_ || embed_art_fn_();
     if (!want_art || (cand.art_bytes.empty() && cand.art_urls.empty())) {
@@ -1023,9 +1023,9 @@ void UppDiscPage::apply_inline_manual_edits() {
         }
     }
     if (!summary.empty() || any_title) {
-        disc_metadata_.SetLabel(to_upp(!summary.empty() ? summary : "Manual track metadata edited"));
+        set_plain_label(disc_metadata_, !summary.empty() ? summary : "Manual track metadata edited");
     } else {
-        disc_metadata_.SetLabel("Manual metadata cleared.");
+        disc_metadata_.SetText("Manual metadata cleared.");
     }
     sync_queue_for_current_disc(true);
     if (on_disc_state_changed_) on_disc_state_changed_();
@@ -1073,7 +1073,7 @@ void UppDiscPage::apply_manual_metadata(const OnlineMetadataCandidate &cand, con
             summary += *f;
         }
     }
-    disc_metadata_.SetLabel(to_upp(!summary.empty() ? summary : "Manual metadata applied"));
+    set_plain_label(disc_metadata_, !summary.empty() ? summary : "Manual metadata applied");
 
     updating_metadata_ui_ = true;
     artist_entry_.SetData(to_upp(applied.artist));
@@ -1087,7 +1087,7 @@ void UppDiscPage::apply_manual_metadata(const OnlineMetadataCandidate &cand, con
         const std::string t = (static_cast<size_t>(row) < applied.tracks.size())
                                   ? applied.tracks[static_cast<size_t>(row)].title
                                   : std::string{};
-        table_.Set(row, 3, to_upp(t));
+        table_.Set(row, 3, to_upp_display(t));
     }
     updating_metadata_ui_ = false;
 
@@ -1326,7 +1326,7 @@ void UppDiscPage::display_metadata(
             summary += *f;
         }
     }
-    disc_metadata_.SetLabel(to_upp(!summary.empty() ? summary : "No album information returned"));
+    set_plain_label(disc_metadata_, !summary.empty() ? summary : "No album information returned");
 
     if (!res.tracks.empty() && res.tracks.size() != toc.tracks.size()) {
         return;
@@ -1350,7 +1350,7 @@ void UppDiscPage::display_metadata(
                 continue;
             }
             const std::string ttl = (row < res.tracks.size()) ? res.tracks[row].title : std::string{};
-            table_.Set(static_cast<int>(row), 3, to_upp(ttl));
+            table_.Set(static_cast<int>(row), 3, to_upp_display(ttl));
         }
     }
     updating_metadata_ui_ = false;
@@ -2295,9 +2295,10 @@ void UppConversionPage::set_source_path(std::string_view raw_path) {
         if (!hydrated_.art.bytes.empty()) {
             manual_artwork_bytes_ = hydrated_.art.bytes;
             artwork_edit_.Clear();
-            artwork_status_.SetLabel(to_upp(
+            set_plain_label(
+                artwork_status_,
                 "Loaded artwork from " + hydrated_.art.source + " (" + std::to_string(hydrated_.art.bytes.size() / 1024) + " KB)."
-            ));
+            );
         }
     }
 }
@@ -2350,7 +2351,7 @@ void UppConversionPage::browse_artwork() {
     if (files.empty()) return;
     manual_artwork_bytes_.clear();
     artwork_edit_.SetData(to_upp(files.front()));
-    artwork_status_.SetLabel(to_upp("Selected replacement artwork: " + path_to_u8(u8_to_path(files.front()).filename())));
+    set_plain_label(artwork_status_, "Selected replacement artwork: " + path_to_u8(u8_to_path(files.front()).filename()));
     hydrator_.mark_user_edited(hydrated_, false, false, false, false, true);
 }
 
@@ -2415,9 +2416,10 @@ void UppConversionPage::lookup_missing_online() {
             if (!hydrated_.art.bytes.empty() && manual_artwork_bytes_.empty()) {
                 manual_artwork_bytes_ = hydrated_.art.bytes;
                 artwork_edit_.Clear();
-                artwork_status_.SetLabel(to_upp(
+                set_plain_label(
+                    artwork_status_,
                     "Online artwork loaded from " + m.source + " (" + std::to_string(hydrated_.art.bytes.size() / 1024) + " KB)."
-                ));
+                );
             }
             update_buttons();
         }
@@ -2464,9 +2466,10 @@ void UppConversionPage::apply_manual_metadata(
     if (!art.empty()) {
         manual_artwork_bytes_ = art;
         artwork_edit_.Clear();
-        artwork_status_.SetLabel(to_upp(
+        set_plain_label(
+            artwork_status_,
             "Applied manual search artwork from " + cand.source + " (" + std::to_string(art.size() / 1024) + " KB)."
-        ));
+        );
     }
     update_buttons();
 }
@@ -3065,18 +3068,19 @@ void UppMetadataPage::load_source(std::string_view raw_path) {
         if (!gen.empty()) parts.push_back(gen);
         if (!mode.empty()) parts.push_back(mode);
         else if (!backend.empty()) parts.push_back(backend);
-        provenance_val_.SetLabel(to_upp(join_middle_dots(parts) + " (read-only; preserved on save)"));
+        set_plain_label(provenance_val_, join_middle_dots(parts) + " (read-only; preserved on save)");
     } else {
-        provenance_val_.SetLabel("Unmarked / classic container (no V6 encoder_generation tags)");
+        provenance_val_.SetText("Unmarked / classic container (no V6 encoder_generation tags)");
     }
 
     if (probe.artwork_len > 0) {
         const std::string mime = probe.artwork_mime[0] ? probe.artwork_mime : "image";
-        art_status_.SetLabel(to_upp(
+        set_plain_label(
+            art_status_,
             "Embedded artwork found (" + std::to_string(probe.artwork_len) + " bytes, " + mime + ") and kept unless replaced or removed."
-        ));
+        );
     } else {
-        art_status_.SetLabel("No embedded artwork found in source .7ZLAF v5 file.");
+        art_status_.SetText("No embedded artwork found in source .7ZLAF v5 file.");
     }
     zlaf_free_probe_info(&probe);
 }

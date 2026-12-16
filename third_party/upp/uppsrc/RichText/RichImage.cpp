@@ -145,7 +145,7 @@ Size RichPNG::GetPixelSize(const Value& data) const
 {
 	if(IsString(data))
 		return Size(0, 0);
-	return Image(data).GetDots();
+	return Image(data).GetSize();
 }
 
 void RichPNG::Paint(const Value& data, Draw& w, Size sz, const RichObjectPaintInfo& ) const

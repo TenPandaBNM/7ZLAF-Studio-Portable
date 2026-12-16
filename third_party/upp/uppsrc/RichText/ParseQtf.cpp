@@ -272,12 +272,11 @@ void RichQtfParser::ReadObject()
 	RichObject obj;
 	if(*term == '#') {
 		term++;
-	#ifdef CPU_64
-		obj = *(RichObject *)stou64(term, &term);
-	#else
-		obj = *(RichObject *)stou(term, &term);
-	#endif
-		term++;
+		while(*term && *term != ';')
+			term++;
+		if(*term == ';')
+			term++;
+		return;
 	}
 	else {
 		String type;
@@ -1061,7 +1060,7 @@ RichText ParseQTF(const char *qtf, int accesskey, void *context)
 
 String QtfRichObject::ToString() const
 {
-	return String("@@#").Cat() << uintptr_t(&obj) << ";";
+	return AsQTF(obj);
 }
 
 QtfRichObject::QtfRichObject(const RichObject& o)
