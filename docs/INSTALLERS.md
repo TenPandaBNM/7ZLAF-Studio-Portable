@@ -1,13 +1,13 @@
 # Installer Builds (`0.0.6.1-beta5`)
 
-Starting in `0.0.6.1-beta2-cpp` and enhanced in `0.0.6.1-beta5` (see [ADR-001](adr/ADR-001-desktop-ui-toolkit.md)), the primary desktop application is a 100% native C11/C++23 executable (`apps/studio/` over toolkit-free `zlaf_studio_logic` + `zlaf_studio_platform`, using statically linked `BSD-2-Clause` **Ultimate++ `v2026.1`** on Windows x64 and dynamically linked `LGPL-3.0` **Qt 6 native Wayland** on Linux x86_64) linked in-process against `lib7zlaf` (`7zlaf_core.dll` / `lib7zlaf_core.so` from `include/` and `src/`), with zero Python, PyInstaller, PySide6, NumPy, SciPy, OpenBLAS, GPL Mutagen, PortAudio, or Tcl/Tk runtime dependencies:
+Starting in `0.0.6.1-beta2-cpp` and enhanced in `0.0.6.1-beta5` (see [ADR-001](adr/ADR-001-desktop-ui-toolkit.md), [ADR-002](adr/ADR-002-slint-desktop-ui.md)), the primary desktop application is a 100% native C11/C++23 executable (`apps/studio/` over toolkit-free `zlaf_studio_logic` + `zlaf_studio_platform`) linked in-process against `lib7zlaf`. The **default ship UI target is Slint** (Royalty-Free Desktop 2.0, AboutSlint required; app stays MIT); Ultimate++ and Qt 6 remain dual-track (`-DZLAF_STUDIO_UI=auto|slint|upp|qt|win32`). Windows releases are **MSI-only**.
 
-- `CMakeLists.txt`, `cmake/UppGui.cmake`, `include/`, `src/`, `apps/` — C11/C++23 `lib7zlaf` core, decoupled `zlaf_studio_logic` + `zlaf_studio_platform`, Windows Ultimate++ & Linux Qt 6 `7ZLAF-Studio` frontends (`-DZLAF_STUDIO_UI=auto|upp|qt|win32`), and `7zlaf-cli`
+- `CMakeLists.txt`, `cmake/SlintGui.cmake`, `cmake/UppGui.cmake`, `include/`, `src/`, `apps/` — `lib7zlaf`, `zlaf_studio_logic` / `zlaf_studio_platform`, Slint / Ultimate++ / Qt frontends, and `7zlaf-cli`
 - `assets/` — Icons (`7zlaf-studio.ico`, `7zlaf-studio-icon.png`, `7zlaf-studio-icon-512.png`), `default-album-art.png`, and `full-changelog.html`
-- `third_party/` — Vendored minimal `BSD-2-Clause` Ultimate++ `v2026.1` packages (`third_party/upp/uppsrc/`), pinned MIT `lfreist/hwinfo` 2.0.0 CMake builder (`third_party/hwinfo/`), and third-party license notices (`third_party/licenses/`)
+- `third_party/` — Vendored Ultimate++ `v2026.1`, `lfreist/hwinfo`, and license notices (including `Slint-Royalty-Free-2.0.txt`)
 - `packaging/windows/` — WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`)
 - `packaging/linux/` — Native-Wayland Flatpak & AppImage packaging (`build_linux_flatpak.sh`, `build_linux_appimage.sh`, `linux-flatpak.yaml`)
-- `scripts/build.py` — Unified CMake + Ninja + `hwinfo` (`--ui auto|upp|qt|win32`) builder and CTest runner
+- `scripts/build.py` — Unified CMake + Ninja + `hwinfo` (`--ui auto|slint|upp|qt|win32`) builder and CTest runner
 
 Following `0.0.6.0-rc1`, Windows MSI, Linux Flatpak, and Linux AppImage installers package **only** the Qt 6 Studio interface (retiring the legacy Tk/X11 UI and the separate `Qt Preview` subfolder/shortcut).
 
@@ -15,12 +15,13 @@ Following `0.0.6.0-rc1`, Windows MSI, Linux Flatpak, and Linux AppImage installe
 
 ## Windows MSI (`0.0.6.1-beta5`, run from `packaging\windows\`)
 
-1. Install CMake >= 3.22, Ninja, and Visual Studio 2022/2026 C++ build tools + Windows SDK (no Qt SDK is required for the default Windows Ultimate++ build; an optional Qt 6 MSVC x64 SDK is only needed when testing `--ui qt`).
-2. From the repository root, build and verify the native C11/C++23 + Ultimate++ suite:
+1. Install CMake >= 3.22, Ninja, and Visual Studio 2022/2026 C++ build tools + Windows SDK. For `--ui slint`, also install Rust (`rustup`) or a Slint CMake package. Qt 6 MSVC x64 is only needed for `--ui qt`.
+2. From the repository root, build and verify:
    ```powershell
-   python scripts\build.py --test
+   python scripts\build.py --ui slint --test
+   # fallback without Rust/Slint: python scripts\build.py --ui upp --test
    ```
-   This builds `third_party/hwinfo/prebuilt` (if not yet cached), compiles `7zlaf_core.dll`, single-executable Ultimate++ `7ZLAF-Studio.exe`, and `7zlaf-cli.exe` into `build\`, and runs `test_lib7zlaf`, `test_studio_logic`, and `test_7zlaf_studio_gui` via CTest.
+   This builds `third_party/hwinfo/prebuilt` (if not yet cached), compiles `7zlaf_core.dll`, Studio GUI, and `7zlaf-cli.exe` into `build\`, and runs `test_lib7zlaf`, `test_studio_logic`, and `test_7zlaf_studio_gui` via CTest.
 3. Install WiX Toolset CLI 5.0.2 with `dotnet tool install --global wix --version 5.0.2`, then run `wix extension add WixToolset.UI.wixext/5.0.2` inside `packaging\windows`.
 4. From `packaging\windows\`, run:
    ```powershell

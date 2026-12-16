@@ -15,18 +15,20 @@ packaged as `licenses/LICENSE.txt`).
 1. **Bundled or Dynamically Linked Third-Party Libraries:**
    Third-party libraries and datasets compiled into or distributed alongside
    7ZLAF Studio and 7ZLAF Player remain under their own upstream licences
-   summarized below (including **BSD-2-Clause** for the unified Windows & Linux
-   Ultimate++ `v2026.1` desktop UI toolkit, **MIT** for Orchid Line Interface
-   Icons from SVG Repo, **0BSD** for `liblzma` / XZ for Java, **MIT** for
-   `lfreist/hwinfo`, **BSD-3-Clause** for the PCI ID database, **Zlib** /
-   **libpng-2.0** for zlib and libpng, **Apache-2.0** for AndroidX / Jetpack
-   Compose / Media3 / Kotlin libraries, and **GNU LGPL v3.0** dynamic-linking
-   terms only when optional `-DZLAF_STUDIO_UI=qt` builds distribute Qt 6 shared
-   libraries). Where Qt 6 shared libraries are distributed (`-DZLAF_STUDIO_UI=qt`
-   builds), nothing in the project's MIT License restricts your rights under
-   LGPL-3.0 to modify, replace, relink, or reverse-engineer for debugging
-   modifications to the dynamically linked Qt 6 shared libraries, nor does the
-   project's MIT License relicense any third-party component.
+   summarized below (including **Slint Royalty-Free Desktop 2.0** for the
+   default ship UI with mandatory AboutSlint attribution — first-party code
+   stays MIT and is not relicensed as Slint — **BSD-2-Clause** for dual-track
+   Ultimate++ `v2026.1`, **MIT** for Orchid Line Interface Icons from SVG Repo,
+   **0BSD** for `liblzma` / XZ for Java, **MIT** for `lfreist/hwinfo`,
+   **BSD-3-Clause** for the PCI ID database, **Zlib** / **libpng-2.0** for zlib
+   and libpng, **Apache-2.0** for AndroidX / Jetpack Compose / Media3 / Kotlin
+   libraries, and **GNU LGPL v3.0** dynamic-linking terms only when optional
+   `-DZLAF_STUDIO_UI=qt` builds distribute Qt 6 shared libraries). Where Qt 6
+   shared libraries are distributed (`-DZLAF_STUDIO_UI=qt` builds), nothing in
+   the project's MIT License restricts your rights under LGPL-3.0 to modify,
+   replace, relink, or reverse-engineer for debugging modifications to the
+   dynamically linked Qt 6 shared libraries, nor does the project's MIT License
+   relicense any third-party component.
 2. **Operating-System & Platform Runtimes:**
    External platform APIs and runtime libraries invoked by the software —
    including Windows APIs (WASAPI, Media Foundation, WinHTTP, DXGI, SPTD,
@@ -50,15 +52,16 @@ packaged as `licenses/LICENSE.txt`).
    album artwork retrieved from external services or read from user media are
    **not** licensed under this project's MIT License.
 4. **Isolated Legacy Python Prototypes (`legacy/`) & Historical Git Commits:**
-   First-party `.py` and `.c` source files under `legacy/python_classic/` and
-   `legacy/python_qt_preview/` are covered by the project's MIT License, **but**
-   installing or bundling external dependencies listed in
-   `legacy/python_classic/requirements/` — specifically `mutagen`
-   (**GPL-2.0-or-later**) — subjects any combined distribution of those legacy
-   Python prototypes with `mutagen` to `GPL-2.0-or-later`. Historical Git
-   commits prior to the `0.0.6.1-beta1-cpp` licensing remediation that contained
-   now-removed third-party binaries remain subject to those binaries' upstream
-   terms and are not relicensed by `LICENSE`.
+   First-party `.py` and `.c` source files under `legacy/` (still present pending
+   Phase 5.4 deletion) are covered by the project's MIT License. Active CI,
+   packaging, parity, and playback-harness paths do **not** install
+   `legacy/python_classic/requirements/` (including `mutagen`
+   **GPL-2.0-or-later**). Anyone who still installs or bundles those legacy
+   requirements with the prototypes remains subject to `GPL-2.0-or-later` for
+   that combined distribution. Historical Git commits prior to the
+   `0.0.6.1-beta1-cpp` licensing remediation that contained now-removed
+   third-party binaries remain subject to those binaries' upstream terms and
+   are not relicensed by `LICENSE`.
 
 Complete upstream licence texts and module-level SPDX attribution manifests are
 bundled alongside each release package (`licenses/` on Windows,

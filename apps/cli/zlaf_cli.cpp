@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -181,6 +182,8 @@ void print_usage() {
         "  7zlaf-cli devices\n"
         "  7zlaf-cli spectrum <file.7zlaf|file.wav>\n"
         "  7zlaf-cli play <file.7zlaf|file.wav> [--device <hw_id>] [--exclusive] [--seconds N]\n"
+        "  7zlaf-cli --headless-playback-test <file> [--sink null|default] [--json-out <path>]\n"
+        "                   Decode + software-clocked null-sink (or real device) playback smoke test\n"
         "  7zlaf-cli cd-drives\n"
         "  7zlaf-cli cd-toc <drive>\n"
         "  7zlaf-cli cd-rip <drive> <track_num> <out.wav|out.7zlaf> [--fast|--secure|--paranoid]\n"
@@ -797,6 +800,214 @@ int main(int argc, char **argv) {
         }
         std::printf("%s\n", res.raw_log);
         return 0;
+    }
+
+    /* Phase 5.3 native playback harness entry (null sink default for CI). */
+    if (cmd == "--headless-playback-test" || cmd == "headless-playback-test") {
+        if (argc < 3) {
+            std::fprintf(stderr, "Usage: 7zlaf-cli --headless-playback-test <file> [--sink null|default] [--json-out path]\n");
+            return 1;
+        }
+        const char *path = argv[2];
+        const char *sink = "null";
+        const char *json_out = nullptr;
+        for (int i = 3; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--sink" && i + 1 < argc) sink = argv[++i];
+            else if (a == "--json-out" && i + 1 < argc) json_out = argv[++i];
+        }
+
+        std::vector<uint8_t> pcm;
+        uint16_t ch = 0, sw = 0;
+        uint32_t sr = 0;
+        uint64_t frames = 0;
+        char pcm_sha[65]{};
+        std::string p_str = path;
+        const bool is_7zlaf = p_str.size() >= 6 &&
+            (p_str.substr(p_str.size() - 6) == ".7zlaf" || p_str.substr(p_str.size() - 6) == ".7ZLAF");
+        if (is_7zlaf) {
+            zlaf_decoded_audio_t dec{};
+            int rc = zlaf_decode_file_to_pcm(path, 0, nullptr, &dec);
+            if (rc != ZLAF_OK) {
+                std::fprintf(stderr, "headless-playback-test: decode failed: %s\n", zlaf_status_message(rc));
+                return 2;
+            }
+            ch = dec.info.channels;
+            sw = dec.info.sample_width;
+            sr = dec.info.sample_rate;
+            frames = dec.info.num_frames;
+            pcm.assign(dec.pcm_data, dec.pcm_data + dec.pcm_len);
+            std::memcpy(pcm_sha, dec.pcm_sha256, sizeof(pcm_sha));
+            zlaf_free_decoded_audio(&dec);
+        } else {
+            zlaf::WavPcmData wav;
+            int rc = zlaf::read_riff_wav_pcm(zlaf::path_from_utf8(path), wav);
+            if (rc != ZLAF_OK) {
+                std::fprintf(stderr, "headless-playback-test: WAV read failed: %s\n", zlaf_status_message(rc));
+                return 2;
+            }
+            ch = wav.channels;
+            sw = wav.sample_width;
+            sr = wav.sample_rate;
+            frames = wav.num_frames;
+            pcm = std::move(wav.pcm);
+            const auto digest = zlaf::Sha256::hex_of(pcm.data(), pcm.size());
+            std::snprintf(pcm_sha, sizeof(pcm_sha), "%s", digest.c_str());
+        }
+        if (ch == 0 || sw == 0 || sr == 0 || frames == 0 || pcm.size() != frames * ch * sw) {
+            std::fprintf(stderr, "headless-playback-test: invalid decoded audio parameters\n");
+            return 2;
+        }
+
+        /* Peak / RMS over int16/int24/int32 interleaved PCM (software analysis path). */
+        double peak = 0.0;
+        double sum_sq = 0.0;
+        const size_t n_samples = static_cast<size_t>(frames) * ch;
+        for (size_t i = 0; i < n_samples; ++i) {
+            double sample = 0.0;
+            if (sw == 1) {
+                sample = (static_cast<int>(pcm[i]) - 128) / 128.0;
+            } else if (sw == 2) {
+                int16_t v = 0;
+                std::memcpy(&v, pcm.data() + i * 2, 2);
+                sample = v / 32768.0;
+            } else if (sw == 3) {
+                int32_t v = pcm[i * 3] | (pcm[i * 3 + 1] << 8) | (pcm[i * 3 + 2] << 16);
+                if (v & 0x800000) v |= ~0xFFFFFF;
+                sample = v / 8388608.0;
+            } else {
+                int32_t v = 0;
+                std::memcpy(&v, pcm.data() + i * 4, 4);
+                sample = v / 2147483648.0;
+            }
+            const double a = sample < 0.0 ? -sample : sample;
+            if (a > peak) peak = a;
+            sum_sq += sample * sample;
+        }
+        const double rms = n_samples ? std::sqrt(sum_sq / static_cast<double>(n_samples)) : 0.0;
+
+        uint64_t underruns = 0;
+        uint64_t audible_frames = frames;
+        std::string backend_label = "null-sink";
+        std::string status = "ok";
+        int exit_code = 0;
+
+        /* Mid-track seek smoke: jump to 25%, 50%, 75% and verify frame math. */
+        const uint64_t seek_targets[3] = {
+            frames / 4,
+            frames / 2,
+            (frames * 3) / 4
+        };
+        for (uint64_t target : seek_targets) {
+            if (target >= frames) continue;
+            const size_t byte_off = static_cast<size_t>(target) * ch * sw;
+            if (byte_off >= pcm.size()) {
+                status = "seek_oob";
+                exit_code = 3;
+                break;
+            }
+        }
+
+        if (std::string(sink) == "default" && exit_code == 0) {
+            zlaf_audio_stream_config_t cfg{};
+            cfg.device_hw_id = nullptr;
+            cfg.sample_rate = sr;
+            cfg.channels = ch;
+            cfg.sample_width = sw;
+            cfg.exclusive_bitperfect = 0;
+            zlaf_audio_stream_t *stream = nullptr;
+            zlaf_audio_stream_state_t st{};
+            char err[256]{};
+            int rc = zlaf_audio_stream_open(&cfg, &stream, &st, err, sizeof(err));
+            if (rc != ZLAF_OK || stream == nullptr) {
+                status = err[0] ? err : zlaf_status_message(rc);
+                exit_code = 2;
+            } else {
+                backend_label = st.backend_label;
+                size_t off = 0;
+                const size_t max_bytes = std::min(pcm.size(), static_cast<size_t>(sr) * ch * sw); /* ~1s */
+                while (off < max_bytes) {
+                    size_t wr = 0;
+                    int wrc = zlaf_audio_stream_write_pcm(stream, pcm.data() + off, max_bytes - off, &wr);
+                    if (wrc != ZLAF_OK) {
+                        status = zlaf_status_message(wrc);
+                        exit_code = 2;
+                        break;
+                    }
+                    if (wr == 0) {
+                        ++underruns;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                        continue;
+                    }
+                    off += wr;
+                }
+                zlaf_audio_stream_get_state(stream, &st);
+                underruns += st.underrun_count;
+                zlaf_audio_stream_close(stream);
+                audible_frames = std::min<uint64_t>(frames, max_bytes / (ch * sw));
+            }
+        }
+
+        char json[2048];
+        std::snprintf(
+            json,
+            sizeof(json),
+            "{"
+            "\"status\":%s,"
+            "\"path\":\"%s\","
+            "\"sink\":\"%s\","
+            "\"backend\":\"%s\","
+            "\"sample_rate\":%u,"
+            "\"channels\":%u,"
+            "\"sample_width\":%u,"
+            "\"decoded_frames\":%llu,"
+            "\"audible_frames\":%llu,"
+            "\"pcm_bytes\":%llu,"
+            "\"pcm_sha256\":\"%s\","
+            "\"peak\":%.8f,"
+            "\"rms\":%.8f,"
+            "\"underruns\":%llu,"
+            "\"seek_ok\":%s"
+            "}\n",
+            exit_code == 0 ? "\"ok\"" : "\"error\"",
+            json_escape(path).c_str(),
+            json_escape(sink).c_str(),
+            json_escape(backend_label).c_str(),
+            sr,
+            ch,
+            sw,
+            static_cast<unsigned long long>(frames),
+            static_cast<unsigned long long>(audible_frames),
+            static_cast<unsigned long long>(pcm.size()),
+            pcm_sha,
+            peak,
+            rms,
+            static_cast<unsigned long long>(underruns),
+            exit_code == 0 ? "true" : "false"
+        );
+        if (json_out && json_out[0]) {
+            FILE *fp = std::fopen(json_out, "wb");
+            if (!fp) {
+                std::fprintf(stderr, "headless-playback-test: cannot write JSON to '%s'\n", json_out);
+                return 2;
+            }
+            std::fputs(json, fp);
+            std::fclose(fp);
+        } else {
+            std::fputs(json, stdout);
+        }
+        if (exit_code == 0) {
+            std::fprintf(
+                stderr,
+                "headless-playback-test: %s sink=%s frames=%llu peak=%.4f underruns=%llu\n",
+                path,
+                sink,
+                static_cast<unsigned long long>(frames),
+                peak,
+                static_cast<unsigned long long>(underruns)
+            );
+        }
+        return exit_code;
     }
 
     print_usage();

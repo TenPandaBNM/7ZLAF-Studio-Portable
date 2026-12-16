@@ -239,20 +239,55 @@ bool test_first_run_setup() {
 
     const auto xdg_dir = tmp.path / "xdg_data";
     const auto custom_out = tmp.path / "custom_rips";
+    /* Verified Exec= requires a real on-disk executable (Windows stubs + Linux). */
+    const auto fake_exe = tmp.path / "7zlaf-studio";
+    {
+        std::ofstream exe_ofs(fake_exe, std::ios::binary | std::ios::trunc);
+        REQUIRE_TRUE(static_cast<bool>(exe_ofs), "failed to create fake 7zlaf-studio executable");
+        exe_ofs << "#!/bin/sh\n";
+        exe_ofs.flush();
+    }
+#ifndef _WIN32
+    {
+        std::error_code perm_ec;
+        std::filesystem::permissions(
+            fake_exe,
+            std::filesystem::perms::owner_all | std::filesystem::perms::group_read |
+                std::filesystem::perms::group_exec | std::filesystem::perms::others_read |
+                std::filesystem::perms::others_exec,
+            std::filesystem::perm_options::add,
+            perm_ec
+        );
+    }
+#endif
+    REQUIRE_TRUE(!platform::install_user_xdg_integration(xdg_dir, "/usr/bin/missing-7zlaf-studio"),
+                 "install_user_xdg_integration should reject a missing Exec target");
     fresh_cfg.set_string("setup/default_output_dir", path_to_u8(custom_out));
     fresh_cfg.set_string("appearance/theme", "dark");
     fresh_cfg.set_string("conversion/encoder_backend", ZLAF_BACKEND_V6_HIGH);
     fresh_cfg.set_bool("placeholders/cd_auto_load_var", false);
-    REQUIRE_TRUE(platform::install_user_xdg_integration(xdg_dir, "/usr/bin/7zlaf-studio"),
+    REQUIRE_TRUE(platform::install_user_xdg_integration(xdg_dir, path_to_u8(fake_exe)),
                  "install_user_xdg_integration failed");
     fresh_cfg.set_bool("setup/xdg_desktop_installed", true);
     fresh_cfg.set_bool("setup/initial_setup_completed", true);
     REQUIRE_TRUE(fresh_cfg.save(), "fresh_cfg.save failed");
 
-    REQUIRE_TRUE(std::filesystem::exists(xdg_dir / "applications" / "com.github.TenPandaBNM.ZLAFStudio.desktop"),
-                 "XDG .desktop file was not created");
+    const auto desktop_path = xdg_dir / "applications" / "com.github.TenPandaBNM.ZLAFStudio.desktop";
+    REQUIRE_TRUE(std::filesystem::exists(desktop_path), "XDG .desktop file was not created");
     REQUIRE_TRUE(std::filesystem::exists(xdg_dir / "mime" / "packages" / "com.github.TenPandaBNM.ZLAFStudio.xml"),
                  "XDG MIME .xml file was not created");
+    {
+        std::ifstream df(desktop_path, std::ios::binary);
+        REQUIRE_TRUE(static_cast<bool>(df), "failed to read generated .desktop file");
+        const std::string body((std::istreambuf_iterator<char>(df)), std::istreambuf_iterator<char>());
+        const std::string exe_u8 = path_to_u8(fake_exe);
+        REQUIRE_TRUE(body.find("Exec=\"" + exe_u8 + "\" %F") != std::string::npos,
+                     "Exec= must quote the verified executable path");
+        REQUIRE_TRUE(body.find("Comment=Play, rip and encode lossless .7ZLAF audio\n") != std::string::npos,
+                     "Comment must be backend-neutral");
+        REQUIRE_TRUE(body.find("native Wayland") == std::string::npos,
+                     "Comment must not mention Wayland-only backend");
+    }
     REQUIRE_TRUE(!should_show_linux_initial_setup(fresh_cfg, false, true),
                  "completed setup triggered should_show_linux_initial_setup again");
     REQUIRE_TRUE(default_output_folder(&fresh_cfg) == path_to_native_u8(custom_out),

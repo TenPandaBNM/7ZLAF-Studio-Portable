@@ -1,0 +1,182 @@
+// Phase 4 (#49) — rc1 dark/light Theme tokens sampled from docs/screenshots/rc1-win11-*.png
+// and apps/studio/zlaf_qt_styles.hpp (kStyleDark / kStyleLight). UI Scale only multiplies
+// sizes; apply-dark/apply-light reassigns colors without resetting Theme.ui-scale.
+// #50: button-fg / accent-button-fg adapt for contrast on the active face (dark→light ink,
+// light→dark ink).
+
+export global Theme {
+    // scheme: true = rc1 dark (default ship look), false = rc1 light
+    in-out property <bool> dark: true;
+
+    in-out property <color> window-bg: #243f51;
+    in-out property <color> content-bg: #203847;
+    in-out property <color> sidebar-bg: #223b4b;
+    in-out property <color> panel-bg: #263f4f;
+    in-out property <color> panel-border: #668b9e;
+    in-out property <color> header-bg: #2c536b;
+    in-out property <color> text-primary: #e4f0f7;
+    in-out property <color> text-muted: #c3d9e7;
+    in-out property <color> text-title: #e4f4ff;
+    in-out property <color> accent: #8ed7ff;
+    in-out property <color> nav-selected: #356b88;
+    in-out property <color> nav-selected-border: #83b4cb;
+    in-out property <color> nav-hover: #385e73;
+    in-out property <length> sidebar-width: 188px;
+
+    // Buttons — dark faces in dark theme (rc1 QPushButton), light faces in light theme.
+    in-out property <color> button-face: #426477;
+    in-out property <color> button-face-hover: #4b819c;
+    in-out property <color> button-face-pressed: #285d78;
+    in-out property <color> button-face-disabled: #304958;
+    in-out property <color> button-border: #7898a8;
+    in-out property <color> button-border-focus: #9edcf7;
+    in-out property <color> button-fg: #edf7fc;            // light ink on dark face (~8:1)
+    in-out property <color> button-fg-hover: #ffffff;
+    in-out property <color> button-fg-pressed: #ffffff;
+    in-out property <color> button-fg-disabled: #b6c8d1;
+
+    in-out property <color> accent-button-face: #0763ae;
+    in-out property <color> accent-button-face-hover: #0a74c8;
+    in-out property <color> accent-button-face-pressed: #05518c;
+    in-out property <color> accent-button-fg: #f5fcff;     // ≥8:1 on #0763ae
+
+    // Lists / tables
+    in-out property <color> list-bg: #233947;
+    in-out property <color> list-alt-bg: #2d4858;
+    in-out property <color> list-border: #638397;
+    in-out property <color> list-selected: #386e8c;
+    in-out property <color> list-selected-fg: #ffffff;
+    in-out property <color> list-hover: #385e73;
+
+    // Scrollbars (custom paint; std-widgets ScrollView follows Palette.color-scheme)
+    in-out property <color> scrollbar-track: #1a2e3c;
+    in-out property <color> scrollbar-thumb: #55788c;
+    in-out property <color> scrollbar-thumb-hover: #6a94aa;
+    in-out property <length> scrollbar-thickness: 8px;
+
+    // Inputs
+    in-out property <color> input-bg: #1e3442;
+    in-out property <color> input-fg: #e6f4fb;
+    in-out property <color> input-border: #638397;
+    in-out property <color> input-placeholder: #8aa3b3;
+
+    // Focus rings (inputs / buttons / lists)
+    in-out property <color> focus-ring: #91c8e1;
+
+    // Spectrum / stage chrome
+    in-out property <color> spectrum-bg: #07121e;
+    in-out property <color> spectrum-border: #2d526b;
+    in-out property <color> spectrum-bar: #91bde0;
+
+    // Extra logical UI scale on top of Slint/OS scale-factor (1.0 = 100% / Auto).
+    in-out property <float> ui-scale: 1.0;
+
+    public function apply-dark() {
+        Theme.dark = true;
+        Theme.window-bg = #243f51;
+        Theme.content-bg = #203847;
+        Theme.sidebar-bg = #223b4b;
+        Theme.panel-bg = #263f4f;
+        Theme.panel-border = #668b9e;
+        Theme.header-bg = #2c536b;
+        Theme.text-primary = #e4f0f7;
+        Theme.text-muted = #c3d9e7;
+        Theme.text-title = #e4f4ff;
+        Theme.accent = #8ed7ff;
+        Theme.nav-selected = #356b88;
+        Theme.nav-selected-border = #83b4cb;
+        Theme.nav-hover = #385e73;
+
+        Theme.button-face = #426477;
+        Theme.button-face-hover = #4b819c;
+        Theme.button-face-pressed = #285d78;
+        Theme.button-face-disabled = #304958;
+        Theme.button-border = #7898a8;
+        Theme.button-border-focus = #9edcf7;
+        Theme.button-fg = #edf7fc;
+        Theme.button-fg-hover = #ffffff;
+        Theme.button-fg-pressed = #ffffff;
+        Theme.button-fg-disabled = #b6c8d1;
+
+        Theme.accent-button-face = #0763ae;
+        Theme.accent-button-face-hover = #0a74c8;
+        Theme.accent-button-face-pressed = #05518c;
+        Theme.accent-button-fg = #f5fcff;
+
+        Theme.list-bg = #233947;
+        Theme.list-alt-bg = #2d4858;
+        Theme.list-border = #638397;
+        Theme.list-selected = #386e8c;
+        Theme.list-selected-fg = #ffffff;
+        Theme.list-hover = #385e73;
+
+        Theme.scrollbar-track = #1a2e3c;
+        Theme.scrollbar-thumb = #55788c;
+        Theme.scrollbar-thumb-hover = #6a94aa;
+
+        Theme.input-bg = #1e3442;
+        Theme.input-fg = #e6f4fb;
+        Theme.input-border = #638397;
+        Theme.input-placeholder = #8aa3b3;
+        Theme.focus-ring = #91c8e1;
+
+        Theme.spectrum-bg = #07121e;
+        Theme.spectrum-border = #2d526b;
+        Theme.spectrum-bar = #91bde0;
+    }
+
+    public function apply-light() {
+        Theme.dark = false;
+        Theme.window-bg = #8eb6ce;
+        Theme.content-bg = #dceefa;
+        Theme.sidebar-bg = #d4e8f3;
+        Theme.panel-bg = #f7fcff;
+        Theme.panel-border = #aecbdd;
+        Theme.header-bg = #b9dbe9;
+        Theme.text-primary = #1d3445;
+        Theme.text-muted = #50697a;
+        Theme.text-title = #193d56;
+        Theme.accent = #0067a3;
+        Theme.nav-selected = #b2ddf1;
+        Theme.nav-selected-border = #91bbd0;
+        Theme.nav-hover = #d9eef9;
+
+        // Light faces — #50 dark ink for ≥4.5:1 contrast
+        Theme.button-face = #e4f0f7;
+        Theme.button-face-hover = #d4e6f2;
+        Theme.button-face-pressed = #b9d4e6;
+        Theme.button-face-disabled = #e8eef1;
+        Theme.button-border = #8296a3;
+        Theme.button-border-focus = #3d9bce;
+        Theme.button-fg = #1a3448;
+        Theme.button-fg-hover = #0f2838;
+        Theme.button-fg-pressed = #0a1f2c;
+        Theme.button-fg-disabled = #657b87;
+
+        Theme.accent-button-face = #0763ae;
+        Theme.accent-button-face-hover = #0a74c8;
+        Theme.accent-button-face-pressed = #05518c;
+        Theme.accent-button-fg = #f5fcff;
+
+        Theme.list-bg = #ffffff;
+        Theme.list-alt-bg = #f2f8fb;
+        Theme.list-border = #a4bdcc;
+        Theme.list-selected = #c4e6f6;
+        Theme.list-selected-fg = #193d56;
+        Theme.list-hover = #d9eef9;
+
+        Theme.scrollbar-track = #edf6fb;
+        Theme.scrollbar-thumb = #91b4c7;
+        Theme.scrollbar-thumb-hover = #729db4;
+
+        Theme.input-bg = #ffffff;
+        Theme.input-fg = #1d3445;
+        Theme.input-border = #8da7b7;
+        Theme.input-placeholder = #657b87;
+        Theme.focus-ring = #3896c4;
+
+        Theme.spectrum-bg = #07121e;
+        Theme.spectrum-border = #2d526b;
+        Theme.spectrum-bar = #91bde0;
+    }
+}

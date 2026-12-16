@@ -56,7 +56,10 @@ jobs:
       - name: Build unified Ultimate++ Studio, CLI & run CTest (--self-test)
         run: xvfb-run -a python3 scripts/build.py --ui upp --test
 
-      - name: Run lightweight Python parity checks (no hardware)
+      - name: Verify offline changelog JSON snapshot
+        run: python3 scripts/sync_changelog.py --ref HEAD --check
+
+      - name: Run lightweight Python parity + native playback harness (null sink)
         run: |
           python3 -m unittest \
             tests.parity.test_sync_changelog \
@@ -64,6 +67,8 @@ jobs:
             tests.parity.test_verify_cli \
             tests.parity.test_audit_artifacts \
             tests.parity.test_native_c_major \
+            tests.playback_harness.test_playback \
+            tests.playback_harness.test_playback_app \
             -v
 
   windows-upp-build-self-test:
@@ -86,11 +91,44 @@ jobs:
       - name: Build pure C11/C++23 Ultimate++ Studio, CLI & run CTest (--self-test)
         run: python scripts/build.py --ui upp --test
 
-      - name: Run Python parity & binary/licence audit unit tests
+      - name: Verify offline changelog JSON snapshot
+        run: python scripts/sync_changelog.py --ref HEAD --check
+
+      - name: Run Python parity, audit & native playback harness unit tests
         run: |
           python -m unittest `
             tests.parity.test_sync_changelog `
             tests.parity.test_installer `
             tests.parity.test_verify_cli `
             tests.parity.test_audit_artifacts `
+            tests.parity.test_native_c_major `
+            tests.playback_harness.test_playback `
+            tests.playback_harness.test_playback_app `
             -v
+
+  slint-ui-tests:
+    name: Slint UI tests (uv + OIDC)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: ui-tests
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Authenticate to Slint UI Testing index (OIDC)
+        uses: slint-ui/ui-testing-auth@v1
+
+      - name: Sync ui-tests dependencies
+        run: uv sync
+
+      - name: Run Slint UI smoke tests
+        run: uv run pytest -v

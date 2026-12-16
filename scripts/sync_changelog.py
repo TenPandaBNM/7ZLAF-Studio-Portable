@@ -1,15 +1,20 @@
-"""Generate the offline Qt change log from a fetched master revision, without importing Tk."""
+"""Generate the offline Qt change log from frozen JSON history + a fetched git revision.
+
+Phase 5.1: release notes load from ``assets/changelog_history.json`` only (no legacy
+player AST reads). Preview/RC notes remain in ``PREVIEW_HISTORY`` below.
+"""
 
 import argparse
-import ast
 from datetime import datetime, timezone
 from html import escape
+import json
 from pathlib import Path
 import re
 import subprocess
 
 
 ROOT = Path(__file__).resolve().parent.parent
+CHANGELOG_JSON = ROOT / "assets" / "changelog_history.json"
 
 
 def normalize_commit_date(date):
@@ -112,7 +117,7 @@ PREVIEW_HISTORY = (
         "Linux discovers kernel ALSA analog/USB outputs omitted by PortAudio and checks exact hardware stream formats.",
         "CD ripping supports verified .7ZLAF output and Secure/Fast reads with independent C2/CTDB controls.",
         "Manual online metadata and artwork selection is available for CD, single-track and batch conversion.",
-        "Separate saved automatic CD queue and online metadata/artwork toggles never start playback automatically.",
+        "Separate saved automatic CD playback and online metadata/artwork toggles never start playback automatically.",
         "MSI ProductVersion advances to 0.6.5 for upgrades from beta 4; physical DAC/optical-drive acceptance remains outstanding.",
     )),
     ("0.0.6.0 beta 4", (
@@ -154,47 +159,96 @@ def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args]).decode("utf-8")
 
 
-WINDOWS_PLAYER_CANDIDATES = (
-    "legacy/python_classic/windows/src/7zlaf_player.py",
-    "windows/src/7zlaf_player.py",
-)
-LINUX_PLAYER_CANDIDATES = (
-    "legacy/python_classic/linux/7zlaf_player.py",
-    "linux/7ZLAF_Studio_Portable/7zlaf_player.py",
-    "linux/7zlaf_player.py",
-)
+def _notes_list(entry):
+    notes = entry.get("changes")
+    if notes is None:
+        notes = entry.get("highlights")
+    if not isinstance(notes, (list, tuple)) or not notes:
+        raise ValueError("Master change log has invalid release notes")
+    if any(not isinstance(item, str) or not item for item in notes):
+        raise ValueError("Master change log has invalid release notes")
+    return tuple(notes)
 
 
-def git_show_first(commit, candidates):
-    for rel_path in candidates:
-        spec = f"{commit}:{rel_path}"
-        probe = subprocess.run(
-            ["git", "-C", str(ROOT), "cat-file", "-e", spec],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        if probe.returncode == 0:
-            return git("show", spec)
-    raise FileNotFoundError(f"None of {tuple(candidates)!r} exist in git revision {commit}")
+def normalize_history_entry(entry):
+    if not isinstance(entry, dict):
+        raise ValueError("Master change log has invalid release metadata")
+    version = entry.get("version")
+    title = entry.get("title")
+    if not isinstance(version, str) or not version or not isinstance(title, str) or not title:
+        raise ValueError("Master change log has invalid release metadata")
+    date = entry.get("date", "")
+    if date is None:
+        date = ""
+    if not isinstance(date, str):
+        raise ValueError("Master change log has invalid release date")
+    benchmark = entry.get("benchmark", "")
+    if benchmark is None:
+        benchmark = ""
+    if not isinstance(benchmark, str):
+        raise ValueError("Master change log has invalid release benchmark")
+    notes = _notes_list(entry)
+    return {
+        "version": version,
+        "date": date,
+        "title": title,
+        "benchmark": benchmark,
+        "changes": notes,
+        "highlights": notes,
+    }
 
 
+def load_changelog_history(path=None):
+    """Load and schema-validate ``assets/changelog_history.json`` (UTF-8)."""
+    target = Path(path) if path is not None else CHANGELOG_JSON
+    if not target.is_file():
+        raise FileNotFoundError(f"Changelog history JSON missing: {target}")
+    raw = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("changelog_history.json must be a JSON object")
+    windows_raw = raw.get("windows")
+    linux_raw = raw.get("linux")
+    if windows_raw is None and linux_raw is None and isinstance(raw.get("releases"), list):
+        windows_raw = linux_raw = raw["releases"]
+    if not isinstance(windows_raw, list) or not windows_raw:
+        raise ValueError("changelog_history.json Windows history is empty or invalid")
+    if not isinstance(linux_raw, list) or not linux_raw:
+        raise ValueError("changelog_history.json Linux history is empty or invalid")
+    windows = tuple(normalize_history_entry(entry) for entry in windows_raw)
+    linux = tuple(normalize_history_entry(entry) for entry in linux_raw)
+    return windows, linux
+
+
+# Backward-compatible name used by unit tests; now validates a JSON document string.
 def extract_history(source):
-    assignments = [
-        node for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Assign)
-        and any(isinstance(target, ast.Name) and target.id == "CHANGELOG_DATA" for target in node.targets)
-    ]
-    if len(assignments) != 1:
-        raise ValueError("Expected exactly one CHANGELOG_DATA assignment in the master player")
-    history = ast.literal_eval(assignments[0].value)
-    if not isinstance(history, (tuple, list)) or not history:
+    """Validate changelog history from a JSON string (or legacy AST source is rejected)."""
+    text = source if isinstance(source, str) else str(source)
+    stripped = text.lstrip()
+    if not stripped.startswith(("{", "[")):
+        raise ValueError("Expected changelog history JSON (legacy AST player sources are no longer supported)")
+    data = json.loads(text)
+    if isinstance(data, dict) and ("windows" in data or "linux" in data or "releases" in data):
+        windows, _linux = load_changelog_history_from_obj(data)
+        return windows
+    if isinstance(data, list):
+        if not data:
+            raise ValueError("Master change log is empty or invalid")
+        return tuple(normalize_history_entry(entry) for entry in data)
+    raise ValueError("Master change log is empty or invalid")
+
+
+def load_changelog_history_from_obj(raw):
+    windows_raw = raw.get("windows")
+    linux_raw = raw.get("linux")
+    if windows_raw is None and linux_raw is None and isinstance(raw.get("releases"), list):
+        windows_raw = linux_raw = raw["releases"]
+    if not isinstance(windows_raw, list) or not windows_raw:
         raise ValueError("Master change log is empty or invalid")
-    for entry in history:
-        if not isinstance(entry, dict) or any(not isinstance(entry.get(key), str) or not entry[key] for key in ("version", "title", "benchmark")):
-            raise ValueError("Master change log has invalid release metadata")
-        if not isinstance(entry.get("changes"), (tuple, list)) or not entry["changes"] or any(not isinstance(item, str) or not item for item in entry["changes"]):
-            raise ValueError("Master change log has invalid release notes")
-    return history
+    if not isinstance(linux_raw, list) or not linux_raw:
+        raise ValueError("Master change log is empty or invalid")
+    windows = tuple(normalize_history_entry(entry) for entry in windows_raw)
+    linux = tuple(normalize_history_entry(entry) for entry in linux_raw)
+    return windows, linux
 
 
 def render_page(commit, date, histories, preview_history=PREVIEW_HISTORY):
@@ -216,7 +270,10 @@ def render_page(commit, date, histories, preview_history=PREVIEW_HISTORY):
         parts.append(f'<h2>{escape(platform)}</h2>')
         for entry in history:
             parts.append(f'<h3>{escape(entry["version"])} - {escape(entry["title"])}</h3>')
-            parts.append(f'<p><b>Benchmark:</b> {escape(entry["benchmark"])}</p><ul>')
+            if entry.get("benchmark"):
+                parts.append(f'<p><b>Benchmark:</b> {escape(entry["benchmark"])}</p><ul>')
+            else:
+                parts.append('<ul>')
             parts.extend(f'<li>{escape(item)}</li>' for item in entry["changes"])
             parts.append('</ul>')
     parts.append('</body></html>')
@@ -225,14 +282,22 @@ def render_page(commit, date, histories, preview_history=PREVIEW_HISTORY):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ref", default="origin/master", help="Fetched master revision to snapshot (default: origin/master)")
-    parser.add_argument("--check", action="store_true", help="Verify assets/full-changelog.html matches --ref without modifying disk")
+    parser.add_argument("--ref", default="origin/master", help="Fetched master revision for commit metadata (default: origin/master)")
+    parser.add_argument("--check", action="store_true", help="Verify assets/full-changelog.html matches changelog JSON + --ref without modifying disk")
+    parser.add_argument(
+        "--history",
+        default=str(CHANGELOG_JSON),
+        help="Path to changelog_history.json (default: assets/changelog_history.json)",
+    )
     args = parser.parse_args()
     commit = git("rev-parse", "--verify", f"{args.ref}^{{commit}}").strip()
     date = normalize_commit_date(git("show", "-s", "--format=%cI", commit).strip())
-    windows = extract_history(git_show_first(commit, WINDOWS_PLAYER_CANDIDATES))
-    linux = extract_history(git_show_first(commit, LINUX_PLAYER_CANDIDATES))
-    histories = [("Windows and Linux release history", windows)] if windows == linux else [("Windows release history", windows), ("Linux release history", linux)]
+    windows, linux = load_changelog_history(args.history)
+    histories = (
+        [("Windows and Linux release history", windows)]
+        if windows == linux
+        else [("Windows release history", windows), ("Linux release history", linux)]
+    )
     rendered = render_page(commit, date, histories)
     output = ROOT / "assets" / "full-changelog.html"
     if args.check:
@@ -253,12 +318,12 @@ def main():
         existing_norm = source_line_re.sub("<p>Master build source: SNAPSHOT</p>", existing)
         rendered_norm = source_line_re.sub("<p>Master build source: SNAPSHOT</p>", rendered)
         if existing_norm != rendered_norm:
-            raise SystemExit(f"{output.name} release notes are out of sync with {args.ref} ({commit}); re-run scripts/sync_changelog.py")
-        print(f"Verified {output.name} release history matches {args.ref} ({commit}): {len(windows)} Windows / {len(linux)} Linux releases")
+            raise SystemExit(f"{output.name} release notes are out of sync with changelog JSON / {args.ref} ({commit}); re-run scripts/sync_changelog.py")
+        print(f"Verified {output.name} release history matches changelog JSON + {args.ref} ({commit}): {len(windows)} Windows / {len(linux)} Linux releases")
         return
     with output.open("w", encoding="utf-8", newline="\n") as page:
         page.write(rendered)
-    print(f"Updated {output.name} from master {commit}: {len(windows)} Windows / {len(linux)} Linux releases")
+    print(f"Updated {output.name} from changelog JSON + master {commit}: {len(windows)} Windows / {len(linux)} Linux releases")
 
 
 if __name__ == "__main__":

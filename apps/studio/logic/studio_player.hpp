@@ -86,6 +86,14 @@ public:
      */
     bool sample_spectrum_frame();
 
+    /**
+     * Audible playhead in source-rate frames: played_frames minus (SPSC ring + device
+     * pipeline), with underflow guards, steady-clock interpolation while Playing, and
+     * monotonic clamp within the current seek_generation_. Prefer this over
+     * played_frames_ for visualiser FFT/waveform selection (#54).
+     */
+    uint64_t get_audible_frame_position() const noexcept;
+
     const AtomicSpectrumSnapshot &spectrum_snapshot() const noexcept { return spectrum_snapshot_; }
     void set_spectrum_visualizer_wanted(bool wanted) noexcept { spectrum_wanted_.store(wanted); }
     bool spectrum_visualizer_wanted() const noexcept { return spectrum_wanted_.load(); }
@@ -162,10 +170,20 @@ private:
     std::atomic<uint64_t> playback_generation_{0};
     std::atomic<uint64_t> played_frames_{0};
     std::atomic<int64_t> seek_target_frame_{-1};
+    std::atomic<uint64_t> seek_generation_{0};
+    std::atomic<uint64_t> track_start_frame_{0};
+    mutable std::atomic<uint64_t> last_audible_frame_{0};
+    mutable std::atomic<uint64_t> audible_interp_base_{0};
+    mutable std::atomic<uint64_t> audible_interp_stamp_us_{0};
+    mutable std::atomic<uint64_t> audible_interp_seek_gen_{0};
 
     mutable std::mutex pcm_mutex_;
     std::vector<uint8_t> active_pcm_;
     uint64_t active_pcm_base_frame_ = 0;
+    /** Rolling visualiser lookback (CD / deep latency): retains ~8 s so audible indexing never hits overwritten samples. */
+    std::vector<uint8_t> viz_pcm_history_;
+    uint64_t viz_pcm_base_frame_ = 0;
+    uint64_t viz_pcm_capacity_frames_ = 0;
     std::string stream_fatal_error_;
 
     zlaf_audio_stream_t *audio_stream_ = nullptr;
@@ -176,6 +194,18 @@ private:
     std::vector<float> spectrum_scratch_;
     std::array<int, 15> last_spectrum_levels_{};
     AtomicSpectrumSnapshot spectrum_snapshot_{};
+
+    void reset_audible_cursor(uint64_t frame) noexcept;
+    void clear_viz_pcm_history_unlocked() noexcept;
+    void ensure_viz_pcm_capacity_unlocked(uint32_t sample_rate, uint16_t channels, uint16_t sample_width);
+    void append_viz_pcm_history_unlocked(
+        uint64_t absolute_frame,
+        const uint8_t *pcm,
+        size_t frames,
+        uint32_t sample_rate,
+        uint16_t channels,
+        uint16_t sample_width
+    );
 
     mutable std::mutex dsp_mutex_;
     std::string device_key_;

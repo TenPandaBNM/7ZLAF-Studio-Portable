@@ -15,6 +15,12 @@ $exe = Join-Path $AppDir '7ZLAF-Studio.exe'
 $coreDll = Join-Path $AppDir '7zlaf_core.dll'
 $qtWidgets = Join-Path $AppDir 'Qt6Widgets.dll'
 $isQtBuild = Test-Path -LiteralPath $qtWidgets -PathType Leaf
+$slintDlls = @(Get-ChildItem -LiteralPath $AppDir -Filter 'slint*.dll' -File -ErrorAction SilentlyContinue)
+$slintLicCand = Join-Path $AppDir 'licenses\Slint-Royalty-Free-2.0.txt'
+$isSlintBuild = ($slintDlls.Count -gt 0) -or (Test-Path -LiteralPath $slintLicCand -PathType Leaf)
+if ($isQtBuild -and $isSlintBuild) {
+	throw "Ambiguous Studio payload in $AppDir: both Qt6Widgets.dll and Slint markers present. Rebuild a single UI before packaging."
+}
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
 	throw "Native C++23 Studio application build not found: $exe. Run 'python scripts\build.py --test' first."
 }
@@ -33,6 +39,7 @@ $noticeSrc = Join-Path $repoRoot 'NOTICE'
 $tpLicDir = Join-Path $repoRoot 'third_party\licenses'
 $lzmaLicSrc = Join-Path $tpLicDir 'liblzma-COPYING.0BSD.txt'
 $uppLicSrc = Join-Path $tpLicDir 'UltimatePP-BSD-2-Clause.txt'
+$slintLicSrc = Join-Path $tpLicDir 'Slint-Royalty-Free-2.0.txt'
 $lgplLicSrc = Join-Path $tpLicDir 'LGPL-3.0.txt'
 $gplLicSrc = Join-Path $tpLicDir 'GPL-3.0.txt'
 $qtNoticeSrc = Join-Path $tpLicDir 'Qt6-LGPL-NOTICE.txt'
@@ -63,6 +70,8 @@ if (-not $pciIdsSourceSrc) {
 $requiredBaseLics = @($changelogSrc, $defaultArtSrc, $licenseSrc, $noticeSrc, $lzmaLicSrc, $hwinfoMitSrc, $svgRepoMitSrc, $pciIdsLicSrc, $pciIdsSourceSrc)
 if ($isQtBuild) {
 	$requiredBaseLics += @($lgplLicSrc, $gplLicSrc, $qtNoticeSrc)
+} elseif ($isSlintBuild) {
+	$requiredBaseLics += @($slintLicSrc)
 } else {
 	$requiredBaseLics += @($uppLicSrc)
 }
@@ -145,6 +154,11 @@ if ($isQtBuild) {
 	if (Test-Path -LiteralPath $offscreenCand -PathType Leaf) {
 		Remove-Item -LiteralPath $offscreenCand -Force
 	}
+} elseif ($isSlintBuild) {
+	# Allow Slint runtime DLLs (slint*.dll and any other TARGET_RUNTIME_DLLS beside VC++ CRT).
+	Get-ChildItem -LiteralPath $AppDir -Filter 'slint*.dll' -File -ErrorAction SilentlyContinue | ForEach-Object {
+		Copy-Item -LiteralPath $_.FullName -Destination $stageDir
+	}
 }
 
 Copy-Item -LiteralPath $changelogSrc -Destination (Join-Path $stageDir 'full-changelog.html')
@@ -209,6 +223,8 @@ if ($isQtBuild) {
 		} -Descending | Select-Object -First 1
 		Copy-Item -LiteralPath $exact.FullName -Destination (Join-Path $licOut $exact.Name)
 	}
+} elseif ($isSlintBuild) {
+	Copy-Item -LiteralPath $slintLicSrc -Destination (Join-Path $licOut 'Slint-Royalty-Free-2.0.txt')
 } else {
 	Copy-Item -LiteralPath $uppLicSrc -Destination (Join-Path $licOut 'UltimatePP-BSD-2-Clause.txt')
 }

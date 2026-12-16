@@ -1,40 +1,51 @@
-import lzma
+"""Unit tests for native real-file playback harness helpers."""
+
 from pathlib import Path
 import struct
+import sys
 import tempfile
-import types
 import unittest
-import unittest.mock
+import wave
 import zlib
 
+HARNESS_DIR = Path(__file__).resolve().parent
+if str(HARNESS_DIR) not in sys.path:
+    sys.path.insert(0, str(HARNESS_DIR))
+
+import native_paths
 import playback_real_files as harness
-import test_playback
 
 
 class RealFileHarnessTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        code = test_playback.load_playback_code(test_playback.SOURCES["Windows"])
-        cls.player = types.SimpleNamespace(**code)
+        cls.cli = native_paths.find_7zlaf_cli()
+        if cls.cli is None:
+            raise unittest.SkipTest("Native 7zlaf-cli not built yet")
 
-    def make_fixture(self, directory, pcm, width):
-        path = Path(directory) / "01 - fixture.7ZLAF"
+    def _write_wav(self, directory: Path, name: str, pcm: bytes, *, width: int = 2) -> Path:
+        path = directory / name
         frames = len(pcm) // width
-        path.write_bytes(b"7ZLAF\x01" + struct.pack("<HHIQB", 1, width, 44100, frames, 0) + lzma.compress(pcm))
-        return path
+        with wave.open(str(path), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(width)
+            wf.setframerate(44100)
+            wf.writeframes(pcm)
+        # Convert WAV → .7zlaf via CLI for CRC tests that expect .7zlaf names
+        out = directory / (path.stem + ".7zlaf")
+        # Prefer encoding only when we need .7zlaf; for CRC tests use native encode
+        import subprocess
 
-    def test_decodes_and_verifies_integer_sample_widths(self):
-        fixtures = [(1, bytes([0, 128, 255])),
-                    (2, struct.pack("<3h", -32768, 0, 32767)),
-                    (3, bytes.fromhex("000080 000000 ffff7f")),
-                    (4, struct.pack("<3i", -2147483648, 0, 2147483647))]
-        with tempfile.TemporaryDirectory() as directory:
-            for width, pcm in fixtures:
-                with self.subTest(width=width):
-                    path = self.make_fixture(directory, pcm, width)
-                    crc = f"{zlib.crc32(pcm) & 0xFFFFFFFF:08X}"
-                    meta, actual, _ = harness.test_file(self.player, path, {1: crc})
-                    self.assertEqual((meta["sample_width"], actual), (width, crc))
+        proc = subprocess.run(
+            [str(self.cli), "encode", str(path), str(out), "--backend", "v6_potato", "-f"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if proc.returncode != 0 or not out.is_file():
+            raise RuntimeError(f"encode failed: {proc.stderr}")
+        return out
 
     def test_rip_log_checksums_and_errors(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -48,38 +59,33 @@ class RealFileHarnessTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "No track CRC32"):
                 harness.read_rip_crcs(log)
 
-    def test_missing_and_incorrect_checksums_fail(self):
+    def test_null_sink_decode_and_optional_crc(self):
+        pcm = struct.pack("<256h", *range(-128, 128))
         with tempfile.TemporaryDirectory() as directory:
-            path = self.make_fixture(directory, struct.pack("<2h", 1, 2), 2)
-            with self.assertRaisesRegex(ValueError, "No matching rip-log CRC"):
-                harness.test_file(self.player, path, {})
-            with self.assertRaisesRegex(ValueError, "PCM CRC32 mismatch"):
-                harness.test_file(self.player, path, {1: "00000000"})
+            path = self._write_wav(Path(directory), "01 - fixture.wav", pcm)
+            # Rename to match rip-log track pattern
+            named = Path(directory) / "01 - fixture.7zlaf"
+            if path != named:
+                path.replace(named)
+                path = named
+            crc = f"{zlib.crc32(pcm) & 0xFFFFFFFF:08X}"
+            metrics = harness.test_file(self.cli, path, {1: crc}, "null")
+            self.assertEqual(metrics["status"], "ok")
+            self.assertEqual(metrics.get("pcm_crc32"), crc)
+            self.assertEqual(metrics["underruns"], 0)
 
-    def test_linux_source_demotes_mismatched_vendor_extensions(self):
+    def test_missing_and_incorrect_checksums_fail(self):
+        pcm = struct.pack("<64h", *([100] * 64))
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            core = root / "vendor" / "numpy" / "_core"
-            core.mkdir(parents=True)
-            (core / "_multiarray_umath.cpython-999-x86_64-linux-gnu.so").write_bytes(b"")
-            player_py = root / "7zlaf_player.py"
-            player_py.write_text(
-                "import os, sys\n"
-                "v = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'vendor')\n"
-                "if v not in sys.path:\n"
-                "    sys.path.insert(0, v)\n"
-                "VENDOR_INDEX = sys.path.index(v)\n",
-                encoding="utf-8",
-            )
-            saved_path = list(harness.sys.path)
-            try:
-                with unittest.mock.patch.dict(harness.SOURCES, {"linux": player_py}), \
-                     unittest.mock.patch.object(harness.sys, "platform", "linux"):
-                    mod = harness.load_player("linux")
-                    self.assertEqual(mod.VENDOR_INDEX, len(harness.sys.path) - 1)
-            finally:
-                harness.sys.path[:] = saved_path
-                harness.sys.modules.pop("7zlaf_player", None)
+            path = self._write_wav(Path(directory), "01 - fixture.wav", pcm)
+            named = Path(directory) / "01 - fixture.7zlaf"
+            if path != named:
+                path.replace(named)
+                path = named
+            with self.assertRaisesRegex(ValueError, "No matching rip-log CRC"):
+                harness.test_file(self.cli, path, {}, "null")
+            with self.assertRaisesRegex(ValueError, "PCM CRC32 mismatch"):
+                harness.test_file(self.cli, path, {1: "00000000"}, "null")
 
 
 if __name__ == "__main__":

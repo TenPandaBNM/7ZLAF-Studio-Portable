@@ -3,7 +3,7 @@
 7ZLAF Studio is a lossless audio compressor, desktop and mobile music player, real-time spectrum visualizer, 10-band equalizer, multi-format metadata/artwork editor, and Audio CD player/ripper built around the custom **`.7ZLAF`** (7-Zip Lossless Audio Format) container.
 
 **Current Desktop Architecture (`0.0.6.1-beta5`):**
-The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studio` on Linux x86_64) is a **100% native C11/C++23 application** (`apps/studio/`) built over a toolkit-free **`zlaf_studio_logic`** + **`zlaf_studio_platform`** engine and linked in-process against **`lib7zlaf`** (`7zlaf_core.dll` / `7zlaf_static` from `include/` and `src/`). Across **both Windows x64 and Linux x86_64**, Studio uses statically linked **Ultimate++ (`v2026.1`, `BSD-2-Clause`)** (`-DZLAF_STUDIO_UI=upp`, zero `Qt6*.dll` / `libQt6*.so` runtime, see [ADR-001](adr/ADR-001-desktop-ui-toolkit.md)) with embedded **SVG Repo Orchid (`MIT`)** vector icons and automatic one-shot lossless migration of existing `QSettings("7ZLAF Studio", "Qt Preview")` preferences into atomic `settings.json`, while eliminating Python, PyInstaller, PySide6, NumPy, SciPy, OpenBLAS, GPL Mutagen, PortAudio, and Tcl/Tk.
+The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studio` on Linux x86_64) is a **100% native C11/C++23 application** (`apps/studio/`) built over toolkit-free **`zlaf_studio_logic`** + **`zlaf_studio_platform`** and linked in-process against **`lib7zlaf`**. The **default ship UI is migrating to Slint** under Royalty-Free Desktop 2.0 with `AboutSlint` attribution (app stays MIT; see [ADR-002](adr/ADR-002-slint-desktop-ui.md)); Ultimate++ and Qt remain dual-track ([ADR-001](adr/ADR-001-desktop-ui-toolkit.md)). Preferences migrate from legacy `QSettings` into atomic `settings.json`.
 
 ---
 
@@ -23,8 +23,9 @@ The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studi
   - `src/encoder_benchmark.cpp`: Deterministic local 1–10 `.7ZLAF` encoder benchmark (60% throughput vs `1.25 MiB/s`, 40% compression ratio vs `1.38x`, zero network uploads).
   - `apps/studio/logic/` (`zlaf_studio_logic`): Zero-UI-header C++23 desktop engine (`PlayerController`, `SettingsStore` with lossless `QSettings` Registry/INI importer, `AudioDevicePoller`, `MetadataHydrator`, `EncoderLogBuffer`, `AeroBackdropRenderer`, `UiDispatcher`, `AtomicSpectrumSnapshot`).
   - `apps/studio/platform/` (`zlaf_studio_platform`): Pure Win32/WinRT `WinPlatformBridge` (`ISystemMediaTransportControls` + `ITaskbarList3` thumbnail buttons/progress + DWM Mica/Dark/Alpha + COM `IFileOpenDialog` + WIC image decoding) and `linux_platform_bridge` (XDG `.desktop`/MIME integration).
-  - `apps/studio/upp/`: Default unified Windows x64 & Linux x86_64 C++23 **Ultimate++ (`v2026.1`, `BSD-2-Clause`)** Studio frontend (`zlaf_upp_common.hpp`, `zlaf_upp_pages.*`, `zlaf_upp_dialogs.*`, `zlaf_upp_window.*`, `zlaf_upp_main.cpp`).
-  - `apps/studio/zlaf_qt_*`: Linux native-Wayland (and dual-track RC `-DZLAF_STUDIO_UI=qt`) C++23 Qt 6 Widgets Studio frontend, plus Windows `.rc`/`.manifest` and minimal Win32 fallback in `apps/studio/win32/`.
+  - `apps/studio/slint/`: **Slint** Studio shell (`studio_shell.slint`, `touch_controls.slint`, `zlaf_slint_main.cpp`, bridge to `zlaf_studio_logic`; `-DZLAF_STUDIO_UI=slint`, preferred by `auto` when available). Phase 3 (#52) touch: `DragSlider` / `QueueTrackRow`, C++ `TapGuard` + `PointerCaptureSession`; optional `ZLAF_TRACE_INPUT=1`. Manual hardware checklist is documented in `touch_controls.slint`.
+  - `apps/studio/upp/`: Dual-track **Ultimate++ (`v2026.1`, `BSD-2-Clause`)** Studio frontend (`zlaf_upp_*`).
+  - `apps/studio/zlaf_qt_*`: Dual-track Qt 6 Widgets frontend, plus Windows `.rc`/`.manifest` and minimal Win32 fallback in `apps/studio/win32/`.
   - `apps/cli/zlaf_cli.cpp`: Standalone `7zlaf-cli` binary.
 - **`assets/` — Canonical Application Assets**
   - `7zlaf-studio.ico`, `7zlaf-studio-icon.png`, `7zlaf-studio.svg`, `default-album-art.png`, and `full-changelog.html` (embedded into `7ZLAF-Studio` via Qt `AUTORCC`).
@@ -33,13 +34,13 @@ The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studi
   - `third_party/licenses/`: Tracked third-party license texts including `liblzma-COPYING.0BSD.txt` (`0BSD` license notice for Tukaani `liblzma` `v5.8.5`), `lfreist-hwinfo-MIT.txt`, `LGPL-3.0.txt`, `GPL-3.0.txt`, and `Qt6-LGPL-NOTICE.txt`.
 - **`scripts/` — Build & Maintenance Tooling**
   - `scripts/build.py`: Cross-platform CMake + Ninja + `hwinfo` + `windeployqt` builder and CTest runner.
-  - `scripts/sync_changelog.py`: Offline `assets/full-changelog.html` generator.
+  - `scripts/sync_changelog.py`: Offline `assets/full-changelog.html` generator from `assets/changelog_history.json`.
   - `scripts/audit_artifacts.py`: Repeatable PE/ELF binary, Gradle dependency, and Android APK license/provenance auditor.
   - `scripts/compare_flac.py`: Reproducible `.7ZLAF` vs FLAC size, throughput, and round-trip SHA-256 benchmark runner.
-- **`tests/` — C++23 Unit Tests, Cross-Language Parity & Hardware Harnesses**
+- **`tests/` — C++23 Unit Tests, Native Parity & Playback Harnesses**
   - `tests/cpp/test_lib7zlaf.cpp`: Primary C++23 `lib7zlaf` CTest verification suite.
-  - `tests/parity/`: `native_core.py` `ctypes` binding + `test_native_c_major.py`, `test_audit_artifacts.py`, `test_sync_changelog.py`, and `test_installer.py`.
-  - `tests/playback_harness/`: Standalone hardware/real-file playback verification harness.
+  - `tests/parity/`: `native_core.py` `ctypes` binding + `test_native_c_major.py` (frozen `fixtures/legacy_v0/`), `test_audit_artifacts.py`, `test_sync_changelog.py`, and `test_installer.py`.
+  - `tests/playback_harness/`: Native `7zlaf-cli --headless-playback-test` null/default sink verification.
 - **`packaging/` — Platform Installers**
   - `packaging/windows/`: WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`) outputting `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta5-x64.msi` (numeric MSI `ProductVersion` `0.6.13`).
   - `packaging/linux/`: Native-Wayland Flatpak (compiled offline inside `org.kde.Sdk//6.11` with pre-staged `xz` `v5.8.5`) & AppImage scripts (`build_linux_flatpak.sh`, `build_linux_appimage.sh`, `linux-flatpak.yaml`).
@@ -47,7 +48,7 @@ The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studi
   - Self-contained Gradle project with standard `android/gradle/libs.versions.toml`, pure-Kotlin `.7ZLAF` v1–v5 & `7ZART` decoders, pure-Kotlin `UncompressedAudioReader` (WAV/AIFF/CAF), and Android OS `MediaExtractor`/`MediaCodec` standard audio decoding (`0BSD` `org.tukaani:xz` + `Apache-2.0` AndroidX/Media3/Kotlin; zero FFmpegKit or copyleft native libraries).
 - **`docs/` & `legacy/`**
   - `docs/`: `HOW_IT_WORKS.md`, `PCM_BEFORE_LZMA2.md`, `INSTALLERS.md`, `AI_DISCLOSURE.md`, `AI_RULES.md`, `benchmarks/`, `screenshots/`, `design-preview/`, `licensing/`, and `audits/`.
-  - `legacy/`: Isolated historical Python prototypes (`python_qt_preview/`, `python_classic/`).
+  - `legacy/`: Historical Python prototypes retained until Phase 5.4 deletion (tests/docs no longer import them).
 
 ---
 

@@ -607,6 +607,22 @@ ZLAF_API int zlaf_audio_stream_write_pcm(
 );
 
 ZLAF_API size_t zlaf_audio_stream_available_write(const zlaf_audio_stream_t *stream);
+
+/**
+ * Frames still queued in the stream's lock-free SPSC ring (not yet consumed by the
+ * device render thread), expressed in source/stream sample-rate frames.
+ * Lock-free; safe to call from the UI thread.
+ */
+ZLAF_API uint64_t zlaf_audio_stream_get_queued_ring_frames(const zlaf_audio_stream_t *stream);
+
+/**
+ * Frames still inside the device/OS pipeline that have left the SPSC ring but are
+ * not yet audible (WASAPI padding + stream latency, ALSA snd_pcm_delay, Pulse/PipeWire
+ * pa_simple_get_latency), converted to source/stream sample-rate frames.
+ * Value is published atomically from the realtime render thread; this query is lock-free.
+ */
+ZLAF_API uint64_t zlaf_audio_stream_get_buffered_output_frames(const zlaf_audio_stream_t *stream);
+
 ZLAF_API int zlaf_audio_stream_set_paused(zlaf_audio_stream_t *stream, int paused);
 ZLAF_API int zlaf_audio_stream_set_volume(zlaf_audio_stream_t *stream, float linear_gain);
 ZLAF_API int zlaf_audio_stream_flush(zlaf_audio_stream_t *stream);
