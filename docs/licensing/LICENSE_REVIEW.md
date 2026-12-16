@@ -35,7 +35,7 @@ All technical third-party binary and copyleft dependency blockers identified in 
 ## Remaining non-code / maintainer decisions before public release
 
 1. **Root `LICENSE` (MIT) and `NOTICE` caveats applied:**
-   - First-party code, scripts, documentation, and original visual assets are published under the root `MIT License` (`LICENSE`, staged as `licenses/LICENSE.txt`), with explicit third-party, LGPL-3.0 Qt 6 dynamic-linking, OS runtime, online metadata/artwork service, and isolated `legacy/` (`mutagen` GPL-2.0+) caveats documented in `NOTICE`, `README.md`, and every in-app About disclosure.
+   - First-party code, scripts, documentation, and original visual assets are published under the root `MIT License` (`LICENSE`, staged as `licenses/LICENSE.txt`), with explicit third-party, LGPL-3.0 Qt 6 dynamic-linking (optional dual-track), OS runtime, online metadata/artwork service, and historical-commit / removed-prototype (`mutagen` GPL-2.0+) caveats documented in `NOTICE`, `README.md`, and every in-app About disclosure. The former `legacy/` tree was deleted in Phase 5.4.
 2. **Online metadata & cover-art service terms:**
    - Review Apple iTunes Search API promotional-content terms (particularly regarding downloading/embedding album artwork), MusicBrainz CC0 core vs CC BY-NC-SA non-core fields, Cover Art Archive per-image copyright, and CUETools DB (`https://db.cue.tools`; parity via `https://s3.amazonaws.com/p.cuetools.net/<id>`) service terms for your intended distribution model.
 3. **Historical Git commits & prior releases:**

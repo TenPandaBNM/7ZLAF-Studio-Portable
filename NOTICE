@@ -5,10 +5,9 @@ First-Party Project Licence (MIT) & Scope Caveats
 -------------------------------------------------
 First-party source code, build/packaging scripts, documentation, and original
 visual assets in this repository (`include/`, `src/`, `apps/`, `android/`,
-`packaging/`, `scripts/`, `tests/`, `docs/`, `assets/`, and first-party source
-files in `legacy/`) are licensed under the **MIT License** (Copyright (c) 2026
-TenPandaBNM, AceHercules1196 and 7ZLAF Studio contributors; see root `LICENSE`,
-packaged as `licenses/LICENSE.txt`).
+`packaging/`, `scripts/`, `tests/`, `docs/`, `assets/`) are licensed under the
+**MIT License** (Copyright (c) 2026 TenPandaBNM, AceHercules1196 and 7ZLAF
+Studio contributors; see root `LICENSE`, packaged as `licenses/LICENSE.txt`).
 
 **Important Caveats — Components Not Relicensed Under the Project MIT License:**
 
@@ -51,14 +50,13 @@ packaged as `licenses/LICENSE.txt`).
    `https://s3.amazonaws.com/p.cuetools.net/<id>`). Metadata, syndrome records, and
    album artwork retrieved from external services or read from user media are
    **not** licensed under this project's MIT License.
-4. **Isolated Legacy Python Prototypes (`legacy/`) & Historical Git Commits:**
-   First-party `.py` and `.c` source files under `legacy/` (still present pending
-   Phase 5.4 deletion) are covered by the project's MIT License. Active CI,
-   packaging, parity, and playback-harness paths do **not** install
-   `legacy/python_classic/requirements/` (including `mutagen`
-   **GPL-2.0-or-later**). Anyone who still installs or bundles those legacy
-   requirements with the prototypes remains subject to `GPL-2.0-or-later` for
-   that combined distribution. Historical Git commits prior to the
+4. **Removed Historical Python Prototypes & Historical Git Commits:**
+   The former `legacy/` Python / C11 prototypes were deleted in Phase 5.4.
+   Active CI, packaging, parity, and playback-harness paths do **not** depend
+   on those trees or on `mutagen` (**GPL-2.0-or-later**). Anyone who
+   reconstructs historical prototypes and installs the old requirements
+   (including `mutagen`) remains subject to `GPL-2.0-or-later` for that
+   combined distribution. Historical Git commits prior to the
    `0.0.6.1-beta1-cpp` licensing remediation that contained now-removed
    third-party binaries remain subject to those binaries' upstream terms and
    are not relicensed by `LICENSE`.
