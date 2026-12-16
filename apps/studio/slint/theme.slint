@@ -54,11 +54,28 @@ export global Theme {
     in-out property <color> scrollbar-thumb-hover: #6a94aa;
     in-out property <length> scrollbar-thickness: 8px;
 
-    // Inputs
-    in-out property <color> input-bg: #1e3442;
+    // Inputs — recessed navy (rc1). Light theme reassigns these in apply-light.
+    in-out property <color> input-bg: #0f1c26;
     in-out property <color> input-fg: #e6f4fb;
-    in-out property <color> input-border: #638397;
+    in-out property <color> input-border: #3c5c72;
     in-out property <color> input-placeholder: #8aa3b3;
+
+    // Tables, visualizer well, glossy bevels (rc1 split-horizon).
+    in-out property <color> table-bg: #12202b;
+    in-out property <color> table-header-bg: #233e50;
+    in-out property <color> visualizer-bg: #071019;
+    in-out property <color> steel-border: #3c5c72;
+    in-out property <color> refraction-border: #527c96;
+    in-out property <color> eq-amber: #d9a760;
+    in-out property <brush> button-gloss: @linear-gradient(180deg, #315369 0%, #264357 49%, #1b3344 50%, #172c3b 100%);
+    in-out property <brush> button-gloss-hover: @linear-gradient(180deg, #3c6784 0%, #31556c 49%, #23465a 50%, #1e3c4e 100%);
+    in-out property <brush> button-gloss-pressed: @linear-gradient(180deg, #1b3344 0%, #172c3b 49%, #264357 50%, #315369 100%);
+    in-out property <brush> button-gloss-active: @linear-gradient(180deg, #3d6e8c 0%, #315a74 49%, #244a60 50%, #1c3e52 100%);
+    in-out property <brush> orb-gloss-primary: @radial-gradient(circle, #b7e6ff 0%, #1a7ec4 46%, #043e6e 100%);
+    in-out property <brush> orb-gloss-secondary: @radial-gradient(circle, #9ec0d2 0%, #3a6278 48%, #172c3b 100%);
+    in-out property <length> button-height: 30px;
+    in-out property <length> dialog-button-height: 32px;
+    in-out property <length> input-height: 28px;
 
     // Focus rings (inputs / buttons / lists)
     in-out property <color> focus-ring: #91c8e1;
@@ -123,13 +140,25 @@ export global Theme {
         Theme.scrollbar-thumb = #55788c;
         Theme.scrollbar-thumb-hover = #6a94aa;
 
-        Theme.input-bg = #1e3442;
+        Theme.input-bg = #0f1c26;
         Theme.input-fg = #e6f4fb;
-        Theme.input-border = #638397;
+        Theme.input-border = #3c5c72;
         Theme.input-placeholder = #8aa3b3;
         Theme.focus-ring = #91c8e1;
+        Theme.table-bg = #12202b;
+        Theme.table-header-bg = #233e50;
+        Theme.visualizer-bg = #071019;
+        Theme.steel-border = #3c5c72;
+        Theme.refraction-border = #527c96;
+        Theme.eq-amber = #d9a760;
+        Theme.button-gloss = @linear-gradient(180deg, #315369 0%, #264357 49%, #1b3344 50%, #172c3b 100%);
+        Theme.button-gloss-hover = @linear-gradient(180deg, #3c6784 0%, #31556c 49%, #23465a 50%, #1e3c4e 100%);
+        Theme.button-gloss-pressed = @linear-gradient(180deg, #1b3344 0%, #172c3b 49%, #264357 50%, #315369 100%);
+        Theme.button-gloss-active = @linear-gradient(180deg, #3d6e8c 0%, #315a74 49%, #244a60 50%, #1c3e52 100%);
+        Theme.orb-gloss-primary = @radial-gradient(circle, #b7e6ff 0%, #1a7ec4 46%, #043e6e 100%);
+        Theme.orb-gloss-secondary = @radial-gradient(circle, #9ec0d2 0%, #3a6278 48%, #172c3b 100%);
 
-        Theme.spectrum-bg = #07121e;
+        Theme.spectrum-bg = #071019;
         Theme.spectrum-border = #2d526b;
         Theme.spectrum-bar = #91bde0;
 
@@ -191,8 +220,20 @@ export global Theme {
         Theme.input-border = #8da7b7;
         Theme.input-placeholder = #657b87;
         Theme.focus-ring = #3896c4;
+        Theme.table-bg = #ffffff;
+        Theme.table-header-bg = #d4e6f0;
+        Theme.visualizer-bg = #071019;
+        Theme.steel-border = #8da7b7;
+        Theme.refraction-border = #6a90a8;
+        Theme.eq-amber = #b8741a;
+        Theme.button-gloss = @linear-gradient(180deg, #f8fcff 0%, #e7f1f8 49%, #d5e4ee 50%, #c9dbe8 100%);
+        Theme.button-gloss-hover = @linear-gradient(180deg, #ffffff 0%, #eef6fb 49%, #dceaf3 50%, #d0e2ee 100%);
+        Theme.button-gloss-pressed = @linear-gradient(180deg, #c9dbe8 0%, #d5e4ee 49%, #e7f1f8 50%, #f8fcff 100%);
+        Theme.button-gloss-active = @linear-gradient(180deg, #d7eef9 0%, #c5e2f2 49%, #b7d7ea 50%, #a9cce2 100%);
+        Theme.orb-gloss-primary = @radial-gradient(circle, #d7f1ff 0%, #1a7ec4 48%, #05518c 100%);
+        Theme.orb-gloss-secondary = @radial-gradient(circle, #ffffff 0%, #d5e6f2 55%, #b7d0e2 100%);
 
-        Theme.spectrum-bg = #07121e;
+        Theme.spectrum-bg = #071019;
         Theme.spectrum-border = #2d526b;
         Theme.spectrum-bar = #91bde0;
 

@@ -19,15 +19,14 @@ component MiniOrb inherits Rectangle {
     in property <string> accessible-name: "";
     callback clicked;
 
-    private property <color> face: root.accent ? Theme.accent-button-face : Theme.button-face;
     private property <color> ink: root.accent ? Theme.accent-button-fg : Theme.button-fg;
 
     width: root.side;
     height: root.side;
     border-radius: root.side / 2;
     border-width: 1px;
-    border-color: root.accent ? Theme.button-border-focus : Theme.button-border;
-    background: root.face;
+    border-color: Theme.refraction-border;
+    background: root.accent ? Theme.orb-gloss-primary : Theme.orb-gloss-secondary;
     accessible-role: button;
     accessible-label: root.accessible-name;
 
@@ -47,11 +46,11 @@ component MiniOrb inherits Rectangle {
 
     states [
         hover when ta.has-hover && !ta.pressed: {
-            background: root.accent ? Theme.accent-button-face-hover : Theme.button-face-hover;
+            background: root.accent ? Theme.accent-button-face-hover : Theme.button-gloss-hover;
             border-color: Theme.button-border-focus;
         }
         pressed when ta.pressed: {
-            background: root.accent ? Theme.accent-button-face-pressed : Theme.button-face-pressed;
+            background: root.accent ? Theme.accent-button-face-pressed : Theme.button-gloss-pressed;
             border-color: Theme.focus-ring;
         }
     ]
@@ -59,9 +58,10 @@ component MiniOrb inherits Rectangle {
 
 component MiniTextAction inherits Rectangle {
     in property <string> label;
+    in property <bool> align-end: false;
     callback clicked;
 
-    min-width: 88px * Theme.ui-scale;
+    min-width: 72px * Theme.ui-scale;
     min-height: 28px * Theme.ui-scale;
     horizontal-stretch: 0;
     background: transparent;
@@ -72,8 +72,9 @@ component MiniTextAction inherits Rectangle {
         text: root.label;
         color: root.ink;
         font-size: 13px * Theme.ui-scale;
-        horizontal-alignment: center;
+        horizontal-alignment: root.align-end ? right : left;
         vertical-alignment: center;
+        width: 100%;
     }
 
     ta := TouchArea {
@@ -180,12 +181,12 @@ export component MiniPlayerWindow inherits Window {
                     image-fit: contain;
                 }
                 if !root.now-playing-has-artwork: Image {
-                    source: OrchidIcons.music-player;
-                    width: 72px * Theme.ui-scale;
+                    source: BrandAssets.app-logo;
+                    width: parent.width * 0.72;
                     height: self.width;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
-                    colorize: Theme.accent;
+                    image-fit: contain;
                 }
             }
         }
@@ -245,8 +246,8 @@ export component MiniPlayerWindow inherits Window {
                         height: self.width;
                         border-radius: 6px * Theme.ui-scale;
                         border-width: 1px;
-                        border-color: root.shuffle-enabled ? Theme.button-border-focus : Theme.button-border;
-                        background: root.shuffle-enabled ? Theme.accent-button-face : Theme.button-face;
+                        border-color: Theme.refraction-border;
+                        background: root.shuffle-enabled ? Theme.orb-gloss-primary : Theme.orb-gloss-secondary;
                         accessible-role: button;
                         accessible-label: "Shuffle";
                         Image {
@@ -272,20 +273,18 @@ export component MiniPlayerWindow inherits Window {
                         overflow: elide;
                     }
                     Rectangle {
-                        min-width: 64px * Theme.ui-scale;
-                        height: 40px * Theme.ui-scale;
-                        border-radius: 6px * Theme.ui-scale;
-                        border-width: 1px;
-                        border-color: root.loop-mode-label != "Loop: Off" ? Theme.button-border-focus : Theme.button-border;
-                        background: root.loop-mode-label != "Loop: Off" ? Theme.accent-button-face : Theme.button-face;
+                        min-width: 56px * Theme.ui-scale;
+                        height: 32px * Theme.ui-scale;
+                        background: transparent;
                         accessible-role: button;
                         accessible-label: root.loop-mode-label;
                         Text {
                             text: root.loop-compact;
-                            color: root.loop-mode-label != "Loop: Off" ? Theme.accent-button-fg : Theme.button-fg;
-                            font-size: 12px * Theme.ui-scale;
-                            horizontal-alignment: center;
+                            color: root.loop-mode-label != "Loop: Off" ? Theme.accent : Theme.text-muted;
+                            font-size: 13px * Theme.ui-scale;
+                            horizontal-alignment: right;
                             vertical-alignment: center;
+                            width: 100%;
                         }
                         TouchArea {
                             clicked => { root.request-loop(); }
@@ -323,7 +322,7 @@ export component MiniPlayerWindow inherits Window {
         }
 
         HorizontalBox {
-            alignment: center;
+            alignment: start;
             spacing: 8px;
             MiniTextAction {
                 label: "Full screen";
@@ -335,6 +334,7 @@ export component MiniPlayerWindow inherits Window {
             }
             MiniTextAction {
                 label: "Close";
+                align-end: true;
                 clicked => { root.request-close(); }
             }
         }

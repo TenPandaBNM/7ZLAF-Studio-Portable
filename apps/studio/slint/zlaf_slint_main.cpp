@@ -379,14 +379,24 @@ void push_spectrum_to_ui(
 }
 
 void push_queue_to_ui(zlaf::slint_ui::StudioShell &ui, const zlaf::studio::AudioQueue &queue) {
-    auto labels = zlaf::slint_bridge::queue_display_labels(queue);
-    std::vector<slint::SharedString> rows;
-    rows.reserve(labels.size());
-    for (auto &label : labels) {
-        rows.emplace_back(std::move(label));
+    std::vector<slint::SharedString> labels;
+    std::vector<zlaf::slint_ui::QueueTableRow> table;
+    labels.reserve(queue.items.size());
+    table.reserve(queue.items.size());
+    for (size_t i = 0; i < queue.items.size(); ++i) {
+        const auto &item = queue.items[i];
+        zlaf::slint_ui::QueueTableRow row;
+        row.index_label = slint::SharedString(std::to_string(i + 1));
+        const std::string file = item.display_name();
+        row.file_name = slint::SharedString(file);
+        row.artist = slint::SharedString(item.artist.empty() ? std::string("\xE2\x80\x94") : item.artist);
+        row.length = slint::SharedString(item.duration_sec > 0.05 ? format_mm_ss(item.duration_sec) : std::string("\xE2\x80\x94"));
+        labels.emplace_back(file);
+        table.push_back(std::move(row));
     }
-    const auto n = rows.size();
-    ui.set_queue_labels(std::make_shared<slint::VectorModel<slint::SharedString>>(std::move(rows)));
+    const auto n = labels.size();
+    ui.set_queue_labels(std::make_shared<slint::VectorModel<slint::SharedString>>(std::move(labels)));
+    ui.set_queue_rows(std::make_shared<slint::VectorModel<zlaf::slint_ui::QueueTableRow>>(std::move(table)));
     if (ui.get_selected_track() >= static_cast<int>(queue.items.size())) {
         ui.set_selected_track(queue.items.empty() ? -1 : static_cast<int>(queue.items.size()) - 1);
     }
@@ -442,39 +452,70 @@ void replace_all(std::string &text, std::string_view from, std::string_view to) 
     text.swap(result);
 }
 
+std::string_view html_tag_bare_name(std::string_view tag) {
+    while (!tag.empty() && (tag.front() == ' ' || tag.front() == '\t')) {
+        tag.remove_prefix(1);
+    }
+    if (!tag.empty() && tag.front() == '/') {
+        tag.remove_prefix(1);
+    }
+    while (!tag.empty() && (tag.front() == ' ' || tag.front() == '\t')) {
+        tag.remove_prefix(1);
+    }
+    size_t end = 0;
+    while (end < tag.size()) {
+        const char c = tag[end];
+        if (c == ' ' || c == '\t' || c == '/' || c == '>') {
+            break;
+        }
+        ++end;
+    }
+    return tag.substr(0, end);
+}
+
+bool html_name_eq(std::string_view tag, std::string_view name) {
+    return tag_name_is(html_tag_bare_name(tag), name);
+}
+
 std::string html_to_readable_text(std::string_view html) {
     std::string out;
     out.reserve(html.size() / 2);
+    bool skipping = false;
+    std::string skip_close;
     for (size_t i = 0; i < html.size();) {
         if (html[i] == '<') {
             const size_t end = html.find('>', i + 1);
             if (end == std::string_view::npos) {
                 break;
             }
-            std::string_view tag = html.substr(i + 1, end - (i + 1));
-            while (!tag.empty() && (tag.front() == ' ' || tag.front() == '\t' || tag.front() == '/')) {
-                if (tag.front() == '/' && tag.size() > 1 && tag[1] != 'h' && tag[1] != 'p' && tag[1] != 'u' &&
-                    tag[1] != 'o' && tag[1] != 'd' && tag[1] != 'l') {
-                    break;
+            const std::string_view tag = html.substr(i + 1, end - (i + 1));
+            const size_t first = tag.find_first_not_of(" \t");
+            const bool is_close = first != std::string_view::npos && tag[first] == '/';
+            if (!skipping && !is_close &&
+                (html_name_eq(tag, "head") || html_name_eq(tag, "script") || html_name_eq(tag, "style"))) {
+                skipping = true;
+                skip_close = std::string(html_tag_bare_name(tag));
+            } else if (skipping && is_close && html_name_eq(tag, skip_close)) {
+                skipping = false;
+                skip_close.clear();
+            } else if (!skipping) {
+                if (!is_close && html_name_eq(tag, "li")) {
+                    out += "\n- ";
+                } else if (html_name_eq(tag, "h1") || html_name_eq(tag, "h2") || html_name_eq(tag, "h3") ||
+                           html_name_eq(tag, "p") || html_name_eq(tag, "br") ||
+                           (is_close && (html_name_eq(tag, "h1") || html_name_eq(tag, "h2") ||
+                                         html_name_eq(tag, "h3") || html_name_eq(tag, "p") ||
+                                         html_name_eq(tag, "ul") || html_name_eq(tag, "ol") ||
+                                         html_name_eq(tag, "div") || html_name_eq(tag, "li")))) {
+                    out.push_back('\n');
                 }
-                if (tag.front() != '/') {
-                    tag.remove_prefix(1);
-                    continue;
-                }
-                break;
-            }
-            if (tag_name_is(tag, "li")) {
-                out += "\n• ";
-            } else if (tag_name_is(tag, "h1") || tag_name_is(tag, "h2") || tag_name_is(tag, "h3") ||
-                       tag_name_is(tag, "/h1") || tag_name_is(tag, "/h2") || tag_name_is(tag, "/h3") ||
-                       tag_name_is(tag, "p") || tag_name_is(tag, "/p") || tag_name_is(tag, "br") ||
-                       tag_name_is(tag, "/ul") || tag_name_is(tag, "/ol") || tag_name_is(tag, "/div")) {
-                out.push_back('\n');
             }
             i = end + 1;
             continue;
         }
-        out.push_back(html[i]);
+        if (!skipping) {
+            out.push_back(html[i]);
+        }
         ++i;
     }
     replace_all(out, "&amp;", "&");
@@ -482,6 +523,8 @@ std::string html_to_readable_text(std::string_view html) {
     replace_all(out, "&gt;", ">");
     replace_all(out, "&quot;", "\"");
     replace_all(out, "&#39;", "'");
+    replace_all(out, "&#x27;", "'");
+    replace_all(out, "&#X27;", "'");
     replace_all(out, "&nbsp;", " ");
     replace_all(out, "\r\n", "\n");
     replace_all(out, "\r", "\n");
@@ -581,6 +624,67 @@ std::filesystem::path find_changelog_html() {
     });
 }
 
+std::filesystem::path find_changelog_json() {
+    namespace fs = std::filesystem;
+    return locate_existing({
+        fs::path("assets") / "changelog_history.json",
+        fs::path("changelog_history.json"),
+        fs::path("share") / "zlaf-studio" / "changelog_history.json",
+        fs::path("..") / "share" / "zlaf-studio" / "changelog_history.json",
+    });
+}
+
+std::string format_changelog_history_json(const std::filesystem::path &path) {
+    if (path.empty()) {
+        return {};
+    }
+    const auto raw = read_file_utf8(path);
+    if (raw.empty()) {
+        return {};
+    }
+    zlaf::studio::JsonValue doc;
+    std::string error;
+    if (!zlaf::studio::parse_json(raw, doc, &error) || !doc.is_object()) {
+        return {};
+    }
+    const zlaf::studio::JsonValue &windows = doc.field("windows");
+    if (!windows.is_array()) {
+        return {};
+    }
+    std::ostringstream oss;
+    oss << "Windows and Linux release history\n";
+    for (const auto &entry : windows.as_array()) {
+        if (!entry.is_object()) {
+            continue;
+        }
+        const std::string version = entry.field("version").as_string();
+        const std::string date = entry.field("date").as_string();
+        const std::string title = entry.field("title").as_string();
+        if (version.empty() && title.empty()) {
+            continue;
+        }
+        oss << "\n[" << version << "]";
+        if (!date.empty()) {
+            oss << " — " << date;
+        }
+        if (!title.empty()) {
+            oss << " — " << title;
+        }
+        oss << "\n";
+        const zlaf::studio::JsonValue &changes = entry.field("changes");
+        if (!changes.is_array()) {
+            continue;
+        }
+        for (const auto &change : changes.as_array()) {
+            const std::string line = change.as_string();
+            if (!line.empty()) {
+                oss << "- " << line << "\n";
+            }
+        }
+    }
+    return oss.str();
+}
+
 struct LicenseDoc {
     const char *label;
     const char *installed_name;
@@ -641,17 +745,42 @@ void publish_license_labels(zlaf::slint_ui::StudioShell &ui) {
 }
 
 std::string load_changelog_text() {
-    const auto path = find_changelog_html();
-    if (!path.empty()) {
-        const auto raw = read_file_utf8(path);
+    std::string html_text;
+    const auto html_path = find_changelog_html();
+    if (!html_path.empty()) {
+        const auto raw = read_file_utf8(html_path);
         if (!raw.empty()) {
-            auto text = html_to_readable_text(raw);
-            if (!text.empty()) {
-                return text;
-            }
+            html_text = html_to_readable_text(raw);
         }
     }
-    return zlaf::studio::kStudioPreviewChanges;
+    const auto json_text = format_changelog_history_json(find_changelog_json());
+    const auto classic = html_text.find("Windows and Linux release history");
+    const bool html_preview_ok =
+        html_text.size() > 500 &&
+        html_text.find("0.0.6.1") != std::string::npos &&
+        html_text.find("0.0.6.0-rc1") != std::string::npos;
+    if (html_preview_ok && !json_text.empty() && classic != std::string::npos) {
+        std::string preview = html_text.substr(0, classic);
+        while (!preview.empty() && (preview.back() == '\n' || preview.back() == ' ')) {
+            preview.pop_back();
+        }
+        preview += "\n\n";
+        preview += json_text;
+        return preview;
+    }
+    if (html_preview_ok) {
+        return html_text;
+    }
+    std::string composed = "7ZLAF Studio — Full change log\n\n";
+    composed += zlaf::studio::kStudioPreviewChanges;
+    if (!json_text.empty()) {
+        composed += "\n\n";
+        composed += json_text;
+    } else if (!html_text.empty()) {
+        composed += "\n\n";
+        composed += html_text;
+    }
+    return composed;
 }
 
 bool open_file_with_shell(const std::filesystem::path &path) {
@@ -964,10 +1093,20 @@ int run_slint_self_test() {
         return 1;
     }
     const std::string changelog_body(ui->get_changelog_text().data());
-    if (changelog_body.find("Full change log") == std::string::npos ||
-        changelog_body.find("0.0.6.1-beta6") == std::string::npos ||
-        changelog_body.find("Slint parity") == std::string::npos) {
-        std::fprintf(stderr, "SELF-TEST FAILED: full changelog text was not loaded\n");
+    if (changelog_body.size() < 500 ||
+        changelog_body.find("Full change log") == std::string::npos ||
+        changelog_body.find("0.0.6.1") == std::string::npos ||
+        changelog_body.find("0.0.6.0-rc1") == std::string::npos ||
+        changelog_body.find("Slint parity") == std::string::npos ||
+        changelog_body.find("v5.37") == std::string::npos) {
+        std::fprintf(stderr, "SELF-TEST FAILED: full changelog text was not loaded (len=%zu)\n",
+                     changelog_body.size());
+        return 1;
+    }
+    const std::string about_history(ui->get_about_history_text().data());
+    if (about_history.size() < 200 || about_history.find("0.0.6.1-beta6") == std::string::npos ||
+        about_history.find("0.0.6.0-rc1") == std::string::npos) {
+        std::fprintf(stderr, "SELF-TEST FAILED: About release history is too short\n");
         return 1;
     }
     if (std::string(ui->get_changelog_source().data()).empty()) {
@@ -2033,6 +2172,7 @@ bool save_metadata_edit(
     const std::string &album,
     const std::string &year,
     const std::string &artwork_path,
+    bool remove_artwork,
     std::string &saved_detail,
     std::string &err_out
 ) {
@@ -2107,7 +2247,7 @@ bool save_metadata_edit(
             tags_json.c_str(),
             artwork.empty() ? nullptr : artwork.data(),
             artwork.size(),
-            0
+            remove_artwork ? 1 : 0
         );
         if (rc != ZLAF_OK) {
             err_out = std::string("Metadata save failed: ") + zlaf_status_message(rc);
@@ -2126,7 +2266,13 @@ bool save_metadata_edit(
         tags.artwork_data = artwork.data();
         tags.artwork_len = artwork.size();
     }
-    const int rc = zlaf_write_media_tags(src.c_str(), &tags, 1, artwork.empty() ? 0 : 1, 0);
+    const int rc = zlaf_write_media_tags(
+        src.c_str(),
+        &tags,
+        1,
+        artwork.empty() ? 0 : 1,
+        remove_artwork ? 1 : 0
+    );
     tags.artwork_data = nullptr;
     zlaf_free_media_tags(&tags);
     if (rc != ZLAF_OK) {
@@ -3196,7 +3342,9 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         const std::string album = ss(ui->get_meta_album());
         const std::string year = ss(ui->get_meta_year());
         const std::string artwork = ss(ui->get_meta_artwork_path());
+        const bool remove_artwork = ui->get_meta_remove_artwork();
         auto detail = std::make_shared<std::string>();
+        ui->set_meta_busy(true);
         ui->set_status_text(slint::SharedString("Saving metadata..."));
         player.run_job(
             "Metadata",
@@ -3205,13 +3353,19 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 const std::function<void(const std::string &)> &,
                 std::string &err_out
             ) {
-                save_metadata_edit(src, dst, title, artist, album, year, artwork, *detail, err_out);
+                save_metadata_edit(src, dst, title, artist, album, year, artwork, remove_artwork, *detail, err_out);
             },
             [&, detail]() {
+                ui->set_meta_busy(false);
                 ui->set_meta_status(slint::SharedString(*detail));
                 ui->set_status_text(slint::SharedString(*detail));
             }
         );
+    });
+    ui->on_request_cancel_metadata([&]() {
+        player.cancel_job("Metadata");
+        ui->set_meta_busy(false);
+        ui->set_status_text(slint::SharedString("Metadata save cancelled."));
     });
 
     ui->on_request_browse_single_source([&]() {
@@ -3273,6 +3427,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         }
         const EncodeSettings settings = encoder_settings_from(model.store);
         auto summary = std::make_shared<std::string>();
+        ui->set_encode_busy(true);
         ui->set_status_text(slint::SharedString("Encoding " + zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(src).filename()) + "..."));
         player.run_job(
             "Encode",
@@ -3284,6 +3439,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 encode_one_file(src, dst, settings, cancel, progress, player.encoder_log(), *summary, err_out);
             },
             [&, summary]() {
+                ui->set_encode_busy(false);
                 ui->set_status_text(slint::SharedString(*summary));
                 ui->set_activity_text(slint::SharedString(*summary));
             }
@@ -3331,6 +3487,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         }
         const EncodeSettings settings = encoder_settings_from(model.store);
         auto summary = std::make_shared<std::string>();
+        ui->set_encode_busy(true);
         ui->set_status_text(slint::SharedString(
             "Batch converting " + std::to_string(plan->jobs.size()) + " files..."
         ));
@@ -3388,10 +3545,16 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 *summary += ".";
             },
             [&, summary]() {
+                ui->set_encode_busy(false);
                 ui->set_status_text(slint::SharedString(*summary));
                 ui->set_activity_text(slint::SharedString(*summary));
             }
         );
+    });
+    ui->on_request_cancel_encode([&]() {
+        player.cancel_job("Encode");
+        ui->set_encode_busy(false);
+        ui->set_status_text(slint::SharedString("Conversion cancelled. Previously completed output files are retained."));
     });
 
     ui->on_request_install_xdg([&](bool opt_in) {
@@ -3446,6 +3609,12 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             ));
         }
         push_transport_readout(*ui, player, ui->get_seek_dragging());
+        if (ui->get_encode_busy() && !player.has_job("Encode")) {
+            ui->set_encode_busy(false);
+        }
+        if (ui->get_meta_busy() && !player.has_job("Metadata")) {
+            ui->set_meta_busy(false);
+        }
         sync_open_mini(false, false);
     });
 
