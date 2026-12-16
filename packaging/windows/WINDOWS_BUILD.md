@@ -1,22 +1,22 @@
-# Windows Build (`0.0.6.1-beta5` Native C11/C++23 + Slint / Ultimate++)
+# Windows Build (`0.0.6.1-beta5` Native C11/C++23 + Slint)
 
 ## Primary Native C++23 Build (`CMakeLists.txt` + `scripts/build.py`)
 
-`0.0.6.1-beta5` compiles `7ZLAF Studio` on Windows to native x64 C11/C++23 binaries using MSVC, CMake >= 3.22, and Ninja. The **default ship UI target is Slint** under Royalty-Free Desktop 2.0 ([ADR-002](../../docs/adr/ADR-002-slint-desktop-ui.md)) when Slint is installed or `rustc`+`cargo` are available for FetchContent; otherwise `auto` falls back to vendored **Ultimate++ (`v2026.1`, `BSD-2-Clause`)**. Dual-track `--ui qt` / `--ui upp` remain available. Windows releases stay **MSI-only** (`*-x64.msi`).
+`0.0.6.1-beta5` compiles `7ZLAF Studio` on Windows to native x64 C11/C++23 binaries using MSVC, CMake >= 3.22, and Ninja. The **sole default ship UI is Slint** under Royalty-Free Desktop 2.0 ([ADR-002](../../docs/adr/ADR-002-slint-desktop-ui.md)). `auto` / `--ui slint` require Rust (`rustc`+`cargo`) or a preinstalled Slint CMake package and fail clearly otherwise. Ultimate++ is retired. Optional dual-track `--ui qt` / `--ui win32` remain available. Windows releases stay **MSI-only** (`*-x64.msi`).
 
 1. From the repository root, run:
    ```powershell
    python scripts\build.py --ui slint --test
-   # or: python scripts\build.py --test   # auto → slint when Rust/Slint available, else upp
+   # or: python scripts\build.py --test   # auto → slint (requires Rust or installed Slint)
    ```
    Prerequisites for `--ui slint`: Rust (`rustup`) **or** a preinstalled Slint CMake package on `CMAKE_PREFIX_PATH`. `scripts\build.py` auto-discovers Visual Studio / BuildTools, Windows SDK, CMake/Ninja, builds `third_party\hwinfo\prebuilt` if needed, and runs CTest (`test_lib7zlaf`, `test_studio_logic`, `test_7zlaf_studio_gui`).
 2. Build outputs are written to `build\`:
-   - `7ZLAF-Studio.exe` — C++23 Studio shell over toolkit-free `zlaf_studio_logic` (Slint RF scaffold or Ultimate++)
+   - `7ZLAF-Studio.exe` — C++23 Studio shell over toolkit-free `zlaf_studio_logic` (Slint RF)
    - `7zlaf_core.dll` — In-process C11/C++23 codec, WASAPI, Media Foundation, tagger, WinHTTP strict-TLS, `0BSD` `liblzma`, & `MIT` `lfreist/hwinfo`
    - `7zlaf-cli.exe` — Command-line encoder, decoder, tagger & budget inspector
    - Slint builds also stage `slint*.dll` next to the exe and `licenses/Slint-Royalty-Free-2.0.txt` (AboutSlint required in Settings/About)
 
-Keep `7ZLAF-Studio.exe` and `7zlaf_core.dll` together when running portably. Ultimate++ builds need **no** `Qt6*.dll` / `platforms\qwindows.dll`; Slint builds need their runtime DLLs alongside the exe.
+Keep `7ZLAF-Studio.exe` and `7zlaf_core.dll` together when running portably. Default Slint builds need their runtime DLLs alongside the exe and ship **no** `Qt6*.dll` / `platforms\qwindows.dll`.
 
 > **Runtime Prerequisite:** `7ZLAF-Studio.exe` and `7zlaf_core.dll` (`/MD`) require the **Microsoft Visual C++ 2015–2022 Redistributable (x64) 14.44+** (`MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`) on clean Windows installations where the VC++ runtime is not already installed. Document that redistributable as a prerequisite for MSI users (download from Microsoft: `https://aka.ms/vs/17/release/vc_redist.x64.exe`).
 >
@@ -26,7 +26,7 @@ Keep `7ZLAF-Studio.exe` and `7zlaf_core.dll` together when running portably. Ult
 
 ## MSI Build and Folders (`0.0.6.1-beta5`, numeric `ProductVersion` `0.6.13`)
 
-Build `build\7ZLAF-Studio.exe` first with `python scripts\build.py --ui slint --test` (or `--ui upp`). `packaging\windows\build_msi.ps1` stages `packaging\windows\build\msi-stage` with `7ZLAF-Studio.exe`, `7zlaf_core.dll`, `7zlaf-cli.exe`, assets, and license notices. Slint stages also include `slint*.dll` and `Slint-Royalty-Free-2.0.txt`; Ultimate++ stages include `UltimatePP-BSD-2-Clause.txt` and zero Qt DLLs. WiX `MajorUpgrade` removes older `Qt6*.dll` / `platforms\` when upgrading.
+Build `build\7ZLAF-Studio.exe` first with `python scripts\build.py --ui slint --test`. `packaging\windows\build_msi.ps1` stages `packaging\windows\build\msi-stage` with `7ZLAF-Studio.exe`, `7zlaf_core.dll`, `7zlaf-cli.exe`, assets, and license notices. Slint stages include `slint*.dll` and `Slint-Royalty-Free-2.0.txt`. WiX `MajorUpgrade` removes older `Qt6*.dll` / `platforms\` when upgrading.
 
 With WiX CLI 5.0.2 installed, run from `packaging\windows`:
 ```powershell

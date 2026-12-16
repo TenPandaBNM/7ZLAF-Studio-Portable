@@ -16,19 +16,19 @@ packaged as `licenses/LICENSE.txt`).
    Third-party libraries and datasets compiled into or distributed alongside
    7ZLAF Studio and 7ZLAF Player remain under their own upstream licences
    summarized below (including **Slint Royalty-Free Desktop 2.0** for the
-   default ship UI with mandatory AboutSlint attribution — first-party code
-   stays MIT and is not relicensed as Slint — **BSD-2-Clause** for dual-track
-   Ultimate++ `v2026.1`, **MIT** for Orchid Line Interface Icons from SVG Repo,
-   **0BSD** for `liblzma` / XZ for Java, **MIT** for `lfreist/hwinfo`,
-   **BSD-3-Clause** for the PCI ID database, **Zlib** / **libpng-2.0** for zlib
-   and libpng, **Apache-2.0** for AndroidX / Jetpack Compose / Media3 / Kotlin
-   libraries, and **GNU LGPL v3.0** dynamic-linking terms only when optional
+   sole default ship desktop UI with mandatory AboutSlint attribution —
+   first-party code stays MIT and is not relicensed as Slint — **MIT** for
+   Orchid Line Interface Icons from SVG Repo, **0BSD** for `liblzma` / XZ for
+   Java, **MIT** for `lfreist/hwinfo`, **BSD-3-Clause** for the PCI ID database,
+   **Apache-2.0** for AndroidX / Jetpack Compose / Media3 / Kotlin libraries,
+   and **GNU LGPL v3.0** dynamic-linking terms only when optional
    `-DZLAF_STUDIO_UI=qt` builds distribute Qt 6 shared libraries). Where Qt 6
    shared libraries are distributed (`-DZLAF_STUDIO_UI=qt` builds), nothing in
    the project's MIT License restricts your rights under LGPL-3.0 to modify,
    replace, relink, or reverse-engineer for debugging modifications to the
    dynamically linked Qt 6 shared libraries, nor does the project's MIT License
-   relicense any third-party component.
+   relicense any third-party component. Ultimate++ has been retired from the
+   repository and is no longer shipped.
 2. **Operating-System & Platform Runtimes:**
    External platform APIs and runtime libraries invoked by the software —
    including Windows APIs (WASAPI, Media Foundation, WinHTTP, DXGI, SPTD,
@@ -80,34 +80,29 @@ bundled alongside each release package (`licenses/` on Windows,
   `licenses/lfreist-hwinfo-MIT.txt`, `licenses/PCI-IDS-LICENSE.txt`, and
   `licenses/pci.ids-source.txt`.
 
-2. Desktop Graphical Interfaces (Windows Ultimate++ & Linux Qt 6 Wayland)
--------------------------------------------------------------------------
-- **Windows x64 Desktop Frontend — Ultimate++ (`v2026.1`: `Core`, `Draw`,
-  `Painter`, `RichText`, `CtrlCore`, `CtrlLib`, `plugin/bmp`, `plugin/z`,
-  `plugin/png`)** — Statically compiled into `7ZLAF-Studio.exe` under the
-  **BSD 2-Clause License (`BSD-2-Clause`)** (Copyright (c) 1998, 2026, The U++
-  Project), alongside embedded `LZ4` and `xxHash` (`BSD-2-Clause`), `zlib`
-  (`Zlib`), and `libpng` (`libpng-2.0`). Full texts:
-  `licenses/UltimatePP-BSD-2-Clause.txt` (also embedded inside `7ZLAF-Studio.exe`
-  under *About -> Open-source licence texts...*). The default Windows x64 MSI
-  and portable build ship **zero** `Qt6*.dll` files and have no LGPL/GPL runtime
-  dependencies.
+2. Desktop Graphical Interfaces (Slint RF default; optional Qt 6)
+----------------------------------------------------------------
+- **Default Desktop Frontend — Slint `1.x` (C++ API)** — Shipped under the
+  **Royalty-Free Desktop, Mobile, and Web Applications License 2.0** with
+  mandatory `AboutSlint` attribution in Settings/About. First-party Studio code
+  remains MIT and is not relicensed as Slint. Full text:
+  `licenses/Slint-Royalty-Free-2.0.txt`. Windows MSI stages may include
+  `slint*.dll` beside `7ZLAF-Studio.exe`. Default ship builds use
+  `-DZLAF_STUDIO_UI=slint` / `auto` (Ultimate++ removed).
 - **Desktop Vector UI Icons (`assets/icons/svgrepo/`) — Icons from SVG Repo
   (`https://www.svgrepo.com`), Orchid Line Interface Icons by Orchid** —
   **MIT License (`MIT`)**. Provenance manifest: `assets/icons/svgrepo/manifest.json`;
   full text: `licenses/SVGRepo-Orchid-MIT.txt` (companion transport stop glyph
   `assets/icons/stop_square.svg` is first-party `MIT`).
-- **Linux Native-Wayland Desktop Frontend (and Dual-Track RC Option
-  `-DZLAF_STUDIO_UI=qt`) — Qt 6 (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`,
-  `Qt6Network`, `Qt6Svg`, `Qt6WaylandClient` and standard platform/image/TLS
-  plugins)** — Dynamically linked under the GNU Lesser General Public License
-  version 3 (`LGPL-3.0`). GPL-only Qt modules (such as `QtVirtualKeyboard`) are
-  excluded. Full licence texts and relinking/source notice on Linux packages:
-  `licenses/LGPL-3.0.txt`, `licenses/GPL-3.0.txt`, and
-  `licenses/Qt6-LGPL-NOTICE.txt` (plus `licenses/qtbase-*.spdx`,
-  `licenses/qtimageformats-*.spdx`, and `licenses/qtsvg-*.spdx` when Qt runtime
-  libraries are bundled in Linux AppImages). The Linux Flatpak uses the shared
-  `org.kde.Platform//6.11` runtime.
+- **Optional Dual-Track Frontend (`-DZLAF_STUDIO_UI=qt`) — Qt 6 (`Qt6Core`,
+  `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg`, `Qt6WaylandClient` and
+  standard platform/image/TLS plugins)** — Dynamically linked under the GNU
+  Lesser General Public License version 3 (`LGPL-3.0`). GPL-only Qt modules
+  (such as `QtVirtualKeyboard`) are excluded. Full licence texts and
+  relinking/source notice when Qt is bundled: `licenses/LGPL-3.0.txt`,
+  `licenses/GPL-3.0.txt`, and `licenses/Qt6-LGPL-NOTICE.txt` (plus
+  `licenses/qtbase-*.spdx`, `licenses/qtimageformats-*.spdx`, and
+  `licenses/qtsvg-*.spdx` when Qt runtime libraries are bundled).
 
 3. 7ZLAF Player for Android (`android/`, `7ZLAF-Player-V0.0.0.5-a.apk`)
 -----------------------------------------------------------------------

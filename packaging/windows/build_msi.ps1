@@ -38,7 +38,6 @@ $licenseSrc = Join-Path $repoRoot 'LICENSE'
 $noticeSrc = Join-Path $repoRoot 'NOTICE'
 $tpLicDir = Join-Path $repoRoot 'third_party\licenses'
 $lzmaLicSrc = Join-Path $tpLicDir 'liblzma-COPYING.0BSD.txt'
-$uppLicSrc = Join-Path $tpLicDir 'UltimatePP-BSD-2-Clause.txt'
 $slintLicSrc = Join-Path $tpLicDir 'Slint-Royalty-Free-2.0.txt'
 $lgplLicSrc = Join-Path $tpLicDir 'LGPL-3.0.txt'
 $gplLicSrc = Join-Path $tpLicDir 'GPL-3.0.txt'
@@ -70,10 +69,12 @@ if (-not $pciIdsSourceSrc) {
 $requiredBaseLics = @($changelogSrc, $defaultArtSrc, $licenseSrc, $noticeSrc, $lzmaLicSrc, $hwinfoMitSrc, $svgRepoMitSrc, $pciIdsLicSrc, $pciIdsSourceSrc)
 if ($isQtBuild) {
 	$requiredBaseLics += @($lgplLicSrc, $gplLicSrc, $qtNoticeSrc)
-} elseif ($isSlintBuild) {
-	$requiredBaseLics += @($slintLicSrc)
 } else {
-	$requiredBaseLics += @($uppLicSrc)
+	# Default ship UI is Slint RF; require AboutSlint notice for non-Qt MSI stages.
+	$requiredBaseLics += @($slintLicSrc)
+	if (-not $isSlintBuild) {
+		Write-Warning "No Slint DLL/license markers detected in $AppDir; packaging will still require Slint-Royalty-Free-2.0.txt (default ship UI)."
+	}
 }
 foreach ($req in $requiredBaseLics) {
 	if (-not (Test-Path -LiteralPath $req -PathType Leaf)) {
@@ -223,10 +224,8 @@ if ($isQtBuild) {
 		} -Descending | Select-Object -First 1
 		Copy-Item -LiteralPath $exact.FullName -Destination (Join-Path $licOut $exact.Name)
 	}
-} elseif ($isSlintBuild) {
-	Copy-Item -LiteralPath $slintLicSrc -Destination (Join-Path $licOut 'Slint-Royalty-Free-2.0.txt')
 } else {
-	Copy-Item -LiteralPath $uppLicSrc -Destination (Join-Path $licOut 'UltimatePP-BSD-2-Clause.txt')
+	Copy-Item -LiteralPath $slintLicSrc -Destination (Join-Path $licOut 'Slint-Royalty-Free-2.0.txt')
 }
 
 if (-not $OutputPath) {

@@ -435,11 +435,9 @@ def validate_windows_msi_stage_platforms(stage_dir: Path) -> list[str]:
             )
         return errors
 
-    # Non-Qt MSI stage: Ultimate++ (static) or Slint RF (slint*.dll + notice).
+    # Non-Qt MSI stage: Slint RF (slint*.dll + notice).
     studio_exe = stage_dir / "7ZLAF-Studio.exe"
-    slint_dlls = list(stage_dir.glob("slint*.dll")) + list(stage_dir.glob("Slint*.dll"))
     slint_lic = stage_dir / "licenses" / "Slint-Royalty-Free-2.0.txt"
-    is_slint = bool(slint_dlls) or slint_lic.is_file()
     if studio_exe.is_file():
         _, deps = parse_pe_info(studio_exe.read_bytes())
         qt_imports = [d for d in deps if d.lower().startswith("qt6")]
@@ -447,17 +445,10 @@ def validate_windows_msi_stage_platforms(stage_dir: Path) -> list[str]:
             errors.append(
                 f"7ZLAF-Studio.exe imports Qt DLLs ({', '.join(qt_imports)}) without staged Qt6*.dll and platforms/qwindows.dll"
             )
-        if is_slint:
-            if not slint_lic.is_file():
-                errors.append(
-                    "Missing required Slint Royalty-Free 2.0 attribution: licenses/Slint-Royalty-Free-2.0.txt"
-                )
-        else:
-            upp_lic = stage_dir / "licenses" / "UltimatePP-BSD-2-Clause.txt"
-            if not upp_lic.is_file():
-                errors.append(
-                    "Missing required Ultimate++ BSD-2-Clause attribution: licenses/UltimatePP-BSD-2-Clause.txt"
-                )
+        if not slint_lic.is_file():
+            errors.append(
+                "Missing required Slint Royalty-Free 2.0 attribution: licenses/Slint-Royalty-Free-2.0.txt"
+            )
     return errors
 
 
@@ -499,16 +490,16 @@ def scan_windows_msi_stage(stage_dir: Path | None = None, root_dir: Path | None 
         elif low in ("7zlaf-studio.exe", "7zlaf-cli.exe", "7zlaf_core.dll"):
             has_slint_dep = any("slint" in d.lower() for d in deps)
             has_qt_dep = any(d.lower().startswith("qt6") for d in deps)
-            if low == "7zlaf-studio.exe" and has_slint_dep:
+            if low == "7zlaf-studio.exe" and (has_slint_dep or (stage_dir / "licenses" / "Slint-Royalty-Free-2.0.txt").is_file()):
                 status = "verified-first-party-mit-slint-rf"
                 evidence.append(
                     "First-party C11/C++23 binary; Slint Royalty-Free Desktop 2.0 runtime + 0BSD liblzma + MIT lfreist/hwinfo "
                     "(AboutSlint + licenses/Slint-Royalty-Free-2.0.txt)"
                 )
-            elif low == "7zlaf-studio.exe" and not has_qt_dep:
-                status = "verified-first-party-0bsd-mit-bsd2-static"
+            elif low == "7zlaf-studio.exe" and has_qt_dep:
+                status = "verified-first-party-0bsd-mit-static"
                 evidence.append(
-                    "First-party C11/C++23 binary; static BSD-2-Clause Ultimate++ + 0BSD liblzma + MIT lfreist/hwinfo (notices in licenses/)"
+                    "First-party C11/C++23 binary; Qt 6 dual-track + 0BSD liblzma + MIT lfreist/hwinfo (notices in licenses/)"
                 )
             else:
                 status = "verified-first-party-0bsd-mit-static"
@@ -553,7 +544,7 @@ def scan_linux_stage(stage_dir: Path | None = None, root_dir: Path | None = None
     if root_dir is None:
         root_dir = ROOT
     rows: list[dict[str, str]] = []
-    has_upp_lic = any(p.name.lower() == "ultimatepp-bsd-2-clause.txt" for p in stage_dir.rglob("*") if p.is_file())
+    has_slint_lic = any(p.name.lower() == "slint-royalty-free-2.0.txt" for p in stage_dir.rglob("*") if p.is_file())
     has_qt_libs = any(p.name.lower().startswith("libqt6") for p in stage_dir.rglob("*") if p.is_file())
     for path in sorted(stage_dir.rglob("*")):
         if path.is_symlink() or not path.is_file():
@@ -588,9 +579,11 @@ def scan_linux_stage(stage_dir: Path | None = None, root_dir: Path | None = None
         elif is_lic and any(h in ("nonfree_flag", "fdk_aac_flag", "build_copyleft_flag") for h in hits):
             status = "needs-review"
         elif low in ("7zlaf-studio", "7zlaf-cli") or low.startswith("lib7zlaf_core.so"):
-            if low == "7zlaf-studio" and has_upp_lic and not has_qt_libs and not any(d.lower().startswith("libqt6") for d in deps):
-                status = "verified-first-party-0bsd-mit-bsd2-static"
-                evidence.append("First-party C11/C++23 Linux binary; static BSD-2-Clause Ultimate++ + 0BSD liblzma + MIT lfreist/hwinfo")
+            if low == "7zlaf-studio" and has_slint_lic and not has_qt_libs and not any(d.lower().startswith("libqt6") for d in deps):
+                status = "verified-first-party-mit-slint-rf"
+                evidence.append(
+                    "First-party C11/C++23 Linux binary; Slint Royalty-Free Desktop 2.0 + 0BSD liblzma + MIT lfreist/hwinfo"
+                )
             else:
                 status = "verified-first-party-0bsd-mit-static"
                 evidence.append("First-party C11/C++23 Linux binary; static 0BSD liblzma + MIT lfreist/hwinfo")

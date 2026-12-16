@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   linux-build-self-test:
-    name: Linux x86_64 Ultimate++ build + CTest / self-test
+    name: Linux x86_64 Slint build + CTest / self-test
     runs-on: ubuntu-24.04
     env:
       CC: gcc-14
@@ -23,7 +23,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Install native C11/C++23 and GTK3/X11/ALSA build dependencies
+      - name: Install Rust toolchain (Slint FetchContent)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install native C11/C++23, Slint/X11, and ALSA build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -37,24 +40,22 @@ jobs:
             python3-numpy \
             python3-pil \
             python3-tk \
-            libgtk-3-dev \
-            libgdk-pixbuf-2.0-dev \
-            libfreetype-dev \
             libfontconfig1-dev \
-            libpng-dev \
-            zlib1g-dev \
+            libfreetype-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-render0-dev \
+            libxcb1-dev \
             libx11-dev \
-            libxinerama-dev \
-            libxrender-dev \
-            libxft-dev \
-            libxext-dev \
             libasound2-dev \
             libcurl4-openssl-dev \
             liblzma-dev \
             xvfb
 
-      - name: Build unified Ultimate++ Studio, CLI & run CTest (--self-test)
-        run: xvfb-run -a python3 scripts/build.py --ui upp --test
+      - name: Build Slint Studio, CLI & run CTest (--self-test)
+        run: xvfb-run -a python3 scripts/build.py --ui slint --test
 
       - name: Verify offline changelog JSON snapshot
         run: python3 scripts/sync_changelog.py --ref HEAD --check
@@ -71,8 +72,8 @@ jobs:
             tests.playback_harness.test_playback_app \
             -v
 
-  windows-upp-build-self-test:
-    name: Windows x64 Ultimate++ build + CTest / self-test
+  windows-slint-build-self-test:
+    name: Windows x64 Slint build + CTest / self-test
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -83,13 +84,16 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install Rust toolchain (Slint FetchContent)
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Set up MSVC x64 developer environment
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
 
-      - name: Build pure C11/C++23 Ultimate++ Studio, CLI & run CTest (--self-test)
-        run: python scripts/build.py --ui upp --test
+      - name: Build pure C11/C++23 Slint Studio, CLI & run CTest (--self-test)
+        run: python scripts/build.py --ui slint --test
 
       - name: Verify offline changelog JSON snapshot
         run: python scripts/sync_changelog.py --ref HEAD --check

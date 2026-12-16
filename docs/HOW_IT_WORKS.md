@@ -3,7 +3,7 @@
 7ZLAF Studio is a lossless audio compressor, desktop and mobile music player, real-time spectrum visualizer, 10-band equalizer, multi-format metadata/artwork editor, and Audio CD player/ripper built around the custom **`.7ZLAF`** (7-Zip Lossless Audio Format) container.
 
 **Current Desktop Architecture (`0.0.6.1-beta5`):**
-The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studio` on Linux x86_64) is a **100% native C11/C++23 application** (`apps/studio/`) built over toolkit-free **`zlaf_studio_logic`** + **`zlaf_studio_platform`** and linked in-process against **`lib7zlaf`**. The **default ship UI is migrating to Slint** under Royalty-Free Desktop 2.0 with `AboutSlint` attribution (app stays MIT; see [ADR-002](adr/ADR-002-slint-desktop-ui.md)); Ultimate++ and Qt remain dual-track ([ADR-001](adr/ADR-001-desktop-ui-toolkit.md)). Preferences migrate from legacy `QSettings` into atomic `settings.json`.
+The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studio` on Linux x86_64) is a **100% native C11/C++23 application** (`apps/studio/`) built over toolkit-free **`zlaf_studio_logic`** + **`zlaf_studio_platform`** and linked in-process against **`lib7zlaf`**. The **sole default ship UI is Slint** under Royalty-Free Desktop 2.0 with `AboutSlint` attribution (app stays MIT; see [ADR-002](adr/ADR-002-slint-desktop-ui.md)). Ultimate++ is retired/removed; optional dual-track remains Qt/`win32` only ([ADR-001](adr/ADR-001-desktop-ui-toolkit.md) historical). Preferences migrate from legacy `QSettings` into atomic `settings.json`.
 
 ---
 
@@ -23,8 +23,7 @@ The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studi
   - `src/encoder_benchmark.cpp`: Deterministic local 1–10 `.7ZLAF` encoder benchmark (60% throughput vs `1.25 MiB/s`, 40% compression ratio vs `1.38x`, zero network uploads).
   - `apps/studio/logic/` (`zlaf_studio_logic`): Zero-UI-header C++23 desktop engine (`PlayerController`, `SettingsStore` with lossless `QSettings` Registry/INI importer, `AudioDevicePoller`, `MetadataHydrator`, `EncoderLogBuffer`, `AeroBackdropRenderer`, `UiDispatcher`, `AtomicSpectrumSnapshot`).
   - `apps/studio/platform/` (`zlaf_studio_platform`): Pure Win32/WinRT `WinPlatformBridge` (`ISystemMediaTransportControls` + `ITaskbarList3` thumbnail buttons/progress + DWM Mica/Dark/Alpha + COM `IFileOpenDialog` + WIC image decoding) and `linux_platform_bridge` (XDG `.desktop`/MIME integration).
-  - `apps/studio/slint/`: **Slint** Studio shell (`studio_shell.slint`, `touch_controls.slint`, `zlaf_slint_main.cpp`, bridge to `zlaf_studio_logic`; `-DZLAF_STUDIO_UI=slint`, preferred by `auto` when available). Phase 3 (#52) touch: `DragSlider` / `QueueTrackRow`, C++ `TapGuard` + `PointerCaptureSession`; optional `ZLAF_TRACE_INPUT=1`. Manual hardware checklist is documented in `touch_controls.slint`.
-  - `apps/studio/upp/`: Dual-track **Ultimate++ (`v2026.1`, `BSD-2-Clause`)** Studio frontend (`zlaf_upp_*`).
+  - `apps/studio/slint/`: **Slint** Studio shell (`studio_shell.slint`, `touch_controls.slint`, `zlaf_slint_main.cpp`, bridge to `zlaf_studio_logic`; `-DZLAF_STUDIO_UI=slint` / `auto`). Phase 3 (#52) touch: `DragSlider` / `QueueTrackRow`, C++ `TapGuard` + `PointerCaptureSession`; optional `ZLAF_TRACE_INPUT=1`. Manual hardware checklist is documented in `touch_controls.slint`.
   - `apps/studio/zlaf_qt_*`: Dual-track Qt 6 Widgets frontend, plus Windows `.rc`/`.manifest` and minimal Win32 fallback in `apps/studio/win32/`.
   - `apps/cli/zlaf_cli.cpp`: Standalone `7zlaf-cli` binary.
 - **`assets/` — Canonical Application Assets**
@@ -128,7 +127,7 @@ Worker budgets query in-process `lfreist/hwinfo` logical CPUs (with OS fallback)
 | Component | License | Linkage in `7ZLAF-Studio` (`0.0.6.1-beta5`) |
 |---|---|---|
 | `lib7zlaf` + `zlaf_studio_logic` + `zlaf_studio_platform` | `MIT` (first-party `LICENSE`; caveats in `NOTICE`) | In-process C11/C++23 (`7zlaf_core.dll` / `7zlaf_static`) |
-| Ultimate++ `v2026.1` (`Core`, `Draw`, `Painter`, `RichText`, `CtrlCore`, `CtrlLib`, `bmp`/`z`/`png`) | `BSD-2-Clause` (+ `Zlib` / `libpng-2.0`) | Statically compiled into Windows `7ZLAF-Studio.exe` (`-DZLAF_STUDIO_UI=upp`, zero Qt DLLs) |
+| Slint `1.x` (C++ API) | Royalty-Free Desktop 2.0 (AboutSlint required; app stays MIT) | Default ship Studio UI (`-DZLAF_STUDIO_UI=slint` / `auto`; may ship `slint*.dll` on Windows) |
 | Tukaani `liblzma` (`v5.8.5`, `third_party/licenses/liblzma-COPYING.0BSD.txt`) | `0BSD` (Zero-Clause BSD) | Statically compiled into `7zlaf_core` |
 | `lfreist/hwinfo` 2.0.0 + PCI IDs | `MIT` + `BSD-3-Clause` | Statically linked into `7zlaf_core` |
 | Qt 6 (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg`, `Qt6WaylandClient`) | `LGPL-3.0-only` / `LGPL-3.0-or-later` | Dynamically linked shared libraries on **Linux native Wayland** (`-DZLAF_STUDIO_UI=qt`; excludes `Qt6VirtualKeyboard`) |

@@ -5,8 +5,8 @@ option(ZLAF_BUILD_CLI "Build standalone 7zlaf-cli native executable" ON)
 option(ZLAF_BUILD_GUI "Build standalone C++23 7ZLAF-Studio desktop GUI" ON)
 option(ZLAF_BUILD_TESTS "Build native C++23 CTest verification suite" ON)
 option(ZLAF_USE_SYSTEM_LZMA "Prefer system-installed liblzma before FetchContent" OFF)
-set(ZLAF_STUDIO_UI "auto" CACHE STRING "Desktop Studio UI frontend: auto, slint, upp, qt, or win32")
-set_property(CACHE ZLAF_STUDIO_UI PROPERTY STRINGS auto slint upp qt win32)
+set(ZLAF_STUDIO_UI "auto" CACHE STRING "Desktop Studio UI frontend: auto, slint, qt, or win32")
+set_property(CACHE ZLAF_STUDIO_UI PROPERTY STRINGS auto slint qt win32)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -272,26 +272,21 @@ if(ZLAF_BUILD_GUI AND NOT ANDROID)
         endif()
         if(_zlaf_slint_ready)
             set(ZLAF_EFF_STUDIO_UI "slint")
-        elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/upp/uppsrc/CtrlLib/CtrlLib.upp" AND
-               EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/studio/upp/zlaf_upp_main.cpp")
-            set(ZLAF_EFF_STUDIO_UI "upp")
         else()
-            find_package(Qt6 COMPONENTS Widgets QUIET)
-            if(Qt6Widgets_FOUND)
-                set(ZLAF_EFF_STUDIO_UI "qt")
-            elseif(WIN32)
-                set(ZLAF_EFF_STUDIO_UI "win32")
-            else()
-                message(FATAL_ERROR "Neither Slint, vendored Ultimate++, nor Qt6Widgets was found.")
-            endif()
+            message(FATAL_ERROR
+                "ZLAF_STUDIO_UI=auto requires Slint (installed package via find_package(Slint), or rustc+cargo "
+                "for FetchContent). Install Rust from https://rustup.rs/ or set CMAKE_PREFIX_PATH to a Slint "
+                "install. Optional dual-track: -DZLAF_STUDIO_UI=qt or win32.")
         endif()
+    endif()
+    if(ZLAF_EFF_STUDIO_UI STREQUAL "upp")
+        message(FATAL_ERROR
+            "ZLAF_STUDIO_UI=upp has been removed. Ultimate++ is retired; use slint (default) or qt/win32.")
     endif()
     message(STATUS "Selected 7ZLAF Studio UI frontend: ${ZLAF_EFF_STUDIO_UI} (from ZLAF_STUDIO_UI=${ZLAF_STUDIO_UI})")
 
     if(ZLAF_EFF_STUDIO_UI STREQUAL "slint")
         include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/SlintGui.cmake")
-    elseif(ZLAF_EFF_STUDIO_UI STREQUAL "upp")
-        include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/UppGui.cmake")
     elseif(ZLAF_EFF_STUDIO_UI STREQUAL "qt")
         find_package(Qt6 COMPONENTS Widgets REQUIRED)
         message(STATUS "Building Studio against Qt ${Qt6_VERSION}")
@@ -492,13 +487,17 @@ elseif(UNIX AND NOT APPLE AND NOT ANDROID)
     )
     install(FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/liblzma-COPYING.0BSD.txt"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/UltimatePP-BSD-2-Clause.txt"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/lfreist-hwinfo-MIT.txt"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/SVGRepo-Orchid-MIT.txt"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/hwinfo/PCI-IDS-LICENSE.txt"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/com.github.TenPandaBNM.ZLAFStudio"
     )
-    if(ZLAF_EFF_STUDIO_UI STREQUAL "qt")
+    if(ZLAF_EFF_STUDIO_UI STREQUAL "slint")
+        install(FILES
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/Slint-Royalty-Free-2.0.txt"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/com.github.TenPandaBNM.ZLAFStudio"
+        )
+    elseif(ZLAF_EFF_STUDIO_UI STREQUAL "qt")
         install(FILES
             "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/LGPL-3.0.txt"
             "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/GPL-3.0.txt"

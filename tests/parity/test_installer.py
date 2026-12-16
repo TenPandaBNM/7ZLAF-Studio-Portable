@@ -36,14 +36,16 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
 
     def test_cpp_studio_honors_msi_and_linux_default_output_folder(self):
         settings_cpp = self._require_file(self.REPO / "apps" / "studio" / "logic" / "studio_settings.cpp").read_text(encoding="utf-8")
-        upp_pages = self.REPO / "apps" / "studio" / "upp" / "zlaf_upp_pages.cpp"
         qt_pages = self.REPO / "apps" / "studio" / "zlaf_qt_pages.cpp"
+        slint_main = self.REPO / "apps" / "studio" / "slint" / "zlaf_slint_main.cpp"
         self.assertIn("Software\\\\TenPandaBNM\\\\7ZLAFStudio", settings_cpp)
         self.assertIn("OutputDirectory", settings_cpp)
         self.assertIn("has_configured_default_output_folder", settings_cpp)
-        if upp_pages.is_file():
-            upp_pages_cpp = upp_pages.read_text(encoding="utf-8")
-            self.assertGreaterEqual(upp_pages_cpp.count("has_configured_default_output_folder("), 3)
+        self.assertTrue(slint_main.is_file(), "Slint Studio frontend missing under apps/studio/slint/")
+        self.assertFalse(
+            (self.REPO / "apps" / "studio" / "upp").is_dir(),
+            "Ultimate++ frontend must be removed (apps/studio/upp)",
+        )
         if qt_pages.is_file():
             qt_pages_cpp = qt_pages.read_text(encoding="utf-8")
             self.assertGreaterEqual(qt_pages_cpp.count("has_configured_default_output_folder()"), 3)

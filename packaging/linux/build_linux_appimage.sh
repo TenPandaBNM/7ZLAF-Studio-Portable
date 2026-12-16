@@ -17,7 +17,7 @@ if ! command -v "$APPIMAGETOOL" >/dev/null 2>&1; then
 fi
 
 if [[ ! -x "$BUILD_DIR_NATIVE/7zlaf-studio" || ! -x "$BUILD_DIR_NATIVE/7zlaf-cli" ]]; then
-  python3 "$REPO_ROOT/scripts/build.py" --ui upp --build-dir "$BUILD_DIR_NATIVE" --test
+  python3 "$REPO_ROOT/scripts/build.py" --ui slint --build-dir "$BUILD_DIR_NATIVE" --test
 fi
 
 HWINFO_LIC_DIR="$REPO_ROOT/third_party/hwinfo/prebuilt/licenses"
@@ -44,7 +44,7 @@ for file in \
   "$REPO_ROOT/LICENSE" \
   "$REPO_ROOT/NOTICE" \
   "$THIRD_PARTY_LIC_DIR/liblzma-COPYING.0BSD.txt" \
-  "$THIRD_PARTY_LIC_DIR/UltimatePP-BSD-2-Clause.txt" \
+  "$THIRD_PARTY_LIC_DIR/Slint-Royalty-Free-2.0.txt" \
   "$THIRD_PARTY_LIC_DIR/SVGRepo-Orchid-MIT.txt" \
   "$HWINFO_MIT_LIC" \
   "$PCI_IDS_LIC" \
@@ -93,7 +93,7 @@ install -Dm644 "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" "$APPDIR/usr/share/
 
 install -Dm644 "$REPO_ROOT/LICENSE" "$APPDIR/usr/share/licenses/7zlaf-studio/LICENSE.txt"
 install -Dm644 "$REPO_ROOT/NOTICE" "$APPDIR/usr/share/licenses/7zlaf-studio/NOTICE.txt"
-for lic in liblzma-COPYING.0BSD.txt UltimatePP-BSD-2-Clause.txt SVGRepo-Orchid-MIT.txt; do
+for lic in liblzma-COPYING.0BSD.txt Slint-Royalty-Free-2.0.txt SVGRepo-Orchid-MIT.txt; do
   install -Dm644 "$THIRD_PARTY_LIC_DIR/$lic" "$APPDIR/usr/share/licenses/7zlaf-studio/$lic"
 done
 install -Dm644 "$HWINFO_MIT_LIC" "$APPDIR/usr/share/licenses/7zlaf-studio/lfreist-hwinfo-MIT.txt"

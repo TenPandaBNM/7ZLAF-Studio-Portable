@@ -208,15 +208,10 @@ if ($hasQtPayload) {
 		$spdxMatches = @($files | Where-Object { $_ -match ('(^|\|)' + [regex]::Escape($spdxPrefix) + '[^|]+\.spdx$') })
 		Check ($spdxMatches.Count -eq 1) "Expected single Qt 6 SPDX attribution manifest for $spdxPrefix*.spdx, found $($spdxMatches.Count)"
 	}
-} elseif ($hasSlintPayload) {
+} else {
 	Check ([bool](-not ($files -match '(^|\|)Qt6.*\.dll$'))) 'Unexpected Qt6*.dll in Slint Windows MSI payload'
 	Check ([bool](-not ($files -match '(^|\|)qwindows\.dll$'))) 'Unexpected qwindows.dll in Slint Windows MSI payload'
 	Check ([bool]($files -match '(^|\|)Slint-Royalty-Free-2\.0\.txt$')) 'Missing required Slint-Royalty-Free-2.0.txt attribution in Slint Windows MSI payload'
-} else {
-	Check ([bool](-not ($files -match '(^|\|)Qt6.*\.dll$'))) 'Unexpected Qt6*.dll in pure C++23 Ultimate++ Windows MSI payload'
-	Check ([bool](-not ($files -match '(^|\|)qwindows\.dll$'))) 'Unexpected qwindows.dll in pure C++23 Ultimate++ Windows MSI payload'
-	Check ([bool](-not ($files -match '(^|\|)[Ss]lint.*\.dll$'))) 'Unexpected slint*.dll in Ultimate++ Windows MSI payload'
-	Check ([bool]($files -match '(^|\|)UltimatePP-BSD-2-Clause\.txt$')) 'Missing required UltimatePP-BSD-2-Clause.txt attribution in Ultimate++ Windows MSI payload'
 }
 
 $registry = @(Rows 'SELECT `Key`, `Name`, `Value` FROM `Registry`' 3 | ForEach-Object { $_ -join '|' })

@@ -283,9 +283,9 @@ def main() -> None:
     parser.add_argument("--build-dir", type=Path, default=source_dir / "build")
     parser.add_argument(
         "--ui",
-        choices=("auto", "slint", "upp", "qt", "win32"),
+        choices=("auto", "slint", "qt", "win32"),
         default="auto",
-        help="Select desktop Studio GUI toolkit (-DZLAF_STUDIO_UI). Default 'auto' prefers Slint when available, else Ultimate++ (vendored) / Qt 6.",
+        help="Select desktop Studio GUI toolkit (-DZLAF_STUDIO_UI). Default 'auto' resolves to Slint (requires Rust or installed Slint). Optional dual-track: qt, win32.",
     )
     parser.add_argument("--test", action="store_true", help="Run CTest verification suite after building.")
     parser.add_argument(
@@ -353,15 +353,8 @@ def main() -> None:
 
     effective_ui = args.ui
     if effective_ui == "auto":
-        slint_main = source_dir / "apps" / "studio" / "slint" / "zlaf_slint_main.cpp"
-        # Mirror CMake auto: Slint when rustc+cargo or an installed package is likely available.
-        has_rust = bool(shutil.which("rustc", path=env.get("PATH")) and shutil.which("cargo", path=env.get("PATH")))
-        if slint_main.is_file() and has_rust:
-            effective_ui = "slint"
-        elif (source_dir / "apps" / "studio" / "upp" / "zlaf_upp_main.cpp").is_file():
-            effective_ui = "upp"
-        else:
-            effective_ui = "qt"
+        # Mirror CMake auto: ship UI is Slint-only (qt/win32 remain explicit dual-track).
+        effective_ui = "slint"
 
     if sys.platform == "win32" and effective_ui == "qt" and qt_prefix is not None:
         studio_exe = build_dir / "7ZLAF-Studio.exe"
@@ -438,10 +431,6 @@ def main() -> None:
             if not lf.is_file():
                 continue
             if effective_ui != "qt" and lf.name in qt_only_lics:
-                continue
-            if effective_ui == "qt" and lf.name == "UltimatePP-BSD-2-Clause.txt":
-                continue
-            if effective_ui == "slint" and lf.name == "UltimatePP-BSD-2-Clause.txt":
                 continue
             if effective_ui != "slint" and lf.name == "Slint-Royalty-Free-2.0.txt":
                 continue

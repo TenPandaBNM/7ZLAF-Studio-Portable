@@ -15,7 +15,7 @@ add_bashrc_line() {
   grep -qxF "$line" "$HOME/.bashrc" || echo "$line" >> "$HOME/.bashrc"
 }
 
-# 2. Install system packages (C++23 toolchain, Ultimate++/GTK/X11/audio, JDK 17, packaging tools)
+# 2. Install system packages (C++23 toolchain, Slint/X11/audio, JDK 17, packaging tools)
 APT_PACKAGES=(
   openjdk-17-jdk-headless
   gcc-14
@@ -23,17 +23,15 @@ APT_PACKAGES=(
   cmake
   ninja-build
   pkg-config
-  libgtk-3-dev
-  libgdk-pixbuf-2.0-dev
-  libfreetype-dev
   libfontconfig1-dev
-  libpng-dev
-  zlib1g-dev
+  libfreetype-dev
+  libxkbcommon-dev
+  libxkbcommon-x11-dev
+  libxcb-shape0-dev
+  libxcb-xfixes0-dev
+  libxcb-render0-dev
+  libxcb1-dev
   libx11-dev
-  libxinerama-dev
-  libxrender-dev
-  libxft-dev
-  libxext-dev
   libasound2-dev
   libcurl4-openssl-dev
   liblzma-dev
@@ -58,6 +56,14 @@ if (( ${#MISSING_APT[@]} > 0 )); then
   sudo DEBIAN_FRONTEND=noninteractive apt-get update -y
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${MISSING_APT[@]}"
 fi
+
+# 2b. Install Rust (required for Slint FetchContent / --ui slint|auto)
+if ! command -v rustc >/dev/null 2>&1 || ! command -v cargo >/dev/null 2>&1; then
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+  # shellcheck disable=SC1090
+  source "$HOME/.cargo/env" 2>/dev/null || export PATH="$HOME/.cargo/bin:$PATH"
+fi
+add_bashrc_line 'export PATH="$HOME/.cargo/bin:$PATH"'
 
 # 3. Install Python 3.15.2 via uv and provision project virtualenv (stdlib + test runner)
 if ! command -v uv >/dev/null 2>&1; then

@@ -6,7 +6,7 @@ BUILD="${ZLAF_BUILD_DIR:-$ROOT/build}"
 PYTHON="${PYTHON:-python3}"
 
 cd "$ROOT"
-"$PYTHON" "$ROOT/scripts/build.py" --build-dir "$BUILD" --ui upp
+"$PYTHON" "$ROOT/scripts/build.py" --build-dir "$BUILD" --ui slint
 
 CLI="$BUILD/7zlaf-cli"
 if [[ ! -x "$CLI" ]]; then

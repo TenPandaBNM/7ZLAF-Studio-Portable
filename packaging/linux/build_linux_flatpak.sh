@@ -31,7 +31,7 @@ for req in \
   "$REPO_ROOT/LICENSE" \
   "$REPO_ROOT/NOTICE" \
   "$THIRD_PARTY_LIC_DIR/liblzma-COPYING.0BSD.txt" \
-  "$THIRD_PARTY_LIC_DIR/UltimatePP-BSD-2-Clause.txt" \
+  "$THIRD_PARTY_LIC_DIR/Slint-Royalty-Free-2.0.txt" \
   "$THIRD_PARTY_LIC_DIR/SVGRepo-Orchid-MIT.txt" \
   "$THIRD_PARTY_LIC_DIR/lfreist-hwinfo-MIT.txt" \
   "$REPO_ROOT/third_party/hwinfo/PCI-IDS-LICENSE.txt"; do

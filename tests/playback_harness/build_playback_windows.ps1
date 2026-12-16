@@ -8,7 +8,7 @@ $build = if ($BuildDir) { $BuildDir } elseif ($env:ZLAF_BUILD_DIR) { $env:ZLAF_B
 
 Push-Location $root
 try {
-	& $Python (Join-Path $root 'scripts\build.py') --build-dir $build --ui upp
+	& $Python (Join-Path $root 'scripts\build.py') --build-dir $build --ui slint
 	if ($LASTEXITCODE -ne 0) { throw 'scripts/build.py failed while building native 7zlaf-cli / Studio.' }
 } finally {
 	Pop-Location
