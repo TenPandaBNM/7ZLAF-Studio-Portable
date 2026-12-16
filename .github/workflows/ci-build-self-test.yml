@@ -58,7 +58,14 @@ jobs:
         run: xvfb-run -a python3 scripts/build.py --ui slint --test
 
       - name: Verify offline changelog JSON snapshot
-        run: python3 scripts/sync_changelog.py --ref HEAD --check
+        env:
+          # pull_request checkouts use a merge commit; pin to the PR head tip.
+          CHANGELOG_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --depth=1 origin "$CHANGELOG_REF"
+          fi
+          python3 scripts/sync_changelog.py --ref "$CHANGELOG_REF" --check
 
       - name: Run lightweight Python parity + native playback harness (null sink)
         run: |
@@ -96,7 +103,14 @@ jobs:
         run: python scripts/build.py --ui slint --test
 
       - name: Verify offline changelog JSON snapshot
-        run: python scripts/sync_changelog.py --ref HEAD --check
+        env:
+          # pull_request checkouts use a merge commit; pin to the PR head tip.
+          CHANGELOG_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            git fetch --depth=1 origin $env:CHANGELOG_REF
+          }
+          python scripts/sync_changelog.py --ref $env:CHANGELOG_REF --check
 
       - name: Run Python parity, audit & native playback harness unit tests
         run: |

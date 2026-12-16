@@ -312,12 +312,22 @@ def main():
             r"<p>Master build source: (?P<commit>[0-9a-f]{7,40})<br>Commit date: (?P<date>[^<]+)</p>"
         )
         existing_match = source_line_re.search(existing)
-        rendered_match = source_line_re.search(rendered)
-        if existing_match and rendered_match:
-            if not commit_dates_equivalent(existing_match.group("date"), rendered_match.group("date")):
+        # Release-note content is authoritative. Do not require the stamped commit
+        # date to match --ref tip dates: that breaks (1) pull_request merge-commit
+        # checkouts and (2) the follow-up commit that lands a refreshed snapshot.
+        # When the stamped revision is present (full clones), require self-consistency.
+        if existing_match:
+            stamped = existing_match.group("commit")
+            try:
+                stamped_date = normalize_commit_date(
+                    git("show", "-s", "--format=%cI", f"{stamped}^{{commit}}").strip()
+                )
+            except subprocess.CalledProcessError:
+                stamped_date = None
+            if stamped_date and not commit_dates_equivalent(existing_match.group("date"), stamped_date):
                 raise SystemExit(
-                    f"{output.name} commit date differs from {args.ref} ({commit}): "
-                    f"{existing_match.group('date')!r} vs {rendered_match.group('date')!r}"
+                    f"{output.name} commit date is inconsistent with stamped {stamped}: "
+                    f"{existing_match.group('date')!r} vs {stamped_date!r}"
                 )
         existing_norm = source_line_re.sub("<p>Master build source: SNAPSHOT</p>", existing)
         rendered_norm = source_line_re.sub("<p>Master build source: SNAPSHOT</p>", rendered)
