@@ -8,8 +8,8 @@ in `gradle/libs.versions.toml`.
 ./gradlew :app:copyNamedDebugApk
 ```
 
-The command writes a debug-signed APK to `dist/7ZLAF-Player-V0.0.0.4-a.apk`
-with version `0.0.0.4-a`.
+The command writes a debug-signed APK to `dist/7ZLAF-Player-V0.0.0.5-a.apk`
+with version `0.0.0.5-a`.
 
 ## Playback
 
@@ -31,23 +31,45 @@ log-frequency spectrum driven by post-EQ mono samples (toggle in Settings).
 `.7ZLAF` v5 metadata and `7ZART` artwork can be edited and saved as a **new**
 SAF document (`Save tagged copy`); the LZMA audio stream is never re-encoded.
 Online lookup (opt-in) queries MusicBrainz, Cover Art Archive, and iTunes over
-HTTPS only, with `User-Agent: 7ZLAF-Player/0.0.0.4-a` and ≥ 1100 ms spacing.
+HTTPS only, with `User-Agent: 7ZLAF-Player/0.0.0.5-a` and ≥ 1100 ms spacing.
 
 ## Appearance
 
-On Android 16 and newer, Material 3 Expressive follows the system light/dark
-setting and uses wallpaper-based colors. It can be turned off in Settings or
-About to restore the original dark interface; older Android versions use that
-interface.
+`Settings → Display & appearance` provides full compatibility across Android 8.0+
+(`minSdk 26` through Android 16+) design languages, each with its respective
+`System`, `Light`, and `Dark` modes and an interactive live visual preview card
+for selecting any Android version's look:
+
+- **Automatic (Match Android OS)**: Selects the native design scheme for the
+  device's Android release automatically.
+- **Material 3 Expressive (`Android 16+`)**: Expressive spring shapes, segmented
+  card groups, pill switches, and dynamic wallpaper colours (tonal fallback on
+  Android 8–11).
+- **Material You (`Android 12 – 15`)**: Wallpaper-extracted Monet dynamic
+  surfaces (Pixel tonal fallback on Android 8–11).
+- **Material 3 Classic (`Android 12 – 15`)**: Static Material 3 tonal surfaces
+  with 7ZLAF cyan-indigo accents independent of wallpaper.
+- **Google Material 2 (`Android 10 – 11`)**: Google Blue & Teal surfaces
+  introduced with Android 10 system-wide Dark/Light theme.
+- **Android 9 Pie (`Android 9.0`)**: Pie pill controls and vibrant Pixel Blue /
+  Mint card surfaces.
+- **Material 1 Quantum Paper (`Android 8.0 – 8.1`)**: Classic Oreo / Lollipop
+  `4 dp` Quantum Paper cards and Indigo/Teal bars.
+- **Holo Classic (`Android 4.x` heritage)**: Sharp `2 dp` rectangular panels
+  with `#33B5E5` / `#0099CC` Holo Blue highlights.
 
 The Android app package is `com.github.tenpandabnm.zlafplayer`. It opens
 `.7ZLAF`, WAV, FLAC, MP3, M4A, AAC, Ogg, Opus, AIFF and CAF files and folder
 document trees through the Storage Access Framework. `.7ZLAF` decoding uses the
-first-party decoder with `org.tukaani:xz` (0BSD); uncompressed WAV/AIFF/CAF use
+first-party hardware-aware progressive decoder (`HardwareCapabilities` +
+`SevenZlafDecoder`, scaling dynamically across `1..128+` homogeneous, 4-core,
+and big.LITTLE / Prime+Mid+Little cores and live heap/RAM headroom) with
+`org.tukaani:xz` (0BSD); uncompressed WAV/AIFF/CAF use
 `UncompressedAudioReader`; compressed standard formats use Android platform
 `MediaExtractor` and `MediaCodec` (zero FFmpeg / copyleft runtime dependencies).
 
-Playback uses an `AudioTrack` stream with mono and stereo PCM. Cover art
+Playback uses a dedicated `THREAD_PRIORITY_URGENT_AUDIO` `AudioTrack` stream
+with mono and stereo PCM (including Hi-Res `96 kHz / 24-bit` float output). Cover art
 precedence is embedded `7ZART` in the track, then the validated `art_file`
 sidecar (for example `cover.7zart`) in the same folder, then folder heuristics
 (`cover.7zart`, `cover.jpg`, stem-matched images, and similar names discovered
@@ -60,3 +82,37 @@ files; without a persisted tree URI the app cannot read sibling `art_file`
 sidecars and will show the default placeholder unless artwork is embedded in
 the track. Missing folder permission never crashes playback—the resolver
 fails closed with a warning log and no cover image.
+
+## Changelog
+
+The full offline Android release history (`0.0.0.1-a` through `0.0.0.5-a`) is
+bundled in `AboutChangelog.kt` and accessible directly in-app via **Settings
+(`⚙️`) → Software changelog** (or **Settings → About 7ZLAF Player**):
+
+- **`0.0.0.5-a`**: Universal hardware-aware progressive `.7ZLAF` decode pipeline
+  (`1..128+` homogeneous, 4-core, and big.LITTLE / Prime+Mid+Little SoCs),
+  pipelined streaming LZMA2 + Rice early-start, zero-copy SAF `mmap`,
+  full Android 8.0+–16+ design scheme compatibility (`Auto`, `Material 3
+  Expressive`, `Material You`, `Material 3 Classic`, `Google Material 2`,
+  `Android 9 Pie`, `Material 1 Quantum Paper`, `Holo Classic`) with `System` /
+  `Light` / `Dark` modes and interactive dual-mode visual preview selection
+  cards, searchable hierarchical `Settings` menu (integrating `About 7ZLAF
+  Player`, `Software changelog`, and `Open-source licences`), disk-streamed
+  Hi-Res (`96 kHz / 24-bit`) PCM eliminating Dalvik heap OOMs, dedicated
+  `URGENT_AUDIO` `AudioTrack` writer (`0` `AudioFlinger` underruns + pause/resume
+  zero/partial-write parking), extrapolating `Media3` `PositionSupplier`,
+  paused-seek retention, started-service rotation survival, responsive
+  compact-DAP & tablet layouts, and R8 release minification.
+- **`0.0.0.4-a`**: Loop/shuffle/volume/mute, 10-band RBJ peaking EQ, 15-band
+  post-EQ spectrum visualizer, Settings screen, non-destructive `.7ZLAF` v5 SAF
+  tag & `7ZART` writer, `art_file` / `.7zart` folder sidecars, V6 provenance
+  badges, RAM budget guards, and opt-in HTTPS metadata lookup.
+- **`0.0.0.3-a`**: Zero-copyleft platform `MediaExtractor` + `MediaCodec` +
+  `UncompressedAudioReader` pipeline (all bundled FFmpegKit `.so` files removed)
+  and full in-app open-source licence disclosures (`OPEN_SOURCE_LICENSES.txt`).
+- **`0.0.0.2-a`**: Adaptive launcher icon, versioned
+  `7ZLAF-Player-V<version>.apk` output naming, folder artwork heuristics, and
+  unit test suite.
+- **`0.0.0.1-a`**: Initial Kotlin + Jetpack Compose Android player port of 7ZLAF
+  Studio with `.7ZLAF` v1–v5 & `7ZART` decoding, SAF queue persistence, `Media3`
+  `MediaSession`, and Android 16+ Material 3 Expressive support.

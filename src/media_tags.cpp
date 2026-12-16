@@ -1356,7 +1356,7 @@ ZLAF_API int zlaf_read_media_tags(
         return read_mp4_tags(raw, out_tags);
     }
 
-    std::string ext = to_lower_ascii(path.extension().string());
+    std::string ext = to_lower_ascii(zlaf::path_to_utf8(path.extension()));
     if (std::memcmp(raw.data(), "ID3", 3) == 0 || ext == ".mp3") {
         size_t id3_len = 0;
         parse_id3v2_blob(raw.data(), raw.size(), out_tags, id3_len);
@@ -1451,7 +1451,7 @@ ZLAF_API int zlaf_write_media_tags(
         return write_mp4_tags(path, raw, new_tags, do_text, do_art, rm_art);
     }
 
-    std::string ext = to_lower_ascii(path.extension().string());
+    std::string ext = to_lower_ascii(zlaf::path_to_utf8(path.extension()));
     if (std::memcmp(raw.data(), "ID3", 3) == 0 || ext == ".mp3") {
         size_t old_id3_len = 0;
         auto new_id3 = build_id3v24_tag(raw.data(), raw.size(), new_tags, do_text, do_art, rm_art, old_id3_len);

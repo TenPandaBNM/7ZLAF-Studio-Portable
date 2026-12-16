@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
 BUILD_DIR_NATIVE="${ZLAF_BUILD_DIR:-$REPO_ROOT/build}"
-OUTPUT="${ZLAF_APPIMAGE_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.6.1-beta4-x86_64.AppImage}"
+OUTPUT="${ZLAF_APPIMAGE_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.6.1-beta5-x86_64.AppImage}"
 APPIMAGETOOL="${APPIMAGETOOL:-appimagetool}"
 
 if [[ "$(uname -m)" != x86_64 ]]; then
@@ -17,7 +17,7 @@ if ! command -v "$APPIMAGETOOL" >/dev/null 2>&1; then
 fi
 
 if [[ ! -x "$BUILD_DIR_NATIVE/7zlaf-studio" || ! -x "$BUILD_DIR_NATIVE/7zlaf-cli" ]]; then
-  python3 "$REPO_ROOT/scripts/build.py" --build-dir "$BUILD_DIR_NATIVE" --test
+  python3 "$REPO_ROOT/scripts/build.py" --ui upp --build-dir "$BUILD_DIR_NATIVE" --test
 fi
 
 HWINFO_LIC_DIR="$REPO_ROOT/third_party/hwinfo/prebuilt/licenses"
@@ -44,9 +44,8 @@ for file in \
   "$REPO_ROOT/LICENSE" \
   "$REPO_ROOT/NOTICE" \
   "$THIRD_PARTY_LIC_DIR/liblzma-COPYING.0BSD.txt" \
-  "$THIRD_PARTY_LIC_DIR/LGPL-3.0.txt" \
-  "$THIRD_PARTY_LIC_DIR/GPL-3.0.txt" \
-  "$THIRD_PARTY_LIC_DIR/Qt6-LGPL-NOTICE.txt" \
+  "$THIRD_PARTY_LIC_DIR/UltimatePP-BSD-2-Clause.txt" \
+  "$THIRD_PARTY_LIC_DIR/SVGRepo-Orchid-MIT.txt" \
   "$HWINFO_MIT_LIC" \
   "$PCI_IDS_LIC" \
   "$PCI_IDS_SRC"; do
@@ -78,50 +77,38 @@ install -Dm755 "$ROOT/appimage/AppRun" "$APPDIR/AppRun"
 install -Dm644 "$ROOT/appimage/7zlaf-studio-preview.desktop" "$APPDIR/com.github.TenPandaBNM.ZLAFStudio.desktop"
 install -Dm644 "$ROOT/appimage/7zlaf-studio-preview.desktop" "$APPDIR/usr/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop"
 install -Dm644 "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.appdata.xml" \
-  "$APPDIR/usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.appdata.xml"
+  "$APPDIR/usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.metainfo.xml"
 install -Dm644 "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.xml" "$APPDIR/usr/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml"
 sed -i 's/\r$//' \
   "$APPDIR/AppRun" \
   "$APPDIR/com.github.TenPandaBNM.ZLAFStudio.desktop" \
   "$APPDIR/usr/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop" \
-  "$APPDIR/usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.appdata.xml" \
+  "$APPDIR/usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.metainfo.xml" \
   "$APPDIR/usr/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml"
+install -Dm644 "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" "$APPDIR/com.github.TenPandaBNM.ZLAFStudio.png"
 install -Dm644 "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" "$APPDIR/7zlaf-studio.png"
+ln -sf com.github.TenPandaBNM.ZLAFStudio.png "$APPDIR/.DirIcon"
 install -Dm644 "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" "$APPDIR/usr/share/icons/hicolor/512x512/apps/7zlaf-studio.png"
 install -Dm644 "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" "$APPDIR/usr/share/icons/hicolor/512x512/apps/com.github.TenPandaBNM.ZLAFStudio.png"
 
 install -Dm644 "$REPO_ROOT/LICENSE" "$APPDIR/usr/share/licenses/7zlaf-studio/LICENSE.txt"
 install -Dm644 "$REPO_ROOT/NOTICE" "$APPDIR/usr/share/licenses/7zlaf-studio/NOTICE.txt"
-for lic in liblzma-COPYING.0BSD.txt LGPL-3.0.txt GPL-3.0.txt Qt6-LGPL-NOTICE.txt; do
+for lic in liblzma-COPYING.0BSD.txt UltimatePP-BSD-2-Clause.txt SVGRepo-Orchid-MIT.txt; do
   install -Dm644 "$THIRD_PARTY_LIC_DIR/$lic" "$APPDIR/usr/share/licenses/7zlaf-studio/$lic"
 done
 install -Dm644 "$HWINFO_MIT_LIC" "$APPDIR/usr/share/licenses/7zlaf-studio/lfreist-hwinfo-MIT.txt"
 install -Dm644 "$PCI_IDS_LIC" "$APPDIR/usr/share/licenses/7zlaf-studio/PCI-IDS-LICENSE.txt"
 install -Dm644 "$PCI_IDS_SRC" "$APPDIR/usr/share/licenses/7zlaf-studio/pci.ids-source.txt"
 
-# Ensure no X11/XWayland or GPL-only QtVirtualKeyboard/jbig modules are bundled if optional Qt runtime staging was provided
-if [[ -n "${ZLAF_QT_RUNTIME_DIR:-}" && -d "${ZLAF_QT_RUNTIME_DIR}" ]]; then
-  mkdir -p "$APPDIR/usr/lib" "$APPDIR/usr/plugins"
-  cp -a "$ZLAF_QT_RUNTIME_DIR"/lib/*.so* "$APPDIR/usr/lib/" 2>/dev/null || true
-  cp -a "$ZLAF_QT_RUNTIME_DIR"/plugins/* "$APPDIR/usr/plugins/" 2>/dev/null || true
-  rm -f \
-    "$APPDIR"/usr/lib/*VirtualKeyboard* \
-    "$APPDIR"/usr/lib/*XcbQpa* \
-    "$APPDIR"/usr/lib/libjbig* \
-    "$APPDIR"/usr/plugins/platforms/libqxcb.so \
-    "$APPDIR"/usr/plugins/imageformats/libqtiff.so
-  rm -rf \
-    "$APPDIR"/usr/plugins/platforminputcontexts/*qtvirtualkeyboard* \
-    "$APPDIR"/usr/plugins/xcbglintegrations
-  for spdx_dir in "$ZLAF_QT_RUNTIME_DIR/sbom" "$ZLAF_QT_RUNTIME_DIR/licenses" "$ZLAF_QT_RUNTIME_DIR"; do
-    if [[ -d "$spdx_dir" ]]; then
-      for spdx_file in "$spdx_dir"/qt*-*.spdx; do
-        if [[ -f "$spdx_file" && "$spdx_file" != *.source.spdx ]]; then
-          install -Dm644 "$spdx_file" "$APPDIR/usr/share/licenses/7zlaf-studio/$(basename "$spdx_file")"
-        fi
-      done
-    fi
-  done
+if [[ "${ZLAF_AUDIT_STAGE:-1}" == "1" ]]; then
+  python3 "$REPO_ROOT/scripts/audit_artifacts.py" \
+    --linux-stage "$APPDIR" \
+    --allow-missing \
+    --out-dir "${ZLAF_AUDIT_OUT_DIR:-${RUNNER_TEMP:-$STAGE}/linux-audit}"
+fi
+
+if command -v appstreamcli >/dev/null 2>&1; then
+  appstreamcli validate --no-net "$APPDIR/usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.metainfo.xml"
 fi
 
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" "$APPDIR" "$OUTPUT"

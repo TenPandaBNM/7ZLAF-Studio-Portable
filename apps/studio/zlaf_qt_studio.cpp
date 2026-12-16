@@ -45,9 +45,12 @@ bool prepare_linux_wayland_environment(int argc, char *argv[]) {
         }
     }
     const QByteArray cur_qpa = qgetenv("QT_QPA_PLATFORM").trimmed().toLower();
-    if (cur_qpa == QByteArrayLiteral("xcb") || cur_qpa.startsWith(QByteArrayLiteral("xcb:"))) {
-        std::fprintf(stderr, "7ZLAF Studio Linux Qt build targets native Wayland only; X11/XWayland fallback (QT_QPA_PLATFORM=xcb) is disabled.\n");
-        return false;
+    for (const QByteArray &entry : cur_qpa.split(';')) {
+        const QByteArray tok = entry.trimmed();
+        if (tok == QByteArrayLiteral("xcb") || tok.startsWith(QByteArrayLiteral("xcb:"))) {
+            std::fprintf(stderr, "7ZLAF Studio Linux Qt build targets native Wayland only; X11/XWayland fallback (QT_QPA_PLATFORM=%s) is disabled.\n", cur_qpa.constData());
+            return false;
+        }
     }
     if (qgetenv("WAYLAND_DISPLAY").trimmed().isEmpty() && cur_qpa != QByteArrayLiteral("offscreen")) {
         std::fprintf(stderr, "7ZLAF Studio requires an active Wayland session (WAYLAND_DISPLAY is unset); refusing silent X11/XWayland fallback.\n");
@@ -518,6 +521,8 @@ int main(int argc, char *argv[]) {
     }
 
     QApplication app(argc, argv);
+    QCoreApplication::setOrganizationName(QStringLiteral("7ZLAF Studio"));
+    QCoreApplication::setApplicationName(QStringLiteral("Qt Preview"));
 #if !defined(_WIN32)
     app.setDesktopFileName(QStringLiteral("com.github.TenPandaBNM.ZLAFStudio"));
 #endif
@@ -545,8 +550,9 @@ int main(int argc, char *argv[]) {
     }
 
     QStringList cli_paths;
-    for (int i = 1; i < argc; ++i) {
-        QString arg = QString::fromLocal8Bit(argv[i]).trimmed();
+    const QStringList app_args = QCoreApplication::arguments();
+    for (int i = 1; i < app_args.size(); ++i) {
+        QString arg = app_args.at(i).trimmed();
         if (arg.startsWith(QLatin1Char('-'))) continue;
         /* Desktop launchers (AppImage %F / some DEs) may pass file:// URIs. */
         if (arg.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive)) {

@@ -8,11 +8,14 @@ object ArtworkDecoder {
     private val MAGIC_V1 = byteArrayOf(0x37, 0x5A, 0x41, 0x52, 0x54, 0x01)
     private val MAGIC_V2 = byteArrayOf(0x37, 0x5A, 0x41, 0x52, 0x54, 0x02)
     private val MAGIC_V3 = byteArrayOf(0x37, 0x5A, 0x41, 0x52, 0x54, 0x03)
+    private const val XZ_ART_MEM_LIMIT_KIB = 32 * 1024 // 32 MiB dictionary cap
+    private const val MAX_ART_DECOMPRESSED_BYTES = 32 * 1024 * 1024 // 32 MiB output cap
+    private const val MAX_PIXELS = 32_000_000L
 
     fun decompressArtwork(stored: ByteArray): ByteArray {
         if (stored.isEmpty()) return stored
         if (hasPrefix(stored, MAGIC_V1)) {
-            return xzDecompress(stored.copyOfRange(6, stored.size))
+            return xzDecompress(stored, 6, stored.size - 6, MAX_ART_DECOMPRESSED_BYTES)
         }
         if (hasPrefix(stored, MAGIC_V2)) {
             return decodePlanarPng(stored)
@@ -26,8 +29,29 @@ object ArtworkDecoder {
     private fun hasPrefix(data: ByteArray, prefix: ByteArray): Boolean =
         data.size >= prefix.size && prefix.indices.all { data[it] == prefix[it] }
 
-    private fun xzDecompress(data: ByteArray): ByteArray =
-        XZInputStream(ByteArrayInputStream(data), -1).use { it.readBytes() }
+    private fun xzDecompress(
+        data: ByteArray,
+        offset: Int = 0,
+        length: Int = data.size - offset,
+        maxOutputBytes: Int = MAX_ART_DECOMPRESSED_BYTES,
+    ): ByteArray {
+        if (length <= 0) return ByteArray(0)
+        val out = ByteArrayOutputStream(length.coerceIn(4096, 262144))
+        XZInputStream(ByteArrayInputStream(data, offset, length), XZ_ART_MEM_LIMIT_KIB).use { input ->
+            val buf = ByteArray(32 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxOutputBytes.toLong()) {
+                    throw IllegalArgumentException("7ZART payload exceeds maximum decompressed size ($maxOutputBytes bytes)")
+                }
+                out.write(buf, 0, n)
+            }
+        }
+        return out.toByteArray()
+    }
 
     private fun decodePlanarPng(stored: ByteArray): ByteArray {
         if (stored.size < 16) throw IllegalArgumentException("Truncated 7ZART planar artwork")
@@ -35,11 +59,12 @@ object ArtworkDecoder {
         val h = readU32Le(stored, 10)
         val ch = stored[14].toInt() and 0xff
         val flags = stored[15].toInt() and 0xff
-        if (w <= 0 || h <= 0 || ch !in 1..4 || w.toLong() * h.toLong() > 32_000_000L) {
+        if (w <= 0 || h <= 0 || ch !in 1..4 || w.toLong() * h.toLong() > MAX_PIXELS) {
             throw IllegalArgumentException("Invalid 7ZART planar dimensions")
         }
-        val raw = xzDecompress(stored.copyOfRange(16, stored.size))
         val planeSize = w * h
+        val maxPlanarBytes = minOf(MAX_ART_DECOMPRESSED_BYTES.toLong(), planeSize.toLong() * ch.toLong() + 4096L).toInt()
+        val raw = xzDecompress(stored, 16, stored.size - 16, maxPlanarBytes)
         if (raw.size < planeSize * ch) throw IllegalArgumentException("Truncated 7ZART planar pixels")
         val planes = Array(ch) { ByteArray(planeSize) }
         for (i in 0 until ch) raw.copyInto(planes[i], 0, i * planeSize, (i + 1) * planeSize)
@@ -145,8 +170,20 @@ object ArtworkDecoder {
             pos += len
         }
 
-        fun decodeOpt(raw: ByteArray, isXz: Boolean): ByteArray =
-            if (raw.isEmpty()) ByteArray(0) else if (isXz) xzDecompress(raw) else raw
+        var remainingBudget = MAX_ART_DECOMPRESSED_BYTES
+        fun decodeOpt(raw: ByteArray, isXz: Boolean): ByteArray {
+            if (raw.isEmpty()) return ByteArray(0)
+            val res = if (isXz) {
+                xzDecompress(raw, 0, raw.size, remainingBudget)
+            } else {
+                if (raw.size > remainingBudget) {
+                    throw IllegalArgumentException("7ZART v3 substreams exceed total size budget")
+                }
+                raw
+            }
+            remainingBudget -= res.size
+            return res
+        }
 
         val metaRaw = decodeOpt(blobs[0], true)
         val dcRaw = decodeOpt(blobs[1], true)
@@ -239,6 +276,9 @@ object ArtworkDecoder {
                             sofProg = (marker == 0xc2)
                             sofH = ((raw[plOff + 1].toInt() and 0xff) shl 8) or (raw[plOff + 2].toInt() and 0xff)
                             sofW = ((raw[plOff + 3].toInt() and 0xff) shl 8) or (raw[plOff + 4].toInt() and 0xff)
+                            if (sofW <= 0 || sofH <= 0 || sofW.toLong() * sofH.toLong() > MAX_PIXELS) {
+                                throw IllegalArgumentException("Invalid 7ZART v3 SOF dimensions: ${sofW}x${sofH}")
+                            }
                             val nc = raw[plOff + 5].toInt() and 0xff
                             if (nc !in 1..4 || plen < 6 + 3 * nc) throw IllegalArgumentException("Invalid 7ZART v3 SOF")
                             sofComps.clear()
@@ -249,17 +289,23 @@ object ArtworkDecoder {
                                 val hv = raw[plOff + 7 + 3 * i].toInt() and 0xff
                                 val hs = hv ushr 4
                                 val vs = hv and 0x0f
-                                if (hs < 1 || vs < 1) throw IllegalArgumentException("Invalid 7ZART v3 sampling")
+                                if (hs !in 1..4 || vs !in 1..4) throw IllegalArgumentException("Invalid 7ZART v3 sampling")
                                 sofMaxH = maxOf(sofMaxH, hs)
                                 sofMaxV = maxOf(sofMaxV, vs)
                                 sofComps += SofComp(cid, hs, vs)
                             }
                             sofValid = true
                             nzMaps.clear()
-                            for (c in sofComps) {
-                                val cw = (sofW * c.hs + sofMaxH - 1) / sofMaxH
-                                val chDim = (sofH * c.vs + sofMaxV - 1) / sofMaxV
-                                nzMaps += ByteArray(((cw + 7) / 8) * ((chDim + 7) / 8) * 64)
+                            if (sofProg) {
+                                for (c in sofComps) {
+                                    val cw = (sofW.toLong() * c.hs.toLong() + sofMaxH.toLong() - 1L) / sofMaxH.toLong()
+                                    val chDim = (sofH.toLong() * c.vs.toLong() + sofMaxV.toLong() - 1L) / sofMaxV.toLong()
+                                    val nzSize = ((cw + 7L) / 8L) * ((chDim + 7L) / 8L) * 64L
+                                    if (nzSize < 0L || nzSize > MAX_ART_DECOMPRESSED_BYTES.toLong() * 2L) {
+                                        throw IllegalArgumentException("7ZART v3 progressive map too large")
+                                    }
+                                    nzMaps += ByteArray(nzSize.toInt())
+                                }
                             }
                         } else if (marker == 0xc4 && plen > 0) {
                             var hp = 0
@@ -321,15 +367,15 @@ object ArtworkDecoder {
             if (sosComps.size > 1) {
                 val mcuCols = (sofW + 8 * sofMaxH - 1) / (8 * sofMaxH)
                 val mcuRows = (sofH + 8 * sofMaxV - 1) / (8 * sofMaxV)
-                totalMcus = mcuCols * mcuRows
+                totalMcus = Math.toIntExact(mcuCols.toLong() * mcuRows.toLong())
                 for (sc in sosComps) {
                     repeat(sc.hs * sc.vs) { mcuBlocks += BlockSpec(sc.cIdx, sc.td, sc.ta) }
                 }
             } else {
                 val sc = sosComps[0]
-                val cw = (sofW * sc.hs + sofMaxH - 1) / sofMaxH
-                val chDim = (sofH * sc.vs + sofMaxV - 1) / sofMaxV
-                totalMcus = ((cw + 7) / 8) * ((chDim + 7) / 8)
+                val cw = (sofW.toLong() * sc.hs.toLong() + sofMaxH.toLong() - 1L) / sofMaxH.toLong()
+                val chDim = (sofH.toLong() * sc.vs.toLong() + sofMaxV.toLong() - 1L) / sofMaxV.toLong()
+                totalMcus = Math.toIntExact(((cw + 7L) / 8L) * ((chDim + 7L) / 8L))
                 mcuBlocks += BlockSpec(sc.cIdx, sc.td, sc.ta)
             }
 
@@ -402,8 +448,11 @@ object ArtworkDecoder {
                     }
                     val acs = acStreams[blk.cIdx]
                     val nz = nzMaps[blk.cIdx]
-                    val bBase = mcuI * 64
-                    if (bBase + 64 > nz.size) throw IllegalArgumentException("7ZART v3 block overflow")
+                    val bBaseLong = mcuI.toLong() * 64L
+                    if (bBaseLong < 0L || bBaseLong + 64L > nz.size.toLong()) {
+                        throw IllegalArgumentException("7ZART v3 block overflow")
+                    }
+                    val bBase = bBaseLong.toInt()
                     if (sosAh == 0) {
                         if (eobrun > 0) {
                             eobrun--

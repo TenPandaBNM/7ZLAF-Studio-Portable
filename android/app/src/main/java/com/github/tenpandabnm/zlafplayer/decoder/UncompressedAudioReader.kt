@@ -83,9 +83,7 @@ internal object UncompressedAudioReader {
                     raf.readFully(vc)
                     parseVorbisComments(vc, tags)
                 } else if (blockType == 6 && artwork == null && blockLen in 32..16_777_216) {
-                    val pic = ByteArray(blockLen)
-                    raf.readFully(pic)
-                    artwork = parseFlacPicture(pic)
+                    artwork = readFlacPictureFromRaf(raf, nextPos)
                 }
                 raf.seek(nextPos)
             }
@@ -157,27 +155,39 @@ internal object UncompressedAudioReader {
             p += cLen
             val eq = entry.indexOf('=')
             if (eq > 0) {
-                val k = entry.substring(0, eq).trim().lowercase()
+                val rawKey = entry.substring(0, eq).trim().lowercase()
                 val v = entry.substring(eq + 1).trim()
-                if ((k == "title" || k == "artist") && v.isNotEmpty() && !tags.containsKey(k)) {
-                    tags[k] = v
+                if (v.isNotEmpty()) {
+                    val mapped = when (rawKey) {
+                        "title", "artist", "album", "genre", "tracknumber", "comment" -> rawKey
+                        "track" -> "tracknumber"
+                        "description" -> "comment"
+                        "year" -> "year"
+                        "date" -> "year"
+                        else -> null
+                    }
+                    if (mapped != null && !tags.containsKey(mapped)) {
+                        tags[mapped] = if (mapped == "year" && v.length > 4) v.take(4) else v
+                    }
                 }
             }
         }
     }
 
-    private fun parseFlacPicture(pic: ByteArray): ByteArray? {
-        var p = 4 // skip picture type
-        if (p + 4 > pic.size) return null
-        val mimeLen = readI32Be(pic, p); p += 4
-        if (mimeLen < 0 || p + mimeLen + 4 > pic.size) return null
-        p += mimeLen
-        val descLen = readI32Be(pic, p); p += 4
-        if (descLen < 0 || p + descLen + 20 > pic.size) return null
-        p += descLen + 16 // skip width, height, depth, colors
-        val dataLen = readI32Be(pic, p); p += 4
-        if (dataLen <= 0 || p + dataLen > pic.size) return null
-        return pic.copyOfRange(p, p + dataLen)
+    private fun readFlacPictureFromRaf(raf: RandomAccessFile, blockEnd: Long): ByteArray? {
+        if (raf.filePointer + 8 > blockEnd) return null
+        raf.skipBytes(4) // skip picture type
+        val mimeLen = raf.readInt()
+        if (mimeLen < 0 || raf.filePointer + mimeLen + 4 > blockEnd) return null
+        raf.skipBytes(mimeLen)
+        val descLen = raf.readInt()
+        if (descLen < 0 || raf.filePointer + descLen + 20 > blockEnd) return null
+        raf.skipBytes(descLen + 16) // skip description + width, height, depth, colors
+        val dataLen = raf.readInt()
+        if (dataLen <= 0 || dataLen > 16_777_216 || raf.filePointer + dataLen > blockEnd) return null
+        val out = ByteArray(dataLen)
+        raf.readFully(out)
+        return out
     }
 
     private fun decodeWave(
@@ -318,7 +328,8 @@ internal object UncompressedAudioReader {
                         val bbIn = ByteBuffer.wrap(inBuf, 0, toRead).order(ByteOrder.LITTLE_ENDIAN)
                         val bbOut = ByteBuffer.wrap(outBuf, 0, toRead).order(ByteOrder.LITTLE_ENDIAN)
                         repeat(toRead / 4) {
-                            val f = bbIn.float.coerceIn(-1.0f, 1.0f)
+                            val rawF = bbIn.float
+                            val f = if (rawF.isFinite()) rawF.coerceIn(-1.0f, 1.0f) else 0.0f
                             val s32 = (f.toDouble() * 2147483647.0).roundToLong()
                                 .coerceIn(-2147483648L, 2147483647L).toInt()
                             bbOut.putInt(s32)
@@ -396,12 +407,22 @@ internal object UncompressedAudioReader {
             val id = String(idBytes, Charsets.ISO_8859_1)
             val sz = readU32LeRaf(raf)
             val start = raf.filePointer
-            if (sz in 1..65536 && start + sz <= endPos && (id == "INAM" || id == "IART")) {
+            val mappedKey = when (id) {
+                "INAM" -> "title"
+                "IART" -> "artist"
+                "IPRD" -> "album"
+                "ICRD" -> "year"
+                "IGNR" -> "genre"
+                "ITRK", "IPRT" -> "tracknumber"
+                "ICMT" -> "comment"
+                else -> null
+            }
+            if (sz in 1..65536 && start + sz <= endPos && mappedKey != null) {
                 val raw = ByteArray(sz.toInt())
                 raf.readFully(raw)
                 val str = String(raw, Charsets.UTF_8).trimEnd('\u0000', ' ', '\r', '\n')
-                if (str.isNotBlank()) {
-                    tags[if (id == "INAM") "title" else "artist"] = str
+                if (str.isNotBlank() && !tags.containsKey(mappedKey)) {
+                    tags[mappedKey] = if (mappedKey == "year" && str.length > 4) str.take(4) else str
                 }
             }
             val next = start + sz + (sz and 1L)
@@ -458,13 +479,18 @@ internal object UncompressedAudioReader {
                             ssndDataBytes = maxOf(0L, boundedEnd - ssndDataOffset)
                         }
                     }
-                    "NAME", "AUTH" -> {
+                    "NAME", "AUTH", "ANNO" -> {
                         if (sz in 1..65536 && start + sz <= raf.length()) {
                             val raw = ByteArray(sz.toInt())
                             raf.readFully(raw)
                             val str = String(raw, Charsets.UTF_8).trimEnd('\u0000', ' ')
-                            if (str.isNotBlank()) {
-                                tags[if (id == "NAME") "title" else "artist"] = str
+                            val key = when (id) {
+                                "NAME" -> "title"
+                                "AUTH" -> "artist"
+                                else -> "comment"
+                            }
+                            if (str.isNotBlank() && !tags.containsKey(key)) {
+                                tags[key] = str
                             }
                         }
                     }
@@ -646,8 +672,15 @@ internal object UncompressedAudioReader {
         repeat(numEntries.coerceIn(0, 512)) {
             val k = nextCString()?.trim()?.lowercase() ?: return
             val v = nextCString()?.trim() ?: return
-            if ((k == "title" || k == "artist") && v.isNotEmpty() && !tags.containsKey(k)) {
-                tags[k] = v
+            val mapped = when (k) {
+                "title", "artist", "album", "genre", "year", "comment" -> k
+                "date", "recorded date" -> "year"
+                "track number", "tracknumber" -> "tracknumber"
+                "comments" -> "comment"
+                else -> null
+            }
+            if (mapped != null && v.isNotEmpty() && !tags.containsKey(mapped)) {
+                tags[mapped] = if (mapped == "year" && v.length > 4) v.take(4) else v
             }
         }
     }
@@ -676,7 +709,8 @@ internal object UncompressedAudioReader {
                         .order(if (isLittleEndian) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN)
                     val bbOut = ByteBuffer.wrap(outBuf, 0, toRead).order(ByteOrder.LITTLE_ENDIAN)
                     repeat(toRead / 4) {
-                        val f = bbIn.float.coerceIn(-1.0f, 1.0f)
+                        val rawF = bbIn.float
+                        val f = if (rawF.isFinite()) rawF.coerceIn(-1.0f, 1.0f) else 0.0f
                         val s32 = (f.toDouble() * 2147483647.0).roundToLong()
                             .coerceIn(-2147483648L, 2147483647L).toInt()
                         bbOut.putInt(s32)

@@ -1599,10 +1599,11 @@ def _lms_encode_stage_exact(R_mat: np.ndarray, taps: int, shift: int) -> np.ndar
         SX_f = np.sign(X_f)
         w_f = np.zeros((taps, M), dtype=np.float64)
         se_f = np.empty(M, dtype=np.float64)
-        c_einsum = np._core._multiarray_umath.c_einsum
-        u_floor = np._core.umath.floor
-        u_sign = np._core.umath.sign
-        u_clip = np._core.umath.clip
+        _np_core = getattr(np, "_core", None) or np.core
+        c_einsum = _np_core._multiarray_umath.c_einsum
+        u_floor = _np_core.umath.floor
+        u_sign = _np_core.umath.sign
+        u_clip = _np_core.umath.clip
         inv_scale = 2.0 ** (-shift)
         for t in range(max_n):
             acc_f = c_einsum("tm,tm->m", w_f, X_f[t : t + taps])

@@ -93,16 +93,19 @@ int probe_riff_wav_pcm(const std::filesystem::path &path, WavPcmData &out) {
                     f.seekg(static_cast<std::streamoff>(remain), std::ios::cur);
                 }
             }
+            if (csize & 1u) {
+                f.seekg(1, std::ios::cur);
+            }
             have_fmt = true;
         } else if (std::memcmp(cid, "data", 4) == 0) {
             if (!have_fmt) return ZLAF_ERR_CORRUPT;
-            if (eff_tag != 1 || ch == 0 || sr == 0 ||
+            if (eff_tag != 1 || ch == 0 || ch > 64 || sr == 0 ||
                 (bits != 8 && bits != 16 && bits != 24 && bits != 32)) {
                 return ZLAF_ERR_UNSUPPORTED;
             }
             const uint16_t sw = static_cast<uint16_t>(bits / 8);
-            const uint16_t fb = static_cast<uint16_t>(ch * sw);
-            if (block_align != fb || csize == 0 || (csize % fb) != 0) {
+            const uint32_t fb = static_cast<uint32_t>(ch) * static_cast<uint32_t>(sw);
+            if (static_cast<uint32_t>(block_align) != fb || csize == 0 || (csize % fb) != 0) {
                 return ZLAF_ERR_CORRUPT;
             }
             out.channels = ch;
@@ -122,60 +125,89 @@ int probe_riff_wav_pcm(const std::filesystem::path &path, WavPcmData &out) {
 }
 
 int read_riff_wav_pcm(const std::filesystem::path &path, WavPcmData &out) {
-    std::vector<uint8_t> raw;
-    if (!read_file_bytes(path, raw)) return ZLAF_ERR_IO;
-    if (raw.size() < 44) return ZLAF_ERR_CORRUPT;
-    if (std::memcmp(raw.data(), "RIFF", 4) != 0 || std::memcmp(raw.data() + 8, "WAVE", 4) != 0) {
+    out = WavPcmData{};
+    std::error_code ec;
+    const auto file_sz = std::filesystem::file_size(path, ec);
+    if (ec) return ZLAF_ERR_IO;
+    if (file_sz < 44) return ZLAF_ERR_CORRUPT;
+
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return ZLAF_ERR_IO;
+
+    char hdr[12]{};
+    f.read(hdr, 12);
+    if (!f || f.gcount() != 12) return ZLAF_ERR_CORRUPT;
+    if (std::memcmp(hdr, "RIFF", 4) != 0 || std::memcmp(hdr + 8, "WAVE", 4) != 0) {
         return ZLAF_ERR_UNSUPPORTED;
     }
 
     bool have_fmt = false;
     uint16_t eff_tag = 0, ch = 0, block_align = 0, bits = 0;
     uint32_t sr = 0;
-    size_t pos = 12;
+    uint64_t offset = 12;
 
-    while (pos + 8 <= raw.size()) {
-        const uint8_t *cid = raw.data() + pos;
-        uint32_t csize = rd_u32_le(raw.data() + pos + 4);
-        size_t cstart = pos + 8;
-        if (cstart + csize > raw.size()) return ZLAF_ERR_CORRUPT;
+    while (offset + 8 <= file_sz) {
+        uint8_t chdr[8]{};
+        f.read(reinterpret_cast<char *>(chdr), 8);
+        if (!f || f.gcount() != 8) break;
+        const uint32_t csize = rd_u32_le(chdr + 4);
+        offset += 8;
+        if (offset + csize > file_sz) return ZLAF_ERR_CORRUPT;
 
-        if (std::memcmp(cid, "fmt ", 4) == 0) {
+        if (std::memcmp(chdr, "fmt ", 4) == 0) {
             if (csize < 16) return ZLAF_ERR_CORRUPT;
-            uint16_t fmt_tag = rd_u16_le(raw.data() + cstart);
-            ch = rd_u16_le(raw.data() + cstart + 2);
-            sr = rd_u32_le(raw.data() + cstart + 4);
-            block_align = rd_u16_le(raw.data() + cstart + 12);
-            bits = rd_u16_le(raw.data() + cstart + 14);
+            uint8_t fmt_buf[40]{};
+            const uint32_t to_read = (csize >= 40u) ? 40u : 16u;
+            f.read(reinterpret_cast<char *>(fmt_buf), to_read);
+            if (!f || static_cast<uint32_t>(f.gcount()) != to_read) return ZLAF_ERR_CORRUPT;
+            const uint16_t fmt_tag = rd_u16_le(fmt_buf);
+            ch = rd_u16_le(fmt_buf + 2);
+            sr = rd_u32_le(fmt_buf + 4);
+            block_align = rd_u16_le(fmt_buf + 12);
+            bits = rd_u16_le(fmt_buf + 14);
             eff_tag = fmt_tag;
             if (fmt_tag == 0xFFFEu) {
                 if (csize < 40) return ZLAF_ERR_CORRUPT;
-                if (std::memcmp(raw.data() + cstart + 24, WAV_SUBFORMAT_PCM, 16) == 0) {
+                if (std::memcmp(fmt_buf + 24, WAV_SUBFORMAT_PCM, 16) == 0) {
                     eff_tag = 1;
                 }
             }
+            const uint32_t remain = csize - to_read + (csize & 1u);
+            if (remain > 0) {
+                f.seekg(static_cast<std::streamoff>(remain), std::ios::cur);
+            }
+            offset += static_cast<uint64_t>(csize) + (csize & 1u);
             have_fmt = true;
-        } else if (std::memcmp(cid, "data", 4) == 0) {
+        } else if (std::memcmp(chdr, "data", 4) == 0) {
             if (!have_fmt) return ZLAF_ERR_CORRUPT;
-            if (eff_tag != 1 || ch == 0 || sr == 0 ||
+            if (eff_tag != 1 || ch == 0 || ch > 64 || sr == 0 ||
                 (bits != 8 && bits != 16 && bits != 24 && bits != 32)) {
                 return ZLAF_ERR_UNSUPPORTED;
             }
-            uint16_t sw = bits / 8;
-            uint16_t fb = static_cast<uint16_t>(ch * sw);
-            if (block_align != fb || csize == 0 || (csize % fb) != 0) {
+            const uint16_t sw = static_cast<uint16_t>(bits / 8);
+            const uint32_t fb = static_cast<uint32_t>(ch) * static_cast<uint32_t>(sw);
+            if (static_cast<uint32_t>(block_align) != fb || csize == 0 || (csize % fb) != 0) {
+                return ZLAF_ERR_CORRUPT;
+            }
+            const int brc = zlaf_decoder_check_ram_budget(csize);
+            if (brc != ZLAF_OK) return brc;
+            out.pcm.resize(csize);
+            f.read(reinterpret_cast<char *>(out.pcm.data()), static_cast<std::streamsize>(csize));
+            if (!f || static_cast<uint32_t>(f.gcount()) != csize) {
+                out.pcm.clear();
                 return ZLAF_ERR_CORRUPT;
             }
             out.channels = ch;
             out.sample_width = sw;
             out.sample_rate = sr;
             out.num_frames = csize / fb;
-            out.pcm.assign(raw.data() + cstart, raw.data() + cstart + csize);
             return ZLAF_OK;
+        } else {
+            const uint64_t skip = static_cast<uint64_t>(csize) + (csize & 1u);
+            f.seekg(static_cast<std::streamoff>(skip), std::ios::cur);
+            offset += skip;
         }
-
-        size_t next_pos = cstart + csize + (csize & 1u);
-        pos = (next_pos <= raw.size()) ? next_pos : raw.size();
+        if (!f && !f.eof()) return ZLAF_ERR_IO;
     }
     return ZLAF_ERR_CORRUPT;
 }

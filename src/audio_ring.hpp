@@ -108,4 +108,18 @@ private:
 #pragma warning(pop)
 #endif
 
+int stage_bitperfect_pcm_ex(
+    const uint8_t *in_pcm,
+    size_t in_frames,
+    uint16_t in_channels,
+    uint16_t in_sample_width,
+    uint16_t out_channels,
+    uint16_t out_container_bytes,
+    uint16_t out_valid_bits,
+    bool lsb_aligned_24in32,
+    uint8_t *out_pcm,
+    size_t out_cap_bytes,
+    size_t *out_written_bytes
+);
+
 } // namespace zlaf

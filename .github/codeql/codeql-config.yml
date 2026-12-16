@@ -1,5 +1,7 @@
-name: "7ZLAF Studio CodeQL (default setup)"
+name: "7ZLAF Studio CodeQL Configuration"
 paths-ignore:
   - legacy
   - build
   - packaging/windows/build
+  - packaging/linux/build
+  - android/app/build

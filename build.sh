@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# CodeQL default-setup autobuild entry point (Android Gradle lives under android/).
+# Native C11/C++23 desktop build entry point (delegates to scripts/build.py).
 set -euo pipefail
-cd "$(dirname "$0")/android"
-chmod +x ./gradlew
-exec ./gradlew assembleDebug -x test --no-daemon
+cd "$(dirname "$0")"
+exec python3 scripts/build.py "$@"

@@ -4,19 +4,44 @@
 #include <algorithm>
 #include <lzma.h>
 
+static_assert(
+    LZMA_VERSION >= 50080052,
+    "Security floor: liblzma >= 5.8.5 (LZMA_VERSION >= 50080052) is required."
+);
+
 namespace zlaf {
+
+namespace {
+
+struct LzmaStreamGuard {
+    lzma_stream *strm = nullptr;
+    explicit LzmaStreamGuard(lzma_stream *s) noexcept : strm(s) {}
+    ~LzmaStreamGuard() {
+        if (strm) {
+            lzma_end(strm);
+        }
+    }
+    LzmaStreamGuard(const LzmaStreamGuard &) = delete;
+    LzmaStreamGuard &operator=(const LzmaStreamGuard &) = delete;
+};
+
+} // namespace
 
 int xz_decompress(
     const uint8_t *src,
     size_t src_len,
     std::vector<uint8_t> &dst,
-    volatile int *cancel_flag
+    volatile int *cancel_flag,
+    uint64_t memlimit_bytes,
+    size_t max_output_bytes
 ) {
     dst.clear();
     if (!src || src_len == 0) return ZLAF_OK;
+    if (memlimit_bytes == 0) memlimit_bytes = kDefaultXzMemLimitBytes;
 
     lzma_stream strm = LZMA_STREAM_INIT;
-    lzma_ret ret = lzma_stream_decoder(&strm, UINT64_MAX, LZMA_CONCATENATED);
+    LzmaStreamGuard guard(&strm);
+    lzma_ret ret = lzma_stream_decoder(&strm, memlimit_bytes, LZMA_CONCATENATED);
     if (ret != LZMA_OK) {
         return (ret == LZMA_MEM_ERROR) ? ZLAF_ERR_OOM : ZLAF_ERR_CORRUPT;
     }
@@ -37,6 +62,11 @@ int xz_decompress(
         ret = lzma_code(&strm, action);
         size_t produced = chunk.size() - strm.avail_out;
         if (produced > 0) {
+            if (produced > max_output_bytes || dst.size() > max_output_bytes - produced) {
+                dst.clear();
+                status = ZLAF_ERR_CORRUPT;
+                break;
+            }
             dst.insert(dst.end(), chunk.data(), chunk.data() + produced);
         }
         if (ret == LZMA_STREAM_END) {
@@ -48,7 +78,6 @@ int xz_decompress(
         }
     }
 
-    lzma_end(&strm);
     return status;
 }
 
@@ -106,6 +135,7 @@ int xz_compress_bounded(
     filters[f_idx].options = nullptr;
 
     lzma_stream strm = LZMA_STREAM_INIT;
+    LzmaStreamGuard guard(&strm);
     lzma_ret ret = lzma_stream_encoder(&strm, filters, LZMA_CHECK_CRC64);
     if (ret != LZMA_OK) {
         return (ret == LZMA_MEM_ERROR) ? ZLAF_ERR_OOM : ZLAF_ERR_INVALID_ARG;
@@ -145,7 +175,6 @@ int xz_compress_bounded(
         }
     }
 
-    lzma_end(&strm);
     return status;
 }
 

@@ -5,6 +5,7 @@
 #include <QMutex>
 #include <QObject>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QString>
 #include <QTimer>
 #include <QVector>
@@ -28,6 +29,7 @@ class EncoderLogSink : public QObject {
     Q_OBJECT
 public:
     explicit EncoderLogSink(QObject *parent = nullptr);
+    ~EncoderLogSink() override;
 
     void set_output(QPlainTextEdit *edit);
     void set_diagnostics_sink(std::function<void(const QString &)> sink);
@@ -44,7 +46,7 @@ public:
 private:
     QString format_entry(const EncoderLogEntry &e) const;
 
-    QPlainTextEdit *edit_ = nullptr;
+    QPointer<QPlainTextEdit> edit_;
     std::function<void(const QString &)> diag_;
     QTimer *flush_timer_ = nullptr;
     QMutex mutex_;

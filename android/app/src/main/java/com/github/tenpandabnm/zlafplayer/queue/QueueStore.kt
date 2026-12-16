@@ -17,7 +17,17 @@ class QueueStore(context: Context) {
     private val prefs = context.getSharedPreferences("queue", Context.MODE_PRIVATE)
 
     fun load(defaultItems: List<QueueItem> = emptyList()): List<QueueItem> {
-        val savedItems = prefs.getString("items", null)?.let(::parse).orEmpty()
+        val raw = prefs.getString("items", null)
+        val savedItems = if (raw != null) {
+            try {
+                parse(raw)
+            } catch (_: Exception) {
+                prefs.edit().remove("items").apply()
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
         if (prefs.getBoolean("queue_initialized", false)) return savedItems
 
         val initialItems = savedItems.ifEmpty { defaultItems }
@@ -31,7 +41,8 @@ class QueueStore(context: Context) {
             for (i in 0 until array.length()) {
                 when (val item = array.get(i)) {
                     is JSONObject -> {
-                        val uri = Uri.parse(item.getString("uri"))
+                        val rawUri = item.optString("uri").takeIf(String::isNotBlank) ?: continue
+                        val uri = Uri.parse(rawUri)
                         val name = item.optString("name")
                             .takeIf(String::isNotBlank)
                             ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf(String::isNotBlank)

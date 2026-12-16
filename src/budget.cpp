@@ -131,7 +131,7 @@ void detect_os_memory(uint64_t &avail_out, uint64_t &total_out) {
 extern "C" {
 
 ZLAF_API const char *zlaf_version_string(void) {
-    return "0.0.6.1-beta4";
+    return "0.0.6.1-beta5";
 }
 
 ZLAF_API const char *zlaf_lzma_version_string(void) {
@@ -284,7 +284,9 @@ ZLAF_API void zlaf_decoder_format_budget_exceeded(
     if (!msg_out || msg_cap == 0) {
         return;
     }
-    const uint64_t need = estimated_pcm_bytes + DECODER_WORKING_OVERHEAD_BYTES;
+    const uint64_t need = (estimated_pcm_bytes > UINT64_MAX - DECODER_WORKING_OVERHEAD_BYTES)
+        ? UINT64_MAX
+        : (estimated_pcm_bytes + DECODER_WORKING_OVERHEAD_BYTES);
     const uint64_t cap = ram_cap_bytes > 0 ? ram_cap_bytes : zlaf_decoder_ram_cap_bytes();
     char buf[320];
     std::snprintf(

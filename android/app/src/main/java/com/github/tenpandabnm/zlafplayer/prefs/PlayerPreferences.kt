@@ -4,6 +4,8 @@ import android.content.Context
 import com.github.tenpandabnm.zlafplayer.player.EqPreset
 import com.github.tenpandabnm.zlafplayer.player.EqBands
 import com.github.tenpandabnm.zlafplayer.queue.LoopMode
+import com.github.tenpandabnm.zlafplayer.ui.AndroidDesignScheme
+import com.github.tenpandabnm.zlafplayer.ui.AndroidThemeMode
 
 /** SharedPreferences-backed playback, DSP, appearance, and privacy settings. */
 class PlayerPreferences(context: Context) {
@@ -13,6 +15,39 @@ class PlayerPreferences(context: Context) {
     var expressive: Boolean
         get() = appearance.getBoolean("expressive", true)
         set(value) = appearance.edit().putBoolean("expressive", value).apply()
+
+    var designScheme: AndroidDesignScheme
+        get() {
+            val saved = appearance.getString(KEY_DESIGN_SCHEME, null)
+            if (saved != null) return AndroidDesignScheme.fromName(saved)
+            // Seamless migration if the user previously opted out of Expressive UI explicitly.
+            if (appearance.contains("expressive") && !appearance.getBoolean("expressive", true)) {
+                return AndroidDesignScheme.ANDROID_12_MATERIAL_3_CLASSIC
+            }
+            return AndroidDesignScheme.AUTO
+        }
+        set(value) {
+            appearance.edit()
+                .putString(KEY_DESIGN_SCHEME, value.name)
+                .putBoolean(
+                    "expressive",
+                    value == AndroidDesignScheme.AUTO || value == AndroidDesignScheme.ANDROID_16_EXPRESSIVE,
+                )
+                .apply()
+        }
+
+    var themeMode: AndroidThemeMode
+        get() {
+            val saved = appearance.getString(KEY_THEME_MODE, null)
+            if (saved != null) return AndroidThemeMode.fromName(saved)
+            if (appearance.contains("expressive") && !appearance.getBoolean("expressive", true)) {
+                return AndroidThemeMode.DARK
+            }
+            return AndroidThemeMode.SYSTEM
+        }
+        set(value) {
+            appearance.edit().putString(KEY_THEME_MODE, value.name).apply()
+        }
 
     var spectrumEnabled: Boolean
         get() = prefs.getBoolean(KEY_SPECTRUM, true)
@@ -72,5 +107,7 @@ class PlayerPreferences(context: Context) {
         private const val KEY_EQ_PRESET = "eq_preset"
         private const val KEY_EQ_GAINS = "eq_gains"
         private const val KEY_ONLINE_LOOKUP = "online_lookup"
+        private const val KEY_DESIGN_SCHEME = "design_scheme"
+        private const val KEY_THEME_MODE = "theme_mode"
     }
 }

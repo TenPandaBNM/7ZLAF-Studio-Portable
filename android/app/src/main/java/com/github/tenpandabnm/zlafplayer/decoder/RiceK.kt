@@ -9,7 +9,11 @@ object RiceK {
             val z = raw[i].toInt() and 0xff
             val delta = (z ushr 1) xor (-(z and 1))
             value += delta
-            out[i] = value and 0xff
+            val k = value and 0xff
+            if (k > 32) {
+                throw IllegalArgumentException("Corrupt Rice k parameter ($k > 32)")
+            }
+            out[i] = k
         }
         return out
     }

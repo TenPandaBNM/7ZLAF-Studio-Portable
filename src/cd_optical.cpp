@@ -973,6 +973,9 @@ ZLAF_API int zlaf_cd_compute_musicbrainz_discid(
     if (first_track < 1 || last_track < first_track || last_track > 99) {
         return ZLAF_ERR_INVALID_ARG;
     }
+    if (leadout_lba < 0 || leadout_lba > INT32_MAX - 150) {
+        return ZLAF_ERR_INVALID_ARG;
+    }
 
     // 2 + 2 + 8 + 99*8 = 804 uppercase hex ASCII bytes
     char hex_payload[805];
@@ -987,6 +990,9 @@ ZLAF_API int zlaf_cd_compute_musicbrainz_discid(
         return ZLAF_ERR_INVALID_ARG;
     }
     for (int trk = 1; trk <= 99; ++trk) {
+        if (track_lbas_100[trk] > INT32_MAX - 150) {
+            return ZLAF_ERR_INVALID_ARG;
+        }
         const uint32_t off = (track_lbas_100[trk] >= 0)
             ? static_cast<uint32_t>(track_lbas_100[trk] + 150)
             : 0u;
@@ -2037,6 +2043,14 @@ ZLAF_API int zlaf_cd_drive_status(
     }
     if (st == 1 || st == 2) {
         *out_status = ZLAF_CD_STATUS_NO_MEDIA;
+        return ZLAF_OK;
+    }
+    if (st == 0 /* CDS_NO_INFO: drive does not implement CDROM_DRIVE_STATUS */) {
+        static constexpr unsigned long kCdromReadTocHdr = 0x5305u;
+        struct CdromTocHdr { uint8_t trk0; uint8_t trk1; } hdr{};
+        *out_status = (::ioctl(dev.fd, kCdromReadTocHdr, &hdr) == 0 && hdr.trk1 >= hdr.trk0 && hdr.trk0 >= 1)
+            ? ZLAF_CD_STATUS_DISC_READY
+            : ZLAF_CD_STATUS_NO_MEDIA;
         return ZLAF_OK;
     }
     set_err(err_out, err_cap, "Optical drive status ioctl failed.");

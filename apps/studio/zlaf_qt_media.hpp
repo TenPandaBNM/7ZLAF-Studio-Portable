@@ -26,6 +26,8 @@ class EncoderLogSink;
 
 QString default_music_folder();
 QString default_output_folder(QSettings *settings = nullptr);
+bool has_configured_default_output_folder(QSettings *settings = nullptr);
+QSettings *active_studio_settings();
 void set_active_studio_settings(QSettings *settings);
 void apply_windows_installer_initial_defaults(QSettings &settings);
 void apply_windows_installer_initial_defaults(QSettings &settings, const QMap<QString, QString> &installer_values);
@@ -215,6 +217,7 @@ OnlineMetadataCandidate lookup_cd_disc_online(
     const std::function<void(const QString &)> &progress
 );
 TrackMetadataInfo inspect_audio_tags_and_art(const QString &path);
+bool resolve_sidecar_7zart_artwork(const QString &track_path, TrackMetadataInfo &info, bool decode_pixels = true);
 
 class MediaController : public QObject {
     Q_OBJECT
@@ -326,6 +329,7 @@ private:
 
     mutable std::mutex pcm_mutex_;
     std::vector<uint8_t> active_pcm_;
+    uint64_t active_pcm_base_frame_ = 0;
     std::string stream_fatal_error_;
 
     zlaf_audio_stream_t *audio_stream_ = nullptr;

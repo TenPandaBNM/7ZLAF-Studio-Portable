@@ -1,39 +1,141 @@
 package com.github.tenpandabnm.zlafplayer.decoder
 
+import org.tukaani.xz.LZMA2Options
+import org.tukaani.xz.XZOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
-import java.io.File
-import java.security.MessageDigest
 
 class DecoderTest {
     @Test
-    fun suppliedV5FixturesMatchPythonGoldens() {
-        val cases = mapOf(
-            "/home/chamilton/Music/7ZLAF CD Rips/Track.7ZLAF" to "aa55a85dbcd059fa0a905c4f1aed13f9ca13e1161918c6d3a5b281d282fe7fbb",
-            "/home/chamilton/Music/Glitch Core: Memory Bank, Vol. 01/05 - Battle Pass.7ZLAF" to "03d9f8f6890c99bfefdd9b7bd63f5892e59ebc672fdd5555a5436ce2bd6e8b15",
-            "/home/chamilton/Music/アイドル/01_01_アイドル_YOASOBI.7ZLAF" to "c7cb942fb40177ec118290bf533e171b2baaa85ad330921cca6d9a60c4268d8d",
-        )
-        for ((path, expected) in cases) {
-            val file = File(path)
-            if (!file.exists()) continue
-            val decoded = SevenZlafDecoder.decode(file.readBytes(), AtomicBoolean(false))
-            val actual = MessageDigest.getInstance("SHA-256").digest(decoded.pcm).joinToString("") { "%02x".format(it) }
-            assertEquals(expected, actual)
+    fun bundledDemoTrackMatchesReferenceDecoderInMemoryAndStreamingToDisk() {
+        val file = File("src/main/res/raw/demo_track.7zlaf")
+        assertTrue("Bundled demo track is missing", file.exists())
+        val raw = file.readBytes()
+        val decoded = SevenZlafDecoder.decode(raw, AtomicBoolean(false))
+        val actual = MessageDigest.getInstance("SHA-256").digest(decoded.pcm)
+            .joinToString("") { "%02x".format(it) }
+        assertEquals("d8e25ee42a9d526f10db42875f466d4ba8abdafcb613de4d626e2865b4468e57", actual)
+
+        val tempDir = Files.createTempDirectory("zlaf-decoder-test").toFile()
+        try {
+            val streamed = SevenZlafDecoder.decode(raw, AtomicBoolean(false), cacheDir = tempDir)
+            assertEquals(0, streamed.pcm.size)
+            val pcmFile = streamed.pcmFile
+            assertNotNull("Expected disk-backed pcmFile", pcmFile)
+            val streamedSha = MessageDigest.getInstance("SHA-256").digest(pcmFile!!.readBytes())
+                .joinToString("") { "%02x".format(it) }
+            assertEquals("d8e25ee42a9d526f10db42875f466d4ba8abdafcb613de4d626e2865b4468e57", streamedSha)
+            assertTrue(pcmFile.delete())
+
+            val fileDecoded = SevenZlafDecoder.decodeFile(file, AtomicBoolean(false), cacheDir = tempDir)
+            assertEquals(0, fileDecoded.pcm.size)
+            val mappedPcmFile = fileDecoded.pcmFile
+            assertNotNull("Expected disk-backed pcmFile from decodeFile", mappedPcmFile)
+            val fileDecodedSha = MessageDigest.getInstance("SHA-256").digest(mappedPcmFile!!.readBytes())
+                .joinToString("") { "%02x".format(it) }
+            assertEquals("d8e25ee42a9d526f10db42875f466d4ba8abdafcb613de4d626e2865b4468e57", fileDecodedSha)
+            val leftovers = tempDir.listFiles()?.filter { it.name != mappedPcmFile.name }.orEmpty()
+            assertTrue("Expected zero leftover temporary blob/residue files, got: $leftovers", leftovers.isEmpty())
+            assertTrue(mappedPcmFile.delete())
+
+            // Verify zero-copy FileDescriptor decode + progressive background decode bit-exactness
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val progDecoded = SevenZlafDecoder.decodeFileDescriptor(
+                    fd = raf.fd,
+                    length = file.length(),
+                    cancelled = AtomicBoolean(false),
+                    cacheDir = tempDir,
+                    progressive = true,
+                )
+                val progFile = progDecoded.pcmFile
+                assertNotNull("Expected progressive pcmFile", progFile)
+                progDecoded.progressive?.let { handle ->
+                    assertTrue(handle.awaitFrames(progDecoded.numFrames))
+                }
+                val progSha = MessageDigest.getInstance("SHA-256").digest(progFile!!.readBytes())
+                    .joinToString("") { "%02x".format(it) }
+                assertEquals("d8e25ee42a9d526f10db42875f466d4ba8abdafcb613de4d626e2865b4468e57", progSha)
+                // Allow coordinator thread cleanup if it just completed on the final batch
+                var cleaned = false
+                for (attempt in 0 until 25) {
+                    val extra = tempDir.listFiles()?.filter { it.name != progFile.name }.orEmpty()
+                    if (extra.isEmpty()) {
+                        cleaned = true
+                        break
+                    }
+                    Thread.sleep(20)
+                }
+                assertTrue("Expected progressive decode temp files to be cleaned up", cleaned)
+                assertTrue(progFile.delete())
+            }
+
+            // Verify progressive decode mid-stream cancellation cleans up background threads and temp files
+            val cancelFlag = AtomicBoolean(false)
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val cancelledProg = SevenZlafDecoder.decodeFileDescriptor(
+                    fd = raf.fd,
+                    length = file.length(),
+                    cancelled = cancelFlag,
+                    cacheDir = tempDir,
+                    progressive = true,
+                )
+                val handle = cancelledProg.progressive
+                if (handle != null) {
+                    assertTrue(handle.readyFrames > 0)
+                    handle.cancelAndDeleteFile(cancelledProg.pcmFile)
+                } else {
+                    cancelFlag.set(true)
+                    cancelledProg.pcmFile?.delete()
+                }
+                var cancelCleaned = false
+                for (attempt in 0 until 50) {
+                    if (tempDir.listFiles().isNullOrEmpty()) {
+                        cancelCleaned = true
+                        break
+                    }
+                    Thread.sleep(20)
+                }
+                assertTrue(
+                    "Expected cancelled progressive decode files to be deleted, got: ${tempDir.listFiles()?.toList()}",
+                    cancelCleaned,
+                )
+            }
+        } finally {
+            tempDir.deleteRecursively()
         }
     }
 
     @Test
-    fun bundledDemoTrackMatchesReferenceDecoder() {
-        val file = File("src/main/res/raw/demo_track.7zlaf")
-        assertTrue("Bundled demo track is missing", file.exists())
-        val decoded = SevenZlafDecoder.decode(file.readBytes(), AtomicBoolean(false))
-        val actual = MessageDigest.getInstance("SHA-256").digest(decoded.pcm)
-            .joinToString("") { "%02x".format(it) }
-        assertEquals("d8e25ee42a9d526f10db42875f466d4ba8abdafcb613de4d626e2865b4468e57", actual)
+    fun rejectsRiceKAbove32AndOversized7zartPayload() {
+        try {
+            RiceK.decodeKDelta(byteArrayOf(66)) // zig-zag 66 -> +33 > 32
+            fail("Expected Rice k > 32 rejection")
+        } catch (_: IllegalArgumentException) {
+        }
+
+        // 7ZARTv1 payload expanding beyond 32 MiB must be rejected without OOM
+        val bombCompressed = ByteArrayOutputStream().use { baos ->
+            baos.write(byteArrayOf(0x37, 0x5A, 0x41, 0x52, 0x54, 0x01))
+            XZOutputStream(baos, LZMA2Options(1)).use { xz ->
+                val chunk = ByteArray(1024 * 1024)
+                repeat(33) { xz.write(chunk) } // 33 MiB > 32 MiB cap
+            }
+            baos.toByteArray()
+        }
+        try {
+            ArtworkDecoder.decompressArtwork(bombCompressed)
+            fail("Expected 7ZART decompression bomb rejection")
+        } catch (_: IllegalArgumentException) {
+        }
     }
 
     @Test

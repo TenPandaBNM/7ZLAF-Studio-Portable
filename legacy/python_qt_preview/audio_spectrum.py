@@ -77,18 +77,51 @@ def spectrum_db(samples, sample_rate):
 
     if np is None or len(samples) < 32:
         return _wrap_db([-72.0] * 15)
-    arr = np.asarray(samples)
+    arr = np.asarray(samples, dtype=np.float64)
     if arr.ndim == 1:
         arr = arr[:, None]
     if len(arr) < 32:
         return _wrap_db([-72.0] * 15)
-    window, bins = _analysis_window(len(arr), sample_rate)
+    arr = np.where(np.isfinite(arr), arr, 0.0)
+    n_frames = len(arr)
+    window = np.hanning(n_frames)
+    edges = np.geomspace(20.0, min(20000.0, sample_rate / 2.0), 16)
     arr = arr - arr.mean(axis=0)
     amplitude = np.abs(np.fft.rfft(arr * window[:, None], axis=0)) * (2.0 / window.sum())
     # Peak across channels avoids cancelling anti-phase stereo, unlike a mono sum.
-    peak = amplitude.max(axis=1)
-    bands = np.array([peak[start:end].max() if end > start else 0.0 for start, end in zip(bins, bins[1:])])
-    return np.clip(20 * np.log10(np.maximum(bands, 10 ** (-72 / 20))), -72, 0)
+    magnitudes = amplitude.max(axis=1)
+    magnitudes[0] = 0.0
+    n_bins = n_frames // 2 + 1
+    floor_db = -72.0
+    min_power = 10.0 ** (floor_db / 10.0)
+    out = np.full(15, floor_db, dtype=np.float64)
+    for b in range(15):
+        k_lo = max(1.0, float(edges[b]) * n_frames / float(sample_rate))
+        k_hi = min(n_frames / 2.0, float(edges[b + 1]) * n_frames / float(sample_rate))
+        if k_hi <= k_lo:
+            continue
+        span = k_hi - k_lo
+        if span < 1.0:
+            k_c = 0.5 * (k_lo + k_hi)
+            k0 = int(max(1.0, np.floor(k_c)))
+            k1 = min(k0 + 1, n_bins - 1)
+            frac = k_c - k0
+            p0 = float(magnitudes[k0] ** 2) if 0 < k0 < n_bins else 0.0
+            p1 = float(magnitudes[k1] ** 2) if 0 < k1 < n_bins else 0.0
+            band_power = (1.0 - frac) * p0 + frac * p1
+        else:
+            k_lo_i = int(np.floor(k_lo))
+            k_hi_i = int(np.floor(k_hi))
+            w_lo = 1.0 - (k_lo - k_lo_i)
+            w_hi = k_hi - k_hi_i
+            band_power = w_lo * (float(magnitudes[k_lo_i] ** 2) if 0 < k_lo_i < n_bins else 0.0)
+            if k_lo_i + 1 < min(k_hi_i, n_bins):
+                band_power += float(np.sum(magnitudes[k_lo_i + 1 : min(k_hi_i, n_bins)] ** 2))
+            if 0 < k_hi_i < n_bins:
+                band_power += w_hi * float(magnitudes[k_hi_i] ** 2)
+            band_power /= span
+        out[b] = np.clip(10.0 * np.log10(max(band_power, min_power)), floor_db, 0.0)
+    return out
 
 
 def spectrum_levels(samples, sample_rate):

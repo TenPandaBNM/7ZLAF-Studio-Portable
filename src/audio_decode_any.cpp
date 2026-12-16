@@ -39,7 +39,7 @@ void set_err(char *err_out, size_t err_cap, const std::string& msg) noexcept {
 }
 
 std::string lower_ext(const std::filesystem::path& p) {
-    std::string ext = p.extension().string();
+    std::string ext = zlaf::path_to_utf8(p.extension());
     for (char& c : ext) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
@@ -279,6 +279,19 @@ bool decode_with_media_foundation(
                 BYTE *ptr = nullptr;
                 DWORD cur_len = 0;
                 if (SUCCEEDED(buf->Lock(&ptr, nullptr, &cur_len)) && ptr != nullptr && cur_len > 0) {
+                    const uint64_t next_bytes = static_cast<uint64_t>(out_pcm.size()) + static_cast<uint64_t>(cur_len);
+                    if (zlaf_decoder_check_ram_budget(next_bytes) != ZLAF_OK) {
+                        buf->Unlock();
+                        buf->Release();
+                        sample->Release();
+                        reader->Release();
+                        out_pcm.clear();
+                        out_pcm.shrink_to_fit();
+                        char mbuf[320];
+                        zlaf_decoder_format_budget_exceeded(mbuf, sizeof(mbuf), next_bytes, zlaf_decoder_ram_cap_bytes());
+                        err_msg = mbuf;
+                        return false;
+                    }
                     if (out_sw == 1) {
                         // Convert unsigned 8-bit PCM to signed 8-bit internal convention
                         const size_t prev = out_pcm.size();

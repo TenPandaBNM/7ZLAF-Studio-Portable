@@ -1,4 +1,4 @@
-param([string]$MsiPath = (Join-Path $PSScriptRoot 'dist\7ZLAF-Studio-0.0.6.1-beta4-x64.msi'))
+param([string]$MsiPath = (Join-Path $PSScriptRoot 'dist\7ZLAF-Studio-0.0.6.1-beta5-x64.msi'))
 $ErrorActionPreference = 'Stop'
 $installer = New-Object -ComObject WindowsInstaller.Installer
 $msi = [System.IO.Path]::GetFullPath($MsiPath)
@@ -100,8 +100,8 @@ function SimulateOptions([hashtable]$presetProps, [hashtable]$expectedProps) {
 
 $properties = @{}
 Rows 'SELECT `Property`, `Value` FROM `Property`' 2 | ForEach-Object { $properties[$_[0]] = $_[1] }
-Check ($properties['ProductName'] -eq '7ZLAF Studio 0.0.6.1-beta4') 'Incorrect installer product name'
-Check ($properties['ProductVersion'] -eq '0.6.12') 'Incorrect numeric MSI product version'
+Check ($properties['ProductName'] -eq '7ZLAF Studio 0.0.6.1-beta5') 'Incorrect installer product name'
+Check ($properties['ProductVersion'] -eq '0.6.13') 'Incorrect numeric MSI product version'
 Check ($properties['UpgradeCode'] -eq '{6C9F0F19-76AF-4B10-8AE5-14654E2CB56C}') 'Incorrect MSI UpgradeCode'
 Check ($properties['WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT'] -eq 'Launch 7ZLAF Studio') 'Missing ExitDialog Launch checkbox text'
 foreach ($secureProp in @(
@@ -141,7 +141,20 @@ foreach ($comboEntry in @(
 $directories = @(Rows 'SELECT `Directory` FROM `Directory`' 1 | ForEach-Object { $_[0] })
 Check ($directories -contains 'INSTALLFOLDER') 'Missing INSTALLFOLDER directory'
 Check ($directories -contains 'DesktopFolder') 'Missing DesktopFolder directory'
+Check ($directories -contains 'OUTPUTBROWSEDIR') 'Missing safe OUTPUTBROWSEDIR browse directory'
+Check ($directories -notcontains 'OUTPUTFOLDER') 'OUTPUTFOLDER must not be in Directory table (prevents Error 1327 on unplugged external drives)'
 Check ($directories -notcontains 'PREVIEWFOLDER') 'Unexpected legacy PREVIEWFOLDER directory'
+
+$launchConditions = @(Rows 'SELECT `Condition` FROM `LaunchCondition`' 1 | ForEach-Object { $_[0] })
+Check ([bool]($launchConditions -match 'VCREDIST_X64_OK')) 'Missing VC++ 14.44+ Redistributable LaunchCondition'
+
+# Verify MajorUpgrade table & RemoveExistingProducts action so upgrading from older Qt 6 MSIs removes all legacy Qt6*.dll / platforms\ components cleanly
+$upgradeRows = @(Rows 'SELECT `UpgradeCode`, `VersionMin`, `VersionMax`, `Attributes` FROM `Upgrade`' 4)
+Check ($upgradeRows.Count -ge 1) 'Missing Upgrade table rows for MajorUpgrade cleanup of prior Qt6 MSI components'
+Check ([bool]($upgradeRows | Where-Object { $_[0] -eq '{6C9F0F19-76AF-4B10-8AE5-14654E2CB56C}' -and $_[2] -eq '0.6.13' })) 'Missing MajorUpgrade rule targeting prior < 0.6.13 installations'
+$execActions = @(Rows 'SELECT `Action` FROM `InstallExecuteSequence`' 1 | ForEach-Object { $_[0] })
+Check ($execActions -contains 'FindRelatedProducts') 'Missing FindRelatedProducts in InstallExecuteSequence'
+Check ($execActions -contains 'RemoveExistingProducts') 'Missing RemoveExistingProducts in InstallExecuteSequence (required to purge old Qt6*.dll on upgrade)'
 
 $features = @(Rows 'SELECT `Feature` FROM `Feature`' 1 | ForEach-Object { $_[0] })
 Check ($features -contains 'MainFeature') 'Missing MainFeature'
@@ -171,22 +184,33 @@ $cliExes = @($files | Where-Object { $_ -match '(^|\|)7zlaf-cli\.exe$' })
 Check ($cliExes.Count -eq 1) "Expected single 7zlaf-cli.exe in MSI (no duplicate from AppFiles), found $($cliExes.Count)"
 Check ([bool](-not ($files -match '(^|\|)7ZLAF Qt Preview\.exe$'))) 'Unexpected legacy 7ZLAF Qt Preview.exe in Windows installer'
 Check ([bool](-not ($files -match '(^|\|)(_tkinter\.pyd|tcl86t\.dll|tk86t\.dll|python3.*\.dll|Qt6VirtualKeyboard\.dll|dxcompiler\.dll|dxil\.dll)$'))) 'Unexpected Python, Tcl/Tk, GPL QtVirtualKeyboard, or DirectX shader compiler runtime bundled in native C++23 MSI'
-Check ([bool]($files -match '(^|\|)qwindows\.dll$')) 'Missing required Qt Windows platform plugin platforms\qwindows.dll in MSI payload'
-Check ([bool](-not ($files -match '(^|\|)qoffscreen\.dll$'))) 'Unexpected platforms\qoffscreen.dll in MSI payload (CI-only plugin; GUI installs need qwindows.dll)'
+Check ([bool](-not ($files -match '(^|\|)qoffscreen\.dll$'))) 'Unexpected platforms\qoffscreen.dll in MSI payload (CI-only plugin)'
 foreach ($name in @(
-	'7zlaf_core.dll', '7zlaf-cli.exe', 'Qt6Widgets.dll',
+	'7zlaf_core.dll', '7zlaf-cli.exe',
 	'full-changelog.html', 'default-album-art.png',
-	'LICENSE.txt', 'NOTICE.txt', 'LGPL-3.0.txt', 'GPL-3.0.txt', 'Qt6-LGPL-NOTICE.txt',
+	'LICENSE.txt', 'NOTICE.txt',
 	'liblzma-COPYING.0BSD.txt', 'lfreist-hwinfo-MIT.txt', 'PCI-IDS-LICENSE.txt', 'pci.ids-source.txt'
 )) {
 	Check ([bool]($files -match ('(^|\|)' + [regex]::Escape($name) + '$'))) "Missing required native runtime or attribution file: $name"
 }
-$requiredSpdx = @('qtbase-', 'qtimageformats-', 'qtsvg-')
-if (($directories -contains 'translations') -or [bool]($files -match '\.qm$')) {
-	$requiredSpdx += 'qttranslations-'
-}
-foreach ($spdxPrefix in $requiredSpdx) {
-	Check ([bool]($files -match ('(^|\|)' + [regex]::Escape($spdxPrefix) + '[^|]+\.spdx$'))) "Missing required Qt 6 SPDX attribution manifest: $spdxPrefix*.spdx"
+$hasQtPayload = [bool]($files -match '(^|\|)Qt6Widgets\.dll$')
+if ($hasQtPayload) {
+	Check ([bool]($files -match '(^|\|)qwindows\.dll$')) 'Missing required Qt Windows platform plugin platforms\qwindows.dll in Qt MSI payload'
+	foreach ($qtLic in @('LGPL-3.0.txt', 'GPL-3.0.txt', 'Qt6-LGPL-NOTICE.txt')) {
+		Check ([bool]($files -match ('(^|\|)' + [regex]::Escape($qtLic) + '$'))) "Missing Qt license file: $qtLic"
+	}
+	$requiredSpdx = @('qtbase-', 'qtimageformats-', 'qtsvg-')
+	if (($directories -contains 'translations') -or [bool]($files -match '\.qm$')) {
+		$requiredSpdx += 'qttranslations-'
+	}
+	foreach ($spdxPrefix in $requiredSpdx) {
+		$spdxMatches = @($files | Where-Object { $_ -match ('(^|\|)' + [regex]::Escape($spdxPrefix) + '[^|]+\.spdx$') })
+		Check ($spdxMatches.Count -eq 1) "Expected single Qt 6 SPDX attribution manifest for $spdxPrefix*.spdx, found $($spdxMatches.Count)"
+	}
+} else {
+	Check ([bool](-not ($files -match '(^|\|)Qt6.*\.dll$'))) 'Unexpected Qt6*.dll in pure C++23 Ultimate++ Windows MSI payload'
+	Check ([bool](-not ($files -match '(^|\|)qwindows\.dll$'))) 'Unexpected qwindows.dll in pure C++23 Ultimate++ Windows MSI payload'
+	Check ([bool]($files -match '(^|\|)UltimatePP-BSD-2-Clause\.txt$')) 'Missing required UltimatePP-BSD-2-Clause.txt attribution in Ultimate++ Windows MSI payload'
 }
 
 $registry = @(Rows 'SELECT `Key`, `Name`, `Value` FROM `Registry`' 3 | ForEach-Object { $_ -join '|' })
@@ -216,14 +240,25 @@ foreach ($table in @('InstallUISequence', 'InstallExecuteSequence')) {
 	}
 }
 
+$sysDrive = if ($env:SystemDrive) { $env:SystemDrive } else { 'C:' }
+$unpluggedDrive = 'Z:'
+foreach ($letter in [char[]]([int][char]'Z'..[int][char]'G')) {
+	$candDrive = "${letter}:"
+	if (-not (Test-Path -LiteralPath "$candDrive\")) {
+		$unpluggedDrive = $candDrive
+		break
+	}
+}
 $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
 if (-not $localAppData) { $localAppData = $env:LOCALAPPDATA }
 $defaultInstall = Join-Path $localAppData 'Programs\7ZLAF Studio'
 $defaultOutput = Join-Path $env:USERPROFILE 'Music'
 Simulate '' '' '' '' '' $defaultInstall $defaultOutput
-Simulate '' '' '' '' 'D:\Redirected Music' $defaultInstall 'D:\Redirected Music'
-Simulate 'C:\Saved App' 'D:\Saved Audio' '' '' 'D:\Redirected Music' 'C:\Saved App' 'D:\Saved Audio'
-Simulate 'C:\Saved App' 'D:\Saved Audio' 'C:\Override App' 'D:\Override Audio' 'D:\Redirected Music' 'C:\Override App' 'D:\Override Audio'
+Simulate '' '' '' '' "$sysDrive\Redirected Music" $defaultInstall "$sysDrive\Redirected Music"
+Simulate "$sysDrive\Saved App" "$sysDrive\Saved Audio" '' '' "$sysDrive\Redirected Music" "$sysDrive\Saved App" "$sysDrive\Saved Audio"
+Simulate "$sysDrive\Saved App" "$sysDrive\Saved Audio" "$sysDrive\Override App" "$sysDrive\Override Audio" "$sysDrive\Redirected Music" "$sysDrive\Override App" "$sysDrive\Override Audio"
+# Regression test for P1 5.1: saved output folder on an unplugged external drive must pass CostFinalize without Error 1327
+Simulate "$sysDrive\Saved App" "$unpluggedDrive\UnpluggedDrive\7ZLAF Rips" '' '' "$sysDrive\Redirected Music" "$sysDrive\Saved App" "$unpluggedDrive\UnpluggedDrive\7ZLAF Rips"
 
 # Simulate fresh-install defaults (Desktop/StartMenu/Assoc/ContextMenu/CLI on, ADDCLIPATH off, system theme, v6_standard)
 SimulateOptions @{} @{

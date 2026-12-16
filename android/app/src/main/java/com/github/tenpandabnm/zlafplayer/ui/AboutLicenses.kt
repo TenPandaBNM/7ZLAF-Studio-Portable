@@ -9,7 +9,7 @@ internal object AboutLicenses {
     val SUMMARY_LINES: List<String> = listOf(
         "Licences",
         "7ZLAF Player first-party source code and original vector artwork: MIT License " +
-            "(Copyright (c) 2026 TenPandaBNM and 7ZLAF Studio contributors). Caveat: bundled third-party " +
+            "(Copyright (c) 2026 TenPandaBNM, AceHercules1196 and 7ZLAF Studio contributors). Caveat: bundled third-party " +
             "libraries, Android OS runtimes, and third-party media/online content remain under their own terms below.",
         "XZ for Java 1.12 (org.tukaani:xz) - 0BSD (Zero-Clause BSD) / public domain.",
         "AndroidX, Jetpack Compose, Media3 and Kotlin libraries - Apache License 2.0.",

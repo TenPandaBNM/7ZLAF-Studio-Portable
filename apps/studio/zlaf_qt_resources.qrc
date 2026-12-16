@@ -14,5 +14,24 @@
     <file alias="Qt6-LGPL-NOTICE.txt">../../third_party/licenses/Qt6-LGPL-NOTICE.txt</file>
     <file alias="lfreist-hwinfo-MIT.txt">../../third_party/licenses/lfreist-hwinfo-MIT.txt</file>
     <file alias="PCI-IDS-LICENSE.txt">../../third_party/hwinfo/PCI-IDS-LICENSE.txt</file>
+    <file alias="SVGRepo-Orchid-MIT.txt">../../third_party/licenses/SVGRepo-Orchid-MIT.txt</file>
+  </qresource>
+  <qresource prefix="/icons">
+    <file alias="music_player.svg">../../assets/icons/svgrepo/music_player.svg</file>
+    <file alias="play_queue.svg">../../assets/icons/svgrepo/play_queue.svg</file>
+    <file alias="cd_ripper.svg">../../assets/icons/svgrepo/cd_ripper.svg</file>
+    <file alias="single_track.svg">../../assets/icons/svgrepo/single_track.svg</file>
+    <file alias="batch_converter.svg">../../assets/icons/svgrepo/batch_converter.svg</file>
+    <file alias="metadata.svg">../../assets/icons/svgrepo/metadata.svg</file>
+    <file alias="settings.svg">../../assets/icons/svgrepo/settings.svg</file>
+    <file alias="mini_player.svg">../../assets/icons/svgrepo/mini_player.svg</file>
+    <file alias="fullscreen.svg">../../assets/icons/svgrepo/fullscreen.svg</file>
+    <file alias="shuffle.svg">../../assets/icons/svgrepo/shuffle.svg</file>
+    <file alias="prev.svg">../../assets/icons/svgrepo/prev.svg</file>
+    <file alias="play.svg">../../assets/icons/svgrepo/play.svg</file>
+    <file alias="pause.svg">../../assets/icons/svgrepo/pause.svg</file>
+    <file alias="stop.svg">../../assets/icons/stop_square.svg</file>
+    <file alias="next.svg">../../assets/icons/svgrepo/next.svg</file>
+    <file alias="loop.svg">../../assets/icons/svgrepo/loop.svg</file>
   </qresource>
 </RCC>

@@ -34,6 +34,10 @@ class StandardAudioDecoder(private val context: Context) {
             }
             val temporaryNames = listOf(
                 "zlaf-input-" to ".audio",
+                "zlaf-src-" to ".7zlaf",
+                "zlaf-tag-" to ".7zlaf",
+                "zlaf-blob-" to ".tmp",
+                "zlaf-res-" to ".tmp",
                 "zlaf-audio-" to ".pcm",
                 "zlaf-art-" to ".png",
             )
@@ -49,6 +53,12 @@ class StandardAudioDecoder(private val context: Context) {
     }
 
     suspend fun decode(uri: Uri): DecodedAudio {
+        if (uri.scheme == "file") {
+            val directFile = uri.path?.let(::File)?.takeIf { it.isFile && it.canRead() }
+            if (directFile != null) {
+                return decodeFile(directFile)
+            }
+        }
         val input = File.createTempFile("zlaf-input-", ".audio", context.cacheDir)
         try {
             val source = context.contentResolver.openInputStream(uri)
@@ -109,13 +119,14 @@ class StandardAudioDecoder(private val context: Context) {
             if (k is String && v is String && v.isNotBlank()) existingTags[k] = v
         }
         var art = base.metadata["art_bytes"] as? ByteArray
-        extractRetrieverMetadata(input, existingTags)?.let { if (art == null) art = it }
+        extractRetrieverMetadata(input, existingTags, needArtwork = art == null)?.let { if (art == null) art = it }
         return base.copy(metadata = mapOf("tags" to existingTags, "art_bytes" to art))
     }
 
     private fun extractRetrieverMetadata(
         input: File,
         tagsOut: MutableMap<String, String>,
+        needArtwork: Boolean = true,
     ): ByteArray? {
         val retriever = MediaMetadataRetriever()
         return try {
@@ -135,7 +146,11 @@ class StandardAudioDecoder(private val context: Context) {
                     ?.takeIf { it.isNotBlank() && !tagsOut.containsKey(key) }
                     ?.let { tagsOut[key] = it }
             }
-            retriever.embeddedPicture?.takeIf { it.isNotEmpty() }
+            if (needArtwork) {
+                retriever.embeddedPicture?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
         } catch (_: Exception) {
             null
         } finally {
@@ -234,6 +249,7 @@ class StandardAudioDecoder(private val context: Context) {
             var inputDone = false
             var outputDone = false
 
+            val codecScratch = CodecScratchBuffers()
             BufferedOutputStream(output.outputStream(), 65536).use { pcmOut ->
                 while (!outputDone) {
                     checkCancelled()
@@ -288,6 +304,7 @@ class StandardAudioDecoder(private val context: Context) {
                                             byteLen = bufferInfo.size,
                                             srcEncoding = activePcmEncoding,
                                             dstSampleWidth = targetSampleWidth,
+                                            scratch = codecScratch,
                                             out = pcmOut,
                                         )
                                     }
@@ -314,7 +331,7 @@ class StandardAudioDecoder(private val context: Context) {
 
             val tags = LinkedHashMap<String, String>()
             flacProbe?.tags?.forEach { (k, v) -> tags[k] = v }
-            val retrieverArt = extractRetrieverMetadata(input, tags)
+            val retrieverArt = extractRetrieverMetadata(input, tags, needArtwork = flacProbe?.artwork == null)
             val artwork = flacProbe?.artwork ?: retrieverArt
 
             return DecodedAudio(
@@ -342,23 +359,40 @@ class StandardAudioDecoder(private val context: Context) {
         }
     }
 
+    private class CodecScratchBuffers {
+        var raw = ByteArray(65536)
+        var conv = ByteArray(98304)
+
+        fun ensureRaw(minSize: Int): ByteArray {
+            if (raw.size < minSize) raw = ByteArray(maxOf(minSize, raw.size * 2))
+            return raw
+        }
+
+        fun ensureConv(minSize: Int): ByteArray {
+            if (conv.size < minSize) conv = ByteArray(maxOf(minSize, conv.size * 2))
+            return conv
+        }
+    }
+
     private fun writeCodecBufferAsTargetPcm(
         src: ByteBuffer,
         byteLen: Int,
         srcEncoding: Int,
         dstSampleWidth: Int,
+        scratch: CodecScratchBuffers,
         out: BufferedOutputStream,
     ) {
-        val raw = ByteArray(byteLen)
-        src.get(raw)
+        val raw = scratch.ensureRaw(byteLen)
+        src.get(raw, 0, byteLen)
         when (srcEncoding) {
             AudioFormat.ENCODING_PCM_16BIT -> {
                 if (dstSampleWidth == 2) {
-                    out.write(raw)
+                    out.write(raw, 0, byteLen)
                 } else {
-                    val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+                    val bb = ByteBuffer.wrap(raw, 0, byteLen).order(ByteOrder.LITTLE_ENDIAN)
                     val samples = byteLen / 2
-                    val conv = ByteArray(samples * dstSampleWidth)
+                    val outLen = samples * dstSampleWidth
+                    val conv = scratch.ensureConv(outLen)
                     var p = 0
                     repeat(samples) {
                         val s16 = bb.short.toInt()
@@ -375,16 +409,18 @@ class StandardAudioDecoder(private val context: Context) {
                             conv[p++] = (s32 ushr 24).toByte()
                         }
                     }
-                    out.write(conv)
+                    out.write(conv, 0, outLen)
                 }
             }
             AudioFormat.ENCODING_PCM_FLOAT -> {
-                val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+                val bb = ByteBuffer.wrap(raw, 0, byteLen).order(ByteOrder.LITTLE_ENDIAN)
                 val samples = byteLen / 4
-                val conv = ByteArray(samples * dstSampleWidth)
+                val outLen = samples * dstSampleWidth
+                val conv = scratch.ensureConv(outLen)
                 var p = 0
                 repeat(samples) {
-                    val f = bb.float.toDouble().coerceIn(-1.0, 1.0)
+                    val rawF = bb.float
+                    val f = if (rawF.isFinite()) rawF.toDouble().coerceIn(-1.0, 1.0) else 0.0
                     when (dstSampleWidth) {
                         2 -> {
                             val q = (f * 32768.0).roundToInt().coerceIn(-32768, 32767)
@@ -407,14 +443,15 @@ class StandardAudioDecoder(private val context: Context) {
                         }
                     }
                 }
-                out.write(conv)
+                out.write(conv, 0, outLen)
             }
             ENCODING_PCM_24BIT_PACKED_Compat -> {
                 if (dstSampleWidth == 3) {
-                    out.write(raw)
+                    out.write(raw, 0, byteLen)
                 } else {
                     val samples = byteLen / 3
-                    val conv = ByteArray(samples * dstSampleWidth)
+                    val outLen = samples * dstSampleWidth
+                    val conv = scratch.ensureConv(outLen)
                     var r = 0
                     var p = 0
                     repeat(samples) {
@@ -434,16 +471,17 @@ class StandardAudioDecoder(private val context: Context) {
                             conv[p++] = (s32 ushr 24).toByte()
                         }
                     }
-                    out.write(conv)
+                    out.write(conv, 0, outLen)
                 }
             }
             ENCODING_PCM_32BIT_Compat -> {
                 if (dstSampleWidth == 4) {
-                    out.write(raw)
+                    out.write(raw, 0, byteLen)
                 } else {
-                    val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+                    val bb = ByteBuffer.wrap(raw, 0, byteLen).order(ByteOrder.LITTLE_ENDIAN)
                     val samples = byteLen / 4
-                    val conv = ByteArray(samples * dstSampleWidth)
+                    val outLen = samples * dstSampleWidth
+                    val conv = scratch.ensureConv(outLen)
                     var p = 0
                     repeat(samples) {
                         val s32 = bb.int
@@ -458,17 +496,18 @@ class StandardAudioDecoder(private val context: Context) {
                             conv[p++] = (s16 ushr 8).toByte()
                         }
                     }
-                    out.write(conv)
+                    out.write(conv, 0, outLen)
                 }
             }
             AudioFormat.ENCODING_PCM_8BIT -> {
                 if (dstSampleWidth == 1) {
-                    out.write(raw)
+                    out.write(raw, 0, byteLen)
                 } else {
-                    val conv = ByteArray(byteLen * dstSampleWidth)
+                    val outLen = byteLen * dstSampleWidth
+                    val conv = scratch.ensureConv(outLen)
                     var p = 0
-                    for (b in raw) {
-                        val s8 = (b.toInt() and 0xff) - 128
+                    for (idx in 0 until byteLen) {
+                        val s8 = (raw[idx].toInt() and 0xff) - 128
                         when (dstSampleWidth) {
                             2 -> {
                                 val s16 = s8 shl 8
@@ -491,7 +530,7 @@ class StandardAudioDecoder(private val context: Context) {
                             else -> throw IOException("Unsupported target sample width: $dstSampleWidth")
                         }
                     }
-                    out.write(conv)
+                    out.write(conv, 0, outLen)
                 }
             }
             else -> throw IOException("Unsupported PCM output encoding from MediaCodec: $srcEncoding")

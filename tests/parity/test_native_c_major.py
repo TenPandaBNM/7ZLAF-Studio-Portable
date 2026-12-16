@@ -23,6 +23,47 @@ for _p in (str(PARITY_DIR), str(PREVIEW_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+try:
+    import PySide6.QtCore  # noqa: F401
+except ModuleNotFoundError:
+    import types
+
+    class _StubSignal:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+    class _StubQThread:
+        pass
+
+    _pyside6 = types.ModuleType("PySide6")
+    _qtcore = types.ModuleType("PySide6.QtCore")
+    _qtcore.QThread = _StubQThread
+    _qtcore.Signal = _StubSignal
+    _pyside6.QtCore = _qtcore
+    sys.modules["PySide6"] = _pyside6
+    sys.modules["PySide6.QtCore"] = _qtcore
+
+try:
+    import sounddevice  # noqa: F401
+except (ModuleNotFoundError, OSError):
+    import types
+
+    sys.modules["sounddevice"] = types.ModuleType("sounddevice")
+
+try:
+    import tkinter  # noqa: F401
+except ModuleNotFoundError:
+    import types
+
+    _tk = types.ModuleType("tkinter")
+    for _sub in ("filedialog", "messagebox", "simpledialog", "ttk"):
+        _mod = types.ModuleType(f"tkinter.{_sub}")
+        setattr(_tk, _sub, _mod)
+        sys.modules[f"tkinter.{_sub}"] = _mod
+    for _cls in ("Tk", "Toplevel", "Frame", "Canvas", "StringVar", "BooleanVar", "IntVar", "DoubleVar"):
+        setattr(_tk, _cls, type(_cls, (), {}))
+    sys.modules["tkinter"] = _tk
+
 from low_end_encoder import (
     ENCODER_BACKEND_CLASSIC,
     ENCODER_BACKEND_V6_EXPERIMENTAL,
@@ -103,7 +144,7 @@ def _make_valid_png_bytes() -> bytes:
 
 class NativeCMajorParityTests(unittest.TestCase):
     def test_native_version_and_v6_labels(self):
-        self.assertEqual(native_version(), "0.0.6.1-beta4")
+        self.assertEqual(native_version(), "0.0.6.1-beta5")
         expected = {
             ENCODER_BACKEND_V6_STANDARD: "V6 - Standard (8 Threads mode)",
             ENCODER_BACKEND_V6_POTATO: "V6 - Potato (1 Thread Mode)",
@@ -314,18 +355,48 @@ class NativeCMajorParityTests(unittest.TestCase):
 
         self.assertTrue(audio_spectrum._HAS_NATIVE_SPECTRUM)
 
-        def numpy_ref_db(arr: np.ndarray, sr: int) -> np.ndarray:
-            if arr.ndim == 1:
-                arr = arr[:, None]
-            win = np.hanning(len(arr))
-            freqs = np.fft.rfftfreq(len(arr), 1.0 / sr)
+        def numpy_ref_db(arr: np.ndarray, sr: int, floor_db: float = -72.0) -> np.ndarray:
+            arr64 = np.asarray(arr, dtype=np.float64)
+            if arr64.ndim == 1:
+                arr64 = arr64[:, None]
+            arr64 = np.where(np.isfinite(arr64), arr64, 0.0)
+            n_frames = len(arr64)
+            win = np.hanning(n_frames)
             edges = np.geomspace(20.0, min(20000.0, sr / 2.0), 16)
-            bins = np.searchsorted(freqs, edges)
-            centered = arr - arr.mean(axis=0)
+            centered = arr64 - arr64.mean(axis=0)
             amp = np.abs(np.fft.rfft(centered * win[:, None], axis=0)) * (2.0 / win.sum())
-            peak = amp.max(axis=1)
-            bands = np.array([peak[s:e].max() if e > s else 0.0 for s, e in zip(bins, bins[1:])])
-            return np.clip(20.0 * np.log10(np.maximum(bands, 10.0 ** (-72.0 / 20.0))), -72.0, 0.0)
+            magnitudes = amp.max(axis=1)
+            magnitudes[0] = 0.0
+            n_bins = n_frames // 2 + 1
+            min_power = 10.0 ** (floor_db / 10.0)
+            out = np.full(15, floor_db, dtype=np.float64)
+            for b in range(15):
+                k_lo = max(1.0, float(edges[b]) * n_frames / float(sr))
+                k_hi = min(n_frames / 2.0, float(edges[b + 1]) * n_frames / float(sr))
+                if k_hi <= k_lo:
+                    continue
+                span = k_hi - k_lo
+                if span < 1.0:
+                    k_c = 0.5 * (k_lo + k_hi)
+                    k0 = int(max(1.0, math.floor(k_c)))
+                    k1 = min(k0 + 1, n_bins - 1)
+                    frac = k_c - k0
+                    p0 = float(magnitudes[k0] ** 2) if 0 < k0 < n_bins else 0.0
+                    p1 = float(magnitudes[k1] ** 2) if 0 < k1 < n_bins else 0.0
+                    band_power = (1.0 - frac) * p0 + frac * p1
+                else:
+                    k_lo_i = int(math.floor(k_lo))
+                    k_hi_i = int(math.floor(k_hi))
+                    w_lo = 1.0 - (k_lo - k_lo_i)
+                    w_hi = k_hi - k_hi_i
+                    band_power = w_lo * (float(magnitudes[k_lo_i] ** 2) if 0 < k_lo_i < n_bins else 0.0)
+                    if k_lo_i + 1 < min(k_hi_i, n_bins):
+                        band_power += float(np.sum(magnitudes[k_lo_i + 1 : min(k_hi_i, n_bins)] ** 2))
+                    if 0 < k_hi_i < n_bins:
+                        band_power += w_hi * float(magnitudes[k_hi_i] ** 2)
+                    band_power /= span
+                out[b] = float(np.clip(10.0 * math.log10(max(band_power, min_power)), floor_db, 0.0))
+            return out
 
         for frames, sr in ((4096, 44100), (3000, 48000), (4099, 96000)):
             t = np.arange(frames, dtype=np.float32) / float(sr)
@@ -347,7 +418,7 @@ class NativeCMajorParityTests(unittest.TestCase):
             ]
             levels = audio_spectrum.spectrum_levels(py_samples, 48000)
             self.assertEqual(len(levels), 15)
-            self.assertGreater(max(levels), 90.0)
+            self.assertGreater(max(levels), 70.0)
         finally:
             audio_spectrum.np = saved_np
 

@@ -1,6 +1,10 @@
 *.sh text eol=lf
 *.desktop text eol=lf
 *.appdata.xml text eol=lf
+*.metainfo.xml text eol=lf
+packaging/linux/*.yaml text eol=lf
+packaging/linux/flatpak/*.xml text eol=lf
 packaging/linux/flatpak/zlaf-studio-launcher text eol=lf
 packaging/linux/appimage/AppRun text eol=lf
 android/gradlew text eol=lf
+

@@ -470,10 +470,14 @@ void ManualMetadataSearchWidget::clear_results(const QString &message) {
     update_buttons();
 }
 
+void ManualMetadataSearchWidget::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    update_buttons();
+}
+
 void ManualMetadataSearchWidget::update_buttons() {
     if (!isVisible()) return;
-    const bool busy = media_->has_job(QStringLiteral("Task")) ||
-                      media_->has_job(QStringLiteral("ManualArtPreview"));
+    const bool busy = media_->has_job(QStringLiteral("Task"));
     setEnabledIfChanged(query_edit_, !busy);
     setEnabledIfChanged(provider_combo_, !busy);
     setEnabledIfChanged(search_button_, !busy);
@@ -868,7 +872,16 @@ DiscPage::DiscPage(
         if (!updating_metadata_ui_ && toc_) apply_inline_manual_edits();
     });
     connect(table_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *it) {
-        if (!updating_metadata_ui_ && toc_ && it && it->column() == 3) apply_inline_manual_edits();
+        if (!updating_metadata_ui_ && toc_ && it && it->column() == 3) {
+            const int r = it->row();
+            if (r >= 0) {
+                if (static_cast<size_t>(r) >= track_title_user_dirty_.size()) {
+                    track_title_user_dirty_.resize(std::max<size_t>(toc_->tracks.size(), static_cast<size_t>(r + 1)), false);
+                }
+                track_title_user_dirty_[static_cast<size_t>(r)] = true;
+            }
+            apply_inline_manual_edits();
+        }
     });
 
     cancel_button_ = new QPushButton(QStringLiteral("Cancel operation"));
@@ -928,7 +941,7 @@ bool DiscPage::profile_should_be_enabled(bool busy) const {
 void DiscPage::update_format_ui() {
     const bool is_7z = selected_output_format() == QStringLiteral("7zlaf");
     const bool is_fast = selected_read_mode() == QStringLiteral("fast");
-    const bool busy = media_->has_job(QStringLiteral("Task")) || media_->has_job(QStringLiteral("DiscMonitor"));
+    const bool busy = media_->has_job(QStringLiteral("Task"));
     const bool prof_en = profile_should_be_enabled(busy);
     profile_->setEnabled(prof_en);
     profile_label_->setEnabled(prof_en);
@@ -958,9 +971,14 @@ void DiscPage::update_format_ui() {
     }
 }
 
+void DiscPage::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    update_buttons();
+}
+
 void DiscPage::update_buttons() {
     if (!isVisible()) return;
-    const bool busy = media_->has_job(QStringLiteral("Task")) || media_->has_job(QStringLiteral("DiscMonitor"));
+    const bool busy = media_->has_job(QStringLiteral("Task"));
     for (auto *b : buttons_) setEnabledIfChanged(b, !busy);
     setEnabledIfChanged(drives_, !busy);
     setEnabledIfChanged(read_mode_, !busy);
@@ -975,7 +993,6 @@ void DiscPage::update_buttons() {
     setEnabledIfChanged(manual_search_toggle_, !busy);
     setEnabledIfChanged(cancel_button_, busy || media_->has_job(QStringLiteral("ManualArtPreview")));
     manual_search_->update_buttons();
-    if (on_disc_state_changed_) on_disc_state_changed_();
 }
 
 void DiscPage::select_drive(const QString &device) {
@@ -1002,6 +1019,7 @@ void DiscPage::clear_disc(const QString &device) {
     artist_user_dirty_ = false;
     album_user_dirty_ = false;
     year_user_dirty_ = false;
+    track_title_user_dirty_.clear();
 
     updating_metadata_ui_ = true;
     artist_entry_->clear();
@@ -1084,7 +1102,14 @@ void DiscPage::apply_manual_metadata(const OnlineMetadataCandidate &cand, const 
         hydrated_ = HydratedTrackMeta{};
         hydrated_.generation_id = gen;
         hydrator_->merge_online(hydrated_, applied, artwork, gen);
-        hydrator_->mark_user_edited(hydrated_, true, true, true, true, !artwork.isEmpty());
+        hydrator_->mark_user_edited(
+            hydrated_,
+            !applied.tracks.empty(),
+            !applied.artist.isEmpty(),
+            !applied.album.isEmpty(),
+            !applied.year.isEmpty(),
+            !artwork.isEmpty()
+        );
         applied.artist = hydrated_.artist.value;
         applied.album = hydrated_.album.value;
         applied.year = hydrated_.year.value;
@@ -1105,9 +1130,10 @@ void DiscPage::apply_manual_metadata(const OnlineMetadataCandidate &cand, const 
     artist_entry_->setText(applied.artist);
     album_entry_->setText(applied.album);
     year_entry_->setText(applied.year);
-    artist_user_dirty_ = false;
-    album_user_dirty_ = false;
-    year_user_dirty_ = false;
+    artist_user_dirty_ = !applied.artist.isEmpty();
+    album_user_dirty_ = !applied.album.isEmpty();
+    year_user_dirty_ = !applied.year.isEmpty();
+    track_title_user_dirty_.assign(static_cast<size_t>(table_->rowCount()), !applied.tracks.empty());
     for (int row = 0; row < table_->rowCount(); ++row) {
         const QString t = (static_cast<size_t>(row) < applied.tracks.size()) ? applied.tracks[static_cast<size_t>(row)].title : QString();
         auto *it = new QTableWidgetItem(t);
@@ -1164,6 +1190,7 @@ void DiscPage::disc_loaded(const CdDiscToc &toc, bool auto_queue) {
     artist_user_dirty_ = false;
     album_user_dirty_ = false;
     year_user_dirty_ = false;
+    track_title_user_dirty_.assign(toc.tracks.size(), false);
 
     updating_metadata_ui_ = true;
     artist_entry_->clear();
@@ -1371,6 +1398,15 @@ void DiscPage::display_metadata(const CdDiscToc &toc, const OnlineMetadataCandid
     setTextIfCleanAndUnfocused(year_entry_, applied.year, &year_user_dirty_);
     if (!table_is_editing(table_)) {
         for (size_t row = 0; row < toc.tracks.size(); ++row) {
+            const bool row_dirty = row < track_title_user_dirty_.size() && track_title_user_dirty_[row];
+            if (row_dirty) {
+                if (auto *existing = table_->item(static_cast<int>(row), 3)) {
+                    if (disc_meta_result_ && row < disc_meta_result_->tracks.size()) {
+                        disc_meta_result_->tracks[row].title = existing->text().trimmed();
+                    }
+                }
+                continue;
+            }
             const QString ttl = (row < res.tracks.size()) ? res.tracks[row].title : QString();
             auto *it = new QTableWidgetItem(ttl);
             it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable);
@@ -2244,6 +2280,11 @@ void ConversionPage::refresh_encoder_notice() {
     update_buttons();
 }
 
+void ConversionPage::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    update_buttons();
+}
+
 void ConversionPage::update_buttons() {
     const bool busy = media_->has_job(QStringLiteral("Task"));
     /* Override checkbox lives in Settings; keep artist/album/year enablement in sync even
@@ -2278,7 +2319,13 @@ void ConversionPage::browse_source() {
         if (dir.isEmpty()) return;
         source_->setText(QDir::toNativeSeparators(dir));
         if (output_->text().trimmed().isEmpty()) {
-            output_->setText(QDir::toNativeSeparators(dir + QStringLiteral(" - 7ZLAF")));
+            if (has_configured_default_output_folder()) {
+                output_->setText(QDir::toNativeSeparators(
+                    QDir(default_output_folder()).filePath(QFileInfo(dir).fileName() + QStringLiteral(" - 7ZLAF"))
+                ));
+            } else {
+                output_->setText(QDir::toNativeSeparators(dir + QStringLiteral(" - 7ZLAF")));
+            }
         }
         if (hydrator_) {
             const uint64_t gen = hydrator_->begin_session();
@@ -2305,7 +2352,8 @@ void ConversionPage::browse_source() {
         if (file.isEmpty()) return;
         source_->setText(QDir::toNativeSeparators(file));
         const QFileInfo fi(file);
-        output_->setText(QDir::toNativeSeparators(fi.dir().filePath(fi.completeBaseName() + QStringLiteral(".7ZLAF"))));
+        const QDir base_out_dir = has_configured_default_output_folder() ? QDir(default_output_folder()) : fi.dir();
+        output_->setText(QDir::toNativeSeparators(base_out_dir.filePath(fi.completeBaseName() + QStringLiteral(".7ZLAF"))));
         title_user_dirty_ = false;
         artist_user_dirty_ = false;
         album_user_dirty_ = false;
@@ -2455,7 +2503,14 @@ void ConversionPage::apply_manual_metadata(const OnlineMetadataCandidate &cand, 
         hydrated_ = HydratedTrackMeta{};
         hydrated_.generation_id = gen;
         hydrator_->merge_online(hydrated_, cand, artwork, gen);
-        hydrator_->mark_user_edited(hydrated_, true, true, true, true, !artwork.isEmpty());
+        hydrator_->mark_user_edited(
+            hydrated_,
+            !cand.title.isEmpty(),
+            !cand.artist.isEmpty(),
+            !cand.album.isEmpty(),
+            !cand.year.isEmpty(),
+            !artwork.isEmpty()
+        );
         applied.title = hydrated_.title.value;
         applied.artist = hydrated_.artist.value;
         applied.album = hydrated_.album.value;
@@ -2502,7 +2557,10 @@ void ConversionPage::start_encode() {
     const QString backend_id = selected_encoder_backend();
     const QString eff_profile = resolve_effective_encoder_profile(backend_id, profile_->currentText());
     const bool want_art = !embed_art_ || embed_art_->isChecked();
-    const bool sidecar_on = QSettings().value(QStringLiteral("conversion/sidecar_cover_art"), false).toBool();
+    QSettings *eff_settings = active_studio_settings();
+    const bool sidecar_on = eff_settings
+        ? eff_settings->value(QStringLiteral("conversion/sidecar_cover_art"), false).toBool()
+        : QSettings().value(QStringLiteral("conversion/sidecar_cover_art"), false).toBool();
     const bool want_override = !batch_ || (override_tags_ && override_tags_->isChecked());
     const bool want_online_missing = batch_ && online_missing_ && online_missing_->isChecked();
     const bool rec = batch_ && recursive_ && recursive_->isChecked();
@@ -2943,6 +3001,11 @@ MetadataPage::MetadataPage(
     update_buttons();
 }
 
+void MetadataPage::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    update_buttons();
+}
+
 void MetadataPage::update_buttons() {
     if (!isVisible()) return;
     const bool busy = media_->has_job(QStringLiteral("Task"));
@@ -2965,7 +3028,8 @@ void MetadataPage::load_source(const QString &path) {
     const QFileInfo fi(path);
     if (!fi.exists()) return;
     source_->setText(QDir::toNativeSeparators(fi.absoluteFilePath()));
-    output_->setText(QDir::toNativeSeparators(fi.dir().filePath(fi.completeBaseName() + QStringLiteral(" (edited).7ZLAF"))));
+    const QDir meta_out_dir = has_configured_default_output_folder() ? QDir(default_output_folder()) : fi.dir();
+    output_->setText(QDir::toNativeSeparators(meta_out_dir.filePath(fi.completeBaseName() + QStringLiteral(" (edited).7ZLAF"))));
     artwork_->clear();
     remove_art_->setChecked(false);
 
@@ -3244,6 +3308,11 @@ void EncoderBenchmarkPanel::refresh_encoder_version_labels(const QString &backen
         "verification using the selected encoder backend above (%2 provenance). Produces a 1-10 score from reference speed/compression "
         "anchors and writes raw text + JSON logs locally (never uploaded)."
     ).arg(container, gen));
+}
+
+void EncoderBenchmarkPanel::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    update_buttons();
 }
 
 void EncoderBenchmarkPanel::update_buttons() {

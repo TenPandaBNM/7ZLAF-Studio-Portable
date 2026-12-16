@@ -32,6 +32,16 @@ def _make_minimal_pe64() -> bytes:
     return bytes(buf)
 
 
+def _make_minimal_elf64() -> bytes:
+    buf = bytearray(64)
+    buf[0:4] = b"\x7fELF"
+    buf[4] = 2  # ELFCLASS64
+    buf[5] = 1  # ELFDATA2LSB
+    buf[6] = 1  # EV_CURRENT
+    struct.pack_into("<H", buf, 18, 0x3E)  # EM_X86_64
+    return bytes(buf)
+
+
 def _make_clean_apk(path: Path) -> None:
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("META-INF/LICENSE.txt", "Apache License, Version 2.0\n")
@@ -46,6 +56,25 @@ class AuditArtifactsTests(unittest.TestCase):
             (stage / "platforms" / "qoffscreen.dll").write_bytes(pe_stub)
             errs = audit_artifacts.validate_windows_msi_stage_platforms(stage)
             self.assertTrue(any("qwindows.dll" in e for e in errs))
+
+    def test_upp_qt_free_msi_stage_validates_cleanly_and_requires_bsd2_notice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "msi-stage-upp"
+            (stage / "licenses").mkdir(parents=True)
+            pe_stub = _make_minimal_pe64()
+            (stage / "7ZLAF-Studio.exe").write_bytes(pe_stub)
+            (stage / "7zlaf_core.dll").write_bytes(pe_stub)
+            # Missing UltimatePP-BSD-2-Clause.txt is flagged
+            errs_missing = audit_artifacts.validate_windows_msi_stage_platforms(stage)
+            self.assertTrue(any("UltimatePP-BSD-2-Clause.txt" in e for e in errs_missing))
+            # Adding UltimatePP-BSD-2-Clause.txt yields 0 platform errors and 0 needs-review rows
+            (stage / "licenses" / "UltimatePP-BSD-2-Clause.txt").write_text(
+                "BSD 2-Clause License (Ultimate++)\n", encoding="utf-8"
+            )
+            self.assertEqual(audit_artifacts.validate_windows_msi_stage_platforms(stage), [])
+            rows = {Path(r["file"]).name: r for r in audit_artifacts.scan_windows_msi_stage(stage, stage)}
+            self.assertEqual(rows["7ZLAF-Studio.exe"]["status"], "verified-first-party-0bsd-mit-bsd2-static")
+            self.assertEqual(rows["UltimatePP-BSD-2-Clause.txt"]["status"], "bundled-license-or-spdx-notice")
 
     def test_qt6_virtualkeyboard_and_tainted_binaries_flagged_before_prefix_allowlist(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -62,6 +91,54 @@ class AuditArtifactsTests(unittest.TestCase):
             self.assertIn("known_copyleft_name", rows["Qt6VirtualKeyboard.dll"]["hits"])
             self.assertEqual(rows["7ZLAF-Studio.exe"]["status"], "needs-review")
             self.assertIn("nonfree_flag", rows["7ZLAF-Studio.exe"]["hits"])
+
+    def test_linux_stage_classifies_wayland_qt_and_flags_x11_or_copyleft(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "linux-stage"
+            (stage / "usr" / "bin").mkdir(parents=True)
+            (stage / "usr" / "lib").mkdir(parents=True)
+            (stage / "usr" / "plugins" / "platforms").mkdir(parents=True)
+            (stage / "usr" / "share" / "licenses" / "7zlaf-studio").mkdir(parents=True)
+            elf_stub = _make_minimal_elf64()
+
+            (stage / "usr" / "bin" / "7zlaf-studio").write_bytes(elf_stub)
+            (stage / "usr" / "lib" / "libQt6Core.so.6").write_bytes(elf_stub)
+            (stage / "usr" / "lib" / "libwebp.so.7").write_bytes(elf_stub)
+            (stage / "usr" / "plugins" / "platforms" / "libqwayland-generic.so").write_bytes(elf_stub)
+            (stage / "usr" / "plugins" / "platforms" / "libqxcb.so").write_bytes(elf_stub)
+            (stage / "usr" / "lib" / "libQt6VirtualKeyboard.so.6").write_bytes(elf_stub)
+            (stage / "usr" / "share" / "licenses" / "7zlaf-studio" / "qtbase-6.12.1.spdx").write_text(
+                "SPDXVersion: SPDX-2.3\n", encoding="utf-8"
+            )
+
+            rows = {Path(r["file"]).name: r for r in audit_artifacts.scan_linux_stage(stage, stage)}
+            self.assertEqual(rows["7zlaf-studio"]["status"], "verified-first-party-0bsd-mit-static")
+            self.assertEqual(rows["libQt6Core.so.6"]["status"], "verified-lgpl-3.0-dynamic-qt6")
+            self.assertEqual(rows["libqwayland-generic.so"]["status"], "verified-lgpl-3.0-dynamic-qt6")
+            self.assertEqual(rows["libwebp.so.7"]["status"], "verified-permissive-linux-leaf")
+            self.assertEqual(rows["qtbase-6.12.1.spdx"]["status"], "bundled-license-or-spdx-notice")
+            self.assertEqual(rows["libqxcb.so"]["status"], "needs-review")
+            self.assertEqual(rows["libQt6VirtualKeyboard.so.6"]["status"], "needs-review")
+
+    def test_linux_upp_qt_free_stage_classifies_bsd2_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "linux-stage-upp"
+            (stage / "usr" / "bin").mkdir(parents=True)
+            (stage / "usr" / "share" / "licenses" / "7zlaf-studio").mkdir(parents=True)
+            elf_stub = _make_minimal_elf64()
+            (stage / "usr" / "bin" / "7zlaf-studio").write_bytes(elf_stub)
+            (stage / "usr" / "bin" / "7zlaf-cli").write_bytes(elf_stub)
+            (stage / "usr" / "share" / "licenses" / "7zlaf-studio" / "UltimatePP-BSD-2-Clause.txt").write_text(
+                "BSD 2-Clause License (Ultimate++)\n", encoding="utf-8"
+            )
+            (stage / "usr" / "share" / "licenses" / "7zlaf-studio" / "SVGRepo-Orchid-MIT.txt").write_text(
+                "MIT License (Icons from SVG Repo)\n", encoding="utf-8"
+            )
+            rows = {Path(r["file"]).name: r for r in audit_artifacts.scan_linux_stage(stage, stage)}
+            self.assertEqual(rows["7zlaf-studio"]["status"], "verified-first-party-0bsd-mit-bsd2-static")
+            self.assertEqual(rows["7zlaf-cli"]["status"], "verified-first-party-0bsd-mit-static")
+            self.assertEqual(rows["UltimatePP-BSD-2-Clause.txt"]["status"], "bundled-license-or-spdx-notice")
+            self.assertEqual(rows["SVGRepo-Orchid-MIT.txt"]["status"], "bundled-license-or-spdx-notice")
 
     def test_cli_exits_nonzero_on_needs_review_and_missing_stage(self):
         script = SCRIPTS_DIR / "audit_artifacts.py"

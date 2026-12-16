@@ -84,6 +84,7 @@ PreviewWindow::PreviewWindow(QSettings *custom_settings, QWidget *parent)
     connect(media_, &MediaController::status, this, &PreviewWindow::report_media_status);
     connect(media_, &MediaController::job_failed, this, &PreviewWindow::report_media_error);
     connect(media_, &MediaController::changed, this, &PreviewWindow::refresh_playback);
+    connect(media_, &MediaController::changed, this, &PreviewWindow::refresh_player_cd_panel);
     connect(media_, &MediaController::track_loaded, this, &PreviewWindow::display_track);
     connect(media_, &MediaController::spectrum_updated, this, [this](const std::array<int, 15> &levels) {
         if (main_spectrum_ && main_spectrum_->isVisible()) {
@@ -164,15 +165,32 @@ PreviewWindow::PreviewWindow(QSettings *custom_settings, QWidget *parent)
     navigation_->setFixedWidth(190);
     navigation_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     const QStringList nav_items = {
-        QStringLiteral("\u266B  Music player"),
-        QStringLiteral("\u2261  Play queue"),
-        QStringLiteral("\u25CE  CD ripper"),
-        QStringLiteral("\u266A  Single track"),
-        QStringLiteral("\u229E  Batch converter"),
-        QStringLiteral("\u270E  Metadata")
+        QStringLiteral("Music player"),
+        QStringLiteral("Play queue"),
+        QStringLiteral("CD ripper"),
+        QStringLiteral("Single track"),
+        QStringLiteral("Batch converter"),
+        QStringLiteral("Metadata")
     };
-    for (const QString &label : nav_items) {
-        navigation_->addItem(label);
+    const QStringList nav_icons = {
+        QStringLiteral(":/icons/music_player.svg"),
+        QStringLiteral(":/icons/play_queue.svg"),
+        QStringLiteral(":/icons/cd_ripper.svg"),
+        QStringLiteral(":/icons/single_track.svg"),
+        QStringLiteral(":/icons/batch_converter.svg"),
+        QStringLiteral(":/icons/metadata.svg")
+    };
+    for (int i = 0; i < nav_items.size(); ++i) {
+        auto *item = new QListWidgetItem(nav_items[i]);
+        const QIcon ico(nav_icons[i]);
+        if (!ico.isNull()) {
+            item->setIcon(ico);
+            if (i < static_cast<int>(tab_buttons_.size())) {
+                tab_buttons_[static_cast<size_t>(i)]->setIcon(ico);
+                tab_buttons_[static_cast<size_t>(i)]->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+            }
+        }
+        navigation_->addItem(item);
     }
 
     pages_ = new QStackedWidget();
@@ -1623,7 +1641,11 @@ AppearanceDialog *PreviewWindow::create_about_dialog_instance() {
     lic_title->setObjectName(QStringLiteral("sectionTitle"));
     layout->addWidget(lic_title);
 
-    auto *lic_label = new QLabel(QString::fromUtf8(zlaf_license_notice()), dialog);
+    auto *lic_label = new QLabel(
+        QString::fromUtf8(zlaf_license_notice()) +
+            QStringLiteral("\n\nIcons from SVG Repo (https://www.svgrepo.com): Orchid Line Interface Icons by Orchid (MIT License; see SVGRepo-Orchid-MIT.txt)."),
+        dialog
+    );
     lic_label->setObjectName(QStringLiteral("aboutLicenses"));
     lic_label->setWordWrap(true);
     lic_label->setTextFormat(Qt::PlainText);
@@ -1694,7 +1716,7 @@ AppearanceDialog *PreviewWindow::create_changelog_dialog_instance(QWidget *paren
 
 AppearanceDialog *PreviewWindow::create_licenses_dialog_instance(QWidget *parent_widget) {
     struct LicenseDoc { const char *label; const char *resource; };
-    static const std::array<LicenseDoc, 8> kDocs = {{
+    static const std::array<LicenseDoc, 9> kDocs = {{
         {"7ZLAF Studio - MIT License (LICENSE)", ":/licenses/LICENSE.txt"},
         {"Project caveats and third-party notices (NOTICE)", ":/licenses/NOTICE.txt"},
         {"Qt 6 LGPL notice and relinking", ":/licenses/Qt6-LGPL-NOTICE.txt"},
@@ -1703,6 +1725,7 @@ AppearanceDialog *PreviewWindow::create_licenses_dialog_instance(QWidget *parent
         {"liblzma - 0BSD", ":/licenses/liblzma-COPYING.0BSD.txt"},
         {"lfreist/hwinfo - MIT", ":/licenses/lfreist-hwinfo-MIT.txt"},
         {"PCI ID database - BSD-3-Clause", ":/licenses/PCI-IDS-LICENSE.txt"},
+        {"Icons from SVG Repo (Orchid Line Interface Icons) - MIT", ":/licenses/SVGRepo-Orchid-MIT.txt"},
     }};
 
     auto *dialog = new AppearanceDialog(this, parent_widget ? parent_widget : this);
@@ -2278,7 +2301,7 @@ void PreviewWindow::refresh_playback() {
 
 void PreviewWindow::refresh_player_cd_panel() {
     if (!player_cd_status_ || !disc_page_) return;
-    const bool busy = media_->has_job(QStringLiteral("Task")) || media_->has_job(QStringLiteral("DiscMonitor"));
+    const bool busy = media_->has_job(QStringLiteral("Task"));
     QComboBox *src_combo = disc_page_->drives_combo();
     QStringList drives;
     for (int i = 0; i < src_combo->count(); ++i) drives << src_combo->itemText(i);

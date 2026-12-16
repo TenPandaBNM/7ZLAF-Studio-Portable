@@ -76,6 +76,114 @@ object LpcDecoder {
         }
         return out
     }
+
+    fun decodeLpcInto(
+        residual: LongArray,
+        frameCount: Int,
+        order: Int,
+        shift: Int,
+        scfs: IntArray,
+        scfOffset: Int,
+        cross: LongArray?,
+        reversedCoeffsScratch: IntArray,
+        historyScratch: LongArray,
+        out: LongArray,
+    ) {
+        if (order == 0) {
+            if (cross != null) {
+                for (t in 0 until frameCount) {
+                    out[t] = residual[t] + (cross[t] shr shift)
+                }
+            } else {
+                residual.copyInto(out, 0, 0, frameCount)
+            }
+            return
+        }
+
+        for (j in 0 until order) {
+            reversedCoeffsScratch[j] = scfs[scfOffset + order - 1 - j]
+        }
+        historyScratch.fill(0L, 0, order)
+        for (t in 0 until frameCount) {
+            val sample = if (t < order) {
+                residual[t]
+            } else {
+                var acc = 0L
+                for (j in 0 until order) {
+                    acc += reversedCoeffsScratch[j].toLong() * historyScratch[t + j]
+                }
+                if (cross != null) acc += cross[t]
+                residual[t] + (acc shr shift)
+            }
+            out[t] = sample
+            historyScratch[order + t] = sample
+        }
+    }
+
+    /**
+     * Fused in-place V5 LPC + optional padded Cross-Channel FIR kernel matching C++23 fast_decode_v5_all:
+     * [x] already holds warm samples in `0 until order`, [residuals] holds `frameCount - order` residuals,
+     * and [c0Padded] (when [ctaps] > 0) holds channel 0 padded with `crad` leading and trailing zeros so the
+     * inner FIR loop executes with zero bounds-check branches.
+     */
+    fun decodeV5ChannelFused(
+        x: LongArray,
+        residuals: LongArray,
+        frameCount: Int,
+        order: Int,
+        shift: Int,
+        scfs: IntArray,
+        scfOffset: Int,
+        reversedCoeffsScratch: IntArray,
+        ccfs: IntArray?,
+        ccfOffset: Int,
+        ctaps: Int,
+        c0Padded: LongArray?,
+    ) {
+        for (k in 0 until order) {
+            reversedCoeffsScratch[k] = scfs[scfOffset + order - 1 - k]
+        }
+        if (ccfs != null && c0Padded != null && ctaps > 0) {
+            if (order > 0) {
+                for (ti in order until frameCount) {
+                    var acc = 0L
+                    val baseX = ti - order
+                    for (j in 0 until order) {
+                        acc += reversedCoeffsScratch[j].toLong() * x[baseX + j]
+                    }
+                    for (j in 0 until ctaps) {
+                        acc += ccfs[ccfOffset + j].toLong() * c0Padded[ti + j]
+                    }
+                    x[ti] = residuals[baseX] + (acc shr shift)
+                }
+            } else {
+                for (ti in 0 until frameCount) {
+                    var acc = 0L
+                    for (j in 0 until ctaps) {
+                        acc += ccfs[ccfOffset + j].toLong() * c0Padded[ti + j]
+                    }
+                    x[ti] = residuals[ti] + (acc shr shift)
+                }
+            }
+        } else if (order > 0) {
+            for (ti in order until frameCount) {
+                var acc = 0L
+                val baseX = ti - order
+                for (j in 0 until order) {
+                    acc += reversedCoeffsScratch[j].toLong() * x[baseX + j]
+                }
+                x[ti] = residuals[baseX] + (acc shr shift)
+            }
+        } else if (frameCount > 0) {
+            residuals.copyInto(x, 0, 0, frameCount)
+        }
+    }
+}
+
+class LmsScratch(maxLength: Int) {
+    val weights = IntArray(64)
+    val history = LongArray(64 + maxLength)
+    val signs = ByteArray(64 + maxLength)
 }
 
 object LmsDecoder {
@@ -83,29 +191,45 @@ object LmsDecoder {
         input.copyOf().also { lmsDecodeStageInPlace(it, taps, shift) }
 
     fun lmsDecodeStageInPlace(input: LongArray, taps: Int, shift: Int) {
-        val weights = IntArray(taps)
-        val history = LongArray(taps + input.size)
-        val signs = ByteArray(taps + input.size)
-        for (t in input.indices) {
+        val scratch = LmsScratch(input.size)
+        lmsDecodeStageWithScratch(input, input.size, taps, shift, scratch)
+    }
+
+    fun lmsDecodeStageWithScratch(
+        input: LongArray,
+        length: Int,
+        taps: Int,
+        shift: Int,
+        scratch: LmsScratch,
+    ) {
+        val weights = scratch.weights
+        val history = scratch.history
+        val signs = scratch.signs
+        weights.fill(0, 0, taps)
+        history.fill(0L, 0, taps)
+        signs.fill(0, 0, taps)
+
+        for (t in 0 until length) {
             var pred = 0L
-            for (k in 0 until taps) pred += weights[k].toLong() * history[t + k]
+            for (k in 0 until taps) {
+                pred += weights[k].toLong() * history[t + k]
+            }
             val error = input[t]
             val decoded = error + (pred shr shift)
             input[t] = decoded
-            val sign = error.compareTo(0)
-            if (sign != 0) {
+            if (error > 0L) {
                 for (k in 0 until taps) {
-                    val delta = signs[t + k].toInt() * sign
-                    val updated = weights[k] + delta
-                    weights[k] = when {
-                        updated > 8192 -> 8192
-                        updated < -8192 -> -8192
-                        else -> updated
-                    }
+                    val updated = weights[k] + signs[t + k].toInt()
+                    weights[k] = if (updated > 8192) 8192 else if (updated < -8192) -8192 else updated
+                }
+            } else if (error < 0L) {
+                for (k in 0 until taps) {
+                    val updated = weights[k] - signs[t + k].toInt()
+                    weights[k] = if (updated > 8192) 8192 else if (updated < -8192) -8192 else updated
                 }
             }
             history[taps + t] = decoded
-            signs[taps + t] = decoded.compareTo(0).toByte()
+            signs[taps + t] = if (decoded > 0L) 1 else if (decoded < 0L) -1 else 0
         }
     }
 
@@ -120,14 +244,14 @@ object LmsDecoder {
         for (t in 0 until frameCount) {
             for (c in 0 until columns) {
                 var pred = 0L
-                for (k in 0 until taps) pred += weights[k][c] * history[taps + t - taps + k][c]
+                for (k in 0 until taps) pred += weights[k][c] * history[t + k][c]
                 val e = input[t][c]
                 val r = e + (pred shr shift)
                 out[t][c] = r
                 val sign = if (e > 0) 1L else if (e < 0) -1L else 0L
                 if (sign != 0L) {
                     for (k in 0 until taps) {
-                        val nw = weights[k][c] + sign * signs[taps + t - taps + k][c]
+                        val nw = weights[k][c] + sign * signs[t + k][c]
                         weights[k][c] = nw.coerceIn(-8192, 8192)
                     }
                 }

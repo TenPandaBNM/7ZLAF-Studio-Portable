@@ -5,33 +5,59 @@ object FlatTagJson {
     fun parse(raw: ByteArray): Map<String, String> =
         if (raw.isEmpty()) emptyMap() else parse(raw.toString(Charsets.UTF_8))
 
-    fun parse(json: String): Map<String, String> {
+    fun parse(json: String): Map<String, String> =
+        try {
+            parseStrict(json)
+        } catch (_: IllegalArgumentException) {
+            emptyMap()
+        }
+
+    fun parseStrict(raw: ByteArray): Map<String, String> =
+        if (raw.isEmpty()) emptyMap() else parseStrict(raw.toString(Charsets.UTF_8))
+
+    fun parseStrict(json: String): Map<String, String> {
         if (json.isBlank()) return emptyMap()
         val result = mutableMapOf<String, String>()
-        var pos = 0
-        skipWs(json, pos).also { pos = it }
-        if (pos >= json.length || json[pos] != '{') return emptyMap()
+        var pos = skipWs(json, 0)
+        if (pos >= json.length || json[pos] != '{') {
+            throw IllegalArgumentException("Malformed v5 tag JSON: expected '{'")
+        }
         pos++
+        pos = skipWs(json, pos)
+        if (pos < json.length && json[pos] == '}') {
+            val tail = skipWs(json, pos + 1)
+            if (tail != json.length) throw IllegalArgumentException("Trailing bytes after v5 tag JSON object")
+            return result
+        }
         while (pos < json.length) {
-            pos = skipWs(json, pos)
-            if (pos < json.length && json[pos] == '}') return result
-            val key = readString(json, pos) ?: return emptyMap()
-            pos = key.second
-            pos = skipWs(json, pos)
-            if (pos >= json.length || json[pos] != ':') return emptyMap()
-            pos++
-            val value = readString(json, pos) ?: return emptyMap()
-            pos = value.second
-            if (key.first.isNotBlank() && value.first.isNotBlank()) result[key.first] = value.first
-            pos = skipWs(json, pos)
+            val key = readString(json, pos)
+                ?: throw IllegalArgumentException("Malformed v5 tag JSON key at offset $pos")
+            pos = skipWs(json, key.second)
+            if (pos >= json.length || json[pos] != ':') {
+                throw IllegalArgumentException("Malformed v5 tag JSON: expected ':' at offset $pos")
+            }
+            pos = skipWs(json, pos + 1)
+            val value = readString(json, pos)
+                ?: throw IllegalArgumentException("Unsupported or malformed non-string v5 tag JSON value at offset $pos")
+            pos = skipWs(json, value.second)
+            if (key.first.isNotBlank() && value.first.isNotBlank()) {
+                result[key.first] = value.first
+            }
             if (pos < json.length && json[pos] == ',') {
-                pos++
+                pos = skipWs(json, pos + 1)
+                if (pos < json.length && json[pos] == '}') {
+                    throw IllegalArgumentException("Trailing comma in v5 tag JSON")
+                }
                 continue
             }
-            if (pos < json.length && json[pos] == '}') return result
-            return emptyMap()
+            if (pos < json.length && json[pos] == '}') {
+                val tail = skipWs(json, pos + 1)
+                if (tail != json.length) throw IllegalArgumentException("Trailing bytes after v5 tag JSON object")
+                return result
+            }
+            throw IllegalArgumentException("Malformed v5 tag JSON delimiter at offset $pos")
         }
-        return result
+        throw IllegalArgumentException("Unterminated v5 tag JSON object")
     }
 
     fun serialize(tags: Map<String, String>): String {
@@ -81,7 +107,10 @@ object FlatTagJson {
         return pos
     }
 
-  private fun readString(json: String, start: Int): Pair<String, Int>? {
+    private fun isHexDigit(c: Char): Boolean =
+        c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F'
+
+    private fun readString(json: String, start: Int): Pair<String, Int>? {
         var pos = skipWs(json, start)
         if (pos >= json.length || json[pos] != '"') return null
         pos++
@@ -91,25 +120,31 @@ object FlatTagJson {
                 '"' -> return out.toString() to (pos + 1)
                 '\\' -> {
                     if (pos + 1 >= json.length) return null
-                    out.append(
-                        when (json[pos + 1]) {
-                            '"', '\\', '/' -> json[++pos]
-                            'b' -> '\b'
-                            'f' -> '\u000C'
-                            'n' -> '\n'
-                            'r' -> '\r'
-                            't' -> '\t'
-                            'u' -> {
-                                if (pos + 5 >= json.length) return null
-                                val hex = json.substring(pos + 2, pos + 6)
-                                pos += 5
-                                hex.toInt(16).toChar()
-                            }
-                            else -> return null
-                        },
-                    )
+                    val esc = json[++pos]
+                    val decoded = when (esc) {
+                        '"' -> '"'
+                        '\\' -> '\\'
+                        '/' -> '/'
+                        'b' -> '\b'
+                        'f' -> '\u000C'
+                        'n' -> '\n'
+                        'r' -> '\r'
+                        't' -> '\t'
+                        'u' -> {
+                            if (pos + 4 >= json.length) return null
+                            val hex = json.substring(pos + 1, pos + 5)
+                            if (!hex.all(::isHexDigit)) return null
+                            pos += 4
+                            hex.toInt(16).toChar()
+                        }
+                        else -> return null
+                    }
+                    out.append(decoded)
                 }
-                else -> out.append(ch)
+                else -> {
+                    if (ch.code < 0x20) return null
+                    out.append(ch)
+                }
             }
             pos++
         }

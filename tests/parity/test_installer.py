@@ -129,5 +129,39 @@ class Value:
         self.value = value
 
 
+class NativeInstallerAndStudioContractTests(unittest.TestCase):
+    """Cross-platform packaging & C++23 Studio output-folder contract tests (run on Windows & Linux CI)."""
+
+    REPO = Path(__file__).resolve().parent.parent.parent
+
+    def test_wix_msi_unplugged_drive_safety_and_vcredist_guard(self):
+        msi_wxs = (self.REPO / "packaging" / "windows" / "build_msi.wxs").read_text(encoding="utf-8")
+        ui_wxs = (self.REPO / "packaging" / "windows" / "installer_ui.wxs").read_text(encoding="utf-8")
+        self.assertIn('UpgradeCode="6C9F0F19-76AF-4B10-8AE5-14654E2CB56C"', msi_wxs)
+        self.assertNotIn('<Directory Id="OUTPUTFOLDER"', msi_wxs)
+        self.assertIn('<Directory Id="OUTPUTBROWSEDIR"', msi_wxs)
+        self.assertIn('MinVersion="14.44.35207.0"', msi_wxs)
+        self.assertIn('VCREDIST_X64_OK', msi_wxs)
+        self.assertIn('Type="Edit"', ui_wxs)
+        self.assertNotIn('Event="SetTargetPath" Value="[OUTPUTDIRPROPERTY]"', ui_wxs)
+
+    def test_flatpak_manifest_builds_offline_with_pinned_xz_v585(self):
+        flatpak_yaml = (self.REPO / "packaging" / "linux" / "linux-flatpak.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("build-args:\n        - --share=network", flatpak_yaml)
+        self.assertIn("-DFETCHCONTENT_FULLY_DISCONNECTED=ON", flatpak_yaml)
+        self.assertIn("4ff438ec456af147cd881dc2e168c7d555ef5b51", flatpak_yaml)
+        self.assertIn("com.github.TenPandaBNM.ZLAFStudio.metainfo.xml", flatpak_yaml)
+
+    def test_cpp_studio_honors_msi_and_linux_default_output_folder(self):
+        settings_cpp = (self.REPO / "apps" / "studio" / "logic" / "studio_settings.cpp").read_text(encoding="utf-8")
+        upp_pages_cpp = (self.REPO / "apps" / "studio" / "upp" / "zlaf_upp_pages.cpp").read_text(encoding="utf-8")
+        qt_pages_cpp = (self.REPO / "apps" / "studio" / "zlaf_qt_pages.cpp").read_text(encoding="utf-8")
+        self.assertIn("Software\\\\TenPandaBNM\\\\7ZLAFStudio", settings_cpp)
+        self.assertIn("OutputDirectory", settings_cpp)
+        self.assertIn("has_configured_default_output_folder", settings_cpp)
+        self.assertGreaterEqual(upp_pages_cpp.count("has_configured_default_output_folder("), 3)
+        self.assertGreaterEqual(qt_pages_cpp.count("has_configured_default_output_folder()"), 3)
+
+
 if __name__ == "__main__":
     unittest.main()
