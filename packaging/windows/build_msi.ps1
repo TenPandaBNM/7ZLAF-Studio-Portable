@@ -75,14 +75,18 @@ foreach ($req in $requiredBaseLics) {
 if (-not (Test-Path -LiteralPath $wix)) {
 	throw "WiX CLI not found: $wix. Install it with 'dotnet tool install --global wix --version 5.0.2'."
 }
-if (-not $env:DOTNET_ROOT -or -not (Test-Path -LiteralPath (Join-Path $env:DOTNET_ROOT 'dotnet.exe') -PathType Leaf)) {
+$hasValidDotnetRoot = $false
+if ($env:DOTNET_ROOT -and (Test-Path -LiteralPath $env:DOTNET_ROOT -PathType Container)) {
+	$hasValidDotnetRoot = Test-Path -LiteralPath (Join-Path $env:DOTNET_ROOT 'dotnet.exe') -PathType Leaf
+}
+if (-not $hasValidDotnetRoot) {
 	$repoDrive = Split-Path -Qualifier $repoRoot
 	foreach ($dotnetCand in @(
-		$(if ($repoDrive) { Join-Path "$repoDrive\" 'dotnet' }),
+		$(if ($repoDrive -and (Test-Path -LiteralPath "$repoDrive\" -PathType Container)) { Join-Path "$repoDrive\" 'dotnet' }),
 		'F:\dotnet',
 		'C:\Program Files\dotnet'
 	)) {
-		if ($dotnetCand -and (Test-Path -LiteralPath (Join-Path $dotnetCand 'dotnet.exe') -PathType Leaf)) {
+		if ($dotnetCand -and (Test-Path -LiteralPath $dotnetCand -PathType Container) -and (Test-Path -LiteralPath (Join-Path $dotnetCand 'dotnet.exe') -PathType Leaf)) {
 			$env:DOTNET_ROOT = $dotnetCand
 			if (($env:PATH -split ';') -notcontains $dotnetCand) {
 				$env:PATH = "$dotnetCand;$env:PATH"

@@ -18,10 +18,10 @@
       single-track and album-folder conversion in one application.
     </p>
     <p>
-      The application runs the native C++23 Qt 6 desktop UI with an in-process
-      lib7zlaf engine for .7ZLAF v1–v5 decode, V6 CPU/RAM-bounded encoding,
-      multi-format tagging, and hardware C2 optical ripping. Linux builds enforce
-      native Wayland only (including gamescope --expose-wayland).
+      The application runs the native C++23 Ultimate++ v2026.1 (BSD-2-Clause) desktop UI
+      with an in-process lib7zlaf engine for .7ZLAF v1–v5 decode, V6 CPU/RAM-bounded
+      encoding, multi-format tagging, and hardware C2 optical ripping across GTK3
+      Wayland and X11 desktops.
     </p>
   </description>
   <launchable type="desktop-id">com.github.TenPandaBNM.ZLAFStudio.desktop</launchable>
@@ -33,7 +33,7 @@
   <url type="homepage">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable</url>
   <url type="bugtracker">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/issues</url>
   <url type="vcs-browser">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable</url>
-  <developer id="com.github.TenPandaBNM">
+  <developer id="com.github.tenpandabnm">
     <name>TenPandaBNM</name>
   </developer>
   <icon type="stock">com.github.TenPandaBNM.ZLAFStudio</icon>

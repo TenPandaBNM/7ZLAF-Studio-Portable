@@ -177,10 +177,6 @@ else()
         libpng
         zlib
         x11
-        xinerama
-        xrender
-        xft
-        xext
     )
     set(ZLAF_UPP_COMMON_DEFS
         flagGUI

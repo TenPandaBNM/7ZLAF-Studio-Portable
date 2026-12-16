@@ -144,7 +144,7 @@ jobs:
         run: |
           set -euo pipefail
           APPIMAGETOOL_BIN="$RUNNER_TEMP/appimagetool-x86_64.AppImage"
-          APPIMAGETOOL_SHA256="e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03"
+          APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
           curl -fsSL --retry 3 \
             -o "$APPIMAGETOOL_BIN" \
             https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
