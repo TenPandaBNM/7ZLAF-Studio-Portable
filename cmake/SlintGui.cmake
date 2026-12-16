@@ -93,6 +93,7 @@ if(WIN32)
         COMMAND_EXPAND_LISTS
     )
 else()
+    find_package(Fontconfig REQUIRED)
     add_executable(7zlaf-studio ${ZLAF_SLINT_SOURCES})
     target_include_directories(7zlaf-studio PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -103,6 +104,7 @@ else()
         zlaf_studio_platform
         7zlaf_static
         Slint::Slint
+        Fontconfig::Fontconfig
     )
     target_compile_options(7zlaf-studio PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
     slint_target_sources(7zlaf-studio
