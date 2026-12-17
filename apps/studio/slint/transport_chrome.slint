@@ -32,7 +32,7 @@ export component TransportOrb inherits Rectangle {
     border-radius: root.square ? (5px * Theme.ui-scale) : (root.side / 2);
     border-width: 1px;
     border-color: root.shell
-        ? Theme.refraction-border
+        ? Theme.refraction-border.mix(Theme.glass-highlight, 1.0 - Theme.edge-strength * 0.6)
         : (root.on-dark ? #ffffff66 : #ffffffcc);
     background: root.shell ? transparent : Theme.chrome-rim;
     accessible-role: button;
@@ -58,7 +58,7 @@ export component TransportOrb inherits Rectangle {
         height: 100%;
         border-radius: root.square ? (5px * Theme.ui-scale) : (root.side / 2);
         border-width: 1px;
-        border-color: ta.has-hover ? Theme.button-border-focus : Theme.refraction-border;
+        border-color: ta.has-hover ? Theme.button-border-focus : Theme.refraction-border.mix(Theme.glass-highlight, 1.0 - Theme.edge-strength * 0.6);
         background: root.face-brush;
     }
 

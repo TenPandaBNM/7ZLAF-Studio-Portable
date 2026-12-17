@@ -71,6 +71,18 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.6.1-beta7" date="2026-12-17" type="development">
+      <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1-beta7</url>
+      <description>
+        <p>
+          Beta 7 Slint regression fixes: Linux file and folder pickers for
+          Add audio files, Add folder and every Browse button, live window
+          transparency, wired online disc/batch/manual metadata lookups,
+          a Diagnostics session log viewer, live encoder telemetry, and
+          synchronized desktop identity (MSI ProductVersion 0.6.15).
+        </p>
+      </description>
+    </release>
     <release version="0.0.6.1-beta6" date="2026-12-16" type="development">
       <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1-beta6</url>
       <description>

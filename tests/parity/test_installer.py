@@ -68,7 +68,7 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
         self.assertIn("v5.37", text)
         html = full.read_text(encoding="utf-8")
         self.assertIn("7ZLAF Studio - Full change log", html)
-        self.assertIn("0.0.6.1-beta6", html)
+        self.assertIn("0.0.6.1-beta7", html)
 
     def test_windows_registry_output_preference_contract_in_native_settings(self):
         """Native Studio reads the same HKCU output preference key the MSI documents."""

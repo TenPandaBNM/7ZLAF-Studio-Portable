@@ -195,6 +195,7 @@ if((ZLAF_BUILD_GUI OR ZLAF_BUILD_TESTS) AND NOT ANDROID)
         apps/studio/logic/studio_track_readout.cpp
         apps/studio/logic/studio_hydrator.cpp
         apps/studio/logic/studio_encoder_log.cpp
+        apps/studio/logic/studio_diagnostics.cpp
         apps/studio/logic/aero_backdrop_renderer.cpp
         apps/studio/logic/studio_player.cpp
         apps/studio/logic/studio_cd_rip.cpp

@@ -61,6 +61,13 @@ def commit_dates_equivalent(left, right):
 
 
 PREVIEW_HISTORY = (
+    ("0.0.6.1-beta7", (
+        "Linux file pickers: Add audio files, Add folder, and every Browse... / save button now open zenity, kdialog, or yad/qarma choosers on a worker thread with case-insensitive extension filters (previously no-ops on Linux).",
+        "Window transparency: Transparent window (Aero alpha) and Window opacity (40-100%) apply live to the Studio and Mini player windows, Windows Mica is requested through DWM, composited Linux sessions get a translucent surface, and Simulated edge refraction drives the glass card borders.",
+        "Online metadata: Look up disc online queries MusicBrainz DiscID with Cover Art Archive art for the CD ripper, Batch converter gains Look up missing metadata and album art online, and Manual online search applies tags and artwork to the page that opened it.",
+        "Diagnostics and telemetry: Settings > Diagnostics adds a session log viewer with Verbose logging, Clear and Export now (plus optional auto-export on exit); Single track and Batch converter stream live encoder telemetry; previously unbound Settings checkboxes now persist.",
+        "Synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta7 (MSI ProductVersion 0.6.15).",
+    )),
     ("0.0.6.1-beta6", (
         "Slint parity finish: Studio UI parity with Qt/rc1 pages (player, queue, Settings, About, changelog), transport/queue wired to studio logic, and CD/conversion/metadata controls connected to existing lib7zlaf APIs.",
         "Synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta6 (MSI ProductVersion 0.6.14).",

@@ -2,8 +2,11 @@
 #include "logic/studio_json.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -11,6 +14,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -1447,6 +1451,183 @@ OnlineMetadataCandidate lookup_cd_disc_online(
     return {};
 }
 
+namespace {
+
+std::mutex g_discogs_mutex;
+std::string g_discogs_token;
+std::chrono::steady_clock::time_point g_discogs_next_allowed{};
+
+std::string discogs_token_copy() {
+    std::lock_guard<std::mutex> lock(g_discogs_mutex);
+    return g_discogs_token;
+}
+
+/* Discogs allows 60 authenticated requests per minute; space them 1.1 s apart, cancellably. */
+bool discogs_rate_limit_wait(CancellationToken &cancel) {
+    std::chrono::steady_clock::time_point wake;
+    {
+        std::lock_guard<std::mutex> lock(g_discogs_mutex);
+        const auto now = std::chrono::steady_clock::now();
+        wake = std::max(now, g_discogs_next_allowed);
+        g_discogs_next_allowed = wake + std::chrono::milliseconds(1100);
+    }
+    while (std::chrono::steady_clock::now() < wake) {
+        if (cancel.is_cancelled()) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return !cancel.is_cancelled();
+}
+
+/* GET https://api.discogs.com<path>. The token travels as a query parameter (Discogs supports
+   ?token=) and is scrubbed from any error text. */
+std::vector<uint8_t> discogs_get(
+    const std::string &path_and_query,
+    const std::string &token,
+    CancellationToken &cancel,
+    std::string *err_out
+) {
+    if (!discogs_rate_limit_wait(cancel)) return {};
+    const std::string url = "https://api.discogs.com" + path_and_query +
+                            (path_and_query.find('?') == std::string::npos ? "?" : "&") +
+                            "token=" + url_encode_component(token);
+    std::string err;
+    auto bytes = https_get_bytes(url, 12000, &err);
+    if (bytes.empty() && err_out) {
+        const std::string encoded = url_encode_component(token);
+        for (const std::string &secret : {token, encoded}) {
+            if (secret.empty()) continue;
+            for (size_t pos = err.find(secret); pos != std::string::npos; pos = err.find(secret, pos)) {
+                err.replace(pos, secret.size(), "***");
+            }
+        }
+        *err_out = "Discogs: " + (err.empty() ? std::string("request failed") : err);
+    }
+    return bytes;
+}
+
+std::string json_scalar_text(const JsonValue &v) {
+    if (v.is_string()) return trim_ascii(v.as_string());
+    if (v.is_number()) return std::to_string(v.as_int64());
+    return {};
+}
+
+/* Discogs disambiguates duplicate artist names as "Name (2)". */
+std::string strip_discogs_artist_suffix(std::string name) {
+    name = trim_ascii(name);
+    if (name.size() > 4 && name.back() == ')') {
+        const size_t open = name.rfind(" (");
+        if (open != std::string::npos &&
+            std::all_of(name.begin() + static_cast<std::ptrdiff_t>(open) + 2, name.end() - 1,
+                        [](unsigned char ch) { return std::isdigit(ch) != 0; })) {
+            name.erase(open);
+        }
+    }
+    return name;
+}
+
+std::string join_discogs_genres(const JsonValue &genres, const JsonValue &styles) {
+    std::string out;
+    auto add = [&](const JsonValue &list) {
+        for (const auto &g : list.as_array()) {
+            const std::string s = trim_ascii(g.as_string());
+            if (s.empty() || out.find(s) != std::string::npos) continue;
+            if (!out.empty()) out += ", ";
+            out += s;
+        }
+    };
+    add(genres);
+    add(styles);
+    return out;
+}
+
+int32_t parse_discogs_duration_ms(std::string_view text) {
+    const std::string t = trim_ascii(text);
+    const size_t colon = t.find(':');
+    if (colon == std::string::npos) return -1;
+    const int minutes = std::atoi(t.substr(0, colon).c_str());
+    const int seconds = std::atoi(t.substr(colon + 1).c_str());
+    if (minutes < 0 || seconds < 0 || seconds >= 60) return -1;
+    return (minutes * 60 + seconds) * 1000;
+}
+
+/* /releases/{id}: artists, genre/style, full-size images and the audio tracklist. */
+void enrich_from_discogs_release(
+    OnlineMetadataCandidate &c,
+    const std::string &token,
+    CancellationToken &cancel,
+    const CdDiscToc *toc
+) {
+    if (c.release_id.empty() || cancel.is_cancelled()) return;
+    std::string err;
+    const auto raw = discogs_get("/releases/" + c.release_id, token, cancel, &err);
+    JsonValue rel;
+    if (raw.empty() || !parse_json(std::string_view(reinterpret_cast<const char *>(raw.data()), raw.size()), rel) ||
+        !rel.is_object()) {
+        return;
+    }
+    std::string artists;
+    for (const auto &a : rel.field("artists").as_array()) {
+        const std::string name = strip_discogs_artist_suffix(a.field("name").as_string());
+        if (name.empty()) continue;
+        artists += name;
+        const std::string join = a.field("join").as_string();
+        artists += join.empty() ? std::string() : (join == "," ? ", " : " " + trim_ascii(join) + " ");
+    }
+    if (!trim_ascii(artists).empty()) c.artist = trim_ascii(artists);
+    const std::string title = trim_ascii(rel.field("title").as_string());
+    if (!title.empty()) c.album = title;
+    const std::string year = json_scalar_text(rel.field("year"));
+    if (!year.empty() && year != "0") c.year = year;
+    const std::string genre = join_discogs_genres(rel.field("genres"), rel.field("styles"));
+    if (!genre.empty()) c.genre = genre;
+    std::vector<std::string> images;
+    for (const auto &img : rel.field("images").as_array()) {
+        const std::string uri = trim_ascii(img.field("uri").as_string());
+        if (!ascii_istarts_with(uri, "https://")) continue;
+        if (img.field("type").as_string() == "primary") {
+            images.insert(images.begin(), uri);
+        } else {
+            images.push_back(uri);
+        }
+    }
+    for (auto it = images.rbegin(); it != images.rend(); ++it) {
+        c.art_urls.insert(c.art_urls.begin(), *it);
+    }
+    std::vector<CdTrackEntry> tracks;
+    for (const auto &t : rel.field("tracklist").as_array()) {
+        if (t.field("type_").as_string("track") != "track") continue;
+        CdTrackEntry entry;
+        entry.track_number = static_cast<int32_t>(tracks.size() + 1);
+        entry.title = trim_ascii(t.field("title").as_string());
+        const int32_t ms = parse_discogs_duration_ms(t.field("duration").as_string());
+        if (ms > 0) entry.duration_sec = ms / 1000.0;
+        tracks.push_back(std::move(entry));
+    }
+    if (toc && !toc->tracks.empty()) {
+        if (tracks.size() == toc->tracks.size()) {
+            for (size_t i = 0; i < tracks.size(); ++i) {
+                CdTrackEntry te = toc->tracks[i];
+                te.title = tracks[i].title;
+                tracks[i] = std::move(te);
+            }
+        } else {
+            tracks.clear();
+        }
+    }
+    c.tracks = std::move(tracks);
+}
+
+} // namespace
+
+void set_discogs_user_token(std::string_view token) {
+    std::lock_guard<std::mutex> lock(g_discogs_mutex);
+    g_discogs_token = trim_ascii(token);
+}
+
+bool discogs_token_configured() {
+    return !discogs_token_copy().empty();
+}
+
 std::vector<OnlineMetadataCandidate> search_online_metadata(
     std::string_view query,
     std::string_view mode,
@@ -1615,8 +1796,78 @@ std::vector<OnlineMetadataCandidate> search_online_metadata(
         }
     };
 
+    const std::string discogs_token = discogs_token_copy();
+    if (prov == "discogs" && discogs_token.empty()) {
+        throw std::runtime_error(
+            "Discogs needs a personal access token: add one in Settings > Metadata > Discogs token."
+        );
+    }
+
+    /* https://api.discogs.com/database/search (type=release), then /releases/{id} for the best
+       album hit so CD / batch flows get the tracklist and full-size images. */
+    auto fetch_discogs = [&](const std::string &term) {
+        if (term.empty() || cancel.is_cancelled() || discogs_token.empty()) return;
+        if (progress) progress("Searching Discogs for '" + term + "'...");
+        std::string path = "/database/search?type=release&per_page=10&q=" + url_encode_component(term);
+        if (qmeta.artist[0]) path += "&artist=" + url_encode_component(qmeta.artist);
+        if (is_album_entity && qmeta.album[0]) {
+            path += "&release_title=" + url_encode_component(qmeta.album);
+        } else if (!is_album_entity && qmeta.title[0]) {
+            path += "&track=" + url_encode_component(qmeta.title);
+        }
+        std::string err;
+        auto raw = discogs_get(path, discogs_token, cancel, &err);
+        if (raw.empty() && (qmeta.artist[0] || qmeta.album[0] || qmeta.title[0]) && !cancel.is_cancelled()) {
+            raw = discogs_get("/database/search?type=release&per_page=10&q=" + url_encode_component(term),
+                              discogs_token, cancel, &err);
+        }
+        if (raw.empty()) {
+            if (prov == "discogs" && !err.empty() && !cancel.is_cancelled()) throw std::runtime_error(err);
+            return;
+        }
+        JsonValue doc;
+        if (!parse_json(std::string_view(reinterpret_cast<const char *>(raw.data()), raw.size()), doc) || !doc.is_object()) {
+            return;
+        }
+        std::vector<OnlineMetadataCandidate> found;
+        for (const auto &val : doc.field("results").as_array()) {
+            if (!val.is_object()) continue;
+            OnlineMetadataCandidate c;
+            c.source = "Discogs";
+            const std::string combined = trim_ascii(val.field("title").as_string());
+            const size_t dash = combined.find(" - ");
+            if (dash != std::string::npos) {
+                c.artist = strip_discogs_artist_suffix(combined.substr(0, dash));
+                c.album = trim_ascii(combined.substr(dash + 3));
+            } else {
+                c.album = combined;
+            }
+            c.title = (!is_album_entity && !hints.title.empty()) ? hints.title : c.album;
+            const std::string year = json_scalar_text(val.field("year"));
+            if (!year.empty() && year != "0") c.year = year;
+            c.genre = join_discogs_genres(val.field("genre"), val.field("style"));
+            c.release_id = json_scalar_text(val.field("id"));
+            c.release_primary_type = "Album";
+            c.release_status = "Official";
+            const std::string cover = trim_ascii(val.field("cover_image").as_string());
+            if (ascii_istarts_with(cover, "https://") && !ascii_icontains(cover, "spacer.gif")) {
+                c.art_urls.push_back(cover);
+            }
+            if (!c.artist.empty() || !c.album.empty()) {
+                found.push_back(std::move(c));
+            }
+        }
+        if (!found.empty() && is_album_entity) {
+            enrich_from_discogs_release(found.front(), discogs_token, cancel, toc);
+        }
+        for (auto &c : found) {
+            push_unique(std::move(c));
+        }
+    };
+
     const bool want_itunes = (prov == "itunes" || prov == "cd_all" || prov == "auto");
     const bool want_mb = (prov == "musicbrainz" || prov == "auto");
+    const bool want_discogs = !discogs_token.empty() && (prov == "discogs" || prov == "cd_all" || prov == "auto");
 
     if (!q.empty() && !cancel.is_cancelled()) {
         char esc_title[768]{};
@@ -1649,6 +1900,7 @@ std::vector<OnlineMetadataCandidate> search_online_metadata(
 
         if (want_itunes) fetch_itunes(itunes_term);
         if (want_mb) fetch_mb(pass_a_mb, true);
+        if (want_discogs) fetch_discogs(itunes_term);
         score_and_sort_candidates(results, qmeta, hints);
 
         const double best = results.empty() ? 0.0 : results.front().score;

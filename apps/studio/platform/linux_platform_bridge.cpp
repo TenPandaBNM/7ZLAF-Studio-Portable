@@ -2,9 +2,19 @@
 #include "logic/studio_json.hpp"
 #include "logic/studio_types.hpp"
 
+#include <algorithm>
+#include <cctype>
+#include <cerrno>
 #include <cstdlib>
 #include <fstream>
+#include <sstream>
 #include <system_error>
+
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace zlaf::studio::platform {
 
@@ -57,7 +67,256 @@ std::string quote_desktop_exec(std::string_view raw) {
     return "\"" + escaped + "\"";
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+
+bool on_path(const std::string &name) {
+    const std::string path = getenv_str("PATH");
+    std::stringstream ss(path.empty() ? std::string("/usr/local/bin:/usr/bin:/bin") : path);
+    std::string dir;
+    while (std::getline(ss, dir, ':')) {
+        if (dir.empty()) continue;
+        if (::access((dir + "/" + name).c_str(), X_OK) == 0) return true;
+    }
+    return false;
+}
+
+bool desktop_is(std::string_view needle) {
+    std::string desk = getenv_str("XDG_CURRENT_DESKTOP");
+    std::transform(desk.begin(), desk.end(), desk.begin(), [](unsigned char c) {
+        return static_cast<char>(std::toupper(c));
+    });
+    return desk.find(needle) != std::string::npos;
+}
+
+/* Runs argv with stdout captured and stderr discarded. Returns the exit status, -1 on spawn failure. */
+int run_capture(const std::vector<std::string> &args, std::string &out) {
+    out.clear();
+    if (args.empty()) return -1;
+    std::vector<char *> argv;
+    argv.reserve(args.size() + 1);
+    for (const auto &a : args) argv.push_back(const_cast<char *>(a.c_str()));
+    argv.push_back(nullptr);
+
+    int fds[2];
+    if (::pipe(fds) != 0) return -1;
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(fds[0]);
+        ::close(fds[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        ::dup2(fds[1], STDOUT_FILENO);
+        ::close(fds[0]);
+        ::close(fds[1]);
+        const int devnull = ::open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            ::dup2(devnull, STDERR_FILENO);
+            ::close(devnull);
+        }
+        ::execvp(argv[0], argv.data());
+        ::_exit(127);
+    }
+    ::close(fds[1]);
+    char buf[4096];
+    for (;;) {
+        const ssize_t n = ::read(fds[0], buf, sizeof(buf));
+        if (n > 0) {
+            out.append(buf, static_cast<size_t>(n));
+        } else if (n == 0 || errno != EINTR) {
+            break;
+        }
+    }
+    ::close(fds[0]);
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+std::vector<std::string> split_lines(const std::string &text) {
+    std::vector<std::string> lines;
+    std::stringstream ss(text);
+    std::string line;
+    while (std::getline(ss, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        if (!line.empty()) lines.push_back(line);
+    }
+    return lines;
+}
+
+std::string globs_space_separated(std::string_view pattern) {
+    std::string out(pattern);
+    std::replace(out.begin(), out.end(), ';', ' ');
+    return out;
+}
+
+std::string start_location(std::string_view initial_dir, std::string_view filename = {}) {
+    std::string dir = trim_ascii(initial_dir);
+    if (dir.empty()) dir = trim_ascii(getenv_str("HOME"));
+    if (dir.empty()) return std::string(filename);
+    std::error_code ec;
+    const auto p = u8_to_path(dir);
+    if (std::filesystem::is_regular_file(p, ec)) {
+        return dir;
+    }
+    if (!dir.empty() && dir.back() != '/') dir.push_back('/');
+    return dir + std::string(filename);
+}
+
+enum class DialogMode { Open, OpenMany, Folder, Save };
+
+std::vector<std::string> run_dialog(
+    DialogMode mode,
+    std::string_view title,
+    std::string_view initial_dir,
+    std::string_view default_filename,
+    const std::vector<FileDialogFilter> &filters
+) {
+    const std::string helper = linux_file_dialog_helper();
+    if (helper.empty()) return {};
+    std::vector<std::string> args{helper};
+    const std::string start = start_location(initial_dir, default_filename);
+
+    if (helper == "kdialog") {
+        args.push_back("--title");
+        args.emplace_back(title);
+        std::string filter_text;
+        for (const auto &f : filters) {
+            if (!filter_text.empty()) filter_text += "\n";
+            filter_text += globs_space_separated(f.pattern) + "|" + f.label;
+        }
+        switch (mode) {
+        case DialogMode::Folder:
+            args.push_back("--getexistingdirectory");
+            args.push_back(start);
+            break;
+        case DialogMode::Save:
+            args.push_back("--getsavefilename");
+            args.push_back(start);
+            if (!filter_text.empty()) args.push_back(filter_text);
+            break;
+        case DialogMode::OpenMany:
+            args.push_back("--multiple");
+            args.push_back("--separate-output");
+            [[fallthrough]];
+        case DialogMode::Open:
+            args.push_back("--getopenfilename");
+            args.push_back(start);
+            if (!filter_text.empty()) args.push_back(filter_text);
+            break;
+        }
+    } else {
+        /* zenity, yad and qarma share the zenity command line. */
+        args.push_back(helper == "yad" ? "--file" : "--file-selection");
+        args.push_back("--title=" + std::string(title));
+        if (!start.empty()) args.push_back("--filename=" + start);
+        switch (mode) {
+        case DialogMode::Folder: args.push_back("--directory"); break;
+        case DialogMode::Save: args.push_back("--save"); break;
+        case DialogMode::OpenMany:
+            args.push_back("--multiple");
+            args.push_back("--separator=\n");
+            break;
+        case DialogMode::Open: break;
+        }
+        if (mode != DialogMode::Folder) {
+            for (const auto &f : filters) {
+                args.push_back("--file-filter=" + f.label + " | " + globs_space_separated(f.pattern));
+            }
+        }
+    }
+
+    std::string out;
+    if (run_capture(args, out) != 0) return {};
+    return split_lines(out);
+}
+
+#endif
+
 } // namespace
+
+bool has_native_linux_file_dialog() noexcept {
+    try {
+        return !linux_file_dialog_helper().empty();
+    } catch (...) {
+        return false;
+    }
+}
+
+std::string linux_file_dialog_helper() {
+#if defined(__linux__) && !defined(__ANDROID__)
+    const bool kde = desktop_is("KDE");
+    if (kde && on_path("kdialog")) return "kdialog";
+    for (const char *name : {"zenity", "kdialog", "yad", "qarma"}) {
+        if (on_path(name)) return name;
+    }
+#endif
+    return {};
+}
+
+std::vector<std::string> pick_open_files_linux(
+    std::string_view title,
+    std::string_view initial_dir,
+    const std::vector<FileDialogFilter> &filters,
+    bool allow_multiple
+) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    return run_dialog(allow_multiple ? DialogMode::OpenMany : DialogMode::Open, title, initial_dir, {}, filters);
+#else
+    (void)title;
+    (void)initial_dir;
+    (void)filters;
+    (void)allow_multiple;
+    return {};
+#endif
+}
+
+std::string pick_folder_linux(std::string_view title, std::string_view initial_dir) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    const auto picked = run_dialog(DialogMode::Folder, title, initial_dir, {}, {});
+    return picked.empty() ? std::string{} : picked.front();
+#else
+    (void)title;
+    (void)initial_dir;
+    return {};
+#endif
+}
+
+std::string pick_save_file_linux(
+    std::string_view title,
+    std::string_view initial_dir,
+    std::string_view default_filename,
+    const std::vector<FileDialogFilter> &filters
+) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    const auto picked = run_dialog(DialogMode::Save, title, initial_dir, default_filename, filters);
+    return picked.empty() ? std::string{} : picked.front();
+#else
+    (void)title;
+    (void)initial_dir;
+    (void)default_filename;
+    (void)filters;
+    return {};
+#endif
+}
+
+bool is_linux_compositor_active() {
+#if defined(__linux__) && !defined(__ANDROID__)
+    const std::string force = trim_ascii(getenv_str("ZLAF_FORCE_TRANSLUCENT"));
+    if (force == "1") return true;
+    if (force == "0") return false;
+    if (!trim_ascii(getenv_str("WAYLAND_DISPLAY")).empty()) return true;
+    if (trim_ascii(getenv_str("XDG_SESSION_TYPE")) == "wayland") return true;
+    for (const char *desk : {"GNOME", "KDE", "CINNAMON", "BUDGIE", "PANTHEON", "DEEPIN", "UNITY", "COSMIC"}) {
+        if (desktop_is(desk)) return true;
+    }
+    return false;
+#else
+    return false;
+#endif
+}
 
 std::filesystem::path resolve_linux_xdg_data_home(std::string_view override_dir) {
     const std::string ov = trim_ascii(override_dir);

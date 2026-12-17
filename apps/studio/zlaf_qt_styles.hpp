@@ -5,9 +5,10 @@
 
 namespace zlaf::qt {
 
-inline constexpr const char *kPreviewVersion = "0.0.6.1-beta6";
+inline constexpr const char *kPreviewVersion = "0.0.6.1-beta7";
 
 inline constexpr const char *kPreviewChanges =
+    "0.0.6.1-beta7: Slint functional regressions fixed — Linux Add audio files / Add folder / Browse... pickers (zenity, kdialog, yad/qarma with case-insensitive filters), live Windows Mica + Aero alpha and Linux composited window transparency with edge refraction, wired Look up disc online, batch missing-metadata lookup and page-aware Manual online search apply, Settings > Diagnostics session log viewer with verbose logging and export, live encoder telemetry on Single/Batch, and synchronized identity (MSI ProductVersion 0.6.15).\n"
     "0.0.6.1-beta6: Slint parity finish — Studio UI parity with Qt/rc1 pages (player, queue, Settings, About, changelog), transport/queue wired to studio logic, CD/conversion/metadata controls connected to lib7zlaf APIs, and synchronized app/lib7zlaf/benchmark/MusicBrainz/Windows PE identity (MSI ProductVersion 0.6.14).\n"
     "0.0.6.1-beta5: Audit remediation & hardware hardening: bounded LZMA2/7ZART decode, Linux ALSA S24_LE LSB alignment, UTF-8 metadata similarity, offline Flatpak xz v5.8.5 staging, MSI unplugged-drive resilience + VC++ 14.44+ check, and Android Player 0.0.0.5-a universal hardware-aware progressive .7ZLAF decode, disk-streamed Hi-Res playback with pause/resume parking, unified Settings/About/Changelog menu, and Android 8+ to 16+ Dark/Light design schemes with live preview cards (MSI ProductVersion 0.6.13).\n"
     "0.0.6.1-beta4: Studio Eight Fixes (UI refresh guard, rate-scaled spectrum, encode telemetry, ranked online search, art_file/.7ZART sidecar, CD album subfolders) plus fourth C++ rewrite beta identity sync (MSI ProductVersion 0.6.12).\n"

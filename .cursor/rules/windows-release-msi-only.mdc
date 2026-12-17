@@ -13,6 +13,6 @@ When doing Windows release, packaging, `build_setup.ps1`, or uploading release a
 - Prefer documenting the **Microsoft Visual C++ 2015–2022 Redistributable (x64)** as a prerequisite for MSI users rather than chaining `VC_redist.x64.exe` via Burn.
 
 ```text
-✅ GOOD: upload 7ZLAF-Studio-0.0.6.1-beta6-x64.msi (+ SHA256SUMS without Setup.exe)
+✅ GOOD: upload 7ZLAF-Studio-0.0.6.1-beta7-x64.msi (+ SHA256SUMS without Setup.exe)
 ❌ BAD:  upload 7ZLAF-Studio-*-x64-Setup.exe or call it the recommended end-user installer
 ```

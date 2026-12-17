@@ -38,7 +38,7 @@ std::vector<std::string> extract_win32_dropped_files(uint64_t wparam_hdrop);
 
 /**
  * Apply Windows 11 DWM immersive dark title-bar, Mica backdrop (with Win10 / RDP fallback),
- * and optional layered window alpha (`opacity_percent` in [60..100], applied when `layered_alpha` is true).
+ * and optional layered window alpha (`opacity_percent` in [40..100], applied when `layered_alpha` is true).
  * Returns empty string on success or diagnostic warning string if DWM attribute failed.
  */
 std::string apply_win32_window_chrome(
@@ -48,6 +48,34 @@ std::string apply_win32_window_chrome(
     bool layered_alpha = false,
     int opacity_percent = 100
 );
+
+/** Which DWM path supplies the blur behind translucent client pixels. */
+enum class AeroGlassTier : uint8_t {
+    Off = 0,          /* disabled by the user */
+    Unavailable,      /* composition off, high contrast, RDP, or non-Windows */
+    VistaBlurBehind,  /* Vista / 7: DwmEnableBlurBehindWindow blurs natively */
+    Win10AccentBlur,  /* Windows 10: SetWindowCompositionAttribute ACCENT_ENABLE_BLURBEHIND */
+    Win11Backdrop,    /* Windows 11 22H2+: DWMWA_SYSTEMBACKDROP_TYPE (Acrylic, or Mica if preferred) */
+    TransparentOnly,  /* Windows 8 / 8.1: glass sheet without blur */
+};
+
+struct AeroGlassResult {
+    bool active = false;
+    AeroGlassTier tier = AeroGlassTier::Off;
+    std::string detail;
+};
+
+std::string_view aero_glass_tier_label(AeroGlassTier tier) noexcept;
+
+/**
+ * Vista / 7 Aero glass: extend the DWM frame into the whole client area
+ * (DwmExtendFrameIntoClientArea, MARGINS -1) and enable DwmEnableBlurBehindWindow so
+ * client pixels the renderer leaves translucent show the blurred desktop. Windows 8+
+ * dropped the blur from blur-behind, so the nearest successor is layered on top
+ * (Win10 accent blur, Win11 Acrylic / Mica backdrop). `enable=false` restores the
+ * per-pixel-alpha state winit sets up for transparent surfaces.
+ */
+AeroGlassResult apply_win32_aero_glass(void *hwnd, bool enable, bool prefer_mica = false);
 
 /**
  * Set the Win32 caption (ICON_SMALL) and Alt+Tab/taskbar (ICON_BIG) icons from

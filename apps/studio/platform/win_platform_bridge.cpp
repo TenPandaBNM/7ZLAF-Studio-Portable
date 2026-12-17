@@ -546,7 +546,7 @@ std::string apply_win32_window_chrome(
     }
 
     const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    const int clamped_pct = std::clamp(opacity_percent, 60, 100);
+    const int clamped_pct = std::clamp(opacity_percent, 40, 100);
     const bool want_layer = layered_alpha && clamped_pct < 100 && !is_windows_high_contrast() && !is_windows_remote_session();
     if (want_layer) {
         if ((ex & WS_EX_LAYERED) == 0) {
@@ -567,6 +567,132 @@ std::string apply_win32_window_chrome(
     (void)layered_alpha;
     (void)opacity_percent;
     return {};
+#endif
+}
+
+std::string_view aero_glass_tier_label(AeroGlassTier tier) noexcept {
+    switch (tier) {
+    case AeroGlassTier::Off: return "off";
+    case AeroGlassTier::Unavailable: return "unavailable (solid chrome)";
+    case AeroGlassTier::VistaBlurBehind: return "Vista/7 DWM blur-behind";
+    case AeroGlassTier::Win10AccentBlur: return "DWM glass sheet + Windows 10 accent blur";
+    case AeroGlassTier::Win11Backdrop: return "DWM glass sheet + Windows 11 system backdrop";
+    case AeroGlassTier::TransparentOnly: return "DWM glass sheet (no blur on Windows 8)";
+    }
+    return "unknown";
+}
+
+#ifdef _WIN32
+namespace {
+
+/* Undocumented user32 accent API (Windows 10 Start/Action Center glass). */
+struct AccentPolicy {
+    int accent_state;
+    int accent_flags;
+    DWORD gradient_color;
+    int animation_id;
+};
+struct WindowCompositionAttribData {
+    int attrib;
+    void *data;
+    SIZE_T size;
+};
+constexpr int kWcaAccentPolicy = 19;
+constexpr int kAccentDisabled = 0;
+constexpr int kAccentEnableBlurBehind = 3;
+using SetWindowCompositionAttributeFn = BOOL(WINAPI *)(HWND, WindowCompositionAttribData *);
+
+bool set_win10_accent(HWND hwnd, int state) {
+    static const auto fn = reinterpret_cast<SetWindowCompositionAttributeFn>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute"));
+    if (!fn) return false;
+    AccentPolicy policy{state, 0, 0, 0};
+    WindowCompositionAttribData data{kWcaAccentPolicy, &policy, sizeof(policy)};
+    return fn(hwnd, &data) != FALSE;
+}
+
+/* What winit installs for transparent surfaces: per-pixel alpha, empty blur region. */
+void restore_per_pixel_alpha(HWND hwnd) {
+    HRGN empty = CreateRectRgn(0, 0, -1, -1);
+    DWM_BLURBEHIND bb{};
+    bb.dwFlags = DWM_BB_ENABLE | DWM_BB_BLURREGION;
+    bb.fEnable = TRUE;
+    bb.hRgnBlur = empty;
+    DwmEnableBlurBehindWindow(hwnd, &bb);
+    if (empty) DeleteObject(empty);
+}
+
+} // namespace
+#endif
+
+AeroGlassResult apply_win32_aero_glass(void *raw_hwnd, bool enable, bool prefer_mica) {
+    AeroGlassResult out;
+#ifdef _WIN32
+    HWND hwnd = static_cast<HWND>(raw_hwnd);
+    if (!hwnd || !IsWindow(hwnd)) {
+        out.tier = AeroGlassTier::Unavailable;
+        out.detail = "No native window handle.";
+        return out;
+    }
+    const auto ver = query_real_windows_version();
+    const bool win10 = ver.dwMajorVersion >= 10;
+    const bool win11_backdrop = windows_mica_supported();
+
+    BOOL composition = FALSE;
+    const bool comp_ok = SUCCEEDED(DwmIsCompositionEnabled(&composition)) && composition;
+    const bool blocked = !comp_ok || is_windows_high_contrast() || is_windows_remote_session();
+
+    if (!enable || blocked) {
+        MARGINS none{0, 0, 0, 0};
+        DwmExtendFrameIntoClientArea(hwnd, &none);
+        restore_per_pixel_alpha(hwnd);
+        if (win10 && !win11_backdrop) set_win10_accent(hwnd, kAccentDisabled);
+        out.tier = enable ? AeroGlassTier::Unavailable : AeroGlassTier::Off;
+        if (enable) {
+            out.detail = !comp_ok ? "Desktop composition is off; using solid themed chrome."
+                       : is_windows_high_contrast() ? "High contrast is on; using solid themed chrome."
+                                                    : "Remote session; using solid themed chrome.";
+        }
+        return out;
+    }
+
+    MARGINS sheet{-1, -1, -1, -1};
+    HRESULT hr = DwmExtendFrameIntoClientArea(hwnd, &sheet);
+    if (FAILED(hr)) {
+        out.tier = AeroGlassTier::Unavailable;
+        out.detail = "DwmExtendFrameIntoClientArea failed (" + hex_hresult(hr) + ").";
+        return out;
+    }
+    DWM_BLURBEHIND bb{};
+    bb.dwFlags = DWM_BB_ENABLE;
+    bb.fEnable = TRUE;
+    bb.hRgnBlur = nullptr;
+    hr = DwmEnableBlurBehindWindow(hwnd, &bb);
+    if (FAILED(hr)) {
+        out.detail = "DwmEnableBlurBehindWindow failed (" + hex_hresult(hr) + ").";
+    }
+
+    out.active = true;
+    if (ver.dwMajorVersion == 6 && ver.dwMinorVersion <= 1) {
+        out.tier = AeroGlassTier::VistaBlurBehind;
+    } else if (win11_backdrop) {
+        int backdrop = prefer_mica ? 2 /* DWMSBT_MAINWINDOW */ : 3 /* DWMSBT_TRANSIENTWINDOW */;
+        hr = DwmSetWindowAttribute(hwnd, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &backdrop, sizeof(backdrop));
+        out.tier = SUCCEEDED(hr) ? AeroGlassTier::Win11Backdrop : AeroGlassTier::TransparentOnly;
+        if (FAILED(hr)) out.detail = "Windows 11 backdrop request failed (" + hex_hresult(hr) + ").";
+    } else if (win10) {
+        out.tier = set_win10_accent(hwnd, kAccentEnableBlurBehind) ? AeroGlassTier::Win10AccentBlur
+                                                                   : AeroGlassTier::TransparentOnly;
+    } else {
+        out.tier = AeroGlassTier::TransparentOnly;
+    }
+    return out;
+#else
+    (void)raw_hwnd;
+    (void)enable;
+    (void)prefer_mica;
+    out.tier = AeroGlassTier::Unavailable;
+    return out;
 #endif
 }
 

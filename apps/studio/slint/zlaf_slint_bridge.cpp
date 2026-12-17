@@ -8,6 +8,7 @@
 #include <slint.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -195,6 +196,56 @@ void ShellModel::set_color_theme(std::string_view theme) {
     store.save();
 }
 
+void AppearanceSettings::clamp() noexcept {
+    window_opacity_percent = std::clamp(window_opacity_percent, 40, 100);
+    shaft_intensity_percent = std::clamp(shaft_intensity_percent, 0, 100);
+    background_blur_px = std::clamp(background_blur_px, 0, 24);
+    edge_refraction_percent = std::clamp(edge_refraction_percent, 0, 100);
+    glass_intensity_percent = std::clamp(glass_intensity_percent, 20, 95);
+}
+
+AppearanceSettings ShellModel::appearance() const {
+    AppearanceSettings a;
+    a.mica = store.get_bool("appearance/mica", a.mica);
+    a.transparent_window = store.get_bool("glass/enabled", a.transparent_window);
+    a.window_opacity_percent = store.get_int("glass/opacity", a.window_opacity_percent);
+    a.light_shafts = store.get_bool("glass/shafts", a.light_shafts);
+    a.shaft_intensity_percent = store.get_int("glass/shaft_strength", a.shaft_intensity_percent);
+    a.background_blur_px = store.get_int("glass/blur", a.background_blur_px);
+    a.edge_refraction_percent = store.get_int("glass/edges", a.edge_refraction_percent);
+    a.aero_glass = store.get_bool("appearance/aero_glass", a.aero_glass);
+    a.glass_intensity_percent = store.get_int("appearance/aero_glass_intensity", a.glass_intensity_percent);
+    a.clamp();
+    return a;
+}
+
+void ShellModel::set_appearance(AppearanceSettings a) {
+    a.clamp();
+    store.set_bool("appearance/mica", a.mica);
+    store.set_bool("glass/enabled", a.transparent_window);
+    store.set_int("glass/opacity", a.window_opacity_percent);
+    store.set_bool("glass/shafts", a.light_shafts);
+    store.set_int("glass/shaft_strength", a.shaft_intensity_percent);
+    store.set_int("glass/blur", a.background_blur_px);
+    store.set_int("glass/edges", a.edge_refraction_percent);
+    store.set_bool("appearance/aero_glass", a.aero_glass);
+    store.set_int("appearance/aero_glass_intensity", a.glass_intensity_percent);
+    store.save();
+}
+
+DiagnosticsSettings ShellModel::diagnostics() const {
+    DiagnosticsSettings d;
+    d.verbose = store.get_bool("placeholders/verbose_logging_var", d.verbose);
+    d.auto_export = store.get_bool("placeholders/export_logs_var", d.auto_export);
+    return d;
+}
+
+void ShellModel::set_diagnostics(const DiagnosticsSettings &d) {
+    store.set_bool("placeholders/verbose_logging_var", d.verbose);
+    store.set_bool("placeholders/export_logs_var", d.auto_export);
+    store.save();
+}
+
 bool ShellModel::xdg_installed() const {
     return store.get_bool("setup/xdg_desktop_installed", false);
 }
@@ -262,39 +313,147 @@ void clamp_shell_min_size(int &min_width, int &min_height) {
 
 namespace {
 
-std::vector<zlaf::studio::platform::FileDialogFilter> audio_open_filters() {
-    std::ostringstream pattern;
-    const auto &exts = zlaf::studio::supported_audio_extensions();
-    for (size_t i = 0; i < exts.size(); ++i) {
-        if (i) {
-            pattern << ';';
-        }
-        pattern << '*' << exts[i];
-    }
-    return {
-        zlaf::studio::platform::FileDialogFilter{"Audio files", pattern.str()},
-        zlaf::studio::platform::FileDialogFilter{"All files", "*.*"},
+using zlaf::studio::platform::FileDialogFilter;
+
+std::string both_case_globs(std::initializer_list<std::string_view> exts) {
+    std::string pattern;
+    auto add = [&](std::string glob) {
+        if (pattern.find(glob) != std::string::npos) return;
+        if (!pattern.empty()) pattern.push_back(';');
+        pattern += glob;
     };
+    for (std::string_view ext : exts) {
+        std::string lower(ext);
+        std::string upper(ext);
+        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) {
+            return static_cast<char>(std::toupper(c));
+        });
+        add("*" + lower);
+        add("*" + upper);
+    }
+    return pattern;
+}
+
+FileDialogFilter all_files_filter() {
+#ifdef _WIN32
+    return {"All files", "*.*"};
+#else
+    return {"All files", "*"};
+#endif
+}
+
+std::string parent_dir_of(std::string_view path) {
+    const std::string trimmed = zlaf::studio::trim_ascii(path);
+    if (trimmed.empty()) return {};
+    const auto p = zlaf::studio::u8_to_path(trimmed);
+    std::error_code ec;
+    if (std::filesystem::is_directory(p, ec)) return trimmed;
+    return zlaf::studio::path_to_u8(p.parent_path());
 }
 
 }  // namespace
 
+std::vector<FileDialogFilter> audio_open_filters() {
+    std::string pattern;
+    for (const auto &ext : zlaf::studio::supported_audio_extensions()) {
+        const std::string globs = both_case_globs({ext});
+        if (!pattern.empty()) pattern.push_back(';');
+        pattern += globs;
+    }
+    return {FileDialogFilter{"Audio files", pattern}, all_files_filter()};
+}
+
+std::vector<FileDialogFilter> image_open_filters() {
+    return {
+        FileDialogFilter{"Images", both_case_globs({".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"})},
+        all_files_filter(),
+    };
+}
+
+std::vector<FileDialogFilter> zlaf_file_filters() {
+    return {FileDialogFilter{"7ZLAF files", both_case_globs({".7zlaf"})}};
+}
+
+bool file_dialogs_run_on_worker() noexcept {
+#ifdef _WIN32
+    return false;
+#else
+    return true;
+#endif
+}
+
+bool native_file_dialog_available() noexcept {
+#ifdef _WIN32
+    return true;
+#else
+    return zlaf::studio::platform::has_native_linux_file_dialog();
+#endif
+}
+
+std::string file_dialog_unavailable_hint() {
+    return "No file chooser helper found. Install zenity, kdialog, yad or qarma, "
+           "or type a path into the field.";
+}
+
+std::vector<std::string> pick_open_paths(
+    void *owner_hwnd,
+    std::string_view title,
+    std::string_view initial_dir,
+    const std::vector<FileDialogFilter> &filters,
+    bool allow_multiple
+) {
+#ifdef _WIN32
+    return zlaf::studio::platform::pick_open_files_win32(owner_hwnd, title, initial_dir, filters, allow_multiple);
+#else
+    (void)owner_hwnd;
+    return zlaf::studio::platform::pick_open_files_linux(title, parent_dir_of(initial_dir), filters, allow_multiple);
+#endif
+}
+
+std::string pick_folder_path(void *owner_hwnd, std::string_view title, std::string_view initial_dir) {
+#ifdef _WIN32
+    return zlaf::studio::platform::pick_folder_win32(owner_hwnd, title, initial_dir);
+#else
+    (void)owner_hwnd;
+    return zlaf::studio::platform::pick_folder_linux(title, initial_dir);
+#endif
+}
+
+std::string pick_save_path(
+    void *owner_hwnd,
+    std::string_view title,
+    std::string_view initial_path,
+    std::string_view default_ext,
+    const std::vector<FileDialogFilter> &filters
+) {
+#ifdef _WIN32
+    return zlaf::studio::platform::pick_save_file_win32(owner_hwnd, title, initial_path, default_ext, filters);
+#else
+    (void)owner_hwnd;
+    const std::string trimmed = zlaf::studio::trim_ascii(initial_path);
+    std::string dir = parent_dir_of(trimmed);
+    std::string name;
+    if (!trimmed.empty() && dir != trimmed) {
+        name = zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(trimmed).filename());
+    }
+    std::string picked = zlaf::studio::platform::pick_save_file_linux(title, dir, name, filters);
+    if (!picked.empty() && !default_ext.empty() &&
+        zlaf::studio::u8_to_path(picked).extension().empty()) {
+        picked += "." + std::string(default_ext);
+    }
+    return picked;
+#endif
+}
+
 std::vector<std::string> pick_audio_files(void *owner_hwnd) {
-    return zlaf::studio::platform::pick_open_files_win32(
-        owner_hwnd,
-        "Add audio files",
-        {},
-        audio_open_filters(),
-        true
-    );
+    return pick_open_paths(owner_hwnd, "Add audio files", {}, audio_open_filters(), true);
 }
 
 std::string pick_audio_folder(void *owner_hwnd) {
-    return zlaf::studio::platform::pick_folder_win32(
-        owner_hwnd,
-        "Add audio folder",
-        {}
-    );
+    return pick_folder_path(owner_hwnd, "Add audio folder", {});
 }
 
 std::vector<std::string> queue_display_labels(const zlaf::studio::AudioQueue &queue) {
@@ -397,7 +556,11 @@ void SlintUiDispatcher::post(std::move_only_function<void()> task) {
 }
 
 std::string_view online_metadata_provider_id(int provider_index) noexcept {
-    return provider_index == 1 ? "itunes" : "musicbrainz";
+    switch (provider_index) {
+    case 1: return "itunes";
+    case 2: return "discogs";
+    default: return "musicbrainz";
+    }
 }
 
 std::string seed_online_search_query(
@@ -463,6 +626,11 @@ std::string format_online_candidate_label(const zlaf::studio::OnlineMetadataCand
         label += " (";
         label += fields.year;
         label += ")";
+    }
+    const std::string genre = zlaf::studio::trim_ascii(candidate.genre);
+    if (!genre.empty()) {
+        label += " · ";
+        label += genre;
     }
     return label;
 }
