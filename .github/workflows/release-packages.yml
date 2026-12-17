@@ -170,7 +170,10 @@ jobs:
         run: |
           set -euo pipefail
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
+          flatpak install --user -y --noninteractive flathub \
+            org.freedesktop.Platform//24.08 \
+            org.freedesktop.Sdk//24.08 \
+            org.freedesktop.Sdk.Extension.rust-stable//24.08
           ZLAF_FLATPAK_USER=1 ZLAF_FLATPAK_DISABLE_ROFILES=1 \
             bash packaging/linux/build_linux_flatpak.sh
           FLATPAK_PATH="$(ls -1 packaging/linux/dist/*.flatpak | head -n 1)"
