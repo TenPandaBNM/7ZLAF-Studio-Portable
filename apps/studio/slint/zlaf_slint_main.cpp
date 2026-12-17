@@ -956,9 +956,9 @@ bool open_file_with_shell(const std::filesystem::path &path) {
 std::string build_runtime_info_line() {
     std::string line = std::string(zlaf::studio::kStudioVersion);
     line += " | Slint RF Desktop";
-#ifdef _WIN32
     line += " | ";
     line += zlaf::studio::platform::windows_os_display_label();
+#ifdef _WIN32
     line += " | Display backend: windows";
 #else
     line += " | Display backend: native";
@@ -966,23 +966,210 @@ std::string build_runtime_info_line() {
     return line;
 }
 
+const char *nonempty_or(const char *value, const char *fallback) {
+    return (value != nullptr && value[0] != '\0') ? value : fallback;
+}
+
+std::string host_architecture_label() {
+#if defined(_M_ARM64) || defined(__aarch64__)
+    return "ARM64";
+#elif defined(_M_X64) || defined(__x86_64__)
+    return "AMD64";
+#elif defined(_M_IX86) || defined(__i386__)
+    return "x86";
+#else
+    return "unknown";
+#endif
+}
+
+std::string current_executable_display() {
+#ifdef _WIN32
+    std::wstring buf(32768, L'\0');
+    const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (n > 0 && n < buf.size()) {
+        buf.resize(static_cast<size_t>(n));
+        return zlaf::slint_bridge::path_display(std::filesystem::path(buf));
+    }
+#elif defined(__linux__)
+    std::error_code ec;
+    const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (!ec && !exe.empty()) {
+        return zlaf::slint_bridge::path_display(exe);
+    }
+#endif
+    return "(unavailable)";
+}
+
+void append_audio_output_devices(std::ostringstream &oss) {
+    zlaf_audio_device_info_t *devs = nullptr;
+    size_t count = 0;
+    if (zlaf_list_audio_output_devices(&devs, &count) != ZLAF_OK || devs == nullptr || count == 0) {
+        oss << "Audio output: no output device enumerated\n";
+        zlaf_free_audio_devices(devs);
+        return;
+    }
+    oss << "Audio output devices: " << count << "\n";
+    const size_t shown = std::min(count, static_cast<size_t>(24));
+    for (size_t i = 0; i < shown; ++i) {
+        const zlaf_audio_device_info_t &dev = devs[i];
+        oss << "Audio device: " << nonempty_or(dev.name, "(unnamed)");
+        if (dev.host_api[0] != '\0') {
+            oss << " | " << dev.host_api;
+        }
+        if (dev.is_default_output) {
+            oss << " | default";
+        }
+        if (dev.default_sample_rate != 0) {
+            oss << " | " << dev.default_sample_rate << " Hz";
+        }
+        if (dev.max_output_channels != 0) {
+            oss << " | channels: " << dev.max_output_channels;
+        }
+        if (dev.is_wasapi) {
+            oss << " | WASAPI";
+        }
+        if (dev.supports_exclusive_bitperfect) {
+            oss << " | exclusive";
+        }
+        if (dev.hw_id[0] != '\0') {
+            oss << " | id: " << dev.hw_id;
+        }
+        oss << "\n";
+    }
+    if (count > shown) {
+        oss << "Audio device: " << (count - shown) << " more not listed\n";
+    }
+    zlaf_free_audio_devices(devs);
+}
+
+std::string collect_hardware_report() {
+    char buf[16384];
+    buf[0] = '\0';
+    if (zlaf_collect_system_info(buf, sizeof(buf)) != ZLAF_OK || buf[0] == '\0') {
+        std::ostringstream fallback;
+        fallback << "Hardware source: hardware inventory unavailable\n";
+        const unsigned cpus = std::thread::hardware_concurrency();
+        fallback << "CPU: logical processors: " << (cpus > 0 ? cpus : 1u)
+                 << " (hwinfo report unavailable)\n";
+#ifdef _WIN32
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof(ms);
+        if (GlobalMemoryStatusEx(&ms)) {
+            char rbuf[96];
+            std::snprintf(
+                rbuf,
+                sizeof(rbuf),
+                "RAM: %.2f GiB total (%.2f GiB available)\n",
+                static_cast<double>(ms.ullTotalPhys) / (1024.0 * 1024.0 * 1024.0),
+                static_cast<double>(ms.ullAvailPhys) / (1024.0 * 1024.0 * 1024.0)
+            );
+            fallback << rbuf;
+        }
+#endif
+        return fallback.str();
+    }
+    std::string report(buf);
+#ifdef _WIN32
+    if (report.find("RAM:") == std::string::npos) {
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof(ms);
+        if (GlobalMemoryStatusEx(&ms)) {
+            char rbuf[96];
+            std::snprintf(
+                rbuf,
+                sizeof(rbuf),
+                "RAM: %.2f GiB total (%.2f GiB available)\n",
+                static_cast<double>(ms.ullTotalPhys) / (1024.0 * 1024.0 * 1024.0),
+                static_cast<double>(ms.ullAvailPhys) / (1024.0 * 1024.0 * 1024.0)
+            );
+            report += rbuf;
+        }
+    }
+#endif
+    return report;
+}
+
 std::string build_system_info_report() {
     std::ostringstream oss;
     oss << "7ZLAF Studio " << zlaf::studio::kStudioVersion << "\n";
     oss << "UI: Slint Royalty-Free Desktop\n";
-#ifdef _WIN32
+    oss << "lib7zlaf: " << nonempty_or(zlaf_version_string(), "unknown") << "\n";
+    oss << "liblzma: " << nonempty_or(zlaf_lzma_version_string(), "unknown") << "\n";
     oss << "OS: " << zlaf::studio::platform::windows_os_display_label() << "\n";
-    oss << "Architecture: AMD64\n";
+    oss << "Architecture: " << host_architecture_label() << "\n";
+#ifdef _WIN32
+    oss << "Display backend: windows\n";
     oss << "Mica supported: " << (zlaf::studio::platform::windows_mica_supported() ? "yes" : "no") << "\n";
     oss << "High contrast: " << (zlaf::studio::platform::is_windows_high_contrast() ? "yes" : "no") << "\n";
     oss << "Remote session: " << (zlaf::studio::platform::is_windows_remote_session() ? "yes" : "no") << "\n";
 #else
-    oss << "OS: Linux/Unix\n";
+    oss << "Display backend: native\n";
 #endif
+    oss << "Executable: " << current_executable_display() << "\n";
+    oss << "Install directory: " << zlaf::slint_bridge::path_display(
+        zlaf::studio::platform::get_win32_executable_dir()
+    ) << "\n";
     oss << "Settings: " << zlaf::slint_bridge::path_display(
         zlaf::studio::SettingsStore::resolve_default_settings_path()
     ) << "\n";
+    const auto changelog_path = find_changelog_html();
+    oss << "Change log: " << (
+        changelog_path.empty() ? std::string("(bundled page not found)")
+                               : zlaf::slint_bridge::path_display(changelog_path)
+    ) << "\n";
+    append_audio_output_devices(oss);
+    oss << "\n" << collect_hardware_report();
     return oss.str();
+}
+
+bool system_info_report_has_markers(const std::string &report) {
+    const bool cpu = report.find("CPU") != std::string::npos;
+    const bool ram = report.find("RAM:") != std::string::npos;
+    const bool os = report.find("OS:") != std::string::npos;
+    const bool audio = report.find("Audio") != std::string::npos;
+    const bool settings = report.find("Settings:") != std::string::npos;
+    const bool lzma = report.find("liblzma:") != std::string::npos;
+    const bool lib = report.find("lib7zlaf:") != std::string::npos;
+    const bool executable = report.find("Executable:") != std::string::npos;
+    const bool hardware = report.find("Hardware source:") != std::string::npos;
+    return cpu && ram && os && audio && settings && lzma && lib && executable && hardware;
+}
+
+bool copy_utf8_to_clipboard(const std::string &utf8) {
+#ifdef _WIN32
+    if (utf8.empty() || !OpenClipboard(nullptr)) {
+        return false;
+    }
+    EmptyClipboard();
+    const int chars = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+    if (chars <= 0) {
+        CloseClipboard();
+        return false;
+    }
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(chars) * sizeof(wchar_t));
+    if (mem == nullptr) {
+        CloseClipboard();
+        return false;
+    }
+    auto *dst = static_cast<wchar_t *>(GlobalLock(mem));
+    if (dst == nullptr) {
+        GlobalFree(mem);
+        CloseClipboard();
+        return false;
+    }
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, dst, chars);
+    GlobalUnlock(mem);
+    if (SetClipboardData(CF_UNICODETEXT, mem) == nullptr) {
+        GlobalFree(mem);
+        CloseClipboard();
+        return false;
+    }
+    CloseClipboard();
+    return true;
+#else
+    (void)utf8;
+    return false;
+#endif
 }
 
 void populate_about_texts(zlaf::slint_ui::StudioShell &ui) {
@@ -1464,6 +1651,13 @@ int run_slint_self_test() {
         std::fprintf(stderr, "SELF-TEST FAILED: full licence text was not loaded\n");
         return 1;
     }
+    const std::string system_report = build_system_info_report();
+    ui->set_system_info_text(slint::SharedString(system_report));
+    if (!system_info_report_has_markers(system_report) ||
+        std::string(ui->get_system_info_text().data()).find("RAM:") == std::string::npos) {
+        std::fprintf(stderr, "SELF-TEST FAILED: system info missing Qt-parity markers\n");
+        return 1;
+    }
 
     // Settings + About overlays (rc1) host AboutSlint for RF attribution.
     ui->invoke_open_settings();
@@ -1474,6 +1668,16 @@ int run_slint_self_test() {
     ui->invoke_open_about();
     if (!ui->get_about_visible()) {
         std::fprintf(stderr, "SELF-TEST FAILED: About overlay did not open\n");
+        return 1;
+    }
+    if (!ui->get_about_close_available()) {
+        std::fprintf(stderr, "SELF-TEST FAILED: About Close/Back control is missing\n");
+        return 1;
+    }
+    const std::string about_close(ui->get_about_close_label().data());
+    if (about_close != "Back") {
+        std::fprintf(stderr, "SELF-TEST FAILED: About should offer Back to Settings (label='%s')\n",
+                     about_close.c_str());
         return 1;
     }
     ui->invoke_request_about_slint();
@@ -1488,9 +1692,19 @@ int run_slint_self_test() {
         std::fprintf(stderr, "SELF-TEST FAILED: Changelog action did not open\n");
         return 1;
     }
+    if (!ui->get_changelog_close_available() ||
+        std::string(ui->get_changelog_close_label().data()) != "Back") {
+        std::fprintf(stderr, "SELF-TEST FAILED: change log Close/Back is missing\n");
+        return 1;
+    }
     ui->invoke_request_open_changelog_file();
     if (!changelog_html_requested) {
         std::fprintf(stderr, "SELF-TEST FAILED: Open HTML change log action missing\n");
+        return 1;
+    }
+    ui->invoke_close_changelog();
+    if (ui->get_changelog_visible() || !ui->get_about_visible() || !ui->get_settings_visible()) {
+        std::fprintf(stderr, "SELF-TEST FAILED: change log Back did not return to About\n");
         return 1;
     }
     ui->invoke_open_licenses();
@@ -1498,9 +1712,21 @@ int run_slint_self_test() {
         std::fprintf(stderr, "SELF-TEST FAILED: licence texts overlay did not open\n");
         return 1;
     }
-    ui->set_changelog_visible(false);
-    ui->set_licenses_visible(false);
-    ui->set_about_visible(false);
+    if (!ui->get_licenses_close_available() ||
+        std::string(ui->get_licenses_close_label().data()) != "Back") {
+        std::fprintf(stderr, "SELF-TEST FAILED: licence texts Close/Back is missing\n");
+        return 1;
+    }
+    ui->invoke_close_licenses();
+    if (ui->get_licenses_visible() || !ui->get_about_visible()) {
+        std::fprintf(stderr, "SELF-TEST FAILED: licence Back did not return to About\n");
+        return 1;
+    }
+    ui->invoke_close_about();
+    if (ui->get_about_visible() || !ui->get_settings_visible()) {
+        std::fprintf(stderr, "SELF-TEST FAILED: About Back did not return to Settings\n");
+        return 1;
+    }
     ui->invoke_close_settings();
 
     if (model.last_page() != 5) {
@@ -2712,6 +2938,9 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     ui->set_glass_edges_percent(model.store.get_int("glass/edges", 60));
     populate_about_texts(*ui);
     ui->set_system_info_text(slint::SharedString(build_system_info_report()));
+    ui->set_system_info_status(slint::SharedString(
+        "Detection finished. Source and any provider failures are listed in the report."
+    ));
     ui->set_activity_text(slint::SharedString(model.status));
     apply_shell_min_size(*ui);
     bind_ui_scale(*ui, model);
@@ -2889,12 +3118,23 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         ui->set_status_text(slint::SharedString("Settings reset to defaults"));
     });
     ui->on_request_refresh_system_info([&]() {
+        ui->set_system_info_status(slint::SharedString("Detecting hardware..."));
         const auto report = build_system_info_report();
         ui->set_system_info_text(slint::SharedString(report));
+        ui->set_system_info_status(slint::SharedString(
+            "Detection finished. Source and any provider failures are listed in the report."
+        ));
         ui->set_status_text(slint::SharedString("System info refreshed"));
     });
     ui->on_request_copy_system_info([&]() {
-        ui->set_status_text(slint::SharedString("System info ready (copy from Settings report)"));
+        const std::string report(ui->get_system_info_text().data());
+        if (copy_utf8_to_clipboard(report)) {
+            ui->set_system_info_status(slint::SharedString("Report copied to the clipboard."));
+            ui->set_status_text(slint::SharedString("System info copied"));
+        } else {
+            ui->set_system_info_status(slint::SharedString("Could not copy the report to the clipboard."));
+            ui->set_status_text(slint::SharedString("System info copy failed"));
+        }
     });
     ui->on_request_about_slint([&]() {
         ui->set_status_text(slint::SharedString("AboutSlint acknowledged (RF Desktop 2.0)"));

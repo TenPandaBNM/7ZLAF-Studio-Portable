@@ -488,9 +488,9 @@ component ModalCard inherits Rectangle {
     }
 }
 
-// Fixed card centered on a full-window scrim. ScrollView and AboutSlint both prefer
-// 100% height; leaving them unconstrained pushes Close and the change-log control
-// off the window. body-width is the wrap width for text inside the card.
+// Fixed card centered on a full-window scrim. The card height tracks the window so a
+// hard minimum cannot push Close / Back past the bottom. Long copy belongs in a
+// stretch ScrollView; footers stay vertical-stretch 0. body-width is the wrap width.
 component CenteredDialog inherits Rectangle {
     in property <string> title;
     out property <length> body-width: max(120px, card.width - 40px);
@@ -502,8 +502,8 @@ component CenteredDialog inherits Rectangle {
     TouchArea { }
 
     card := Rectangle {
-        width: max(300px, min(680px * Theme.ui-scale, parent.width - 32px));
-        height: max(360px, min(640px * Theme.ui-scale, parent.height - 32px));
+        width: max(280px, min(720px * Theme.ui-scale, parent.width - 24px));
+        height: min(parent.height - 24px, 720px * Theme.ui-scale);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         background: Theme.dialog-bg;
@@ -524,6 +524,7 @@ component CenteredDialog inherits Rectangle {
                 font-weight: 700;
                 wrap: word-wrap;
                 width: parent.width;
+                vertical-stretch: 0;
             }
             @children
         }
@@ -695,6 +696,15 @@ export component StudioShell inherits Window {
     in-out property <[string]> license-doc-labels: ["7ZLAF Studio — MIT License (LICENSE)"];
     in-out property <string> license-doc-text: "";
     in-out property <string> system-info-text: "";
+    in-out property <string> system-info-status: "Not queried. Select Detect to run a local hardware inventory.";
+    // About / changelog / licences keep a pinned Back or Close. Back returns to Settings
+    // or the overlay underneath; Close dismisses when nothing is underneath.
+    out property <bool> about-close-available: true;
+    out property <string> about-close-label: root.settings-visible ? "Back" : "Close";
+    out property <bool> changelog-close-available: true;
+    out property <string> changelog-close-label: (root.about-visible || root.settings-visible) ? "Back" : "Close";
+    out property <bool> licenses-close-available: true;
+    out property <string> licenses-close-label: (root.about-visible || root.settings-visible) ? "Back" : "Close";
 
     in-out property <int> ui-scale-percent: 0;
     in-out property <int> ui-scale-index: 0;
@@ -972,6 +982,20 @@ export component StudioShell inherits Window {
     public function open-licenses() {
         root.request-licenses();
         root.licenses-visible = true;
+    }
+
+    // One step back: About returns to Settings (still open underneath) or the page
+    // that opened it. Changelog and licence texts return to About when it is open.
+    public function close-about() {
+        root.about-visible = false;
+    }
+
+    public function close-changelog() {
+        root.changelog-visible = false;
+    }
+
+    public function close-licenses() {
+        root.licenses-visible = false;
     }
 
     function pick-settings-category(index: int) {
@@ -2499,27 +2523,44 @@ export component StudioShell inherits Window {
                                     if root.settings-category-index == 7: VerticalBox {
                                         spacing: 6px;
                                         Text {
-                                            text: "Detect system hardware locally (no elevation).";
+                                            text: "Detect system, CPU, RAM, GPU and audio devices locally with bundled MIT lfreist/hwinfo and native OS APIs. No elevation. A detected GPU is inventory, not proof of GPU-accelerated playback.";
                                             color: Theme.text-muted; wrap: word-wrap; font-size: 12px * Theme.ui-scale;
                                         }
                                         HorizontalBox {
                                             spacing: 8px;
+                                            vertical-stretch: 0;
                                             Button { text: "Detect / refresh system info"; clicked => { root.request-refresh-system-info(); } }
                                             Button { text: "Copy report"; clicked => { root.request-copy-system-info(); } }
                                         }
-                                        Rectangle {
+                                        Text {
+                                            text: root.system-info-status;
+                                            color: Theme.text-muted;
+                                            wrap: word-wrap;
+                                            font-size: 12px * Theme.ui-scale;
+                                        }
+                                        sys-report := Rectangle {
+                                            width: 100%;
+                                            height: 280px * Theme.ui-scale;
                                             background: Theme.list-bg;
                                             border-width: 1px;
                                             border-color: Theme.list-border;
                                             border-radius: 4px;
-                                            min-height: 200px * Theme.ui-scale;
-                                            vertical-stretch: 1;
-                                            Text {
-                                                x: 8px; y: 8px;
-                                                text: root.system-info-text == "" ? "Not queried. Select Detect to run a local hardware inventory." : root.system-info-text;
-                                                color: Theme.text-muted;
-                                                font-size: 11px * Theme.ui-scale;
-                                                wrap: word-wrap;
+                                            clip: true;
+                                            ScrollView {
+                                                width: 100%;
+                                                height: 100%;
+                                                VerticalBox {
+                                                    width: max(120px, sys-report.width - 20px);
+                                                    padding: 8px;
+                                                    alignment: start;
+                                                    Text {
+                                                        text: root.system-info-text == "" ? "Not queried. Select Detect to run a local hardware inventory." : root.system-info-text;
+                                                        color: Theme.text-primary;
+                                                        font-size: 12px * Theme.ui-scale;
+                                                        wrap: word-wrap;
+                                                        width: parent.width;
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -2601,6 +2642,7 @@ export component StudioShell inherits Window {
         HorizontalBox {
             spacing: 12px;
             alignment: start;
+            vertical-stretch: 0;
             width: about-dialog.body-width;
             Image {
                 source: BrandAssets.app-logo;
@@ -2618,17 +2660,9 @@ export component StudioShell inherits Window {
                 horizontal-stretch: 1;
             }
         }
-        Text {
-            text: root.settings-status-line;
-            color: Theme.text-muted;
-            font-size: 12px * Theme.ui-scale;
-            wrap: word-wrap;
-            width: about-dialog.body-width;
-        }
-        Text { text: "Release history"; color: Theme.accent; font-weight: 600; width: about-dialog.body-width; }
         Rectangle {
-            min-height: 175px * Theme.ui-scale;
             vertical-stretch: 1;
+            min-height: 80px;
             background: Theme.input-bg;
             border-width: 1px;
             border-color: Theme.steel-border;
@@ -2638,11 +2672,36 @@ export component StudioShell inherits Window {
                 width: 100%;
                 height: 100%;
                 VerticalBox {
-                    width: max(80px, about-dialog.body-width - 24px);
+                    width: max(80px, about-dialog.body-width - 28px);
                     padding: 8px * Theme.ui-scale;
+                    spacing: 8px * Theme.ui-scale;
                     alignment: start;
                     Text {
+                        text: root.settings-status-line;
+                        color: Theme.text-muted;
+                        font-size: 12px * Theme.ui-scale;
+                        wrap: word-wrap;
+                        width: parent.width;
+                    }
+                    Text { text: "Release history"; color: Theme.accent; font-weight: 600; width: parent.width; }
+                    Text {
                         text: root.about-history-text;
+                        color: Theme.text-primary;
+                        font-size: 12px * Theme.ui-scale;
+                        wrap: word-wrap;
+                        width: parent.width;
+                    }
+                    Text { text: "AI Disclosure"; color: Theme.accent; font-weight: 600; width: parent.width; }
+                    Text {
+                        text: root.about-ai-text;
+                        color: Theme.text-primary;
+                        font-size: 12px * Theme.ui-scale;
+                        wrap: word-wrap;
+                        width: parent.width;
+                    }
+                    Text { text: "Licences"; color: Theme.accent; font-weight: 600; width: parent.width; }
+                    Text {
+                        text: root.about-license-text;
                         color: Theme.text-primary;
                         font-size: 12px * Theme.ui-scale;
                         wrap: word-wrap;
@@ -2651,30 +2710,15 @@ export component StudioShell inherits Window {
                 }
             }
         }
-        Text { text: "AI Disclosure"; color: Theme.accent; font-weight: 600; width: about-dialog.body-width; }
-        Text {
-            text: root.about-ai-text;
-            color: Theme.text-muted;
-            font-size: 12px * Theme.ui-scale;
-            wrap: word-wrap;
-            width: about-dialog.body-width;
-        }
-        Text { text: "Licences"; color: Theme.accent; font-weight: 600; width: about-dialog.body-width; }
-        Text {
-            text: root.about-license-text;
-            color: Theme.text-muted;
-            font-size: 12px * Theme.ui-scale;
-            wrap: word-wrap;
-            width: about-dialog.body-width;
-        }
         HorizontalBox {
             spacing: 10px;
             alignment: start;
+            vertical-stretch: 0;
             // Explicit size overrides AboutSlint's preferred 100% width/height, which
             // otherwise expands to the whole window and covers the dialog controls.
             AboutSlint {
-                width: 220px;
-                height: 78px;
+                width: 220px * Theme.ui-scale;
+                height: 78px * Theme.ui-scale;
                 horizontal-stretch: 0;
                 vertical-stretch: 0;
             }
@@ -2682,6 +2726,7 @@ export component StudioShell inherits Window {
                 alignment: center;
                 spacing: 4px;
                 horizontal-stretch: 1;
+                vertical-stretch: 0;
                 Text {
                     text: "Built with Slint Royalty-Free Desktop 2.0 — 7ZLAF Studio is MIT licensed.";
                     color: Theme.text-muted;
@@ -2693,27 +2738,24 @@ export component StudioShell inherits Window {
         HorizontalBox {
             spacing: 8px;
             alignment: start;
-            Button { text: root.changelog-action-label; height: Theme.dialog-button-height * Theme.ui-scale; clicked => { root.open-changelog(); } }
-            Button { text: "View full licence texts"; height: Theme.dialog-button-height * Theme.ui-scale; clicked => { root.open-licenses(); } }
-            Rectangle { horizontal-stretch: 1; }
-            Button { text: "Close"; height: Theme.dialog-button-height * Theme.ui-scale; clicked => { root.about-visible = false; } }
+            vertical-stretch: 0;
+            Button { text: root.changelog-action-label; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.open-changelog(); } }
+            Button { text: "View full licence texts"; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.open-licenses(); } }
+            Rectangle { horizontal-stretch: 1; vertical-stretch: 0; }
+            Button {
+                text: root.about-close-label;
+                height: Theme.dialog-button-height * Theme.ui-scale;
+                vertical-stretch: 0;
+                clicked => { root.close-about(); }
+            }
         }
     }
 
     if root.changelog-visible: changelog-dialog := CenteredDialog {
         title: "7ZLAF Studio — Full change log";
-        Text {
-            text: root.changelog-source == ""
-                ? "In-app release notes. The offline HTML page was not found next to the application."
-                : ("Offline page: " + root.changelog-source);
-            color: Theme.text-muted;
-            font-size: 11px * Theme.ui-scale;
-            wrap: word-wrap;
-            width: changelog-dialog.body-width;
-        }
         Rectangle {
             vertical-stretch: 1;
-            min-height: 240px * Theme.ui-scale;
+            min-height: 80px;
             background: Theme.input-bg;
             border-width: 1px;
             border-color: Theme.steel-border;
@@ -2723,9 +2765,19 @@ export component StudioShell inherits Window {
                 width: 100%;
                 height: 100%;
                 VerticalBox {
-                    width: max(80px, changelog-dialog.body-width - 24px);
+                    width: max(80px, changelog-dialog.body-width - 28px);
                     padding: 10px * Theme.ui-scale;
+                    spacing: 8px * Theme.ui-scale;
                     alignment: start;
+                    Text {
+                        text: root.changelog-source == ""
+                            ? "In-app release notes. The offline HTML page was not found next to the application."
+                            : ("Offline page: " + root.changelog-source);
+                        color: Theme.text-muted;
+                        font-size: 11px * Theme.ui-scale;
+                        wrap: word-wrap;
+                        width: parent.width;
+                    }
                     Text {
                         text: root.changelog-text;
                         color: Theme.text-primary;
@@ -2739,9 +2791,15 @@ export component StudioShell inherits Window {
         HorizontalBox {
             spacing: 8px;
             alignment: start;
-            Button { text: "Open HTML change log"; height: Theme.dialog-button-height * Theme.ui-scale; clicked => { root.request-open-changelog-file(); } }
-            Rectangle { horizontal-stretch: 1; }
-            Button { text: "Close"; height: Theme.dialog-button-height * Theme.ui-scale; clicked => { root.changelog-visible = false; } }
+            vertical-stretch: 0;
+            Button { text: "Open HTML change log"; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.request-open-changelog-file(); } }
+            Rectangle { horizontal-stretch: 1; vertical-stretch: 0; }
+            Button {
+                text: root.changelog-close-label;
+                height: Theme.dialog-button-height * Theme.ui-scale;
+                vertical-stretch: 0;
+                clicked => { root.close-changelog(); }
+            }
         }
     }
 
@@ -2750,25 +2808,38 @@ export component StudioShell inherits Window {
         ComboBox {
             model: root.license-doc-labels;
             current-index <=> root.license-doc-index;
+            vertical-stretch: 0;
             selected(value) => { root.request-license-doc(value); }
         }
-        ScrollView {
+        Rectangle {
             vertical-stretch: 1;
-            VerticalBox {
-                width: license-dialog.body-width;
-                alignment: start;
-                Text {
-                    text: root.license-doc-text;
-                    color: Theme.text-muted;
-                    font-size: 11px * Theme.ui-scale;
-                    wrap: word-wrap;
-                    width: parent.width;
+            min-height: 80px;
+            clip: true;
+            ScrollView {
+                width: 100%;
+                height: 100%;
+                VerticalBox {
+                    width: max(80px, license-dialog.body-width - 28px);
+                    alignment: start;
+                    Text {
+                        text: root.license-doc-text;
+                        color: Theme.text-primary;
+                        font-size: 12px * Theme.ui-scale;
+                        wrap: word-wrap;
+                        width: parent.width;
+                    }
                 }
             }
         }
         HorizontalBox {
             alignment: end;
-            Button { text: "Close"; clicked => { root.licenses-visible = false; } }
+            vertical-stretch: 0;
+            Button {
+                text: root.licenses-close-label;
+                height: Theme.dialog-button-height * Theme.ui-scale;
+                vertical-stretch: 0;
+                clicked => { root.close-licenses(); }
+            }
         }
     }
 }
