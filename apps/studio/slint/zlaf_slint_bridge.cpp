@@ -599,6 +599,18 @@ OnlineTagFields tags_from_online_candidate(const zlaf::studio::OnlineMetadataCan
     return fields;
 }
 
+std::string discogs_release_url(const zlaf::studio::OnlineMetadataCandidate &candidate) {
+    if (candidate.source != "Discogs") {
+        return {};
+    }
+    const std::string id = zlaf::studio::trim_ascii(candidate.release_id);
+    if (id.empty() || id.size() > 12 ||
+        !std::all_of(id.begin(), id.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+        return {};
+    }
+    return "https://www.discogs.com/release/" + id;
+}
+
 std::string format_online_candidate_label(const zlaf::studio::OnlineMetadataCandidate &candidate) {
     const OnlineTagFields fields = tags_from_online_candidate(candidate);
     std::string label = "[";

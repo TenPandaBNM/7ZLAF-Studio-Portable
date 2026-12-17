@@ -1375,6 +1375,27 @@ bool open_file_with_shell(const std::filesystem::path &path) {
 #endif
 }
 
+/* Only Discogs release pages (attribution links) are handed to the desktop browser. */
+bool open_discogs_release_in_browser(const std::string &url) {
+    constexpr std::string_view kPrefix = "https://www.discogs.com/release/";
+    if (url.size() <= kPrefix.size() || url.size() > kPrefix.size() + 12 ||
+        url.compare(0, kPrefix.size(), kPrefix) != 0 ||
+        !std::all_of(url.begin() + static_cast<std::ptrdiff_t>(kPrefix.size()), url.end(),
+                     [](char c) { return c >= '0' && c <= '9'; })) {
+        return false;
+    }
+#ifdef _WIN32
+    const std::wstring wide(url.begin(), url.end());
+    const auto result = reinterpret_cast<INT_PTR>(ShellExecuteW(
+        nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+    return result > 32;
+#else
+    char *argv[] = {const_cast<char *>("xdg-open"), const_cast<char *>(url.c_str()), nullptr};
+    pid_t pid = 0;
+    return posix_spawnp(&pid, "xdg-open", nullptr, nullptr, argv, ::environ) == 0;
+#endif
+}
+
 #ifndef _WIN32
 std::string linux_display_backend() {
     const char *wl = std::getenv("WAYLAND_DISPLAY");
@@ -1657,7 +1678,11 @@ void populate_about_texts(zlaf::slint_ui::StudioShell &ui) {
     ui.set_about_license_text(slint::SharedString(
         std::string(zlaf_license_notice()) +
         "\n\nIcons from SVG Repo (https://www.svgrepo.com): Orchid Line Interface Icons by Orchid "
-        "(MIT License; see SVGRepo-Orchid-MIT.txt)."
+        "(MIT License; see SVGRepo-Orchid-MIT.txt)." +
+        "\n\nOnline metadata: MusicBrainz and Cover Art Archive, Apple iTunes Search, CUETools DB (CTDB) "
+        "and, with your own personal access token, Discogs (data provided by Discogs; Discogs cover "
+        "images are Restricted Data under the Discogs API Terms). " +
+        std::string(zlaf::slint_bridge::kDiscogsNonAffiliationNotice)
     ));
     publish_changelog(ui, ui.get_changelog_filter_index());
     publish_license_labels(ui);
@@ -2332,6 +2357,22 @@ int self_test_beta7(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
     discogs_hit.genre = "Electronic, Ambient";
     if (zlaf::slint_bridge::format_online_candidate_label(discogs_hit).find("Electronic, Ambient") == std::string::npos) {
         return fail("Discogs genre missing from the candidate label");
+    }
+    discogs_hit.release_id = "249504";
+    if (zlaf::slint_bridge::discogs_release_url(discogs_hit) != "https://www.discogs.com/release/249504") {
+        return fail("Discogs attribution link should point at the release page");
+    }
+    discogs_hit.release_id = "249504?x=1";
+    zlaf::studio::OnlineMetadataCandidate mb_hit;
+    mb_hit.source = "MusicBrainz";
+    mb_hit.release_id = "249504";
+    if (!zlaf::slint_bridge::discogs_release_url(discogs_hit).empty() ||
+        !zlaf::slint_bridge::discogs_release_url(mb_hit).empty()) {
+        return fail("Discogs attribution link must only use numeric Discogs release ids");
+    }
+    if (std::string(ui.get_about_license_text().data()).find("not affiliated with, sponsored or endorsed by Discogs") ==
+        std::string::npos) {
+        return fail("About licences must carry the Discogs non-affiliation notice");
     }
 
     ui.invoke_go_to_page(4);
@@ -4451,12 +4492,15 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         const int generation = ++online_search->search_generation;
         online_search->candidates.clear();
         ui->set_manual_search_results(string_model({}));
+        ui->set_manual_search_links(string_model({}));
+        ui->set_manual_search_first_discogs_link(slint::SharedString());
         ui->set_manual_search_selected(-1);
         ui->set_manual_search_busy(true);
         const std::string provider(
             zlaf::slint_bridge::online_metadata_provider_id(ui->get_manual_search_provider_index())
         );
-        const std::string provider_label = provider == "itunes" ? "iTunes" : "MusicBrainz";
+        const std::string provider_label =
+            provider == "itunes" ? "iTunes" : (provider == "discogs" ? "Discogs" : "MusicBrainz");
         const std::string searching = "Searching " + provider_label + " for \"" + query + "\"...";
         ui->set_manual_search_status(slint::SharedString(searching));
         ui->set_status_text(slint::SharedString(searching));
@@ -4505,11 +4549,18 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 }
                 online_search->candidates = std::move(*holder);
                 std::vector<std::string> rows;
+                std::vector<std::string> links;
+                std::string first_discogs_link;
                 rows.reserve(online_search->candidates.size());
+                links.reserve(online_search->candidates.size());
                 for (const auto &candidate : online_search->candidates) {
                     rows.push_back(zlaf::slint_bridge::format_online_candidate_label(candidate));
+                    links.push_back(zlaf::slint_bridge::discogs_release_url(candidate));
+                    if (first_discogs_link.empty()) first_discogs_link = links.back();
                 }
                 ui->set_manual_search_results(string_model(rows));
+                ui->set_manual_search_links(string_model(links));
+                ui->set_manual_search_first_discogs_link(slint::SharedString(first_discogs_link));
                 ui->set_manual_search_selected(rows.empty() ? -1 : 0);
                 const std::string msg = rows.empty()
                     ? "No matching online results were found."
@@ -4521,6 +4572,13 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 ui->set_status_text(slint::SharedString(msg));
             }
         );
+    });
+    ui->on_request_open_discogs_release([&](slint::SharedString url) {
+        const std::string target(url.data());
+        const bool opened = open_discogs_release_in_browser(target);
+        ui->set_status_text(slint::SharedString(
+            opened ? "Opened " + target : "Could not open the Discogs release page."
+        ));
     });
     ui->on_request_apply_online_search([&, online_search]() {
         const int row = ui->get_manual_search_selected();
@@ -4571,16 +4629,21 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 apply_online_tag_fields(*ui, fields);
             }
         }
-        diagnostics.log("online", "Applied " + fields.source + " result to page " + std::to_string(origin));
+        const std::string discogs_url = zlaf::slint_bridge::discogs_release_url(candidate);
+        const std::string attribution = discogs_url.empty()
+            ? std::string()
+            : " Data provided by Discogs (" + discogs_url + ").";
+        diagnostics.log("online", "Applied " + fields.source + " result to page " + std::to_string(origin) +
+                                      (discogs_url.empty() ? std::string() : " [" + discogs_url + "]"));
         if (to_meta && ui->get_current_page() != 5) {
             ui->invoke_go_to_page(5);
         }
         if (!fields.has_artwork) {
-            const std::string msg = "Applied tags from " + fields.source + ".";
+            const std::string msg = "Applied tags from " + fields.source + "." + attribution;
             set_page_status(to_meta ? msg + " Save metadata copy to write them." : msg);
             return;
         }
-        set_page_status((any_tag ? "Applied tags from " + fields.source + ". " : std::string()) +
+        set_page_status((any_tag ? "Applied tags from " + fields.source + "." + attribution + " " : std::string()) +
                         "Downloading cover art...");
         const std::string cd_device = ss(ui->get_cd_rip_device());
 

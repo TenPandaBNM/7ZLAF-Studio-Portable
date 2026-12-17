@@ -263,4 +263,12 @@ OnlineTagFields tags_from_online_candidate(const zlaf::studio::OnlineMetadataCan
 /** One result row: `[Source] Artist - Title (Album, Year)`. */
 std::string format_online_candidate_label(const zlaf::studio::OnlineMetadataCandidate &candidate);
 
+/** Discogs API Terms attribution, shown in About and Settings. */
+inline constexpr std::string_view kDiscogsNonAffiliationNotice =
+    "This application uses Discogs' API but is not affiliated with, sponsored or endorsed by Discogs. "
+    "'Discogs' is a trademark of Zink Media, LLC.";
+
+/** `https://www.discogs.com/release/<id>` for a Discogs candidate with a numeric release id, else "". */
+std::string discogs_release_url(const zlaf::studio::OnlineMetadataCandidate &candidate);
+
 }  // namespace zlaf::slint_bridge
