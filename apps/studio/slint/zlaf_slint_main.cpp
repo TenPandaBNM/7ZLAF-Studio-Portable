@@ -599,21 +599,40 @@ struct NowPlayingArtwork {
         paint_art_tint(ui, tint, ui.get_theme_is_dark());
     }
 
-    std::vector<uint8_t> online_cover(const std::string &artist, const std::string &album) {
-        if (!allow_online || artist.empty() || album.empty() || !online || !session_alive) return {};
-        const std::string key = zlaf::studio::ascii_to_lower(artist) + "\n" + zlaf::studio::ascii_to_lower(album);
+    enum class CoverFetch { None, Started, Hit, Miss };
+
+    std::vector<uint8_t> online_cover(
+        const std::string &artist,
+        const std::string &album,
+        const std::string &title,
+        int32_t duration_ms,
+        CoverFetch &state
+    ) {
+        state = CoverFetch::None;
+        const std::string album_key = album.empty() ? title : album;
+        if (!allow_online || !online || !session_alive) return {};
+        if (artist.empty() && album.empty()) return {};
+        if (album.empty() && title.empty()) return {};
+        const std::string key = zlaf::studio::ascii_to_lower(artist) + "\n" + zlaf::studio::ascii_to_lower(album_key);
         {
             std::lock_guard<std::mutex> lock(online->mu);
             const auto it = online->ready.find(key);
-            if (it != online->ready.end()) return it->second;
-            if (!online->inflight.insert(key).second) return {};
+            if (it != online->ready.end()) {
+                state = it->second.empty() ? CoverFetch::Miss : CoverFetch::Hit;
+                return it->second;
+            }
+            if (!online->inflight.insert(key).second) {
+                state = CoverFetch::Started;
+                return {};
+            }
         }
+        state = CoverFetch::Started;
         auto cache = online;
         auto alive = session_alive;
         auto ready = on_ready;
-        std::thread([cache, alive, ready, key, artist, album]() {
+        std::thread([cache, alive, ready, key, artist, album, title, duration_ms]() {
             zlaf::studio::CancellationToken cancel;
-            auto bytes = zlaf::studio::fetch_album_cover_for_display(artist, album, cancel);
+            auto bytes = zlaf::studio::fetch_album_cover_for_display(artist, album, title, duration_ms, cancel);
             if (!alive->load()) {
                 std::lock_guard<std::mutex> lock(cache->mu);
                 cache->ready[key] = std::move(bytes);
@@ -695,12 +714,21 @@ struct NowPlayingArtwork {
                 }
             }
         }
+        CoverFetch cover_fetch = CoverFetch::None;
         if (!ok) {
             std::string artist = meta.tag_value("artist");
             if (artist.empty()) artist = item.artist;
             std::string album = meta.tag_value("album");
             if (album.empty()) album = item.album;
-            consider(online_cover(artist, album));
+            std::string title = meta.tag_value("title");
+            if (title.empty()) title = item.title;
+            if (title.empty() && !item.file_path.empty()) {
+                title = item.display_name();
+            }
+            const int32_t duration_ms = meta.duration_sec > 0.5
+                ? static_cast<int32_t>(std::min(meta.duration_sec * 1000.0, static_cast<double>(INT32_MAX)))
+                : -1;
+            consider(online_cover(artist, album, title, duration_ms, cover_fetch));
         }
         cache_key = key;
         if (ok) {
@@ -719,8 +747,15 @@ struct NowPlayingArtwork {
             } else {
                 clear_tint(ui);
             }
+            if (cover_fetch == CoverFetch::Hit) {
+                ui.set_activity_text(slint::SharedString("Cover art loaded from online lookup."));
+            }
         } else {
-            if (had_bytes) {
+            if (cover_fetch == CoverFetch::Started) {
+                ui.set_activity_text(slint::SharedString("Looking up cover art…"));
+            } else if (cover_fetch == CoverFetch::Miss) {
+                ui.set_activity_text(slint::SharedString("No cover art found online for this album."));
+            } else if (had_bytes) {
                 ui.set_activity_text(slint::SharedString(
                     "Album artwork could not be decoded; using the default artwork."
                 ));

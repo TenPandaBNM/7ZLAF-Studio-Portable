@@ -1615,8 +1615,8 @@ std::vector<OnlineMetadataCandidate> search_online_metadata(
         }
     };
 
-    const bool want_itunes = (prov == "itunes" || prov == "cd_all");
-    const bool want_mb = (prov == "musicbrainz");
+    const bool want_itunes = (prov == "itunes" || prov == "cd_all" || prov == "auto");
+    const bool want_mb = (prov == "musicbrainz" || prov == "auto");
 
     if (!q.empty() && !cancel.is_cancelled()) {
         char esc_title[768]{};
@@ -1683,21 +1683,52 @@ bool resolve_sibling_album_artwork(std::string_view track_path, TrackMetadataInf
 std::vector<uint8_t> fetch_album_cover_for_display(
     std::string_view artist,
     std::string_view album,
+    std::string_view title,
+    int32_t duration_ms,
     CancellationToken &cancel
 ) {
     const std::string artist_s = trim_ascii(artist);
     const std::string album_s = trim_ascii(album);
-    if (artist_s.empty() || album_s.empty() || cancel.is_cancelled()) return {};
-    const auto hits = search_online_metadata(artist_s + " " + album_s, "album", "itunes", nullptr, cancel, {}, nullptr);
+    const std::string title_s = trim_ascii(title);
+    if (cancel.is_cancelled()) return {};
+    if (artist_s.empty() && album_s.empty()) return {};
+    if (album_s.empty() && title_s.empty()) return {};
+
+    const bool album_search = !album_s.empty();
+    std::string query = artist_s;
+    if (!query.empty()) query.push_back(' ');
+    query += album_search ? album_s : title_s;
+    query = trim_ascii(query);
+    if (query.empty()) return {};
+
+    OnlineMetadataSearchHints hints;
+    hints.artist = artist_s;
+    hints.album = album_s;
+    hints.title = album_search ? album_s : title_s;
+    hints.duration_ms = duration_ms;
+    const auto hits = search_online_metadata(
+        query,
+        album_search ? "album" : "single",
+        "auto",
+        nullptr,
+        cancel,
+        {},
+        &hints
+    );
     if (cancel.is_cancelled() || hits.empty()) return {};
-    const OnlineMetadataCandidate *chosen = &hits.front();
+
+    const OnlineMetadataCandidate *exact = nullptr;
+    const OnlineMetadataCandidate *fallback = nullptr;
     for (const auto &hit : hits) {
-        if (!hit.art_urls.empty() && ascii_iequals(hit.album, album_s)) {
-            chosen = &hit;
+        if (hit.art_urls.empty()) continue;
+        if (!fallback) fallback = &hit;
+        if (!album_s.empty() && ascii_iequals(hit.album, album_s)) {
+            exact = &hit;
             break;
         }
     }
-    if (chosen->art_urls.empty()) return {};
+    const OnlineMetadataCandidate *chosen = exact ? exact : fallback;
+    if (!chosen || chosen->art_urls.empty()) return {};
     return download_first_available_artwork(chosen->art_urls, cancel);
 }
 

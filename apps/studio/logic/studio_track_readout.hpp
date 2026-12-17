@@ -75,10 +75,13 @@ bool resolve_sidecar_7zart_artwork(
 );
 /* Another track in the same folder already carries this album's embedded cover. */
 bool resolve_sibling_album_artwork(std::string_view track_path, TrackMetadataInfo &info);
-/* Display-only cover when the file and its folder have no artwork. One request, no file writes. */
+/* Display-only cover when the file and its folder have no artwork.
+   Ranked MusicBrainz Cover Art Archive + iTunes search. Does not write the file. */
 std::vector<uint8_t> fetch_album_cover_for_display(
     std::string_view artist,
     std::string_view album,
+    std::string_view title,
+    int32_t duration_ms,
     CancellationToken &cancel
 );
 
