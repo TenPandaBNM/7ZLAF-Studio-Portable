@@ -308,7 +308,7 @@ void bind_cd_rip_controls(
         model->set_row_data(static_cast<size_t>(index), *row);
         refresh_select_all(*ui);
     });
-    ui->on_request_cd_rip_set_title([&ui](int index, slint::SharedString title) mutable {
+    ui->on_request_cd_rip_set_title([&ui, on_queue_changed](int index, slint::SharedString title) mutable {
         if (ui->get_cd_rip_busy()) {
             return;
         }
@@ -322,6 +322,9 @@ void bind_cd_rip_controls(
         }
         row->title = std::move(title);
         model->set_row_data(static_cast<size_t>(index), *row);
+        if (on_queue_changed) {
+            on_queue_changed();
+        }
     });
     ui->on_request_cd_rip_select_all([&ui](bool checked) mutable {
         if (ui->get_cd_rip_busy()) {

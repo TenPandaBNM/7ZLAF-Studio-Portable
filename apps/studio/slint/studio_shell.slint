@@ -939,6 +939,7 @@ export component StudioShell inherits Window {
     in-out property <float> cd-rip-progress: 0;
     in-out property <string> cd-rip-progress-label: "Idle";
     in-out property <string> cd-rip-log: "";
+    in-out property <length> cd-rip-scroll-y: 0px;
     private property <string> cd-output-folder-caption: root.cd-output-format-index == 1 ? "Save .7ZLAF tracks to" : (root.cd-output-format-index == 2 ? "Save WAV and .7ZLAF tracks to" : "Save WAV tracks to");
     private property <string> cd-rip-action-label: root.cd-output-format-index == 1 ? "Rip selected tracks to .7ZLAF" : (root.cd-output-format-index == 2 ? "Rip selected tracks to WAV + .7ZLAF" : "Rip selected tracks to WAV");
     private property <string> cd-format-notice: root.cd-output-format-index == 0
@@ -1133,7 +1134,9 @@ export component StudioShell inherits Window {
     callback request-open-discogs-release(string);
     callback request-cancel-online-search();
     callback request-refresh-optical-drives();
+    callback optical-drive-selected(string);
     callback request-load-cd();
+    callback request-scan-cd();
     callback request-play-cd();
     callback request-eject-cd();
     // === CD RIP WORKSTREAM (beta6) BEGIN ===
@@ -1616,6 +1619,7 @@ export component StudioShell inherits Window {
                                     model: root.optical-drives;
                                     current-value <=> root.optical-drive-label;
                                     horizontal-stretch: 1;
+                                    selected(value) => { root.optical-drive-selected(value); }
                                 }
                                 HorizontalBox {
                                     spacing: 6px * Theme.ui-scale;
@@ -1885,6 +1889,7 @@ export component StudioShell inherits Window {
                     y: 0px;
                     width: 100%;
                     height: 100%;
+                    viewport-y <=> root.cd-rip-scroll-y;
                     VerticalBox {
                         padding: 10px * Theme.ui-scale;
                         spacing: 6px * Theme.ui-scale;
@@ -1894,6 +1899,7 @@ export component StudioShell inherits Window {
                             subtitle: "Rip selected tracks to WAV and/or .7ZLAF. Direct CD playback stays on the Music player. Existing files are never overwritten.";
                         }
                         HorizontalBox {
+                            padding: 0px;
                             spacing: 8px;
                             Text { text: "Optical drive"; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
                             ComboBox {
@@ -1902,9 +1908,11 @@ export component StudioShell inherits Window {
                                 enabled: !root.cd-rip-busy;
                                 horizontal-stretch: 1;
                                 min-width: 200px * Theme.ui-scale;
+                                selected(value) => { root.optical-drive-selected(value); }
                             }
                         }
                         HorizontalBox {
+                            padding: 0px;
                             spacing: 8px;
                             Text { text: "CD read mode"; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
                             ComboBox {
@@ -1919,6 +1927,7 @@ export component StudioShell inherits Window {
                             }
                         }
                         HorizontalBox {
+                            padding: 0px;
                             spacing: 8px;
                             Text { text: "Output format"; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
                             ComboBox {
@@ -1933,6 +1942,7 @@ export component StudioShell inherits Window {
                             }
                         }
                         HorizontalBox {
+                            padding: 0px;
                             spacing: 8px;
                             Text { text: "Compression profile (.7ZLAF)"; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
                             ComboBox {
@@ -1953,6 +1963,7 @@ export component StudioShell inherits Window {
                             wrap: word-wrap;
                         }
                         HorizontalBox {
+                            padding: 0px;
                             spacing: 8px;
                             Text { text: root.cd-output-folder-caption; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
                             LineEdit {
@@ -1968,6 +1979,7 @@ export component StudioShell inherits Window {
                             }
                         }
                         HorizontalBox {
+                            padding: 0px;
                             spacing: 8px;
                             Text { text: "Drive read offset"; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
                             LineEdit {
@@ -1988,18 +2000,21 @@ export component StudioShell inherits Window {
                             wrap: word-wrap;
                         }
                         HorizontalBox {
+                            padding: 0px;
                             spacing: 8px;
                             Button { text: "Refresh drives"; enabled: !root.cd-rip-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-refresh-optical-drives(); } }
-                            Button { text: "Load / scan audio CD"; enabled: !root.cd-rip-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-load-cd(); } }
+                            Button { text: "Load / scan audio CD"; enabled: !root.cd-rip-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-scan-cd(); } }
                             Button { text: root.cd-lookup-busy ? "Looking up..." : "Look up disc online"; enabled: !root.cd-rip-busy && !root.cd-lookup-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-lookup-disc-online(); } }
                         }
                         HorizontalBox {
+                            padding: 0px;
                             spacing: 8px;
                             Button { text: "Eject"; enabled: !root.cd-rip-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-eject-cd(); } }
                             Button { text: root.cd-rip-action-label; enabled: !root.cd-rip-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-cd-rip-start(); } }
                             Button { text: "Manual online search..."; enabled: !root.cd-rip-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.open-manual-online-search(); } }
                         }
                         HorizontalBox {
+                            padding: 0px;
                             spacing: 8px;
                             Text { text: "Artist"; color: Theme.text-muted; vertical-alignment: center; }
                             LineEdit { text <=> root.cd-artist; enabled: !root.cd-rip-busy; placeholder-text: "Artist"; horizontal-stretch: 1; }
@@ -2021,55 +2036,103 @@ export component StudioShell inherits Window {
                             wrap: word-wrap;
                         }
                         HorizontalBox {
-                            spacing: 12px;
+                            padding: 0px;
+                            spacing: 16px * Theme.ui-scale;
+                            alignment: start;
                             CheckBox { text: "C2 error pointers"; checked <=> root.cd-use-c2; enabled: !root.cd-rip-busy; toggled => { root.request-cd-rip-options-changed(); } }
                             CheckBox { text: "CTDB whole-disc verify and repair"; checked <=> root.cd-use-ctdb; enabled: !root.cd-rip-busy; toggled => { root.request-cd-rip-options-changed(); } }
-                            CheckBox { text: "Embed cover art"; checked <=> root.cd-embed-art; enabled: !root.cd-rip-busy; toggled => { root.request-cd-rip-options-changed(); } }
                         }
-                        CheckBox {
-                            text: "Select all";
-                            checked <=> root.cd-rip-select-all;
-                            enabled: !root.cd-rip-busy && root.cd-rip-tracks.length > 0;
-                            toggled => { root.request-cd-rip-select-all(root.cd-rip-select-all); }
+                        HorizontalBox {
+                            padding: 0px;
+                            spacing: 16px * Theme.ui-scale;
+                            alignment: start;
+                            CheckBox { text: "Embed cover art"; checked <=> root.cd-embed-art; enabled: !root.cd-rip-busy; toggled => { root.request-cd-rip-options-changed(); } }
+                            CheckBox {
+                                text: "Select all";
+                                checked <=> root.cd-rip-select-all;
+                                enabled: !root.cd-rip-busy && root.cd-rip-tracks.length > 0;
+                                toggled => { root.request-cd-rip-select-all(root.cd-rip-select-all); }
+                            }
                         }
                         Rectangle {
-                            min-height: 170px * Theme.ui-scale;
-                            vertical-stretch: 1;
+                            height: (root.cd-rip-tracks.length == 0 ? 112px : min(260px, max(168px, 34px + root.cd-rip-tracks.length * 36px))) * Theme.ui-scale;
+                            clip: true;
                             background: Theme.table-bg;
                             border-width: 1px;
                             border-color: Theme.steel-border;
                             border-radius: 4px;
                             VerticalBox {
-                                padding: 8px;
-                                spacing: 4px;
-                                alignment: start;
-                                HorizontalBox {
-                                    spacing: 8px;
-                                    Text { text: "Rip"; min-width: 36px; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
-                                    Text { text: "Track"; min-width: 48px; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
-                                    Text { text: "Duration"; min-width: 72px; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
-                                    Text { text: "Track title"; horizontal-stretch: 1; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
-                                }
-                                if root.cd-rip-tracks.length == 0: Text {
-                                    text: "Load / scan an audio CD to list tracks.";
-                                    color: Theme.text-muted;
-                                    font-size: 12px * Theme.ui-scale;
-                                    wrap: word-wrap;
-                                }
-                                for track[index] in root.cd-rip-tracks: HorizontalBox {
-                                    spacing: 8px;
-                                    CheckBox {
-                                        checked: track.rip;
-                                        enabled: track.audio && !root.cd-rip-busy;
-                                        toggled => { root.request-cd-rip-toggle(index); }
+                                padding: 0px;
+                                spacing: 0px;
+                                Rectangle {
+                                    height: 30px * Theme.ui-scale;
+                                    background: Theme.table-header-bg;
+                                    HorizontalBox {
+                                        padding-left: 8px * Theme.ui-scale;
+                                        padding-right: 8px * Theme.ui-scale;
+                                        padding-top: 0px;
+                                        padding-bottom: 0px;
+                                        spacing: 8px * Theme.ui-scale;
+                                        Text { text: "Rip"; width: 38px * Theme.ui-scale; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                        Text { text: "Track"; width: 48px * Theme.ui-scale; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                        Text { text: "Duration"; width: 72px * Theme.ui-scale; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                        Text { text: "Track title"; horizontal-stretch: 1; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
                                     }
-                                    Text { text: track.track-label; min-width: 48px; color: Theme.text-primary; vertical-alignment: center; }
-                                    Text { text: track.duration-label; min-width: 72px; color: Theme.text-primary; vertical-alignment: center; }
-                                    LineEdit {
-                                        text: track.title;
-                                        enabled: !root.cd-rip-busy;
-                                        horizontal-stretch: 1;
-                                        edited(value) => { root.request-cd-rip-set-title(index, value); }
+                                    Rectangle {
+                                        x: 0px;
+                                        y: parent.height - 1px;
+                                        width: parent.width;
+                                        height: 1px;
+                                        background: Theme.steel-border;
+                                    }
+                                }
+                                Rectangle {
+                                    vertical-stretch: 1;
+                                    clip: true;
+                                    background: transparent;
+                                    if root.cd-rip-tracks.length == 0: VerticalBox {
+                                        padding: 10px * Theme.ui-scale;
+                                        alignment: start;
+                                        Text {
+                                            text: "Load / scan an audio CD to list tracks (inserted discs are also detected automatically).";
+                                            color: Theme.text-muted;
+                                            font-size: 12px * Theme.ui-scale;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    if root.cd-rip-tracks.length > 0: ScrollView {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: 100%;
+                                        height: 100%;
+                                        VerticalBox {
+                                            padding: 8px * Theme.ui-scale;
+                                            spacing: 4px * Theme.ui-scale;
+                                            alignment: start;
+                                            for track[index] in root.cd-rip-tracks: HorizontalBox {
+                                                padding: 0px;
+                                                spacing: 8px * Theme.ui-scale;
+                                                Rectangle {
+                                                    width: 38px * Theme.ui-scale;
+                                                    background: transparent;
+                                                    CheckBox {
+                                                        x: 0px;
+                                                        checked: track.rip;
+                                                        enabled: track.audio && !root.cd-rip-busy;
+                                                        toggled => { root.request-cd-rip-toggle(index); }
+                                                    }
+                                                }
+                                                Text { text: track.track-label; width: 48px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                                Text { text: track.duration-label; width: 72px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                                LineEdit {
+                                                    text: track.title;
+                                                    enabled: !root.cd-rip-busy;
+                                                    horizontal-stretch: 1;
+                                                    height: Theme.input-height * Theme.ui-scale;
+                                                    edited(value) => { root.request-cd-rip-set-title(index, value); }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

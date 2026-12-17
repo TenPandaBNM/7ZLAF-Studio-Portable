@@ -360,10 +360,10 @@ jobs:
           sha256sum "${ASSETS[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-          TITLE="7ZLAF Studio 0.0.6.1-beta8 | Beta 8 — Workspace Album-Art Blur & Cleanup Utilities"
+          TITLE="7ZLAF Studio 0.0.6.1-beta8 | Beta 8 — Workspace Album-Art Blur, CD Fixes & Cleanup Utilities"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES_FILE" <<EOF
-          ## 7ZLAF Studio \`0.0.6.1-beta8\` — Beta 8 (Workspace Album-Art Blur & Cleanup Utilities)
+          ## 7ZLAF Studio \`0.0.6.1-beta8\` — Beta 8 (Workspace Album-Art Blur, CD Fixes & Cleanup Utilities)
 
           **Beta 8** of the native **C11/C++23** rewrite line (\`0.0.6.1-beta8\`, MSI \`ProductVersion\` \`0.6.16\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`. Ultimate++ remains retired. Android Player stays at \`0.0.0.5-a\` (unchanged).
 
@@ -371,6 +371,7 @@ jobs:
           - **Inner-workspace blurred album-art background:** removes the whole-window 96 px ambient wash so the top title bar, secondary tab bar, left navigation sidebar, and bottom transport dock remain clean of album-art bleed, and composites a 512 px soft-focus cover-art backdrop (stride-safe 3-pass separable sliding-window box blur with alpha-weighted fill and zero-alpha fallback) plus a palette-bound scrim strictly inside the inner workspace behind frosted cards while preserving opaque/high-contrast data and input wells.
           - **Appearance toggle & live blur slider:** adds **Blurred album art background** (\`appearance/blurred_album_art_background\`, default on) directly above **Simulated background blur** (\`glass/blur\`, \`0–24 px\`, 80 ms live-state debounced), with forced track-to-track cache invalidation.
           - **Independent dynamic colour retheming:** cover-art hue/saturation chrome retheming always runs unconditionally regardless of whether the blurred workspace backdrop is toggled on or off; Full Screen ambient backdrop and Mini Player crisp full-bleed cover art remain unchanged.
+          - **CD ripper layout, auto CD detection & online lookup fixes:** confines the CD ripper track table inside a clipped container with a pinned header and dedicated inner \`ScrollView\` so 11+ tracks never overflow onto \`Idle\`, \`Rip log\`, or \`Cancel operation\`; splits ripper checkboxes into two non-clipping rows; ports passive background \`DiscMonitor\` optical disc insertion/removal detection (never auto-playing or closing open trays); enables automatic MusicBrainz DiscID + Cover Art Archive lookup on CD load by default; and synchronizes resolved CD track titles, artist/album tags, and cover art live into the player queue and active CD playback.
           - **Windows & Linux cleanup utilities:** ships elevated \`7ZLAF-Studio-Uninstall.exe\` (inside the MSI and as a release asset beside it) and \`7ZLAF-Studio-Uninstall.sh\` (inside the AppImage via \`--uninstall\` and as a release asset) to cleanly remove prior MSI/Flatpak/AppImage registrations for downgrades or fresh reinstalls.
           - **Discogs API attribution:** includes Discogs API attribution links and non-affiliation disclosures in Manual online search, Settings > Metadata, and About.
           - **Synchronized identity:** Application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version strings share \`0.0.6.1-beta8\` (MSI \`ProductVersion\` \`0.6.16\`).
