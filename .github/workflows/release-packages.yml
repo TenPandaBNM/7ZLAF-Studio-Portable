@@ -167,6 +167,8 @@ jobs:
 
       - name: Build Linux x86_64 Flatpak (org.freedesktop.Platform 24.08)
         if: ${{ inputs.reuse_artifact_run_id == '' }}
+        id: flatpak
+        continue-on-error: true
         run: |
           set -euo pipefail
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
@@ -183,7 +185,12 @@ jobs:
         run: |
           set -euo pipefail
           cd packaging/linux/dist
-          sha256sum *.AppImage *.flatpak > SHA256SUMS-linux.txt
+          # AppImage is required; Flatpak is preferred but may be absent if its step failed.
+          test -n "$(ls -1 *.AppImage 2>/dev/null | head -n 1)"
+          {
+            sha256sum *.AppImage
+            if ls -1 *.flatpak >/dev/null 2>&1; then sha256sum *.flatpak; fi
+          } > SHA256SUMS-linux.txt
           cat SHA256SUMS-linux.txt
 
       - name: Upload Linux packages as workflow artifacts
