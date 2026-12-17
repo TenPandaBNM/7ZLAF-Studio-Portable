@@ -1,23 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 634 634" width="634" height="634">
   <title>AceHercules1196</title>
-  <defs>
-    <clipPath id="ace-disc">
-      <circle cx="316.5" cy="316.5" r="317"/>
-    </clipPath>
-  </defs>
-  <circle cx="316.5" cy="316.5" r="312" fill="#af951e"/>
-  <g clip-path="url(#ace-disc)" fill="none" stroke="#000" stroke-width="11" stroke-linejoin="miter" stroke-miterlimit="8">
-    <path d="M11 398 L87.5 240 L182 29 L600 451"/>
-    <path d="M326.3 0 L347.5 634"/>
-    <path d="M549 90 V540"/>
-    <path d="M0 330 L634 316"/>
+  <circle cx="316.5" cy="316.5" r="312.2" fill="#af951e"/>
+  <g fill="none" stroke="#000" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10">
+    <path d="M10.1 403.5 L55.5 312.95 L182 28.95 L599.75 454.6" stroke-width="10.68"/>
+    <path d="M326.8 0 L348.1 632" stroke-width="10.68"/>
+    <path d="M549.85 102 V531" stroke-width="11.3"/>
+    <path d="M0 330.4 L634 316.8" stroke-width="10.6"/>
   </g>
-  <g fill="none" stroke="#000" stroke-width="9.5" stroke-linecap="butt" stroke-linejoin="miter">
-    <path d="M162 249 Q126 285 158 321"/>
-    <path d="M276 251.5 H235.5 V323 M235.5 288.5 H276"/>
-    <path d="M351.5 321 V377.5 H376 M351.5 351.5 H376"/>
-    <path d="M394.5 321 V382 M394.5 327 H422 C440 327 440 352 422 352 H394.5 M426 350 L442 382"/>
-    <path d="M467 325 Q438 354 471 386"/>
+  <g fill="none" stroke="#000" stroke-width="9.12" stroke-linecap="butt" stroke-linejoin="miter">
+    <path d="M163.5 251 Q122.75 287.25 157.25 323"/>
+    <path d="M276 251.5 H236.25 V323 M236.25 288.75 H276"/>
+    <path d="M351.5 321 V377.25 H376 M351.5 352.25 H376"/>
+    <path d="M394.75 321 V382.75 M394.75 326.5 H417.25 C440.25 326.5 440.25 355 417.25 355 H394.75 M420 353 L441.75 382.5"/>
+    <path d="M468 325.75 Q436 357.75 471 385.5"/>
   </g>
-  <circle cx="316.5" cy="316.5" r="312" fill="none" stroke="#000" stroke-width="10"/>
+  <circle cx="316.5" cy="316.5" r="312.2" fill="none" stroke="#000" stroke-width="9.5"/>
 </svg>
