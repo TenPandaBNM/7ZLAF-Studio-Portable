@@ -98,6 +98,13 @@ jobs:
       - name: Build pure C11/C++23 Slint Studio, CLI & run CTest (--self-test)
         run: python scripts/build.py --ui slint --test
 
+      # Hosted runners are already elevated, so the requireAdministrator manifest does not prompt.
+      - name: Smoke-test 7ZLAF-Studio-Uninstall.exe (dry run)
+        run: |
+          build\7ZLAF-Studio-Uninstall.exe --dry-run --yes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content -LiteralPath "$env:TEMP\7zlaf-uninstall.log" -Encoding UTF8
+
       - name: Verify offline changelog JSON snapshot
         # Default checkout is enough: --check compares release-note content to JSON
         # and self-validates stamped commit/date metadata (no PR head SHA fetch).

@@ -27,6 +27,30 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
         self.assertIn('Type="Edit"', ui_wxs)
         self.assertNotIn('Event="SetTargetPath" Value="[OUTPUTDIRPROPERTY]"', ui_wxs)
 
+    def test_windows_uninstall_utility_is_elevated_wix_synced_and_shipped(self):
+        tool = self.REPO / "packaging" / "windows" / "uninstall"
+        manifest = self._require_file(tool / "zlaf_uninstall.manifest").read_text(encoding="utf-8")
+        tool_cmake = self._require_file(tool / "CMakeLists.txt").read_text(encoding="utf-8")
+        tool_cpp = self._require_file(tool / "zlaf_uninstall.cpp").read_text(encoding="utf-8")
+        root_cmake = self._require_file(self.REPO / "CMakeLists.txt").read_text(encoding="utf-8")
+        build_msi = self._require_file(self.REPO / "packaging" / "windows" / "build_msi.ps1").read_text(encoding="utf-8")
+        release = self._require_file(self.REPO / ".github" / "workflows" / "release-packages.yml").read_text(encoding="utf-8")
+
+        self.assertIn('level="requireAdministrator"', manifest)
+        self.assertIn("/MANIFESTUAC:NO", tool_cmake)
+        self.assertIn("add_subdirectory(packaging/windows/uninstall)", root_cmake)
+        # Codes are generated from the WiX sources, never duplicated in the tool.
+        self.assertIn("build_msi.wxs", tool_cmake)
+        self.assertIn("build_bundle.wxs", tool_cmake)
+        self.assertIn("<Package[^>]*UpgradeCode=", tool_cmake)
+        self.assertNotIn("6C9F0F19", tool_cpp)
+        self.assertNotIn("A7E4C2B1", tool_cpp)
+        self.assertIn("7zlaf-uninstall.log", tool_cpp)
+
+        self.assertIn("7ZLAF-Studio-Uninstall.exe", build_msi)
+        self.assertIn("7ZLAF-Studio-Uninstall.exe", release)
+        self.assertNotIn("Setup.exe", release)
+
     def test_flatpak_manifest_builds_offline_with_pinned_xz_v585(self):
         flatpak_yaml = self._require_file(self.REPO / "packaging" / "linux" / "linux-flatpak.yaml").read_text(encoding="utf-8")
         flatpak_sh = self._require_file(self.REPO / "packaging" / "linux" / "build_linux_flatpak.sh").read_text(encoding="utf-8")

@@ -13,6 +13,8 @@ $AppDir = [System.IO.Path]::GetFullPath($AppDir)
 
 $exe = Join-Path $AppDir '7ZLAF-Studio.exe'
 $coreDll = Join-Path $AppDir '7zlaf_core.dll'
+$uninstallExeName = '7ZLAF-Studio-Uninstall.exe'
+$uninstallExe = Join-Path $AppDir $uninstallExeName
 $qtWidgets = Join-Path $AppDir 'Qt6Widgets.dll'
 $isQtBuild = Test-Path -LiteralPath $qtWidgets -PathType Leaf
 $slintDlls = @(Get-ChildItem -LiteralPath $AppDir -Filter 'slint*.dll' -File -ErrorAction SilentlyContinue)
@@ -26,6 +28,9 @@ if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
 }
 if (-not (Test-Path -LiteralPath $coreDll -PathType Leaf)) {
 	throw "Native C11/C++23 core DLL missing: $coreDll. Rebuild via 'python scripts\build.py --test'."
+}
+if (-not (Test-Path -LiteralPath $uninstallExe -PathType Leaf)) {
+	throw "Cleanup utility missing: $uninstallExe. Rebuild via 'python scripts\build.py --test' (CMake target 7ZLAF-Studio-Uninstall)."
 }
 $qwindowsApp = Join-Path $AppDir 'platforms\qwindows.dll'
 if ($isQtBuild -and -not (Test-Path -LiteralPath $qwindowsApp -PathType Leaf)) {
@@ -125,7 +130,7 @@ if (Test-Path -LiteralPath $stageDir) {
 }
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
-foreach ($binName in @('7ZLAF-Studio.exe', '7zlaf_core.dll', '7zlaf-cli.exe')) {
+foreach ($binName in @('7ZLAF-Studio.exe', '7zlaf_core.dll', '7zlaf-cli.exe', $uninstallExeName)) {
 	$cand = Join-Path $AppDir $binName
 	if (Test-Path -LiteralPath $cand -PathType Leaf) {
 		Copy-Item -LiteralPath $cand -Destination $stageDir
@@ -249,4 +254,9 @@ if ($buildExitCode -ne 0) {
 	throw 'WiX failed to build the MSI installer. Restore the matching WixToolset.UI.wixext extension if needed.'
 }
 
+# Release asset beside the MSI: run it elevated to clear leftover installs before a downgrade.
+$uninstallAsset = Join-Path (Split-Path -Parent $OutputPath) $uninstallExeName
+Copy-Item -LiteralPath $uninstallExe -Destination $uninstallAsset -Force
+
 Write-Output "Built: $OutputPath"
+Write-Output "Cleanup utility: $uninstallAsset"

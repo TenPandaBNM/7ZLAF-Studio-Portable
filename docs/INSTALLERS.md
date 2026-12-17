@@ -5,7 +5,7 @@ Starting in `0.0.6.1-beta2-cpp` and enhanced in `0.0.6.1-beta7` (see [ADR-001](a
 - `CMakeLists.txt`, `cmake/SlintGui.cmake`, `include/`, `src/`, `apps/` — `lib7zlaf`, `zlaf_studio_logic` / `zlaf_studio_platform`, Slint (default) / optional Qt frontends, and `7zlaf-cli`
 - `assets/` — Icons (`7zlaf-studio.ico`, `7zlaf-studio-icon.png`, `7zlaf-studio-icon-512.png`), `default-album-art.png`, and `full-changelog.html`
 - `third_party/` — Vendored `lfreist/hwinfo` and license notices (including `Slint-Royalty-Free-2.0.txt`)
-- `packaging/windows/` — WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`)
+- `packaging/windows/` — WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`) and the `uninstall/` cleanup utility (`7ZLAF-Studio-Uninstall.exe`)
 - `packaging/linux/` — Native-Wayland Flatpak & AppImage packaging (`build_linux_flatpak.sh`, `build_linux_appimage.sh`, `linux-flatpak.yaml`)
 - `scripts/build.py` — Unified CMake + Ninja + `hwinfo` (`--ui auto|slint|qt|win32`) builder and CTest runner
 
@@ -51,6 +51,18 @@ The interactive wizard walks through `WelcomeDlg` → `InstallDirDlg` → `Outpu
 | `DEFAULTONLINEART` | `1` | Initial automatic HTTPS CD TOC metadata/cover-art lookup (`1` or `0`), seeded only when unset |
 
 See [packaging/windows/WINDOWS_BUILD.md](../packaging/windows/WINDOWS_BUILD.md).
+
+### Downgrading or clearing a broken install (`7ZLAF-Studio-Uninstall.exe`)
+
+Every 7ZLAF Studio MSI shares one `UpgradeCode`, so Windows Installer blocks installing an **older** MSI while a newer one is registered (*"A newer version of 7ZLAF Studio is already installed."*, `WIX_DOWNGRADE_DETECTED`). A failed or partial uninstall can leave that registration behind even when the app is gone. **Before downgrading, or when an install is blocked by leftovers, run `7ZLAF-Studio-Uninstall.exe` to fully clear 7ZLAF Studio**, then install the MSI you want.
+
+- Every Windows build ships it twice: as a release asset next to the MSI (`7ZLAF-Studio-Uninstall.exe`), and inside the MSI next to `7ZLAF-Studio.exe` in the install folder.
+- Run it as administrator (it requests UAC elevation). Use `--dry-run` to preview, `--yes` for unattended runs, `--purge` to also delete leftover files and saved installer preferences, and `--all-users` to clean other accounts' registrations.
+- It uninstalls all registered 7ZLAF Studio MSIs, then removes leftover Windows Installer registration for those products and the MSI `UpgradeCode`. It touches only 7ZLAF Studio entries, identified by `UpgradeCode`, or by product name plus the publisher `TenPandaBNM`.
+- Log: `%TEMP%\7zlaf-uninstall.log`. Exit code `0` = clean, `1` = failure, `3010` = clean after a restart.
+- It is a cleanup utility, not an installer: Windows releases remain **MSI-only** (no Burn `Setup.exe`).
+
+Details are in [WINDOWS_BUILD.md](../packaging/windows/WINDOWS_BUILD.md#cleanup-utility-7zlaf-studio-uninstallexe).
 
 ---
 
