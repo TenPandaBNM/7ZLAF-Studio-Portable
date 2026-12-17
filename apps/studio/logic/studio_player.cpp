@@ -1449,6 +1449,25 @@ void PlayerController::queue_changed() {
         current_index_ = -1;
     } else if (has_current_) {
         current_index_ = queue_->index_of_identity(current_item_.identity());
+        if (current_index_ >= 0 && current_item_.is_cd_track) {
+            const auto &updated = queue_->items[static_cast<size_t>(current_index_)];
+            current_item_ = updated;
+            if (!updated.title.empty()) {
+                current_meta_.tags["title"] = updated.title;
+            }
+            if (!updated.artist.empty()) {
+                current_meta_.tags["artist"] = updated.artist;
+            }
+            if (!updated.album.empty()) {
+                current_meta_.tags["album"] = updated.album;
+            }
+            if (!updated.year.empty()) {
+                current_meta_.tags["year"] = updated.year;
+            }
+            if (!updated.art_bytes.empty()) {
+                current_meta_.art_bytes = updated.art_bytes;
+            }
+        }
     }
     emit_changed();
 }

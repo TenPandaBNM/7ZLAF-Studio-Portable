@@ -4,6 +4,7 @@
 #include "logic/studio_cd_rip.hpp"
 #include "logic/studio_diagnostics.hpp"
 #include "logic/studio_encoder_log.hpp"
+#include "logic/studio_image_blur.hpp"
 #include "logic/studio_json.hpp"
 #include "logic/studio_track_readout.hpp"
 #include "platform/linux_platform_bridge.hpp"
@@ -574,10 +575,40 @@ struct NowPlayingArtwork {
     bool allow_online = false;
     bool suppress_theme = false;
     ArtTint tint;
+    zlaf::studio::RgbaImageBuffer art_rgba;
+    int backdrop_blur_px = -1;
+    bool backdrop_enabled = true;
     zlaf::studio::UiDispatcher *dispatcher = nullptr;
     std::shared_ptr<OnlineCoverCache> online = std::make_shared<OnlineCoverCache>();
     std::shared_ptr<std::atomic<bool>> session_alive = std::make_shared<std::atomic<bool>>(true);
     std::function<void()> on_ready;
+
+    void refresh_main_backdrop(
+        zlaf::slint_ui::StudioShell &ui,
+        bool enabled,
+        int blur_px,
+        bool force = false
+    ) {
+        const int clamped_blur = std::clamp(blur_px, 0, 24);
+        if (!force && !art_rgba.pixels.empty() &&
+            enabled == backdrop_enabled && clamped_blur == backdrop_blur_px) {
+            return;
+        }
+        backdrop_enabled = enabled;
+        backdrop_blur_px = clamped_blur;
+        if (enabled && !art_rgba.pixels.empty()) {
+            const slint::Image blurred =
+                image_from_rgba(zlaf::studio::soft_blur_backdrop(art_rgba, clamped_blur));
+            if (blurred.size().width > 0 && blurred.size().height > 0) {
+                ui.set_main_art_backdrop(blurred);
+                ui.set_main_has_art_backdrop(true);
+                ui.invoke_sync_art_backdrop_visible();
+                return;
+            }
+        }
+        ui.set_main_has_art_backdrop(false);
+        ui.invoke_sync_art_backdrop_visible();
+    }
 
     void ensure_fallback() {
         if (fallback_ready) {
@@ -669,8 +700,12 @@ struct NowPlayingArtwork {
         if (!player.has_loaded_track()) {
             if (cache_key != "#none") {
                 cache_key = "#none";
+                art_rgba = {};
+                backdrop_blur_px = -1;
                 publish(ui, fallback);
                 ui.set_now_playing_has_ambient(false);
+                ui.set_main_has_art_backdrop(false);
+                ui.invoke_sync_art_backdrop_visible();
                 clear_tint(ui);
             }
             return;
@@ -750,6 +785,9 @@ struct NowPlayingArtwork {
             } else {
                 clear_tint(ui);
             }
+            art_rgba = std::move(decoded_rgba);
+            backdrop_blur_px = -1;
+            refresh_main_backdrop(ui, ui.get_album_art_background(), ui.get_glass_blur(), true);
             if (cover_fetch == CoverFetch::Hit) {
                 ui.set_activity_text(slint::SharedString("Cover art loaded from online lookup."));
             }
@@ -763,8 +801,12 @@ struct NowPlayingArtwork {
                     "Album artwork could not be decoded; using the default artwork."
                 ));
             }
+            art_rgba = {};
+            backdrop_blur_px = -1;
             publish(ui, fallback);
             ui.set_now_playing_has_ambient(false);
+            ui.set_main_has_art_backdrop(false);
+            ui.invoke_sync_art_backdrop_visible();
             clear_tint(ui);
         }
     }
@@ -2248,9 +2290,9 @@ int self_test_beta7(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
         std::fprintf(stderr, "SELF-TEST FAILED: %s\n", msg);
         return 1;
     };
-    if (std::string_view(zlaf::studio::kStudioVersion) != "0.0.6.1-beta7" ||
-        std::string_view(zlaf_version_string()) != "0.0.6.1-beta7") {
-        return fail("version identity is not 0.0.6.1-beta7");
+    if (std::string_view(zlaf::studio::kStudioVersion) != "0.0.6.1-beta8" ||
+        std::string_view(zlaf_version_string()) != "0.0.6.1-beta8") {
+        return fail("version identity is not 0.0.6.1-beta8");
     }
 
     const auto settings_path = dir / "beta7_settings.json";
@@ -2262,6 +2304,8 @@ int self_test_beta7(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
         a.glass_intensity_percent = 200;
         a.edge_refraction_percent = 33;
         a.aero_glass = false;
+        a.album_art_background = false;
+        a.background_blur_px = 19;
         model.set_appearance(a);
         model.set_diagnostics({true, true});
     }
@@ -2269,8 +2313,16 @@ int self_test_beta7(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
         zlaf::slint_bridge::ShellModel reloaded(settings_path, false);
         const auto a = reloaded.appearance();
         if (!a.transparent_window || a.window_opacity_percent != 40 || a.glass_intensity_percent != 95 ||
-            a.edge_refraction_percent != 33 || a.aero_glass) {
-            return fail("Appearance transparency settings did not round-trip with [40, 100] clamping");
+            a.edge_refraction_percent != 33 || a.aero_glass || a.album_art_background ||
+            a.background_blur_px != 19 ||
+            reloaded.store.get_bool("appearance/blurred_album_art_background", true)) {
+            return fail("Appearance transparency/blur settings did not round-trip");
+        }
+        reloaded.set_appearance(zlaf::slint_bridge::AppearanceSettings{});
+        zlaf::slint_bridge::ShellModel after_reset(settings_path, false);
+        const auto def_a = after_reset.appearance();
+        if (!def_a.album_art_background || def_a.background_blur_px != 8) {
+            return fail("Reset-all did not restore album_art_background=true and background_blur_px=8");
         }
         const auto d = reloaded.diagnostics();
         if (!d.verbose || !d.auto_export || !reloaded.store.get_bool("placeholders/verbose_logging_var", false)) {
@@ -2281,9 +2333,50 @@ int self_test_beta7(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
             return std::string_view(row.key.data()) == "verbose_logging_var" && row.checked;
         });
         const auto cd_rows = settings_toggles_for(reloaded.store, 2);
-        if (!has_verbose || cd_rows.empty() || std::string_view(cd_rows.front().key.data()) != "cd/auto_online_metadata") {
-            return fail("Settings toggle model is missing Diagnostics/CD ripper rows");
+        if (!has_verbose || cd_rows.empty() || std::string_view(cd_rows.front().key.data()) != "cd/auto_online_metadata" ||
+            !cd_rows.front().checked) {
+            return fail("Settings toggle model is missing Diagnostics/CD ripper rows or default-enabled auto CD lookup");
         }
+    }
+
+    {
+        zlaf::studio::CdDiscToc toc11;
+        toc11.device = "TESTCD11";
+        toc11.musicbrainz_disc_id = "test11discid";
+        zlaf::studio::OnlineMetadataCandidate meta11;
+        meta11.source = "MusicBrainz DiscID";
+        meta11.artist = "IRyS";
+        meta11.year = "2026";
+        for (int n = 1; n <= 11; ++n) {
+            zlaf::studio::CdTrackEntry tr;
+            tr.track_number = n;
+            tr.start_lba = (n - 1) * 15000;
+            tr.sectors = 15000;
+            tr.duration_sec = 200.0 + n;
+            toc11.tracks.push_back(tr);
+
+            zlaf::studio::CdTrackEntry mtr = tr;
+            mtr.title = "Resolved Track " + std::to_string(n);
+            meta11.tracks.push_back(std::move(mtr));
+        }
+        toc11.audio_leadout_lba = 11 * 15000;
+        zlaf::slint_bridge::publish_cd_rip_disc(ui, toc11);
+        if (!ui.get_cd_rip_tracks() || ui.get_cd_rip_tracks()->row_count() != 11) {
+            return fail("11-track CD rip table did not publish all 11 rows");
+        }
+        if (apply_cd_track_titles(ui, meta11.tracks) != 11) {
+            return fail("11-track CD online titles did not apply to all 11 rows");
+        }
+        zlaf::studio::AudioQueue cd_q;
+        cd_q.sync_cd_disc_tracks(toc11, nullptr, {}, false);
+        const std::vector<uint8_t> fake_art{1, 2, 3, 4};
+        cd_q.sync_cd_disc_tracks(toc11, &meta11, fake_art, true);
+        if (cd_q.items.size() != 11 || cd_q.items[0].title != "Resolved Track 1" ||
+            cd_q.items[10].title != "Resolved Track 11" || cd_q.items[0].artist != "IRyS" ||
+            cd_q.items[0].art_bytes.size() != 4) {
+            return fail("AudioQueue CD metadata/artwork sync failed for 11-track disc");
+        }
+        zlaf::slint_bridge::clear_cd_rip_disc(ui);
     }
 
     zlaf::studio::SessionDiagnosticsBuffer diag;
@@ -2497,7 +2590,7 @@ int run_slint_self_test() {
         return scan;
     };
     const ReleaseScan changelog_scan = scan_releases(ui->get_changelog_notes());
-    if (changelog_scan.rows < 50 || changelog_scan.first_heading != "0.0.6.1-beta7" ||
+    if (changelog_scan.rows < 50 || changelog_scan.first_heading != "0.0.6.1-beta8" ||
         changelog_scan.sections < 2 || !changelog_scan.has_rc1 || !changelog_scan.has_slint_parity ||
         !changelog_scan.has_classic_benchmark || changelog_scan.duplicated_title) {
         std::fprintf(stderr, "SELF-TEST FAILED: full change log releases were not loaded (rows=%zu first='%s')\n",
@@ -2519,7 +2612,7 @@ int run_slint_self_test() {
         return 1;
     }
     const ReleaseScan about_scan = scan_releases(ui->get_about_history());
-    if (about_scan.rows < 8 || about_scan.first_heading != "0.0.6.1-beta7" || !about_scan.has_rc1 ||
+    if (about_scan.rows < 8 || about_scan.first_heading != "0.0.6.1-beta8" || !about_scan.has_rc1 ||
         about_scan.stale_upp) {
         std::fprintf(stderr, "SELF-TEST FAILED: About release history (rows=%zu first='%s')\n",
                      about_scan.rows, about_scan.first_heading.c_str());
@@ -3055,6 +3148,102 @@ int run_slint_self_test() {
         std::fprintf(stderr, "SELF-TEST FAILED: base theme did not clear the art tint\n");
         return 1;
     }
+    {
+        /* Beta 8 workspace blurred album-art backdrop: 512px fidelity, blur_px==0 fast path,
+         * track-change forced cache invalidation, and dynamic colour retheme independence. */
+        zlaf::studio::RgbaImageBuffer amber;
+        amber.width = 800;
+        amber.height = 600;
+        amber.stride = amber.width * 4u;
+        amber.pixels.resize(static_cast<size_t>(amber.stride) * amber.height);
+        for (uint32_t y = 0; y < amber.height; ++y) {
+            uint8_t *row = amber.pixels.data() + static_cast<size_t>(y) * amber.stride;
+            for (uint32_t x = 0; x < amber.width; ++x) {
+                row[x * 4u + 0] = static_cast<uint8_t>(210 + (x % 36));
+                row[x * 4u + 1] = static_cast<uint8_t>(128 + (y % 40));
+                row[x * 4u + 2] = 36;
+                row[x * 4u + 3] = 255;
+            }
+        }
+        const ArtTint amber_tint = sample_art_tint(amber);
+        if (!amber_tint.valid) {
+            std::fprintf(stderr, "SELF-TEST FAILED: synthetic 800x600 amber cover tint invalid\n");
+            return 1;
+        }
+        paint_art_tint(*ui, amber_tint, true);
+
+        NowPlayingArtwork art_check;
+        art_check.tint = amber_tint;
+        art_check.art_rgba = amber;
+        ui->set_album_art_background(true);
+        ui->set_glass_blur(8);
+        art_check.refresh_main_backdrop(*ui, true, 8, true);
+        if (!ui->get_main_has_art_backdrop() || !ui->get_art_backdrop_visible() ||
+            ui->get_main_art_backdrop().size().width != 512 ||
+            ui->get_main_art_backdrop().size().height != 384 ||
+            !ui->get_dynamic_palette_on()) {
+            std::fprintf(
+                stderr,
+                "SELF-TEST FAILED: 800x600 backdrop publish expected 512x384 + dynamic tint (got %ux%u)\n",
+                ui->get_main_art_backdrop().size().width,
+                ui->get_main_art_backdrop().size().height
+            );
+            return 1;
+        }
+
+        /* blur_px == 0 fast path */
+        ui->set_glass_blur(0);
+        art_check.refresh_main_backdrop(*ui, true, 0);
+        if (!ui->get_main_has_art_backdrop() || !ui->get_art_backdrop_visible() ||
+            ui->get_main_art_backdrop().size().width != 512 ||
+            ui->get_main_art_backdrop().size().height != 384) {
+            std::fprintf(stderr, "SELF-TEST FAILED: blur_px == 0 fast path failed\n");
+            return 1;
+        }
+
+        /* Toggle album_art_background off: backdrop hides while dynamic colour tint stays active */
+        ui->set_album_art_background(false);
+        art_check.refresh_main_backdrop(*ui, false, 0);
+        if (ui->get_main_has_art_backdrop() || ui->get_art_backdrop_visible() ||
+            !ui->get_dynamic_palette_on()) {
+            std::fprintf(
+                stderr,
+                "SELF-TEST FAILED: disabling album_art_background must hide backdrop while preserving dynamic tint\n"
+            );
+            return 1;
+        }
+
+        /* Track-to-track transition with identical settings (true, 8) + forced cache invalidation */
+        zlaf::studio::RgbaImageBuffer cyan_portrait;
+        cyan_portrait.width = 600;
+        cyan_portrait.height = 800;
+        cyan_portrait.stride = cyan_portrait.width * 4u;
+        cyan_portrait.pixels.resize(static_cast<size_t>(cyan_portrait.stride) * cyan_portrait.height);
+        for (size_t i = 0; i + 3 < cyan_portrait.pixels.size(); i += 4) {
+            cyan_portrait.pixels[i + 0] = 32;
+            cyan_portrait.pixels[i + 1] = 176;
+            cyan_portrait.pixels[i + 2] = 224;
+            cyan_portrait.pixels[i + 3] = 255;
+        }
+        ui->set_album_art_background(true);
+        ui->set_glass_blur(8);
+        art_check.refresh_main_backdrop(*ui, true, 8);
+        art_check.art_rgba = std::move(cyan_portrait);
+        art_check.backdrop_blur_px = -1;
+        art_check.refresh_main_backdrop(*ui, true, 8, true);
+        if (!ui->get_main_has_art_backdrop() ||
+            ui->get_main_art_backdrop().size().width != 384 ||
+            ui->get_main_art_backdrop().size().height != 512) {
+            std::fprintf(stderr, "SELF-TEST FAILED: forced track-change backdrop invalidation failed\n");
+            return 1;
+        }
+
+        ui->set_main_has_art_backdrop(false);
+        ui->set_album_art_background(true);
+        ui->set_glass_blur(8);
+        ui->invoke_sync_art_backdrop_visible();
+        ui->invoke_apply_color_theme(slint::SharedString("dark"));
+    }
     ui->set_now_playing_artwork(cover);
     ui->set_now_playing_has_artwork(true);
     if (!ui->get_now_playing_has_artwork() || ui->get_now_playing_artwork().size().width != 2) {
@@ -3216,7 +3405,8 @@ int run_slint_self_test() {
         "CD rip to WAV/.7ZLAF; "
         "About screen + Full change log action and licence texts; "
         "6-page Qt/rc1 shell + Settings/About/Changelog overlays; "
-        "beta7: appearance/diagnostics round-trip, session log, picker filters, manual search origin).\n");
+        "beta7: appearance/diagnostics round-trip, session log, picker filters, manual search origin; "
+        "beta8: workspace soft-focus album-art blur, scrollable 11-track CD ripper table, default auto CD lookup & DiscMonitor).\n");
     return 0;
 }
 
@@ -3308,7 +3498,7 @@ std::vector<zlaf::slint_ui::SettingToggle> settings_toggles_for(
             slint::SharedString(kCdAutoLookupKey),
             slint::SharedString("Automatically look up CD metadata and cover art online"),
             slint::SharedString("Query MusicBrainz DiscID and Cover Art Archive after Load / scan audio CD."),
-            store.get_bool(kCdAutoLookupKey, false),
+            store.get_bool(kCdAutoLookupKey, true),
         });
     }
     for (const auto &spec : zlaf::studio::kStudioLegacyToggles) {
@@ -3338,6 +3528,7 @@ zlaf::slint_bridge::AppearanceSettings appearance_from_ui(const zlaf::slint_ui::
     a.window_opacity_percent = ui.get_glass_opacity_percent();
     a.light_shafts = ui.get_shafts_enabled();
     a.shaft_intensity_percent = ui.get_shaft_strength_percent();
+    a.album_art_background = ui.get_album_art_background();
     a.background_blur_px = ui.get_glass_blur();
     a.edge_refraction_percent = ui.get_glass_edges_percent();
     a.aero_glass = ui.get_aero_glass_enabled();
@@ -3352,10 +3543,12 @@ void appearance_to_ui(zlaf::slint_ui::StudioShell &ui, const zlaf::slint_bridge:
     ui.set_glass_opacity_percent(a.window_opacity_percent);
     ui.set_shafts_enabled(a.light_shafts);
     ui.set_shaft_strength_percent(a.shaft_intensity_percent);
+    ui.set_album_art_background(a.album_art_background);
     ui.set_glass_blur(a.background_blur_px);
     ui.set_glass_edges_percent(a.edge_refraction_percent);
     ui.set_aero_glass_enabled(a.aero_glass);
     ui.set_aero_glass_intensity(a.glass_intensity_percent);
+    ui.invoke_sync_art_backdrop_visible();
 }
 
 /**
@@ -4048,8 +4241,12 @@ void sync_mini_player(
 }
 
 int run_interactive(int /*argc*/, char ** /*argv*/) {
-    const auto settings_path = zlaf::studio::SettingsStore::resolve_default_settings_path();
-    zlaf::slint_bridge::ShellModel model(settings_path, true);
+    const char *override_settings = std::getenv("ZLAF_SCREENSHOT_SETTINGS");
+    const bool isolated_settings = (override_settings != nullptr && override_settings[0] != '\0');
+    const auto settings_path = isolated_settings
+                                   ? zlaf::studio::u8_to_path(override_settings)
+                                   : zlaf::studio::SettingsStore::resolve_default_settings_path();
+    zlaf::slint_bridge::ShellModel model(settings_path, !isolated_settings);
     model.status = "Ready — add audio files, then double-click a queued track to play.";
 
     zlaf::slint_bridge::SlintUiDispatcher dispatcher;
@@ -4169,12 +4366,30 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         }
     };
     apply_appearance_hook = apply_appearance_now;
+    slint::Timer blur_debounce_timer;
     auto persist_appearance = [&]() {
         const auto before = model.appearance();
         auto now = appearance_from_ui(*ui);
         model.set_appearance(now);
         appearance_to_ui(*ui, now);
         apply_appearance_now();
+        if (before.album_art_background != now.album_art_background) {
+            blur_debounce_timer.stop();
+            now_playing_art.refresh_main_backdrop(*ui, now.album_art_background, now.background_blur_px);
+        } else if (before.background_blur_px != now.background_blur_px) {
+            blur_debounce_timer.start(
+                slint::TimerMode::SingleShot,
+                std::chrono::milliseconds(80),
+                [&]() {
+                    const auto live = model.appearance();
+                    now_playing_art.refresh_main_backdrop(
+                        *ui,
+                        live.album_art_background,
+                        live.background_blur_px
+                    );
+                }
+            );
+        }
         if (before.aero_glass != now.aero_glass || before.transparent_window != now.transparent_window) {
             diagnostics.log_verbose(
                 "appearance",
@@ -4400,7 +4615,9 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         model.set_ui_scale_percent(0);
         model.store.set_string("conversion/encoder_backend", ZLAF_BACKEND_V6_STANDARD);
         model.store.set_string("encoder/format_version", zlaf::studio::encoder_generation_ui_label(ZLAF_BACKEND_V6_STANDARD));
+        model.store.set_bool(kCdAutoLookupKey, true);
         model.store.save();
+        publish_settings_toggles(*ui, model.store);
         encoder_settings_warning.clear();
         applying_encoder = true;
         apply_encoder_ui(*ui, read_encoder_ui_state(model.store));
@@ -4409,6 +4626,10 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         apply_appearance_now();
         ui->invoke_apply_color_theme(slint::SharedString("dark"));
         ui->invoke_apply_ui_scale_percent(0);
+        blur_debounce_timer.stop();
+        const auto defaults = model.appearance();
+        now_playing_art.refresh_main_backdrop(*ui, defaults.album_art_background, defaults.background_blur_px);
+        now_playing_art.reapply_theme(*ui);
         ui->set_status_text(slint::SharedString("Settings reset to defaults"));
     });
     ui->on_request_refresh_system_info([&]() {
@@ -4580,6 +4801,53 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             opened ? "Opened " + target : "Could not open the Discogs release page."
         ));
     });
+    std::optional<zlaf::studio::CdDiscToc> loaded_toc;
+    std::optional<zlaf::studio::OnlineMetadataCandidate> loaded_cd_meta;
+    std::vector<uint8_t> loaded_cd_art;
+    std::string detected_cd_signature;
+    std::string looked_up_cd_signature;
+    std::string cd_monitor_error;
+    uint64_t cd_disc_epoch = 0;
+    const bool screenshot_mode = (std::getenv("ZLAF_SCREENSHOT_PAGE") != nullptr);
+
+    auto sync_loaded_cd_queue_metadata = [&]() {
+        if (!loaded_toc || loaded_toc->tracks.empty()) {
+            return;
+        }
+        if (const auto model_rows = ui->get_cd_rip_tracks()) {
+            for (size_t i = 0; i < model_rows->row_count(); ++i) {
+                const auto row = model_rows->row_data(i);
+                if (!row) continue;
+                const std::string row_title = zlaf::studio::trim_ascii(ss(row->title));
+                if (row_title.empty()) continue;
+                for (auto &tr : loaded_toc->tracks) {
+                    if (tr.track_number == row->number) {
+                        tr.title = row_title;
+                        break;
+                    }
+                }
+            }
+        }
+        zlaf::studio::OnlineMetadataCandidate merged =
+            loaded_cd_meta.value_or(zlaf::studio::OnlineMetadataCandidate{});
+        const std::string artist = zlaf::studio::trim_ascii(ss(ui->get_cd_artist()));
+        const std::string album = zlaf::studio::trim_ascii(ss(ui->get_cd_album()));
+        const std::string year = zlaf::studio::trim_ascii(ss(ui->get_cd_year()));
+        if (!artist.empty()) merged.artist = artist;
+        if (!album.empty()) merged.album = album;
+        if (!year.empty()) merged.year = year;
+        merged.tracks = loaded_toc->tracks;
+        loaded_cd_meta = std::move(merged);
+
+        if (queue.has_cd_tracks(loaded_toc->device)) {
+            queue.sync_cd_disc_tracks(*loaded_toc, &*loaded_cd_meta, loaded_cd_art, true);
+            push_queue_to_ui(*ui, queue);
+            player.queue_changed();
+            now_playing_art.cache_key.clear();
+            refresh_transport();
+        }
+    };
+
     ui->on_request_apply_online_search([&, online_search]() {
         const int row = ui->get_manual_search_selected();
         if (row < 0 || row >= static_cast<int>(online_search->candidates.size())) {
@@ -4616,6 +4884,8 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             if (origin == 2) {
                 apply_cd_online_fields(*ui, fields);
                 apply_cd_track_titles(*ui, candidate.tracks);
+                loaded_cd_meta = candidate;
+                sync_loaded_cd_queue_metadata();
             } else if (origin == 3) {
                 if (!fields.title.empty()) ui->set_single_title(slint::SharedString(fields.title));
                 if (!fields.artist.empty()) ui->set_single_artist(slint::SharedString(fields.artist));
@@ -4646,6 +4916,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         set_page_status((any_tag ? "Applied tags from " + fields.source + "." + attribution + " " : std::string()) +
                         "Downloading cover art...");
         const std::string cd_device = ss(ui->get_cd_rip_device());
+        const uint64_t expected_cd_epoch = cd_disc_epoch;
 
         auto art_bytes = std::make_shared<std::vector<uint8_t>>(candidate.art_bytes);
         const auto urls = candidate.art_urls;
@@ -4679,7 +4950,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 }
             },
             [&, online_search, generation, fields, any_tag, saved_path, art_error, art_bytes, origin, cd_device,
-             set_page_status]() {
+             expected_cd_epoch, set_page_status]() {
                 if (generation != online_search->apply_generation) {
                     return;
                 }
@@ -4687,7 +4958,11 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 if (!saved_path->empty()) {
                     std::string where = "Cover art is ready in the artwork field.";
                     if (origin == 2) {
-                        zlaf::slint_bridge::set_cd_rip_cover_art(cd_device, *art_bytes);
+                        if (expected_cd_epoch == cd_disc_epoch) {
+                            zlaf::slint_bridge::set_cd_rip_cover_art(cd_device, *art_bytes);
+                            loaded_cd_art = *art_bytes;
+                            sync_loaded_cd_queue_metadata();
+                        }
                         where = "Cover art is staged for the rip (" + std::to_string(art_bytes->size() / 1024) + " KB).";
                     } else if (origin == 3) {
                         ui->set_single_artwork_path(slint::SharedString(*saved_path));
@@ -4703,12 +4978,34 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             }
         );
     });
-    std::optional<zlaf::studio::CdDiscToc> loaded_toc;
+
+    auto clear_loaded_cd_state = [&](const std::string &dev_to_remove) {
+        ++cd_disc_epoch;
+        player.cancel_job("CdLookup");
+        player.cancel_job("DiscMonitor");
+        ui->set_cd_lookup_busy(false);
+        detected_cd_signature.clear();
+        looked_up_cd_signature.clear();
+        cd_monitor_error.clear();
+        loaded_toc.reset();
+        loaded_cd_meta.reset();
+        loaded_cd_art.clear();
+        zlaf::slint_bridge::clear_cd_rip_disc(*ui);
+        if (!dev_to_remove.empty()) {
+            queue.remove_cd_tracks(dev_to_remove);
+            push_queue_to_ui(*ui, queue);
+            player.queue_changed();
+            refresh_transport();
+        }
+    };
 
     auto publish_drives = [&](const std::vector<std::string> &drives) {
         std::vector<std::string> rows = drives;
         std::string current = ss(ui->get_optical_drive_label());
         if (rows.empty()) {
+            if (loaded_toc) {
+                clear_loaded_cd_state(loaded_toc->device);
+            }
             rows.emplace_back(kNoOpticalDrive);
             current = kNoOpticalDrive;
             ui->set_cd_playback_status(slint::SharedString("No optical drives found."));
@@ -4716,10 +5013,19 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             if (std::find(rows.begin(), rows.end(), current) == rows.end()) {
                 current = rows.front();
             }
-            ui->set_cd_playback_status(slint::SharedString(
-                "Found " + std::to_string(rows.size()) + " optical drive" +
-                (rows.size() == 1 ? "" : "s") + ". Select one, then Load CD."
-            ));
+            const bool same_loaded_drive =
+                loaded_toc &&
+                zlaf::studio::normalize_optical_device_id(loaded_toc->device) ==
+                    zlaf::studio::normalize_optical_device_id(current);
+            if (loaded_toc && !same_loaded_drive) {
+                clear_loaded_cd_state(loaded_toc->device);
+            }
+            if (!same_loaded_drive) {
+                ui->set_cd_playback_status(slint::SharedString(
+                    "Found " + std::to_string(rows.size()) + " optical drive" +
+                    (rows.size() == 1 ? "" : "s") + "; monitoring " + current + "."
+                ));
+            }
         }
         ui->set_optical_drives(string_model(rows));
         ui->set_optical_drive_label(slint::SharedString(current));
@@ -4727,7 +5033,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
 
     auto queue_cd = [&](const zlaf::studio::CdDiscToc &toc, bool play) {
         loaded_toc = toc;
-        queue.sync_cd_disc_tracks(toc, nullptr, {}, false);
+        queue.sync_cd_disc_tracks(toc, loaded_cd_meta ? &*loaded_cd_meta : nullptr, loaded_cd_art, false);
         push_queue_to_ui(*ui, queue);
         player.queue_changed();
         int first = -1;
@@ -4757,12 +5063,160 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         refresh_transport();
     };
 
+    auto trigger_auto_cd_lookup_if_enabled = [&]() {
+        if (!loaded_toc || loaded_toc->tracks.empty()) {
+            return;
+        }
+        if (!model.store.get_bool(kCdAutoLookupKey, true)) {
+            return;
+        }
+        const std::string sig = loaded_toc->signature();
+        if (looked_up_cd_signature == sig || player.has_job("CdLookup")) {
+            return;
+        }
+        looked_up_cd_signature = sig;
+        ui->invoke_request_lookup_disc_online();
+    };
+
+    auto accept_detected_cd_disc = [&](const zlaf::studio::CdDiscToc &toc, bool force_queue, bool play) {
+        loaded_toc = toc;
+        loaded_cd_meta.reset();
+        loaded_cd_art.clear();
+        looked_up_cd_signature.clear();
+        detected_cd_signature = toc.signature();
+        cd_monitor_error.clear();
+        zlaf::slint_bridge::publish_cd_rip_disc(*ui, toc);
+        diagnostics.log("cd", "Loaded " + std::to_string(toc.tracks.size()) + " tracks from " +
+                                  toc.device + " (DiscID " + toc.musicbrainz_disc_id + ")");
+        const bool auto_queue = model.store.get_bool("placeholders/cd_auto_load_var", true);
+        if (force_queue || play || auto_queue || queue.has_cd_tracks(toc.device)) {
+            queue_cd(toc, play);
+        } else {
+            const std::string msg =
+                "Loaded " + std::to_string(toc.tracks.size()) + " CD tracks from " + toc.device + ".";
+            ui->set_cd_playback_status(slint::SharedString(msg));
+            ui->set_status_text(slint::SharedString(msg));
+        }
+        trigger_auto_cd_lookup_if_enabled();
+    };
+
+    std::function<void()> poll_optical_disc;
+    poll_optical_disc = [&]() {
+        if (screenshot_mode || player.is_closing() || player.has_any_jobs()) {
+            return;
+        }
+        const std::string dev = selected_optical_device(ui->get_optical_drive_label());
+        if (!dev.empty() &&
+            (!zlaf::studio::optical_drive_owner(dev).empty() || player.uses_cd_device(dev))) {
+            return;
+        }
+
+        const uint64_t expected_epoch = cd_disc_epoch;
+        const std::string prev_sig = detected_cd_signature;
+
+        struct PollOutcome {
+            std::string state;
+            std::vector<std::string> drives;
+            zlaf::studio::CdDiscToc toc;
+            std::string error;
+        };
+        auto out = std::make_shared<PollOutcome>();
+
+        player.run_job(
+            "DiscMonitor",
+            [dev, prev_sig, out](
+                zlaf::studio::CancellationToken &,
+                const std::function<void(const std::string &)> &,
+                std::string &
+            ) {
+                if (dev.empty()) {
+                    std::string list_err;
+                    list_optical_drives(out->drives, list_err);
+                    out->state = "drives";
+                    return;
+                }
+                if (!zlaf::studio::optical_drive_owner(dev).empty()) {
+                    out->state = "busy";
+                    return;
+                }
+                int32_t st = 0;
+                char err[512]{};
+                if (zlaf_cd_drive_status(dev.c_str(), &st, err, sizeof(err)) != ZLAF_OK) {
+                    out->state = "error";
+                    out->error = err[0] ? std::string(err) : std::string();
+                    return;
+                }
+                if (st != ZLAF_CD_STATUS_DISC_READY) {
+                    out->state = (st == ZLAF_CD_STATUS_NO_MEDIA) ? "empty" : "pending";
+                    return;
+                }
+                zlaf_cd_toc_t raw{};
+                if (zlaf_cd_read_toc(dev.c_str(), &raw, err, sizeof(err)) != ZLAF_OK ||
+                    raw.audio_track_count <= 0) {
+                    out->state = "empty";
+                    return;
+                }
+                out->toc = toc_from_raw(dev, raw);
+                if (out->toc.tracks.empty()) {
+                    out->state = "empty";
+                    return;
+                }
+                out->state = (out->toc.signature() == prev_sig) ? "unchanged" : "new";
+            },
+            [&, expected_epoch, dev, out]() {
+                if (out->state == "busy" || cd_disc_epoch != expected_epoch) {
+                    return;
+                }
+                const std::string current_dev = selected_optical_device(ui->get_optical_drive_label());
+                if (current_dev != dev) {
+                    return;
+                }
+                if (out->state == "unchanged") {
+                    return;
+                }
+                if (out->state == "drives") {
+                    if (out->drives.empty()) {
+                        return;
+                    }
+                    publish_drives(out->drives);
+                    diagnostics.log("cd", "Detected " + std::to_string(out->drives.size()) +
+                                              " optical drive(s); monitoring " + out->drives.front());
+                    if (!player.is_closing()) {
+                        slint::Timer::single_shot(std::chrono::milliseconds(50), [&]() {
+                            if (poll_optical_disc) poll_optical_disc();
+                        });
+                    }
+                    return;
+                }
+                if (out->state == "error") {
+                    if (!out->error.empty() && out->error != cd_monitor_error) {
+                        cd_monitor_error = out->error;
+                        diagnostics.log("cd", "Automatic CD detection error on " + dev + ": " + out->error);
+                    }
+                    return;
+                }
+                cd_monitor_error.clear();
+                if (out->state == "empty") {
+                    if (!detected_cd_signature.empty() || loaded_toc) {
+                        clear_loaded_cd_state(dev);
+                        ui->set_cd_playback_status(slint::SharedString("Audio CD removed."));
+                        ui->set_status_text(slint::SharedString("Audio CD removed."));
+                        diagnostics.log("cd", "Audio CD removed from " + dev);
+                    }
+                } else if (out->state == "new") {
+                    accept_detected_cd_disc(out->toc, false, false);
+                }
+            }
+        );
+    };
+
     auto refresh_optical = [&]() {
         // CD rip workstream: don't rescan the drive while a rip holds it.
         if (player.has_job("CdLoad") || player.has_job("CdEject") || player.has_job("CdRip")) {
             ui->set_status_text(slint::SharedString("Optical drive is busy."));
             return;
         }
+        player.cancel_job("DiscMonitor");
         ui->set_status_text(slint::SharedString("Scanning optical drives..."));
         auto holder = std::make_shared<std::vector<std::string>>();
         player.run_job(
@@ -4779,11 +5233,16 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 ui->set_status_text(slint::SharedString(
                     "Found " + std::to_string(holder->size()) + " optical drives."
                 ));
+                if (!screenshot_mode && !holder->empty() && !player.is_closing()) {
+                    slint::Timer::single_shot(std::chrono::milliseconds(50), [&]() {
+                        if (poll_optical_disc) poll_optical_disc();
+                    });
+                }
             }
         );
     };
 
-    auto start_cd_load = [&](bool play) {
+    auto start_cd_load = [&](bool play, bool force_rescan) {
         const std::string dev = selected_optical_device(ui->get_optical_drive_label());
         if (dev.empty()) {
             ui->set_status_text(slint::SharedString("Refresh and select an optical drive first."));
@@ -4792,11 +5251,14 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             ));
             return;
         }
-        if (loaded_toc &&
+        if (!force_rescan && loaded_toc &&
             zlaf::studio::normalize_optical_device_id(loaded_toc->device) ==
                 zlaf::studio::normalize_optical_device_id(dev) &&
             !loaded_toc->tracks.empty()) {
             queue_cd(*loaded_toc, play);
+            if (!loaded_cd_meta) {
+                trigger_auto_cd_lookup_if_enabled();
+            }
             return;
         }
         if (player.has_job("CdRip")) {
@@ -4815,7 +5277,20 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             ));
             return;
         }
+        ++cd_disc_epoch;
+        const uint64_t expected_epoch = cd_disc_epoch;
+        player.cancel_job("DiscMonitor");
+        player.cancel_job("CdLookup");
+        ui->set_cd_lookup_busy(false);
+        if (force_rescan) {
+            detected_cd_signature.clear();
+            looked_up_cd_signature.clear();
+            loaded_toc.reset();
+            loaded_cd_meta.reset();
+            loaded_cd_art.clear();
+        }
         auto holder = std::make_shared<zlaf::studio::CdDiscToc>();
+        const bool force_queue = !force_rescan || play;
         ui->set_status_text(slint::SharedString((play ? "Playing CD from " : "Loading CD from ") + dev + "..."));
         player.run_job(
             "CdLoad",
@@ -4829,24 +5304,36 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                     err_out = "CD load failed.";
                 }
             },
-            [&, holder, play]() {
-                if (!holder->tracks.empty()) {
-                    queue_cd(*holder, play);
-                    // CD rip workstream: fill the rip table only for a fresh scan.
-                    zlaf::slint_bridge::publish_cd_rip_disc(*ui, *holder);
-                    diagnostics.log("cd", "Loaded " + std::to_string(holder->tracks.size()) + " tracks from " +
-                                              holder->device + " (DiscID " + holder->musicbrainz_disc_id + ")");
-                    if (model.store.get_bool(kCdAutoLookupKey, false)) {
-                        ui->invoke_request_lookup_disc_online();
-                    }
+            [&, holder, play, force_queue, expected_epoch]() {
+                if (expected_epoch != cd_disc_epoch || holder->tracks.empty()) {
+                    return;
                 }
+                accept_detected_cd_disc(*holder, force_queue, play);
             }
         );
     };
 
     ui->on_request_refresh_optical_drives(refresh_optical);
-    ui->on_request_load_cd([&]() { start_cd_load(false); });
-    ui->on_request_play_cd([&]() { start_cd_load(true); });
+    ui->on_optical_drive_selected([&](slint::SharedString value) {
+        const std::string next_dev = selected_optical_device(value);
+        if (loaded_toc &&
+            zlaf::studio::normalize_optical_device_id(loaded_toc->device) !=
+                zlaf::studio::normalize_optical_device_id(next_dev)) {
+            clear_loaded_cd_state(loaded_toc->device);
+        } else {
+            ++cd_disc_epoch;
+            player.cancel_job("DiscMonitor");
+            detected_cd_signature.clear();
+        }
+        if (!screenshot_mode && !next_dev.empty() && !player.is_closing()) {
+            slint::Timer::single_shot(std::chrono::milliseconds(50), [&]() {
+                if (poll_optical_disc) poll_optical_disc();
+            });
+        }
+    });
+    ui->on_request_load_cd([&]() { start_cd_load(false, false); });
+    ui->on_request_scan_cd([&]() { start_cd_load(false, true); });
+    ui->on_request_play_cd([&]() { start_cd_load(true, false); });
     ui->on_request_eject_cd([&]() {
         const std::string dev = selected_optical_device(ui->get_optical_drive_label());
         if (dev.empty()) {
@@ -4864,17 +5351,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         if (player.uses_cd_device(dev)) {
             player.release_cd_device(dev);
         }
-        if (loaded_toc &&
-            zlaf::studio::normalize_optical_device_id(loaded_toc->device) ==
-                zlaf::studio::normalize_optical_device_id(dev)) {
-            loaded_toc.reset();
-        }
-        // CD rip workstream: drop the rip table with the ejected disc.
-        zlaf::slint_bridge::clear_cd_rip_disc(*ui);
-        queue.remove_cd_tracks(dev);
-        push_queue_to_ui(*ui, queue);
-        player.queue_changed();
-        refresh_transport();
+        clear_loaded_cd_state(dev);
         auto detail = std::make_shared<std::string>();
         ui->set_status_text(slint::SharedString("Ejecting " + dev + "..."));
         ui->set_cd_playback_status(slint::SharedString("Ejecting " + dev + "..."));
@@ -4902,20 +5379,13 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         model.store,
         dispatcher,
         [&]() {
+            sync_loaded_cd_queue_metadata();
             push_queue_to_ui(*ui, queue);
             player.queue_changed();
             refresh_transport();
         },
         [&](const std::string &dev) {
-            if (loaded_toc &&
-                zlaf::studio::normalize_optical_device_id(loaded_toc->device) ==
-                    zlaf::studio::normalize_optical_device_id(dev)) {
-                loaded_toc.reset();
-            }
-            queue.remove_cd_tracks(dev);
-            push_queue_to_ui(*ui, queue);
-            player.queue_changed();
-            refresh_transport();
+            clear_loaded_cd_state(dev);
         }
     );
     // === CD RIP WORKSTREAM (beta6) END ===
@@ -4931,6 +5401,9 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             return;
         }
         const zlaf::studio::CdDiscToc toc = *loaded_toc;
+        const uint64_t expected_epoch = cd_disc_epoch;
+        const std::string expected_sig = toc.signature();
+        looked_up_cd_signature = expected_sig;
         const std::string seed =
             zlaf::slint_bridge::seed_online_search_query(ss(ui->get_cd_artist()), ss(ui->get_cd_album()), {});
         ui->set_cd_lookup_busy(true);
@@ -4964,31 +5437,47 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                     *error = ex.what();
                 }
             },
-            [&, result, error, toc, started]() {
+            [&, result, error, toc, expected_epoch, expected_sig, started]() {
                 ui->set_cd_lookup_busy(false);
+                if (expected_epoch != cd_disc_epoch || !loaded_toc || loaded_toc->signature() != expected_sig) {
+                    return;
+                }
                 const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - started
                 ).count();
                 std::string msg;
                 if (!error->empty()) {
                     msg = "Online disc lookup failed: " + *error;
-                } else if (result->artist.empty() && result->album.empty()) {
+                } else if (result->artist.empty() && result->album.empty() && result->tracks.empty()) {
                     msg = "No MusicBrainz release matched DiscID " + toc.musicbrainz_disc_id +
                           ". Try Manual online search...";
                 } else {
                     const auto fields = zlaf::slint_bridge::tags_from_online_candidate(*result);
                     apply_cd_online_fields(*ui, fields);
                     const int titled = apply_cd_track_titles(*ui, result->tracks);
-                    msg = "Found " + fields.artist + " - " + fields.album +
+                    loaded_cd_meta = *result;
+                    std::string release_label;
+                    if (!fields.artist.empty() && !fields.album.empty()) {
+                        release_label = fields.artist + " - " + fields.album;
+                    } else if (!fields.artist.empty()) {
+                        release_label = fields.artist;
+                    } else if (!fields.album.empty()) {
+                        release_label = fields.album;
+                    } else {
+                        release_label = "release";
+                    }
+                    msg = "Found " + release_label +
                           (fields.year.empty() ? std::string() : " (" + fields.year + ")") + " via " + fields.source +
                           "; " + std::to_string(titled) + " track titles";
                     if (!result->art_bytes.empty()) {
                         zlaf::slint_bridge::set_cd_rip_cover_art(toc.device, result->art_bytes);
+                        loaded_cd_art = result->art_bytes;
                         msg += "; cover art staged (" + std::to_string(result->art_bytes.size() / 1024) + " KB)";
                     } else {
                         msg += "; no cover art found";
                     }
                     msg += ".";
+                    sync_loaded_cd_queue_metadata();
                 }
                 ui->set_cd_rip_meta_status(slint::SharedString(msg));
                 ui->set_status_text(slint::SharedString(msg));
@@ -5854,11 +6343,22 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     bool optical_scan_started = false;
     int telemetry_tick = 0;
     uint64_t shown_diagnostics_revision = 0;
+    slint::Timer disc_monitor_timer;
+    if (!screenshot_mode) {
+        disc_monitor_timer.start(slint::TimerMode::Repeated, std::chrono::milliseconds(2500), [&]() {
+            if (!optical_scan_started) {
+                return;
+            }
+            poll_optical_disc();
+        });
+    }
     slint::Timer spectrum_timer;
     spectrum_timer.start(slint::TimerMode::Repeated, std::chrono::milliseconds(16), [&]() {
         if (!optical_scan_started) {
             optical_scan_started = true;
-            refresh_optical();
+            if (!screenshot_mode) {
+                refresh_optical();
+            }
         }
         if (++telemetry_tick >= 6) {
             telemetry_tick = 0;
@@ -5917,6 +6417,87 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     apply_appearance_now();
     // Optional first-paint navigation for screenshot / demos (WSLg cannot inject clicks).
     if (const char *shot = std::getenv("ZLAF_SCREENSHOT_PAGE")) {
+        if (const char *track_env = std::getenv("ZLAF_SCREENSHOT_TRACK");
+            track_env != nullptr && track_env[0] != '\0') {
+            std::vector<std::string> tracks;
+            std::string raw(track_env);
+            size_t pos = 0;
+            while (pos < raw.size()) {
+                const size_t sep = raw.find(';', pos);
+                const std::string one = zlaf::studio::trim_ascii(
+                    raw.substr(pos, sep == std::string::npos ? std::string::npos : sep - pos)
+                );
+                if (!one.empty()) {
+                    tracks.push_back(one);
+                }
+                if (sep == std::string::npos) break;
+                pos = sep + 1;
+            }
+            if (!tracks.empty() && queue.add_files(tracks) > 0) {
+                push_queue_to_ui(*ui, queue);
+                player.queue_changed();
+                player.set_volume_percent(0);
+                ui->set_volume_percent(0.0f);
+                ui->set_selected_track(0);
+                player.play_index(0);
+                if (const char *adv = std::getenv("ZLAF_SCREENSHOT_ADVANCE_NEXT");
+                    adv != nullptr && std::strcmp(adv, "1") == 0 && queue.items.size() >= 2) {
+                    slint::Timer::single_shot(std::chrono::milliseconds(650), [&]() {
+                        ui->set_selected_track(1);
+                        player.play_index(1);
+                    });
+                }
+            }
+        }
+        if (const char *sim_cd = std::getenv("ZLAF_SCREENSHOT_SIMULATE_CD");
+            sim_cd != nullptr && std::strcmp(sim_cd, "1") == 0) {
+            static constexpr std::array<std::pair<const char *, double>, 11> kDemoCdTracks = {{
+                {"Overture in Cobalt Glass", 235.0},
+                {"Signal Over the Horizon", 256.0},
+                {"Run Through the Prism", 211.0},
+                {"Nocturne for Two Channels", 206.0},
+                {"Why the Light Stays", 221.0},
+                {"Parallel Threads", 198.0},
+                {"Aero Drift", 244.0},
+                {"Subframe Zero", 189.0},
+                {"Crystal Sector", 263.0},
+                {"Midnight Verification", 214.0},
+                {"Final Lead-Out", 278.0},
+            }};
+            zlaf::studio::CdDiscToc demo_toc;
+#ifdef _WIN32
+            demo_toc.device = "D:";
+#else
+            demo_toc.device = "/dev/sr0";
+#endif
+            demo_toc.musicbrainz_disc_id = "demo11trkDiscID";
+            int32_t lba = 0;
+            for (size_t i = 0; i < kDemoCdTracks.size(); ++i) {
+                zlaf::studio::CdTrackEntry tr;
+                tr.track_number = static_cast<int>(i + 1);
+                tr.start_lba = lba;
+                tr.duration_sec = kDemoCdTracks[i].second;
+                tr.sectors = static_cast<int32_t>(tr.duration_sec * 75.0);
+                tr.title = kDemoCdTracks[i].first;
+                lba += tr.sectors;
+                demo_toc.tracks.push_back(std::move(tr));
+            }
+            demo_toc.audio_leadout_lba = lba;
+            ui->set_optical_drives(string_model({demo_toc.device}));
+            ui->set_optical_drive_label(slint::SharedString(demo_toc.device));
+            loaded_toc = demo_toc;
+            zlaf::slint_bridge::publish_cd_rip_disc(*ui, demo_toc);
+            ui->set_cd_artist(slint::SharedString("7ZLAF Studio Ensemble"));
+            ui->set_cd_album(slint::SharedString("Lossless Horizons"));
+            ui->set_cd_year(slint::SharedString("2026"));
+            ui->set_cd_rip_meta_status(slint::SharedString(
+                "Found 7ZLAF Studio Ensemble - Lossless Horizons (2026) via MusicBrainz DiscID; "
+                "11 track titles; cover art staged (94 KB)."
+            ));
+            ui->set_cd_playback_status(slint::SharedString(
+                "Loaded 11 CD tracks from " + demo_toc.device + "."
+            ));
+        }
         const std::string page(shot);
         if (page == "settings") {
             ui->invoke_open_settings();
@@ -5937,6 +6518,12 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             ui->invoke_go_to_page(1);
         } else if (page == "cd" || page == "2") {
             ui->invoke_go_to_page(2);
+            if (const char *sc = std::getenv("ZLAF_SCREENSHOT_CD_SCROLL"); sc != nullptr && sc[0] != '\0') {
+                const float scroll_px = static_cast<float>(std::atof(sc));
+                slint::Timer::single_shot(std::chrono::milliseconds(300), [&ui, scroll_px]() {
+                    ui->set_cd_rip_scroll_y(scroll_px);
+                });
+            }
         } else if (page == "single" || page == "3") {
             ui->invoke_go_to_page(3);
         } else if (page == "batch" || page == "4") {
@@ -5965,6 +6552,9 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         }
     }
     slint::run_event_loop();
+    disc_monitor_timer.stop();
+    spectrum_timer.stop();
+    blur_debounce_timer.stop();
     ui_alive->store(false);
     if (now_playing_art.session_alive) now_playing_art.session_alive->store(false);
     if (model.diagnostics().auto_export) {

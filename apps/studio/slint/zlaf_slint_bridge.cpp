@@ -211,6 +211,8 @@ AppearanceSettings ShellModel::appearance() const {
     a.window_opacity_percent = store.get_int("glass/opacity", a.window_opacity_percent);
     a.light_shafts = store.get_bool("glass/shafts", a.light_shafts);
     a.shaft_intensity_percent = store.get_int("glass/shaft_strength", a.shaft_intensity_percent);
+    a.album_art_background =
+        store.get_bool("appearance/blurred_album_art_background", a.album_art_background);
     a.background_blur_px = store.get_int("glass/blur", a.background_blur_px);
     a.edge_refraction_percent = store.get_int("glass/edges", a.edge_refraction_percent);
     a.aero_glass = store.get_bool("appearance/aero_glass", a.aero_glass);
@@ -226,6 +228,7 @@ void ShellModel::set_appearance(AppearanceSettings a) {
     store.set_int("glass/opacity", a.window_opacity_percent);
     store.set_bool("glass/shafts", a.light_shafts);
     store.set_int("glass/shaft_strength", a.shaft_intensity_percent);
+    store.set_bool("appearance/blurred_album_art_background", a.album_art_background);
     store.set_int("glass/blur", a.background_blur_px);
     store.set_int("glass/edges", a.edge_refraction_percent);
     store.set_bool("appearance/aero_glass", a.aero_glass);

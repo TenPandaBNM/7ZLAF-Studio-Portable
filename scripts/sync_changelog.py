@@ -61,6 +61,13 @@ def commit_dates_equivalent(left, right):
 
 
 PREVIEW_HISTORY = (
+    ("0.0.6.1-beta8", (
+        "Workspace album-art backdrop: removes the root-level whole-window 96 px ambient wash so the top title bar, secondary tab strip, left navigation sidebar, and bottom transport dock stay clean of album-art bleed, and renders a 512 px soft-focus cover-art backdrop (stride-safe 3-pass separable box blur with alpha-weighted transparent-pixel fill and neutral zero-alpha fallback) plus a palette-reactive scrim gradient inside the inner workspace behind frosted cards while keeping recessed data and input wells legible.",
+        "Appearance blur controls & retheme independence: adds a Blurred album art background toggle (appearance/blurred_album_art_background, default on) above Simulated background blur (glass/blur, 0-24 px, 80 ms live-state debounced), with forced track-change backdrop cache invalidation and unconditional dynamic cover-art colour retheming.",
+        "CD ripper layout, auto CD detection & online lookup fixes: confines the CD ripper track table inside a clipped container with a pinned header and inner ScrollView so 11+ tracks never overflow onto progress/log/cancel controls, splits ripper option checkboxes across two non-clipping rows, restores passive background DiscMonitor optical disc insertion/removal polling (never auto-playing or closing open trays), enables automatic MusicBrainz DiscID + Cover Art Archive lookup on CD load by default, and syncs resolved CD titles/tags/cover art live into the player queue and active CD playback.",
+        "Cleanup utilities & Discogs disclosures: ships the elevated 7ZLAF-Studio-Uninstall.exe Windows MSI cleanup utility and 7ZLAF-Studio-Uninstall.sh Linux AppImage/Flatpak cleanup script alongside Discogs API attribution and non-affiliation disclosures.",
+        "Synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta8 (MSI ProductVersion 0.6.16).",
+    )),
     ("0.0.6.1-beta7", (
         "Linux file pickers: Add audio files, Add folder, and every Browse... / save button now open zenity, kdialog, or yad/qarma choosers on a worker thread with case-insensitive extension filters (previously no-ops on Linux).",
         "Window transparency: Transparent window (Aero alpha) and Window opacity (40-100%) apply live to the Studio and Mini player windows, Windows Mica is requested through DWM, composited Linux sessions get a translucent surface, and Simulated edge refraction drives the glass card borders.",

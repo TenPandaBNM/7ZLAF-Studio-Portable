@@ -3,6 +3,7 @@
 #include "logic/studio_dispatcher.hpp"
 #include "logic/studio_encoder_log.hpp"
 #include "logic/studio_hydrator.hpp"
+#include "logic/studio_image_blur.hpp"
 #include "logic/studio_json.hpp"
 #include "logic/studio_player.hpp"
 #include "logic/studio_settings.hpp"
@@ -638,6 +639,147 @@ bool test_cd_rip_plan() {
     return true;
 }
 
+RgbaImageBuffer make_test_rgba(
+    uint32_t w,
+    uint32_t h,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    uint8_t a = 255u,
+    uint32_t extra_stride = 0u
+) {
+    RgbaImageBuffer img;
+    img.width = w;
+    img.height = h;
+    img.stride = w * 4u + extra_stride;
+    img.cache_id = 42u;
+    img.pixels.assign(static_cast<size_t>(img.stride) * static_cast<size_t>(h), 0xFEu);
+    for (uint32_t y = 0; y < h; ++y) {
+        uint8_t *row = img.pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(img.stride);
+        for (uint32_t x = 0; x < w; ++x) {
+            row[x * 4u + 0] = r;
+            row[x * 4u + 1] = g;
+            row[x * 4u + 2] = b;
+            row[x * 4u + 3] = a;
+        }
+    }
+    return img;
+}
+
+bool all_alpha_255(const RgbaImageBuffer &img) {
+    if (img.empty() || img.stride != img.width * 4u) return false;
+    if (img.pixels.size() != static_cast<size_t>(img.stride) * static_cast<size_t>(img.height)) return false;
+    for (size_t i = 3; i < img.pixels.size(); i += 4) {
+        if (img.pixels[i] != 255u) return false;
+    }
+    return true;
+}
+
+bool test_soft_blur_backdrop() {
+    /* 1. Invalid / undersized buffer guards */
+    RgbaImageBuffer empty_in;
+    REQUIRE_TRUE(soft_blur_backdrop(empty_in, 8).empty(), "empty input should return empty buffer");
+    RgbaImageBuffer bad_stride = make_test_rgba(16, 16, 100, 110, 120);
+    bad_stride.stride = 16 * 4u - 4u;
+    REQUIRE_TRUE(soft_blur_backdrop(bad_stride, 8).empty(), "undersized stride should fail closed");
+    RgbaImageBuffer short_buf = make_test_rgba(16, 16, 100, 110, 120);
+    short_buf.pixels.pop_back();
+    REQUIRE_TRUE(soft_blur_backdrop(short_buf, 8).empty(), "truncated pixel buffer should fail closed");
+
+    /* 2. Target dimensions: 1000x1000 -> 512x512, 1280x720 -> 512x288, 64x64 -> 64x64, 800x600 -> 512x384 */
+    const auto d_sq = soft_blur_backdrop(make_test_rgba(1000, 1000, 80, 120, 200), 8);
+    REQUIRE_TRUE(d_sq.width == 512 && d_sq.height == 512 && all_alpha_255(d_sq),
+                 "1000x1000 -> 512x512 dimension or alpha mismatch");
+
+    const auto d_16_9 = soft_blur_backdrop(make_test_rgba(1280, 720, 80, 120, 200), 8);
+    REQUIRE_TRUE(d_16_9.width == 512 && d_16_9.height == 288 && all_alpha_255(d_16_9),
+                 "1280x720 -> 512x288 dimension or alpha mismatch");
+
+    const auto d_small = soft_blur_backdrop(make_test_rgba(64, 64, 80, 120, 200), 8);
+    REQUIRE_TRUE(d_small.width == 64 && d_small.height == 64 && all_alpha_255(d_small),
+                 "64x64 -> 64x64 dimension or alpha mismatch");
+
+    const auto d_4_3 = soft_blur_backdrop(make_test_rgba(800, 600, 80, 120, 200), 8);
+    REQUIRE_TRUE(d_4_3.width == 512 && d_4_3.height == 384 && all_alpha_255(d_4_3),
+                 "800x600 -> 512x384 dimension or alpha mismatch");
+
+    /* 3. Padded stride input (stride = width * 4 + 16 with 0xFE poison in padding bytes) */
+    RgbaImageBuffer padded = make_test_rgba(180, 120, 32, 64, 96, 255u, 16u);
+    /* Also trim trailing padding from the final row to verify tight min_bytes stride math */
+    padded.pixels.resize(static_cast<size_t>(padded.height - 1u) * padded.stride + padded.width * 4u);
+    const auto out_padded = soft_blur_backdrop(padded, 8);
+    REQUIRE_TRUE(out_padded.width == 180 && out_padded.height == 120 && all_alpha_255(out_padded),
+                 "padded stride dimensions/alpha mismatch");
+    for (size_t i = 0; i < out_padded.pixels.size(); i += 4) {
+        REQUIRE_TRUE(out_padded.pixels[i + 0] == 32 &&
+                     out_padded.pixels[i + 1] == 64 &&
+                     out_padded.pixels[i + 2] == 96,
+                     "padded stride leaked row-padding poison bytes into output");
+    }
+
+    /* 4. Zero-alpha fallback -> opaque (18, 28, 38, 255) */
+    const auto transparent = make_test_rgba(96, 72, 250, 10, 240, 0u, 16u);
+    const auto out_zero_a = soft_blur_backdrop(transparent, 12);
+    REQUIRE_TRUE(out_zero_a.width == 96 && out_zero_a.height == 72 && all_alpha_255(out_zero_a),
+                 "zero-alpha fallback dimensions/alpha mismatch");
+    for (size_t i = 0; i < out_zero_a.pixels.size(); i += 4) {
+        REQUIRE_TRUE(out_zero_a.pixels[i + 0] == 18 &&
+                     out_zero_a.pixels[i + 1] == 28 &&
+                     out_zero_a.pixels[i + 2] == 38,
+                     "zero-alpha fallback did not produce (18, 28, 38)");
+    }
+
+    /* 5. Alpha-weighted transparent pixel fill prevents dark halo around opaque sleeve */
+    RgbaImageBuffer sleeve = make_test_rgba(128, 128, 0, 0, 0, 0u);
+    for (uint32_t y = 32; y < 96; ++y) {
+        uint8_t *row = sleeve.pixels.data() + static_cast<size_t>(y) * sleeve.stride;
+        for (uint32_t x = 32; x < 96; ++x) {
+            row[x * 4u + 0] = 220;
+            row[x * 4u + 1] = 140;
+            row[x * 4u + 2] = 60;
+            row[x * 4u + 3] = 255;
+        }
+    }
+    const auto out_sleeve = soft_blur_backdrop(sleeve, 8);
+    REQUIRE_TRUE(all_alpha_255(out_sleeve), "sleeve backdrop alpha invariant failed");
+    REQUIRE_TRUE(out_sleeve.pixels[0] == 220 && out_sleeve.pixels[1] == 140 && out_sleeve.pixels[2] == 60,
+                 "transparent border was not filled with alpha-weighted mean RGB");
+
+    /* 6. blur_px == 0 fast path vs blur_px == 8 and blur_px == 24 smooth interior gradient */
+    RgbaImageBuffer split = make_test_rgba(512, 128, 20, 30, 40, 255u);
+    for (uint32_t y = 0; y < 128; ++y) {
+        uint8_t *row = split.pixels.data() + static_cast<size_t>(y) * split.stride;
+        for (uint32_t x = 256; x < 512; ++x) {
+            row[x * 4u + 0] = 240;
+            row[x * 4u + 1] = 190;
+            row[x * 4u + 2] = 100;
+        }
+    }
+    const auto b0 = soft_blur_backdrop(split, 0);
+    const auto b8 = soft_blur_backdrop(split, 8);
+    const auto b24 = soft_blur_backdrop(split, 24);
+    REQUIRE_TRUE(all_alpha_255(b0) && all_alpha_255(b8) && all_alpha_255(b24),
+                 "blur_px 0/8/24 alpha invariant failed");
+    auto red_at = [](const RgbaImageBuffer &img, uint32_t x) -> int {
+        return img.pixels[(static_cast<size_t>(64) * img.width + x) * 4u];
+    };
+    /* At blur_px == 0, the step edge at x=255 -> x=256 remains crisp */
+    REQUIRE_TRUE(red_at(b0, 255) == 20 && red_at(b0, 256) == 240,
+                 "blur_px == 0 fast path should preserve unblurred step edge");
+    /* At blur_px == 8 and 24, interior transition across x=220..292 is monotonic and smooth */
+    for (uint32_t x = 220; x < 292; ++x) {
+        REQUIRE_TRUE(red_at(b8, x) <= red_at(b8, x + 1), "blur_px == 8 interior gradient not monotonic");
+        REQUIRE_TRUE(red_at(b24, x) <= red_at(b24, x + 1), "blur_px == 24 interior gradient not monotonic");
+    }
+    REQUIRE_TRUE(red_at(b8, 254) > 40 && red_at(b8, 257) < 220,
+                 "blur_px == 8 did not smooth across centre boundary");
+    /* blur_px == 24 spreads further from x=256 than blur_px == 8 */
+    REQUIRE_TRUE(red_at(b24, 244) > red_at(b8, 244) && red_at(b24, 268) < red_at(b8, 268),
+                 "blur_px == 24 should produce a wider soft-focus spread than blur_px == 8");
+
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -654,6 +796,8 @@ int main() {
     std::printf("  [PASS] test_passive_poll_quietness\n");
     if (!test_cd_rip_plan()) return 1;
     std::printf("  [PASS] test_cd_rip_plan\n");
+    if (!test_soft_blur_backdrop()) return 1;
+    std::printf("  [PASS] test_soft_blur_backdrop\n");
     std::printf("All zlaf_studio_logic tests passed.\n");
     return 0;
 }
