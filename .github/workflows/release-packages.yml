@@ -167,10 +167,15 @@ jobs:
 
       - name: Build Linux x86_64 Flatpak (org.freedesktop.Platform 24.08)
         if: ${{ inputs.reuse_artifact_run_id == '' }}
+        id: flatpak
+        continue-on-error: true
         run: |
           set -euo pipefail
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
+          flatpak install --user -y --noninteractive flathub \
+            org.freedesktop.Platform//24.08 \
+            org.freedesktop.Sdk//24.08 \
+            org.freedesktop.Sdk.Extension.rust-stable//24.08
           ZLAF_FLATPAK_USER=1 ZLAF_FLATPAK_DISABLE_ROFILES=1 \
             bash packaging/linux/build_linux_flatpak.sh
           FLATPAK_PATH="$(ls -1 packaging/linux/dist/*.flatpak | head -n 1)"
@@ -180,7 +185,12 @@ jobs:
         run: |
           set -euo pipefail
           cd packaging/linux/dist
-          sha256sum *.AppImage *.flatpak > SHA256SUMS-linux.txt
+          # AppImage is required; Flatpak is preferred but may be absent if its step failed.
+          test -n "$(ls -1 *.AppImage 2>/dev/null | head -n 1)"
+          {
+            sha256sum *.AppImage
+            if ls -1 *.flatpak >/dev/null 2>&1; then sha256sum *.flatpak; fi
+          } > SHA256SUMS-linux.txt
           cat SHA256SUMS-linux.txt
 
       - name: Upload Linux packages as workflow artifacts
@@ -253,7 +263,12 @@ jobs:
   publish-release:
     name: Publish GitHub Pre-Release (MSI, AppImage, Flatpak & APK)
     needs: [windows-msi, linux-packages, android-apk]
-    if: ${{ github.ref_type == 'tag' || inputs.release_tag != '' }}
+    # Android is optional: publish the desktop packages even if the APK job failed.
+    if: >-
+      ${{ !cancelled()
+        && needs.windows-msi.result == 'success'
+        && needs.linux-packages.result == 'success'
+        && (github.ref_type == 'tag' || inputs.release_tag != '') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -271,6 +286,7 @@ jobs:
           path: release-dist
 
       - name: Download built Android APK
+        if: ${{ needs.android-apk.result == 'success' }}
         uses: actions/download-artifact@v5
         with:
           name: android-apk-package
@@ -292,17 +308,32 @@ jobs:
           test -n "$TAG"
 
           cd release-dist
-          MSI_FILE="$(basename "$(ls -1 7ZLAF-Studio-*-x64.msi | head -n 1)")"
-          APPIMAGE_FILE="$(basename "$(ls -1 *.AppImage | head -n 1)")"
-          FLATPAK_FILE="$(basename "$(ls -1 *.flatpak | head -n 1)")"
-          APK_FILE="$(basename "$(ls -1 7ZLAF-Player-V*.apk | head -n 1)")"
+          first_match() { compgen -G "$1" | head -n 1 || true; }
+          MSI_FILE="$(first_match '7ZLAF-Studio-*-x64.msi')"
+          APPIMAGE_FILE="$(first_match '*.AppImage')"
+          FLATPAK_FILE="$(first_match '*.flatpak')"
+          APK_FILE="$(first_match '7ZLAF-Player-V*.apk')"
+          test -n "$MSI_FILE"
+          test -n "$APPIMAGE_FILE"
 
-          MSI_SHA="$(sha256sum "$MSI_FILE" | awk '{print $1}')"
-          APPIMAGE_SHA="$(sha256sum "$APPIMAGE_FILE" | awk '{print $1}')"
-          FLATPAK_SHA="$(sha256sum "$FLATPAK_FILE" | awk '{print $1}')"
-          APK_SHA="$(sha256sum "$APK_FILE" | awk '{print $1}')"
+          ASSETS=("$MSI_FILE" "$APPIMAGE_FILE")
+          ROWS="| \`${MSI_FILE}\` | Windows 10/11 x64 (MSI only) | \`$(sha256sum "$MSI_FILE" | awk '{print $1}')\` |"
+          ROWS+=$'\n'"| \`${APPIMAGE_FILE}\` | Linux x86_64 (AppImage, Slint) | \`$(sha256sum "$APPIMAGE_FILE" | awk '{print $1}')\` |"
+          GAPS=""
+          if [[ -n "$FLATPAK_FILE" ]]; then
+            ASSETS+=("$FLATPAK_FILE")
+            ROWS+=$'\n'"| \`${FLATPAK_FILE}\` | Linux x86_64 (Flatpak \`org.freedesktop.Platform//24.08\`) | \`$(sha256sum "$FLATPAK_FILE" | awk '{print $1}')\` |"
+          else
+            GAPS+=$'\n'"- Flatpak bundle was not produced by this build; use the AppImage on Linux."
+          fi
+          if [[ -n "$APK_FILE" ]]; then
+            ASSETS+=("$APK_FILE")
+            ROWS+=$'\n'"| \`${APK_FILE}\` | Android 8.0+ (\`minSdk 26\`) | \`$(sha256sum "$APK_FILE" | awk '{print $1}')\` |"
+          else
+            GAPS+=$'\n'"- Android Player APK was not produced by this build; the previous \`0.0.0.5-a\` APK remains current."
+          fi
 
-          sha256sum "$MSI_FILE" "$APPIMAGE_FILE" "$FLATPAK_FILE" "$APK_FILE" > SHA256SUMS.txt
+          sha256sum "${ASSETS[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
           TITLE="7ZLAF Studio 0.0.6.1-beta7 | Beta 7 — Slint Regression Fixes"
@@ -313,20 +344,28 @@ jobs:
           **Beta 7** of the native **C11/C++23** rewrite line (\`0.0.6.1-beta7\`, MSI \`ProductVersion\` \`0.6.15\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`. Ultimate++ remains retired. Android Player stays at \`0.0.0.5-a\` (unchanged).
 
           ### Highlights
-          - **Linux file pickers:** Add audio files, Add folder, and every Browse... / save button use zenity, kdialog, yad or qarma (case-insensitive filters) instead of silently doing nothing.
-          - **Vista/7 Aero glass:** DWM frame-into-client glass with blur-behind on the Studio chrome (Windows 10 accent blur / Windows 11 backdrop fallback), live Aero alpha window opacity (40–100%), and composited Linux translucency.
+          - **Slint parity regressions fixed:** the four functional regressions from the beta6 Slint port (Linux pickers, transparency, online lookups, verbosity) are resolved.
+          - **Linux file pickers + XDG portal:** Add audio files, Add folder, and every Browse... / save button use zenity, kdialog, yad or qarma (case-insensitive filters), and fall back to the \`org.freedesktop.portal.FileChooser\` portal when no helper is installed (minimal desktops, Manjaro KDE, the Flatpak sandbox).
+          - **Vista/7 Aero glass:** DWM frame-into-client glass with blur-behind on the Studio chrome and adjustable Glass color intensity (Windows 10 accent blur / Windows 11 Acrylic or Mica fallback), live Aero alpha window opacity (40–100%), and composited Linux translucency with edge refraction.
+          - **Discogs metadata:** Discogs joins MusicBrainz / Cover Art Archive as an online source (release search + full release details, artwork and tracklist aligned to the CD TOC). Requires your own personal access token in Settings > Metadata; nothing is hardcoded.
           - **Online metadata:** Look up disc online, batch missing-metadata lookup, and page-aware Manual online search apply tags and cover art where they were opened.
           - **Diagnostics:** Settings > Diagnostics session log viewer with Verbose logging, Clear and Export now; live encoder telemetry on Single track and Batch converter.
+          - **Linux testing in Docker:** new \`packaging/linux/docker\` builder reproduces the Ubuntu 24.04 CI build, and the AppImage was smoke-tested on Kubuntu KDE, Fedora KDE, Arch KDE and a labwc webtop desktop.
           - **Synchronized identity:** Application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version strings share \`0.0.6.1-beta7\` (MSI \`ProductVersion\` \`0.6.15\`).
           - **Ship UI unchanged:** Slint Royalty-Free Desktop 2.0 remains the sole default Studio frontend on Windows MSI and Linux AppImage/Flatpak, with mandatory AboutSlint attribution and SVG Repo Orchid (\`MIT\`) vector icons.
+
+          ### Install notes
+          - **Windows:** install the MSI (per-user). Requires the Microsoft Visual C++ 2015–2022 Redistributable (x64).
+          - **Linux:** \`chmod +x\` the AppImage and run it, or \`flatpak install --user <bundle>.flatpak\`.
+
+          ### Known gaps
+          - Linux glass/translucency is not yet visually confirmed on real GPUs; GNOME (Mutter + \`xdg-desktop-portal-gnome\`) is untested.
+          - Discogs has not been exercised against the live API in CI (token required).${GAPS}
 
           ### Package Checksums (SHA-256)
           | Package | Platform | SHA-256 |
           |---|---|---|
-          | \`${MSI_FILE}\` | Windows 10/11 x64 (MSI only) | \`${MSI_SHA}\` |
-          | \`${APPIMAGE_FILE}\` | Linux x86_64 (AppImage, Slint) | \`${APPIMAGE_SHA}\` |
-          | \`${FLATPAK_FILE}\` | Linux x86_64 (Flatpak \`org.freedesktop.Platform//24.08\`) | \`${FLATPAK_SHA}\` |
-          | \`${APK_FILE}\` | Android 8.0+ (\`minSdk 26\`) | \`${APK_SHA}\` |
+          ${ROWS}
           EOF
 
           DRAFT_FLAG=()
@@ -337,10 +376,7 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
-              "$MSI_FILE" \
-              "$APPIMAGE_FILE" \
-              "$FLATPAK_FILE" \
-              "$APK_FILE" \
+              "${ASSETS[@]}" \
               SHA256SUMS.txt \
               --clobber
             if [[ "${DRAFT_ONLY:-false}" == "true" ]]; then
@@ -365,9 +401,6 @@ jobs:
               --prerelease \
               --title "$TITLE" \
               --notes-file "$NOTES_FILE" \
-              "$MSI_FILE" \
-              "$APPIMAGE_FILE" \
-              "$FLATPAK_FILE" \
-              "$APK_FILE" \
+              "${ASSETS[@]}" \
               SHA256SUMS.txt
           fi
