@@ -1233,7 +1233,9 @@ int run(int argc, wchar_t** argv) {
     const bool any_shortcut_file = std::any_of(shortcuts.begin(), shortcuts.end(), [](auto& s) { return !s.lnk.empty(); });
     if (products.empty() && bundles.empty() && !upgrade_code_key && leftover_dirs.empty() && !any_shortcut_file &&
         !(opts.purge && has_prefs)) {
-        g_log.info(L"\r\nNothing to clean up. A fresh install or downgrade of 7ZLAF Studio should succeed.");
+        console_write(L"\r\n");
+        g_log.info(L"Nothing to clean up. A fresh install or downgrade of 7ZLAF Studio should succeed.");
+        g_log.detail(std::format(L"exit code {}", kExitOk));
         if (opts.relocated_from) schedule_self_delete(self);
         if (!opts.yes) pause_if_own_console();
         return kExitOk;
