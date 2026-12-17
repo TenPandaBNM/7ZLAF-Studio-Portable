@@ -20,6 +20,14 @@ component IconGlyph inherits Image {
     colorize: root.ink;
 }
 
+// Vertically centers a fixed-size control inside a dock row.
+component DockCell inherits VerticalLayout {
+    alignment: center;
+    padding: 0px;
+    spacing: 0px;
+    @children
+}
+
 component RectButton inherits Rectangle {
     in property <image> icon;
     in property <string> label;
@@ -59,6 +67,9 @@ component RectButton inherits Rectangle {
             color: root.ink;
             font-size: 13px * Theme.ui-scale;
             vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            min-width: 0px;
         }
     }
 
@@ -184,14 +195,16 @@ component TopTab inherits Rectangle {
 
 component PanelCard inherits Rectangle {
     in property <string> title;
+    in property <length> body-spacing: 6px * Theme.ui-scale;
     background: Theme.panel-bg;
     border-radius: 4px;
     border-width: 1px;
     border-color: Theme.panel-border;
+    clip: true;
 
     VerticalBox {
-        padding: 10px * Theme.ui-scale;
-        spacing: 6px * Theme.ui-scale;
+        padding: 8px * Theme.ui-scale;
+        spacing: root.body-spacing;
         alignment: start;
         if root.title != "": Text {
             text: root.title;
@@ -284,12 +297,15 @@ component AeroBackdrop inherits Rectangle {
     }
 }
 
+// VerticalBox carries default padding; zero it so ten bands fit a narrow column.
 component EqBand inherits VerticalBox {
     in property <string> caption;
     in-out property <float> gain;
     callback changed(float);
+    padding: 0px;
     spacing: 2px;
     horizontal-stretch: 1;
+    min-width: 12px * Theme.ui-scale;
     DragSlider {
         vertical: true;
         minimum: -12;
@@ -299,12 +315,14 @@ component EqBand inherits VerticalBox {
         groove: Theme.input-bg;
         border: Theme.steel-border;
         thumb: Theme.button-face;
+        min-width: 12px * Theme.ui-scale;
+        preferred-width: 18px * Theme.ui-scale;
         changed(v) => { root.changed(v); }
     }
     Text {
         text: root.caption;
         color: Theme.text-muted;
-        font-size: 10px * Theme.ui-scale;
+        font-size: 9px * Theme.ui-scale;
         horizontal-alignment: center;
         overflow: elide;
     }
@@ -408,8 +426,8 @@ component SpectrumVisualiser inherits Rectangle {
     in property <string> audible-label;
     in property <bool> show-audible: false;
 
-    preferred-height: 140px * Theme.ui-scale;
-    min-height: 118px * Theme.ui-scale;
+    preferred-height: 108px * Theme.ui-scale;
+    min-height: 96px * Theme.ui-scale;
     background: Theme.visualizer-bg;
     border-radius: 4px;
     border-width: 1px;
@@ -1160,13 +1178,16 @@ export component StudioShell inherits Window {
         }
 
         if !root.full-screen-active: Rectangle {
-            height: 36px * Theme.ui-scale;
+            // Tall enough for the 30px launch buttons plus padding so they stay inside the bar.
+            height: (Theme.button-height + 14px) * Theme.ui-scale;
             background: Theme.toolbar-bg;
             border-width: 1px;
             border-color: Theme.toolbar-border;
             HorizontalBox {
                 padding-left: 8px;
                 padding-right: 12px;
+                padding-top: 6px * Theme.ui-scale;
+                padding-bottom: 6px * Theme.ui-scale;
                 spacing: 8px * Theme.ui-scale;
                 alignment: start;
                 TopTab { label: "Player"; selected: root.current-page == 0; clicked => { root.nav-to(0); } }
@@ -1211,17 +1232,21 @@ export component StudioShell inherits Window {
                     SidebarNav { icon: OrchidIcons.batch; label: "Batch converter"; selected: root.current-page == 4; clicked => { root.nav-to(4); } }
                     SidebarNav { icon: OrchidIcons.metadata; label: "Metadata"; selected: root.current-page == 5; clicked => { root.nav-to(5); } }
                     Rectangle { vertical-stretch: 1; background: transparent; }
-                    Rectangle {
+                    if root.height >= 700px * Theme.ui-scale: Rectangle {
                         background: Theme.notice-bg;
                         border-radius: 4px;
                         border-width: 1px;
                         border-color: Theme.notice-border;
+                        clip: true;
                         VerticalBox {
-                            padding: 8px * Theme.ui-scale;
+                            padding-left: 14px * Theme.ui-scale;
+                            padding-right: 14px * Theme.ui-scale;
+                            padding-top: 12px * Theme.ui-scale;
+                            padding-bottom: 14px * Theme.ui-scale;
                             Text {
                                 text: root.sidebar-note;
                                 color: Theme.text-muted;
-                                font-size: 10px * Theme.ui-scale;
+                                font-size: 11px * Theme.ui-scale;
                                 wrap: word-wrap;
                             }
                         }
@@ -1241,19 +1266,25 @@ export component StudioShell inherits Window {
                     watermark: root.current-page == 0 && !root.now-playing-has-ambient;
                 }
 
-                if root.current-page == 0: ScrollView {
+                if root.current-page == 0: Rectangle {
                     x: 0px;
                     y: 0px;
                     width: 100%;
                     height: 100%;
+                    background: transparent;
+                    clip: true;
                     HorizontalBox {
-                        padding: 14px;
-                        spacing: 14px * Theme.ui-scale;
-                        alignment: start;
+                        padding: 12px * Theme.ui-scale;
+                        spacing: 12px * Theme.ui-scale;
+                        alignment: stretch;
+                        ScrollView {
+                        horizontal-stretch: 1;
+                        min-width: 300px * Theme.ui-scale;
+                        vertical-stretch: 1;
                         VerticalBox {
-                            horizontal-stretch: 3;
-                            spacing: 10px * Theme.ui-scale;
+                            spacing: 8px * Theme.ui-scale;
                             alignment: start;
+                            padding-right: 4px * Theme.ui-scale;
                             PageHeading { title: "Music player"; subtitle: "A place for your music collection"; }
                             PanelCard {
                                 title: "";
@@ -1264,45 +1295,59 @@ export component StudioShell inherits Window {
                                         has-artwork: root.now-playing-has-artwork;
                                         side: 120px * Theme.ui-scale;
                                     }
-                                    VerticalBox {
+                                        VerticalBox {
                                         spacing: 6px;
                                         horizontal-stretch: 1;
-                                        Text { text: root.now-playing-title; color: Theme.accent; font-weight: 600; wrap: word-wrap; }
-                                        Text { text: root.now-playing-detail; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; wrap: word-wrap; }
+                                        Text { text: root.now-playing-title; color: Theme.accent; font-weight: 600; overflow: elide; }
+                                        Text { text: root.now-playing-detail; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; overflow: elide; }
                                         HorizontalBox {
+                                            padding: 0px;
                                             spacing: 6px * Theme.ui-scale;
-                                            RectButton { icon: OrchidIcons.plus; label: "Add audio files"; show-label: true; clicked => { root.request-add-files(); } }
-                                            RectButton { icon: OrchidIcons.folder; label: "Add folder"; show-label: true; clicked => { root.request-add-folder(); } }
-                                            RectButton { icon: OrchidIcons.metadata; label: "Artwork & tags"; show-label: true; clicked => { root.request-artwork-tags(); } }
+                                            alignment: stretch;
+                                            RectButton { icon: OrchidIcons.plus; label: "Add audio files"; show-label: true; horizontal-stretch: 1; clicked => { root.request-add-files(); } }
                                         }
+                                        if root.width >= 1000px * Theme.ui-scale: HorizontalBox {
+                                            padding: 0px;
+                                            spacing: 6px * Theme.ui-scale;
+                                            alignment: stretch;
+                                            RectButton { icon: OrchidIcons.folder; label: "Add folder"; show-label: true; horizontal-stretch: 1; clicked => { root.request-add-folder(); } }
+                                            RectButton { icon: OrchidIcons.metadata; label: "Artwork & tags"; show-label: true; horizontal-stretch: 1; clicked => { root.request-artwork-tags(); } }
+                                        }
+                                        if root.width < 1000px * Theme.ui-scale: RectButton { icon: OrchidIcons.folder; label: "Add folder"; show-label: true; clicked => { root.request-add-folder(); } }
+                                        if root.width < 1000px * Theme.ui-scale: RectButton { icon: OrchidIcons.metadata; label: "Artwork & tags"; show-label: true; clicked => { root.request-artwork-tags(); } }
                                     }
                                 }
                             }
                             PanelCard {
                                 title: "CD playback";
                                 HorizontalBox {
+                                    padding: 0px;
                                     spacing: 8px;
-                                    alignment: center;
+                                    alignment: start;
                                     Image {
                                         source: root.now-playing-has-artwork ? root.now-playing-artwork : BrandAssets.app-logo;
-                                        width: 32px * Theme.ui-scale;
-                                        height: 32px * Theme.ui-scale;
+                                        width: 28px * Theme.ui-scale;
+                                        height: 28px * Theme.ui-scale;
                                         image-fit: contain;
                                         accessible-label: "Disc";
                                     }
-                                    Text {
-                                        text: root.cd-playback-status;
-                                        color: Theme.text-primary;
-                                        font-size: 12px * Theme.ui-scale;
-                                        wrap: word-wrap;
-                                        vertical-alignment: center;
+                                    VerticalBox {
+                                        padding: 0px;
+                                        spacing: 0px;
                                         horizontal-stretch: 1;
-                                    }
-                                    TextLink {
-                                        text: "Settings > Playback > CD playback";
-                                        clicked => {
-                                            root.settings-category-index = 1;
-                                            root.open-settings();
+                                        Text {
+                                            text: root.cd-playback-status;
+                                            color: Theme.text-primary;
+                                            font-size: 12px * Theme.ui-scale;
+                                            wrap: word-wrap;
+                                        }
+                                        TextLink {
+                                            text: "Settings > Playback > CD playback";
+                                            min-height: 22px * Theme.ui-scale;
+                                            clicked => {
+                                                root.settings-category-index = 1;
+                                                root.open-settings();
+                                            }
                                         }
                                     }
                                 }
@@ -1331,18 +1376,24 @@ export component StudioShell inherits Window {
                                 }
                             }
                         }
+                        }
+                        ScrollView {
+                        // Fixed share so a wide child can never push over the left column.
+                        width: max(268px * Theme.ui-scale, min(parent.width * 0.38, 440px * Theme.ui-scale));
+                        horizontal-stretch: 0;
+                        vertical-stretch: 1;
                         VerticalBox {
-                            horizontal-stretch: 2;
-                            min-width: 260px * Theme.ui-scale;
-                            spacing: 10px * Theme.ui-scale;
+                            spacing: 8px * Theme.ui-scale;
                             alignment: start;
+                            padding-right: 4px * Theme.ui-scale;
                             PanelCard {
                                 title: "Now playing";
-                                Text { text: root.now-playing-title; color: Theme.text-primary; font-weight: 600; wrap: word-wrap; overflow: elide; }
-                                Text { text: root.now-playing-detail; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; wrap: word-wrap; }
+                                body-spacing: 5px * Theme.ui-scale;
+                                    Text { text: root.now-playing-title; color: Theme.text-primary; font-weight: 600; overflow: elide; }
+                                Text { text: root.now-playing-detail; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; overflow: elide; }
                                 Text { text: "Play queue"; color: Theme.text-primary; font-weight: 600; font-size: 12px * Theme.ui-scale; }
                                 Rectangle {
-                                    height: 64px * Theme.ui-scale;
+                                    height: 28px * Theme.ui-scale;
                                     clip: true;
                                     background: transparent;
                                     if root.queue-rows.length == 0 && root.queue-labels.length == 0: Text {
@@ -1376,26 +1427,27 @@ export component StudioShell inherits Window {
                                         }
                                     }
                                 }
+                                Text {
+                                    text: root.queue-summary-label;
+                                    color: Theme.text-muted;
+                                    font-size: 12px * Theme.ui-scale;
+                                    overflow: elide;
+                                }
                                 HorizontalBox {
-                                    spacing: 6px * Theme.ui-scale;
-                                    alignment: start;
-                                    Text {
-                                        text: root.queue-summary-label;
-                                        color: Theme.text-muted;
-                                        font-size: 12px * Theme.ui-scale;
-                                        vertical-alignment: center;
-                                        horizontal-stretch: 1;
-                                        overflow: elide;
-                                    }
+                                    padding: 0px;
+                                    spacing: 8px * Theme.ui-scale;
+                                    alignment: stretch;
                                     Button {
                                         text: "Clear queue";
                                         height: Theme.button-height * Theme.ui-scale;
+                                        horizontal-stretch: 1;
                                         enabled: root.queue-labels.length > 0 || root.queue-rows.length > 0;
                                         clicked => { root.request-clear-queue(); }
                                     }
                                     Button {
                                         text: "Open queue";
                                         height: Theme.button-height * Theme.ui-scale;
+                                        horizontal-stretch: 1;
                                         clicked => { root.nav-to(1); }
                                     }
                                 }
@@ -1405,16 +1457,21 @@ export component StudioShell inherits Window {
                                 Text { text: root.output-status-label; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; wrap: word-wrap; }
                             }
                             PanelCard {
-                                title: "Equalizer";
-                                Text {
-                                    text: "Shared output only; bypassed in bit-perfect and direct CD DSP-bypass modes.";
-                                    color: Theme.text-muted;
-                                    font-size: 11px * Theme.ui-scale;
-                                    wrap: word-wrap;
-                                }
+                                title: "";
+                                body-spacing: 5px * Theme.ui-scale;
                                 HorizontalBox {
-                                    spacing: 8px;
+                                    padding: 0px;
+                                    spacing: 8px * Theme.ui-scale;
+                                    alignment: stretch;
                                     IconGlyph { glyph: OrchidIcons.equalizer; size: 16px * Theme.ui-scale; }
+                                    Text {
+                                        text: "Equalizer";
+                                        color: Theme.text-primary;
+                                        font-size: 13px * Theme.ui-scale;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
                                     Button {
                                         text: "Flat";
                                         height: Theme.button-height * Theme.ui-scale;
@@ -1425,12 +1482,17 @@ export component StudioShell inherits Window {
                                         }
                                     }
                                 }
+                                Text {
+                                    text: "Shared output only; bypassed in bit-perfect and CD bypass modes.";
+                                    color: Theme.text-muted;
+                                    font-size: 11px * Theme.ui-scale;
+                                    wrap: word-wrap;
+                                }
                                 HorizontalBox {
-                                    padding-left: 12px * Theme.ui-scale;
-                                    padding-right: 12px * Theme.ui-scale;
-                                    spacing: 4px * Theme.ui-scale;
+                                    padding: 0px;
+                                    spacing: 1px * Theme.ui-scale;
                                     alignment: stretch;
-                                    height: 128px * Theme.ui-scale;
+                                    height: 80px * Theme.ui-scale;
                                     EqBand { caption: "31"; gain <=> root.eq-band-0; changed(v) => { root.request-eq-band(0, v); } }
                                     EqBand { caption: "62"; gain <=> root.eq-band-1; changed(v) => { root.request-eq-band(1, v); } }
                                     EqBand { caption: "125"; gain <=> root.eq-band-2; changed(v) => { root.request-eq-band(2, v); } }
@@ -1447,6 +1509,7 @@ export component StudioShell inherits Window {
                                 title: "Activity";
                                 Text { text: root.activity-text; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; wrap: word-wrap; }
                             }
+                        }
                         }
                     }
                 }
@@ -2289,137 +2352,170 @@ export component StudioShell inherits Window {
             }
         }
 
+        // Main-window transport — beta4 layout on dark teal glass: full-width seek bar,
+        // title left / time right, centered Shuffle-Prev-Play-Stop-Next-Loop, volume far right.
+        // Mini player and full screen keep the WMPL shelf above; do not reuse it here.
         if !root.full-screen-active: Rectangle {
-            background: Theme.transport-dock;
+            vertical-stretch: 0;
+            background: @linear-gradient(180deg, Theme.toolbar-bg 0%, Theme.sidebar-bg 100%);
             border-width: 1px;
-            border-color: Theme.transport-edge;
+            border-color: Theme.panel-border;
             Rectangle {
                 y: 0px;
                 height: 1px;
                 width: 100%;
-                background: Theme.transport-highlight;
+                background: #ffffff2a;
             }
             VerticalBox {
-                padding: 0;
-                spacing: 0;
+                padding-left: 14px * Theme.ui-scale;
+                padding-right: 14px * Theme.ui-scale;
+                padding-top: 6px * Theme.ui-scale;
+                padding-bottom: 4px * Theme.ui-scale;
+                spacing: 2px * Theme.ui-scale;
+                DragSlider {
+                    minimum: 0;
+                    maximum: 1000;
+                    value <=> root.seek-position;
+                    fill: Theme.accent;
+                    groove: Theme.input-bg;
+                    border: Theme.panel-border;
+                    thumb: Theme.button-face;
+                    groove-thickness: 5px * Theme.ui-scale;
+                    thumb-diameter: 11px * Theme.ui-scale;
+                    preferred-height: 18px * Theme.ui-scale;
+                    changed(v) => { root.seek-dragging = true; root.request-seek(v); }
+                    released(v) => { root.seek-dragging = false; root.request-seek(v); }
+                }
                 HorizontalBox {
-                    height: 16px * Theme.ui-scale;
-                    padding-left: 12px * Theme.ui-scale;
-                    padding-right: 12px * Theme.ui-scale;
-                    spacing: 8px * Theme.ui-scale;
-                    alignment: center;
+                    padding: 0px;
+                    spacing: 12px * Theme.ui-scale;
+                    alignment: stretch;
                     Text {
                         text: root.track-status-label;
-                        color: Theme.transport-label;
-                        font-size: 10px * Theme.ui-scale;
+                        color: Theme.text-primary;
+                        font-size: 12px * Theme.ui-scale;
+                        font-weight: 600;
                         vertical-alignment: center;
                         overflow: elide;
-                        width: 148px * Theme.ui-scale;
-                        horizontal-stretch: 0;
-                    }
-                    DragSlider {
-                        minimum: 0;
-                        maximum: 1000;
-                        value <=> root.seek-position;
-                        fill: Theme.transport-fill;
-                        groove: Theme.transport-groove;
-                        border: Theme.transport-edge;
-                        thumb: Theme.transport-thumb;
-                        groove-thickness: 3px * Theme.ui-scale;
-                        thumb-diameter: 8px * Theme.ui-scale;
-                        bar-height: 14px * Theme.ui-scale;
                         horizontal-stretch: 1;
-                        changed(v) => { root.seek-dragging = true; root.request-seek(v); }
-                        released(v) => { root.seek-dragging = false; root.request-seek(v); }
+                        min-width: 0px;
                     }
                     Text {
                         text: root.transport-time-label;
-                        color: Theme.transport-label;
-                        font-size: 10px * Theme.ui-scale;
+                        color: Theme.text-primary;
+                        font-size: 12px * Theme.ui-scale;
                         vertical-alignment: center;
                         horizontal-alignment: right;
-                        min-width: 72px * Theme.ui-scale;
                         horizontal-stretch: 0;
+                        min-width: 96px * Theme.ui-scale;
                     }
                 }
-                HorizontalBox {
-                    alignment: center;
-                    spacing: 6px * Theme.ui-scale;
-                    padding-top: 1px * Theme.ui-scale;
-                    padding-bottom: 3px * Theme.ui-scale;
-                    TransportOrb {
-                        icon: OrchidIcons.shuffle;
-                        side: 22px * Theme.ui-scale;
-                        engaged: root.shuffle-enabled;
-                        accessible-name: root.shuffle-enabled ? "Shuffle on" : "Shuffle off";
-                        clicked => { root.request-shuffle(); }
-                    }
-                    TransportOrb {
-                        icon: OrchidIcons.loop;
-                        side: 22px * Theme.ui-scale;
-                        engaged: root.loop-mode-label != "Loop: Off";
-                        badge: root.loop-mode-label == "Loop: One" ? "1" : "";
-                        accessible-name: root.loop-mode-label;
-                        clicked => { root.request-loop(); }
-                    }
-                    Rectangle { width: 8px * Theme.ui-scale; height: 1px; background: transparent; }
-                    TransportOrb {
-                        icon: OrchidIcons.prev;
-                        side: 24px * Theme.ui-scale;
-                        accessible-name: "Previous track";
-                        clicked => { root.request-prev-track(); }
-                    }
-                    TransportOrb {
-                        icon: root.transport-playing ? OrchidIcons.pause : OrchidIcons.play;
-                        side: 32px * Theme.ui-scale;
-                        accent: true;
-                        optical-x: root.transport-playing ? 0px : 1px * Theme.ui-scale;
-                        accessible-name: root.transport-playing ? "Pause" : "Play";
-                        clicked => { root.request-play-pause(); }
-                    }
-                    TransportOrb {
-                        icon: OrchidIcons.next;
-                        side: 24px * Theme.ui-scale;
-                        accessible-name: "Next track";
-                        clicked => { root.request-next-track(); }
-                    }
-                    TransportOrb {
-                        icon: OrchidIcons.stop;
-                        side: 22px * Theme.ui-scale;
-                        accessible-name: "Stop";
-                        clicked => { root.request-stop(); }
-                    }
-                    Rectangle { width: 8px * Theme.ui-scale; height: 1px; background: transparent; }
-                    TransportOrb {
-                        icon: OrchidIcons.volume;
-                        side: 22px * Theme.ui-scale;
-                        slashed: root.volume-percent <= 0.5;
-                        accessible-name: root.volume-percent <= 0.5 ? "Unmute" : "Mute";
-                        clicked => { root.toggle-speaker(); }
-                    }
-                    DragSlider {
-                        minimum: 0;
-                        maximum: 100;
-                        value <=> root.volume-percent;
-                        fill: Theme.transport-fill;
-                        groove: Theme.transport-groove;
-                        border: Theme.transport-edge;
-                        thumb: Theme.transport-thumb;
-                        groove-thickness: 3px * Theme.ui-scale;
-                        thumb-diameter: 8px * Theme.ui-scale;
-                        bar-height: 18px * Theme.ui-scale;
-                        preferred-width: 108px * Theme.ui-scale;
-                        min-width: 88px * Theme.ui-scale;
-                        horizontal-stretch: 0;
-                        changed(v) => {
-                            root.volume-dragging = true;
-                            if v > 0.5 { root.volume-recall = v; }
-                            root.request-volume(v);
+                Rectangle {
+                    height: 48px * Theme.ui-scale;
+                    // Centered transport cluster.
+                    HorizontalBox {
+                        width: 100%;
+                        height: 100%;
+                        padding: 0px;
+                        spacing: 10px * Theme.ui-scale;
+                        alignment: center;
+                        DockCell {
+                            RectButton {
+                                label: root.shuffle-enabled ? "Shuffle: On" : "Shuffle: Off";
+                                show-label: true;
+                                accent: root.shuffle-enabled;
+                                height: Theme.button-height * Theme.ui-scale;
+                                clicked => { root.request-shuffle(); }
+                            }
                         }
-                        released(v) => {
-                            root.volume-dragging = false;
-                            if v > 0.5 { root.volume-recall = v; }
-                            root.request-volume(v);
+                        DockCell {
+                            TransportOrb {
+                                icon: OrchidIcons.prev;
+                                side: 30px * Theme.ui-scale;
+                                shell: true;
+                                accessible-name: "Previous track";
+                                clicked => { root.request-prev-track(); }
+                            }
+                        }
+                        DockCell {
+                            TransportOrb {
+                                icon: root.transport-playing ? OrchidIcons.pause : OrchidIcons.play;
+                                side: 42px * Theme.ui-scale;
+                                shell: true;
+                                accent: true;
+                                optical-x: root.transport-playing ? 0px : 1px * Theme.ui-scale;
+                                accessible-name: root.transport-playing ? "Pause" : "Play";
+                                clicked => { root.request-play-pause(); }
+                            }
+                        }
+                        DockCell {
+                            TransportOrb {
+                                icon: OrchidIcons.stop;
+                                side: 28px * Theme.ui-scale;
+                                shell: true;
+                                square: true;
+                                accessible-name: "Stop";
+                                clicked => { root.request-stop(); }
+                            }
+                        }
+                        DockCell {
+                            TransportOrb {
+                                icon: OrchidIcons.next;
+                                side: 30px * Theme.ui-scale;
+                                shell: true;
+                                accessible-name: "Next track";
+                                clicked => { root.request-next-track(); }
+                            }
+                        }
+                        DockCell {
+                            RectButton {
+                                label: root.loop-mode-label;
+                                show-label: true;
+                                accent: root.loop-mode-label != "Loop: Off";
+                                height: Theme.button-height * Theme.ui-scale;
+                                clicked => { root.request-loop(); }
+                            }
+                        }
+                    }
+                    // Volume pinned to the far right, drawn over the same row.
+                    HorizontalBox {
+                        width: 100%;
+                        height: 100%;
+                        padding: 0px;
+                        spacing: 8px * Theme.ui-scale;
+                        alignment: end;
+                        DockCell {
+                            Text {
+                                text: "Volume";
+                                color: Theme.text-muted;
+                                font-size: 11px * Theme.ui-scale;
+                                vertical-alignment: center;
+                            }
+                        }
+                        DockCell {
+                            DragSlider {
+                                minimum: 0;
+                                maximum: 100;
+                                value <=> root.volume-percent;
+                                fill: Theme.eq-amber;
+                                groove: Theme.input-bg;
+                                border: Theme.steel-border;
+                                thumb: Theme.button-face;
+                                preferred-width: 110px * Theme.ui-scale;
+                                min-width: 96px * Theme.ui-scale;
+                                preferred-height: 20px * Theme.ui-scale;
+                                horizontal-stretch: 0;
+                                changed(v) => {
+                                    root.volume-dragging = true;
+                                    if v > 0.5 { root.volume-recall = v; }
+                                    root.request-volume(v);
+                                }
+                                released(v) => {
+                                    root.volume-dragging = false;
+                                    if v > 0.5 { root.volume-recall = v; }
+                                    root.request-volume(v);
+                                }
+                            }
                         }
                     }
                 }

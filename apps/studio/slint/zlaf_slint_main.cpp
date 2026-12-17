@@ -4679,6 +4679,8 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             ui->invoke_open_changelog();
         } else if (page == "mini") {
             ui->invoke_request_mini_player();
+        } else if (page == "full") {
+            ui->invoke_request_full_screen();
         } else if (page == "player" || page == "0") {
             ui->invoke_go_to_page(0);
         } else if (page == "queue" || page == "1") {
