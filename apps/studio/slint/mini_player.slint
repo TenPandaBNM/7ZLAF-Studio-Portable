@@ -1,96 +1,52 @@
-// Portrait mini player — separate top-level window (~300×590).
-// Re-exported from studio_shell.slint so both windows share one Slint
-// compilation unit (Theme / Palette are per window instance; C++ copies
-// the active theme and scale when this window opens).
-//
-// Cover art is not decoded here. The shell publishes now-playing-artwork /
-// now-playing-has-artwork; this window only mirrors those properties.
-// An empty frame shows a small transport glyph until that image is set.
+// Compact Now Playing window. Album art fills the client area; the track title
+// sits top-left and a WMPL-style transport overlays a dark gradient at the bottom.
+// Cover bytes come from the shell (embedded art + sidecar .7ZART). This window
+// only mirrors now-playing-artwork.
 
 import { HorizontalBox, Palette, VerticalBox } from "std-widgets.slint";
 import { BrandAssets, OrchidIcons } from "icons.slint";
 import { DragSlider } from "touch_controls.slint";
+import { TransportOrb } from "transport_chrome.slint";
 import { Theme } from "theme.slint";
 
-component MiniOrb inherits Rectangle {
-    in property <image> icon;
-    in property <length> side: 40px * Theme.ui-scale;
-    in property <bool> accent: false;
-    in property <string> accessible-name: "";
+component SwitchBackButton inherits Rectangle {
     callback clicked;
 
-    private property <color> ink: root.accent ? Theme.accent-button-fg : Theme.button-fg;
-
-    width: root.side;
-    height: root.side;
-    border-radius: root.side / 2;
+    width: 28px * Theme.ui-scale;
+    height: self.width;
+    border-radius: 4px * Theme.ui-scale;
+    background: #00000066;
     border-width: 1px;
-    border-color: Theme.refraction-border;
-    background: root.accent ? Theme.orb-gloss-primary : Theme.orb-gloss-secondary;
+    border-color: #ffffff66;
     accessible-role: button;
-    accessible-label: root.accessible-name;
+    accessible-label: "Back to library";
 
-    Image {
-        source: root.icon;
-        width: root.side * 0.42;
-        height: self.width;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        colorize: root.ink;
+    Rectangle {
+        width: 11px * Theme.ui-scale;
+        height: 8px * Theme.ui-scale;
+        x: 10px * Theme.ui-scale;
+        y: 6px * Theme.ui-scale;
+        border-width: 1.4px;
+        border-color: #ffffff;
+        background: transparent;
     }
-
-    ta := TouchArea {
+    Rectangle {
+        width: 11px * Theme.ui-scale;
+        height: 8px * Theme.ui-scale;
+        x: 6px * Theme.ui-scale;
+        y: 11px * Theme.ui-scale;
+        border-width: 1.4px;
+        border-color: #ffffff;
+        background: #00000088;
+    }
+    TouchArea {
         clicked => { root.clicked(); }
         mouse-cursor: pointer;
     }
-
-    states [
-        hover when ta.has-hover && !ta.pressed: {
-            background: root.accent ? Theme.accent-button-face-hover : Theme.button-gloss-hover;
-            border-color: Theme.button-border-focus;
-        }
-        pressed when ta.pressed: {
-            background: root.accent ? Theme.accent-button-face-pressed : Theme.button-gloss-pressed;
-            border-color: Theme.focus-ring;
-        }
-    ]
-}
-
-component MiniTextAction inherits Rectangle {
-    in property <string> label;
-    in property <bool> align-end: false;
-    callback clicked;
-
-    min-width: 72px * Theme.ui-scale;
-    min-height: 28px * Theme.ui-scale;
-    horizontal-stretch: 0;
-    background: transparent;
-
-    private property <color> ink: Theme.link;
-
-    Text {
-        text: root.label;
-        color: root.ink;
-        font-size: 13px * Theme.ui-scale;
-        horizontal-alignment: root.align-end ? right : left;
-        vertical-alignment: center;
-        width: 100%;
-    }
-
-    ta := TouchArea {
-        width: parent.width;
-        height: parent.height;
-        clicked => { root.clicked(); }
-        mouse-cursor: pointer;
-    }
-
-    states [
-        hover when ta.has-hover: { ink: Theme.accent; }
-    ]
 }
 
 export component MiniPlayerWindow inherits Window {
-    title: "7ZLAF Studio — Mini Player";
+    title: root.now-playing-title;
     // Same embedded original app mark as StudioShell (caption + taskbar).
     icon: BrandAssets.app-logo;
     // Design size read by --self-test. Preferred size follows UI scale.
@@ -100,7 +56,7 @@ export component MiniPlayerWindow inherits Window {
     preferred-height: root.portrait-height * Theme.ui-scale;
     min-width: 280px * Theme.ui-scale;
     min-height: 540px * Theme.ui-scale;
-    background: Theme.window-bg;
+    background: #0b1014;
     default-font-size: 13px * Theme.ui-scale;
 
     in-out property <string> color-theme: "dark";
@@ -117,9 +73,9 @@ export component MiniPlayerWindow inherits Window {
     in-out property <bool> transport-playing: false;
     in-out property <bool> shuffle-enabled: false;
     in-out property <string> loop-mode-label: "Loop: Off";
-
-    private property <string> loop-compact: root.loop-mode-label == "Loop: All" ? "↻ All" : root.loop-mode-label == "Loop: One" ? "↻ One" : "↻ Off";
-    private property <length> art-side: 260px * Theme.ui-scale;
+    in-out property <float> volume-percent: 70.0;
+    out property <bool> volume-dragging: false;
+    private property <float> volume-recall: 70.0;
 
     callback request-prev-track();
     callback request-next-track();
@@ -128,8 +84,20 @@ export component MiniPlayerWindow inherits Window {
     callback request-shuffle();
     callback request-loop();
     callback request-seek(float);
+    callback request-volume(float);
     callback request-full-screen();
     callback request-close();
+
+    function toggle-speaker() {
+        if root.volume-percent <= 0.5 {
+            root.volume-percent = root.volume-recall < 1.0 ? 70.0 : root.volume-recall;
+            root.request-volume(root.volume-percent);
+        } else {
+            root.volume-recall = root.volume-percent;
+            root.volume-percent = 0.0;
+            root.request-volume(0.0);
+        }
+    }
 
     public function apply-ui-scale-percent(percent: int) {
         root.ui-scale-percent = percent;
@@ -158,79 +126,81 @@ export component MiniPlayerWindow inherits Window {
         }
     }
 
-    VerticalBox {
-        padding: 14px * Theme.ui-scale;
-        spacing: 8px * Theme.ui-scale;
-        alignment: start;
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #0b1014;
+        clip: true;
 
-        HorizontalBox {
-            alignment: center;
-            Rectangle {
-                width: root.art-side;
-                height: root.art-side;
-                background: #142433;
-                border-radius: 8px;
-                border-width: 1px;
-                border-color: Theme.panel-border;
-                clip: true;
-
-                if root.now-playing-has-artwork: Image {
-                    source: root.now-playing-artwork;
-                    x: 0px;
-                    y: 0px;
-                    width: root.art-side;
-                    height: root.art-side;
-                    image-fit: contain;
-                }
-                if !root.now-playing-has-artwork: Image {
-                    source: BrandAssets.app-logo;
-                    width: parent.width * 0.72;
-                    height: self.width;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    image-fit: contain;
-                }
-            }
+        if root.now-playing-has-artwork: Image {
+            source: root.now-playing-artwork;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+        }
+        if !root.now-playing-has-artwork: Image {
+            source: BrandAssets.app-logo;
+            width: min(parent.width, parent.height) * 0.42;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2 - 24px * Theme.ui-scale;
+            opacity: 0.45;
+            image-fit: contain;
         }
 
+        Rectangle {
+            y: 0px;
+            width: 100%;
+            height: 72px * Theme.ui-scale;
+            background: @linear-gradient(180deg, #00000099 0%, #00000000 100%);
+        }
         Text {
+            x: 12px * Theme.ui-scale;
+            y: 10px * Theme.ui-scale;
+            width: parent.width - 52px * Theme.ui-scale;
             text: root.now-playing-title;
-            color: Theme.text-title;
+            color: #ffffff;
             font-size: 15px * Theme.ui-scale;
             font-weight: 600;
-            horizontal-alignment: center;
             overflow: elide;
         }
         if root.now-playing-artist != "": Text {
+            x: 12px * Theme.ui-scale;
+            y: 30px * Theme.ui-scale;
+            width: parent.width - 52px * Theme.ui-scale;
             text: root.now-playing-artist;
-            color: Theme.text-muted;
+            color: #f2f7fb;
             font-size: 12px * Theme.ui-scale;
-            horizontal-alignment: center;
             overflow: elide;
         }
-
-        Rectangle {
-            vertical-stretch: 1;
-            background: transparent;
+        SwitchBackButton {
+            x: parent.width - self.width - 10px * Theme.ui-scale;
+            y: 8px * Theme.ui-scale;
+            clicked => { root.request-close(); }
         }
 
         Rectangle {
-            background: Theme.panel-bg;
-            border-radius: 8px;
-            border-width: 1px;
-            border-color: Theme.panel-border;
+            y: parent.height - self.height;
+            width: 100%;
+            height: 108px * Theme.ui-scale;
+            background: @linear-gradient(180deg, #00000000 0%, #000000aa 36%, #000000e0 100%);
             VerticalBox {
-                padding: 10px * Theme.ui-scale;
-                spacing: 8px * Theme.ui-scale;
+                padding-left: 8px * Theme.ui-scale;
+                padding-right: 8px * Theme.ui-scale;
+                padding-bottom: 8px * Theme.ui-scale;
+                spacing: 2px;
+                alignment: end;
                 DragSlider {
                     minimum: 0;
                     maximum: 1000;
                     value <=> root.seek-position;
-                    fill: Theme.accent;
-                    groove: #142633;
-                    border: Theme.panel-border;
-                    thumb: Theme.button-face;
-                    preferred-height: 22px * Theme.ui-scale;
+                    fill: #3cb0f0;
+                    groove: #ffffff33;
+                    border: #ffffff18;
+                    thumb: #f7fbff;
+                    groove-thickness: 3px * Theme.ui-scale;
+                    thumb-diameter: 9px * Theme.ui-scale;
+                    preferred-height: 16px * Theme.ui-scale;
                     changed(v) => {
                         root.seek-dragging = true;
                         root.request-seek(v);
@@ -241,103 +211,72 @@ export component MiniPlayerWindow inherits Window {
                     }
                 }
                 HorizontalBox {
-                    spacing: 6px * Theme.ui-scale;
                     alignment: center;
-                    Rectangle {
-                        width: 40px * Theme.ui-scale;
-                        height: self.width;
-                        border-radius: 6px * Theme.ui-scale;
-                        border-width: 1px;
-                        border-color: Theme.refraction-border;
-                        background: root.shuffle-enabled ? Theme.orb-gloss-primary : Theme.orb-gloss-secondary;
-                        accessible-role: button;
-                        accessible-label: "Shuffle";
-                        Image {
-                            source: OrchidIcons.shuffle;
-                            width: 16px * Theme.ui-scale;
-                            height: self.width;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            colorize: root.shuffle-enabled ? Theme.accent-button-fg : Theme.button-fg;
-                        }
-                        TouchArea {
-                            clicked => { root.request-shuffle(); }
-                            mouse-cursor: pointer;
-                        }
-                    }
-                    Text {
-                        text: root.transport-time-label;
-                        color: Theme.text-primary;
-                        font-size: 13px * Theme.ui-scale;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                        overflow: elide;
-                    }
-                    Rectangle {
-                        min-width: 56px * Theme.ui-scale;
-                        height: 32px * Theme.ui-scale;
-                        background: transparent;
-                        accessible-role: button;
-                        accessible-label: root.loop-mode-label;
-                        Text {
-                            text: root.loop-compact;
-                            color: root.loop-mode-label != "Loop: Off" ? Theme.accent : Theme.text-muted;
-                            font-size: 13px * Theme.ui-scale;
-                            horizontal-alignment: right;
-                            vertical-alignment: center;
-                            width: 100%;
-                        }
-                        TouchArea {
-                            clicked => { root.request-loop(); }
-                            mouse-cursor: pointer;
-                        }
-                    }
-                }
-                HorizontalBox {
-                    alignment: center;
-                    spacing: 10px * Theme.ui-scale;
-                    MiniOrb {
-                        icon: OrchidIcons.prev;
-                        accessible-name: "Previous track";
-                        clicked => { root.request-prev-track(); }
-                    }
-                    MiniOrb {
-                        icon: root.transport-playing ? OrchidIcons.pause : OrchidIcons.play;
-                        side: 52px * Theme.ui-scale;
-                        accent: true;
-                        accessible-name: root.transport-playing ? "Pause" : "Play";
-                        clicked => { root.request-play-pause(); }
-                    }
-                    MiniOrb {
+                    spacing: 5px * Theme.ui-scale;
+                    TransportOrb {
                         icon: OrchidIcons.stop;
+                        side: 24px * Theme.ui-scale;
+                        square: true;
+                        accent: true;
                         accessible-name: "Stop";
                         clicked => { root.request-stop(); }
                     }
-                    MiniOrb {
+                    TransportOrb {
+                        icon: OrchidIcons.prev;
+                        side: 28px * Theme.ui-scale;
+                        on-dark: true;
+                        accessible-name: "Previous track";
+                        clicked => { root.request-prev-track(); }
+                    }
+                    TransportOrb {
+                        icon: root.transport-playing ? OrchidIcons.pause : OrchidIcons.play;
+                        side: 44px * Theme.ui-scale;
+                        accent: true;
+                        optical-x: root.transport-playing ? 0px : 1px * Theme.ui-scale;
+                        accessible-name: root.transport-playing ? "Pause" : "Play";
+                        clicked => { root.request-play-pause(); }
+                    }
+                    TransportOrb {
                         icon: OrchidIcons.next;
+                        side: 28px * Theme.ui-scale;
+                        on-dark: true;
                         accessible-name: "Next track";
                         clicked => { root.request-next-track(); }
                     }
+                    TransportOrb {
+                        icon: OrchidIcons.volume;
+                        side: 24px * Theme.ui-scale;
+                        on-dark: true;
+                        slashed: root.volume-percent <= 0.5;
+                        accessible-name: root.volume-percent <= 0.5 ? "Unmute" : "Mute";
+                        clicked => { root.toggle-speaker(); }
+                    }
+                    DragSlider {
+                        minimum: 0;
+                        maximum: 100;
+                        value <=> root.volume-percent;
+                        fill: #3cb0f0;
+                        groove: #ffffff33;
+                        border: #ffffff22;
+                        thumb: #f7fbff;
+                        groove-thickness: 3px * Theme.ui-scale;
+                        thumb-diameter: 9px * Theme.ui-scale;
+                        preferred-width: 64px * Theme.ui-scale;
+                        min-width: 56px * Theme.ui-scale;
+                        preferred-height: 20px * Theme.ui-scale;
+                        horizontal-stretch: 0;
+                        changed(v) => {
+                            root.volume-dragging = true;
+                            if v > 0.5 { root.volume-recall = v; }
+                            root.request-volume(v);
+                        }
+                        released(v) => {
+                            root.volume-dragging = false;
+                            if v > 0.5 { root.volume-recall = v; }
+                            root.request-volume(v);
+                        }
+                    }
                 }
-            }
-        }
-
-        HorizontalBox {
-            alignment: start;
-            spacing: 8px;
-            MiniTextAction {
-                label: "Full screen";
-                clicked => { root.request-full-screen(); }
-            }
-            Rectangle {
-                horizontal-stretch: 1;
-                background: transparent;
-            }
-            MiniTextAction {
-                label: "Close";
-                align-end: true;
-                clicked => { root.request-close(); }
             }
         }
     }

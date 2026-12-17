@@ -4,6 +4,7 @@
 import { AboutSlint, Button, CheckBox, ComboBox, HorizontalBox, VerticalBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
 import { BrandAssets, OrchidIcons } from "icons.slint";
 import { DragSlider, QueueTrackRow } from "touch_controls.slint";
+import { TransportOrb } from "transport_chrome.slint";
 import { Theme } from "theme.slint";
 // Same compilation unit as MiniPlayerWindow so Theme stays one Slint library.
 // Do not also list mini_player.slint in slint_target_sources.
@@ -249,50 +250,6 @@ component PageHeading inherits VerticalBox {
         font-size: 13px * Theme.ui-scale;
         wrap: word-wrap;
     }
-}
-
-component TransportOrb inherits Rectangle {
-    in property <image> icon;
-    in property <length> side: 32px * Theme.ui-scale;
-    in property <bool> accent: false;
-    in property <string> accessible-name: "";
-    callback clicked;
-
-    private property <color> ink: root.accent ? Theme.accent-button-fg : Theme.button-fg;
-
-    width: root.side;
-    height: root.side;
-    border-radius: root.side / 2;
-    border-width: 1px;
-    border-color: Theme.refraction-border;
-    background: root.accent ? Theme.orb-gloss-primary : Theme.orb-gloss-secondary;
-    accessible-role: button;
-    accessible-label: root.accessible-name;
-
-    Image {
-        source: root.icon;
-        width: root.side * 0.42;
-        height: self.width;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        colorize: root.ink;
-    }
-
-    ta := TouchArea {
-        clicked => { root.clicked(); }
-        mouse-cursor: pointer;
-    }
-
-    states [
-        hover when ta.has-hover && !ta.pressed: {
-            background: root.accent ? Theme.accent-button-face-hover : Theme.button-gloss-hover;
-            border-color: Theme.button-border-focus;
-        }
-        pressed when ta.pressed: {
-            background: root.accent ? Theme.accent-button-face-pressed : Theme.button-gloss-pressed;
-            border-color: Theme.focus-ring;
-        }
-    ]
 }
 
 component AeroBackdrop inherits Rectangle {
@@ -817,6 +774,9 @@ export component StudioShell inherits Window {
     in-out property <string> loop-mode-label: "Loop: Off";
     in-out property <float> seek-position: 0.0;
     in-out property <float> volume-percent: 70.0;
+    in-out property <image> now-playing-ambient;
+    in-out property <bool> now-playing-has-ambient: false;
+    private property <float> volume-recall: 70.0;
     in-out property <int> selected-track: -1;
     in-out property <[string]> queue-labels: [];
     in-out property <[QueueTableRow]> queue-rows: [];
@@ -1023,11 +983,22 @@ export component StudioShell inherits Window {
         root.go-to-page(page);
     }
 
+    function toggle-speaker() {
+        if root.volume-percent <= 0.5 {
+            root.volume-percent = root.volume-recall < 1.0 ? 70.0 : root.volume-recall;
+            root.request-volume(root.volume-percent);
+        } else {
+            root.volume-recall = root.volume-percent;
+            root.volume-percent = 0.0;
+            root.request-volume(0.0);
+        }
+    }
+
     VerticalBox {
         padding: 0;
         spacing: 0;
 
-        Rectangle {
+        if !root.full-screen-active: Rectangle {
             height: 46px * Theme.ui-scale;
             background: Theme.header-bg;
             border-width: 1px;
@@ -1074,7 +1045,7 @@ export component StudioShell inherits Window {
             }
         }
 
-        Rectangle {
+        if !root.full-screen-active: Rectangle {
             height: 36px * Theme.ui-scale;
             background: Theme.toolbar-bg;
             border-width: 1px;
@@ -1106,7 +1077,7 @@ export component StudioShell inherits Window {
             }
         }
 
-        HorizontalBox {
+        if !root.full-screen-active: HorizontalBox {
             spacing: 0;
             vertical-stretch: 1;
 
@@ -1949,98 +1920,397 @@ export component StudioShell inherits Window {
             }
         }
 
-        Rectangle {
-            background: Theme.sidebar-bg;
-            border-width: 1px;
-            border-color: Theme.panel-border;
-            VerticalBox {
-                padding-left: 12px;
-                padding-right: 12px;
-                padding-top: 5px * Theme.ui-scale;
-                padding-bottom: 4px * Theme.ui-scale;
-                spacing: 4px * Theme.ui-scale;
-                DragSlider {
-                    minimum: 0; maximum: 1000;
-                    value <=> root.seek-position;
-                    fill: Theme.accent; groove: #142633; border: Theme.panel-border; thumb: Theme.button-face;
-                    preferred-height: 22px * Theme.ui-scale;
-                    changed(v) => { root.seek-dragging = true; root.request-seek(v); }
-                    released(v) => { root.seek-dragging = false; root.request-seek(v); }
+        if root.full-screen-active: Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            background: #071019;
+            property <length> stage-art: min(self.width, self.height) * 0.36;
+
+            if !root.now-playing-has-ambient: AeroBackdrop {
+                enabled: root.shafts-enabled;
+                strength: root.shaft-strength-percent * 0.01;
+                watermark: false;
+            }
+            if root.now-playing-has-ambient: Image {
+                source: root.now-playing-ambient;
+                width: parent.width * 1.14;
+                height: parent.height * 1.14;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                image-fit: cover;
+            }
+            if root.now-playing-has-ambient: Rectangle {
+                width: 100%;
+                height: 100%;
+                background: #06101866;
+            }
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                background: @radial-gradient(circle, #00000000 38%, #000000aa 100%);
+            }
+
+            if root.now-playing-has-ambient: Rectangle {
+                width: parent.stage-art + 20px;
+                height: parent.stage-art + 22px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2 - 16px * Theme.ui-scale;
+                background: #00000055;
+                border-radius: 3px;
+            }
+            if root.now-playing-has-ambient: Rectangle {
+                width: parent.stage-art;
+                height: parent.stage-art;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2 - 28px * Theme.ui-scale;
+                clip: true;
+                border-width: 1px;
+                border-color: #ffffff44;
+                Image {
+                    source: root.now-playing-artwork;
+                    width: 100%;
+                    height: 100%;
+                    image-fit: cover;
                 }
-                HorizontalBox {
-                    spacing: 8px * Theme.ui-scale;
+            }
+            if !root.now-playing-has-ambient: Image {
+                source: BrandAssets.app-logo;
+                width: min(parent.width, parent.height) * 0.18;
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2 - 28px * Theme.ui-scale;
+                opacity: 0.5;
+                image-fit: contain;
+            }
+
+            HorizontalBox {
+                x: 28px * Theme.ui-scale;
+                y: 28px * Theme.ui-scale;
+                spacing: 12px * Theme.ui-scale;
+                alignment: start;
+                if root.now-playing-has-ambient: Rectangle {
+                    width: 64px * Theme.ui-scale;
+                    height: self.width;
+                    clip: true;
+                    border-width: 1px;
+                    border-color: #ffffff33;
+                    Image {
+                        source: root.now-playing-artwork;
+                        width: 100%;
+                        height: 100%;
+                        image-fit: cover;
+                    }
+                }
+                VerticalBox {
                     alignment: center;
+                    spacing: 2px;
                     Text {
-                        text: root.track-status-label;
-                        color: Theme.text-primary;
-                        font-size: 12px * Theme.ui-scale;
-                        vertical-alignment: center;
+                        text: root.now-playing-title;
+                        color: #f7fbff;
+                        font-size: 18px * Theme.ui-scale;
+                        font-weight: 600;
                         overflow: elide;
-                        horizontal-stretch: 1;
-                        min-width: 80px * Theme.ui-scale;
                     }
-                    TextLink {
-                        text: root.shuffle-enabled ? "Shuffle: On" : "Shuffle: Off";
-                        clicked => { root.request-shuffle(); }
+                    Text {
+                        text: root.now-playing-detail;
+                        color: #d5e4ee;
+                        font-size: 13px * Theme.ui-scale;
+                        overflow: elide;
                     }
-                    TransportOrb {
-                        icon: OrchidIcons.prev;
-                        accessible-name: "Previous track";
-                        clicked => { root.request-prev-track(); }
-                    }
-                    TransportOrb {
-                        icon: root.transport-playing ? OrchidIcons.pause : OrchidIcons.play;
-                        side: 44px * Theme.ui-scale;
-                        accent: true;
-                        accessible-name: root.transport-playing ? "Pause" : "Play";
-                        clicked => { root.request-play-pause(); }
-                    }
-                    TransportOrb {
-                        icon: OrchidIcons.stop;
-                        accessible-name: "Stop";
-                        clicked => { root.request-stop(); }
-                    }
-                    TransportOrb {
-                        icon: OrchidIcons.next;
-                        accessible-name: "Next track";
-                        clicked => { root.request-next-track(); }
-                    }
-                    TextLink {
-                        text: root.loop-mode-label;
-                        clicked => { root.request-loop(); }
+                }
+            }
+
+            Rectangle {
+                x: parent.width - self.width - 16px * Theme.ui-scale;
+                y: 16px * Theme.ui-scale;
+                width: 32px * Theme.ui-scale;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: #00000066;
+                border-width: 1px;
+                border-color: #ffffff44;
+                accessible-role: button;
+                accessible-label: "Exit full screen";
+                Image {
+                    source: OrchidIcons.fullscreen;
+                    width: 16px * Theme.ui-scale;
+                    height: self.width;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    colorize: #f4fbff;
+                }
+                TouchArea {
+                    clicked => { root.request-full-screen(); }
+                    mouse-cursor: pointer;
+                }
+            }
+
+            Rectangle {
+                y: parent.height - self.height;
+                width: 100%;
+                height: 96px * Theme.ui-scale;
+                background: @linear-gradient(180deg, #00000000 0%, #000000b0 42%, #000000dd 100%);
+                VerticalBox {
+                    padding-bottom: 10px * Theme.ui-scale;
+                    spacing: 2px;
+                    DragSlider {
+                        minimum: 0;
+                        maximum: 1000;
+                        value <=> root.seek-position;
+                        fill: #3cb0f0;
+                        groove: #ffffff28;
+                        border: #ffffff14;
+                        thumb: #f7fbff;
+                        groove-thickness: 3px * Theme.ui-scale;
+                        thumb-diameter: 10px * Theme.ui-scale;
+                        preferred-height: 16px * Theme.ui-scale;
+                        changed(v) => { root.seek-dragging = true; root.request-seek(v); }
+                        released(v) => { root.seek-dragging = false; root.request-seek(v); }
                     }
                     HorizontalBox {
-                        horizontal-stretch: 1;
-                        spacing: 8px * Theme.ui-scale;
-                        alignment: end;
-                        Text { text: "Volume"; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; vertical-alignment: center; }
-                        DragSlider {
-                            minimum: 0; maximum: 100;
-                            value <=> root.volume-percent;
-                            fill: Theme.eq-amber;
-                            groove: Theme.input-bg;
-                            border: Theme.steel-border;
-                            thumb: Theme.button-face;
-                            preferred-width: 110px * Theme.ui-scale;
-                            min-width: 110px * Theme.ui-scale;
+                        alignment: center;
+                        Rectangle {
                             horizontal-stretch: 0;
-                            changed(v) => { root.volume-dragging = true; root.request-volume(v); }
-                            released(v) => { root.volume-dragging = false; root.request-volume(v); }
-                        }
-                        Text {
-                            text: root.transport-time-label;
-                            color: Theme.text-primary;
-                            font-size: 12px * Theme.ui-scale;
-                            vertical-alignment: center;
-                            min-width: 72px * Theme.ui-scale;
-                            horizontal-alignment: right;
+                            border-radius: 24px * Theme.ui-scale;
+                            background: #101820cc;
+                            border-width: 1px;
+                            border-color: #ffffff2e;
+                            HorizontalBox {
+                                padding-left: 14px * Theme.ui-scale;
+                                padding-right: 12px * Theme.ui-scale;
+                                padding-top: 4px * Theme.ui-scale;
+                                padding-bottom: 4px * Theme.ui-scale;
+                                spacing: 6px * Theme.ui-scale;
+                                alignment: center;
+                                Text {
+                                    text: root.transport-time-label;
+                                    color: #e8f4fb;
+                                    font-size: 12px * Theme.ui-scale;
+                                    vertical-alignment: center;
+                                    min-width: 84px * Theme.ui-scale;
+                                }
+                                TransportOrb {
+                                    icon: OrchidIcons.shuffle;
+                                    side: 26px * Theme.ui-scale;
+                                    on-dark: true;
+                                    engaged: root.shuffle-enabled;
+                                    accessible-name: root.shuffle-enabled ? "Shuffle on" : "Shuffle off";
+                                    clicked => { root.request-shuffle(); }
+                                }
+                                TransportOrb {
+                                    icon: OrchidIcons.loop;
+                                    side: 26px * Theme.ui-scale;
+                                    on-dark: true;
+                                    engaged: root.loop-mode-label != "Loop: Off";
+                                    badge: root.loop-mode-label == "Loop: One" ? "1" : "";
+                                    accessible-name: root.loop-mode-label;
+                                    clicked => { root.request-loop(); }
+                                }
+                                TransportOrb {
+                                    icon: OrchidIcons.stop;
+                                    side: 26px * Theme.ui-scale;
+                                    on-dark: true;
+                                    accessible-name: "Stop";
+                                    clicked => { root.request-stop(); }
+                                }
+                                TransportOrb {
+                                    icon: OrchidIcons.prev;
+                                    side: 28px * Theme.ui-scale;
+                                    on-dark: true;
+                                    accessible-name: "Previous track";
+                                    clicked => { root.request-prev-track(); }
+                                }
+                                TransportOrb {
+                                    icon: root.transport-playing ? OrchidIcons.pause : OrchidIcons.play;
+                                    side: 44px * Theme.ui-scale;
+                                    accent: true;
+                                    optical-x: root.transport-playing ? 0px : 1px * Theme.ui-scale;
+                                    accessible-name: root.transport-playing ? "Pause" : "Play";
+                                    clicked => { root.request-play-pause(); }
+                                }
+                                TransportOrb {
+                                    icon: OrchidIcons.next;
+                                    side: 28px * Theme.ui-scale;
+                                    on-dark: true;
+                                    accessible-name: "Next track";
+                                    clicked => { root.request-next-track(); }
+                                }
+                                TransportOrb {
+                                    icon: OrchidIcons.volume;
+                                    side: 26px * Theme.ui-scale;
+                                    on-dark: true;
+                                    slashed: root.volume-percent <= 0.5;
+                                    accessible-name: root.volume-percent <= 0.5 ? "Unmute" : "Mute";
+                                    clicked => { root.toggle-speaker(); }
+                                }
+                                DragSlider {
+                                    minimum: 0;
+                                    maximum: 100;
+                                    value <=> root.volume-percent;
+                                    fill: #3cb0f0;
+                                    groove: #ffffff33;
+                                    border: #ffffff22;
+                                    thumb: #f7fbff;
+                                    groove-thickness: 3px * Theme.ui-scale;
+                                    thumb-diameter: 10px * Theme.ui-scale;
+                                    preferred-width: 108px * Theme.ui-scale;
+                                    min-width: 88px * Theme.ui-scale;
+                                    preferred-height: 22px * Theme.ui-scale;
+                                    horizontal-stretch: 0;
+                                    changed(v) => {
+                                        root.volume-dragging = true;
+                                        if v > 0.5 { root.volume-recall = v; }
+                                        root.request-volume(v);
+                                    }
+                                    released(v) => {
+                                        root.volume-dragging = false;
+                                        if v > 0.5 { root.volume-recall = v; }
+                                        root.request-volume(v);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        Rectangle {
+        if !root.full-screen-active: Rectangle {
+            background: Theme.transport-dock;
+            border-width: 1px;
+            border-color: Theme.transport-edge;
+            Rectangle {
+                y: 0px;
+                height: 1px;
+                width: 100%;
+                background: Theme.transport-highlight;
+            }
+            VerticalBox {
+                padding-left: 14px * Theme.ui-scale;
+                padding-right: 14px * Theme.ui-scale;
+                padding-top: 6px * Theme.ui-scale;
+                padding-bottom: 8px * Theme.ui-scale;
+                spacing: 2px * Theme.ui-scale;
+                HorizontalBox {
+                    spacing: 10px * Theme.ui-scale;
+                    alignment: center;
+                    Text {
+                        text: root.track-status-label;
+                        color: Theme.transport-label;
+                        font-size: 11px * Theme.ui-scale;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        width: 168px * Theme.ui-scale;
+                        horizontal-stretch: 0;
+                    }
+                    DragSlider {
+                        minimum: 0;
+                        maximum: 1000;
+                        value <=> root.seek-position;
+                        fill: Theme.transport-fill;
+                        groove: Theme.transport-groove;
+                        border: Theme.transport-edge;
+                        thumb: Theme.transport-thumb;
+                        groove-thickness: 4px * Theme.ui-scale;
+                        thumb-diameter: 12px * Theme.ui-scale;
+                        preferred-height: 18px * Theme.ui-scale;
+                        horizontal-stretch: 1;
+                        changed(v) => { root.seek-dragging = true; root.request-seek(v); }
+                        released(v) => { root.seek-dragging = false; root.request-seek(v); }
+                    }
+                    Text {
+                        text: root.transport-time-label;
+                        color: Theme.transport-label;
+                        font-size: 11px * Theme.ui-scale;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                        min-width: 84px * Theme.ui-scale;
+                        horizontal-stretch: 0;
+                    }
+                }
+                HorizontalBox {
+                    alignment: center;
+                    spacing: 8px * Theme.ui-scale;
+                    TransportOrb {
+                        icon: OrchidIcons.shuffle;
+                        side: 28px * Theme.ui-scale;
+                        engaged: root.shuffle-enabled;
+                        accessible-name: root.shuffle-enabled ? "Shuffle on" : "Shuffle off";
+                        clicked => { root.request-shuffle(); }
+                    }
+                    TransportOrb {
+                        icon: OrchidIcons.loop;
+                        side: 28px * Theme.ui-scale;
+                        engaged: root.loop-mode-label != "Loop: Off";
+                        badge: root.loop-mode-label == "Loop: One" ? "1" : "";
+                        accessible-name: root.loop-mode-label;
+                        clicked => { root.request-loop(); }
+                    }
+                    Rectangle { width: 10px * Theme.ui-scale; height: 1px; background: transparent; }
+                    TransportOrb {
+                        icon: OrchidIcons.prev;
+                        side: 34px * Theme.ui-scale;
+                        accessible-name: "Previous track";
+                        clicked => { root.request-prev-track(); }
+                    }
+                    TransportOrb {
+                        icon: root.transport-playing ? OrchidIcons.pause : OrchidIcons.play;
+                        side: 54px * Theme.ui-scale;
+                        accent: true;
+                        optical-x: root.transport-playing ? 0px : 1px * Theme.ui-scale;
+                        accessible-name: root.transport-playing ? "Pause" : "Play";
+                        clicked => { root.request-play-pause(); }
+                    }
+                    TransportOrb {
+                        icon: OrchidIcons.next;
+                        side: 34px * Theme.ui-scale;
+                        accessible-name: "Next track";
+                        clicked => { root.request-next-track(); }
+                    }
+                    TransportOrb {
+                        icon: OrchidIcons.stop;
+                        side: 30px * Theme.ui-scale;
+                        accessible-name: "Stop";
+                        clicked => { root.request-stop(); }
+                    }
+                    Rectangle { width: 12px * Theme.ui-scale; height: 1px; background: transparent; }
+                    TransportOrb {
+                        icon: OrchidIcons.volume;
+                        side: 30px * Theme.ui-scale;
+                        slashed: root.volume-percent <= 0.5;
+                        accessible-name: root.volume-percent <= 0.5 ? "Unmute" : "Mute";
+                        clicked => { root.toggle-speaker(); }
+                    }
+                    DragSlider {
+                        minimum: 0;
+                        maximum: 100;
+                        value <=> root.volume-percent;
+                        fill: Theme.transport-fill;
+                        groove: Theme.transport-groove;
+                        border: Theme.transport-edge;
+                        thumb: Theme.transport-thumb;
+                        groove-thickness: 4px * Theme.ui-scale;
+                        thumb-diameter: 12px * Theme.ui-scale;
+                        preferred-width: 120px * Theme.ui-scale;
+                        min-width: 100px * Theme.ui-scale;
+                        preferred-height: 22px * Theme.ui-scale;
+                        horizontal-stretch: 0;
+                        changed(v) => {
+                            root.volume-dragging = true;
+                            if v > 0.5 { root.volume-recall = v; }
+                            root.request-volume(v);
+                        }
+                        released(v) => {
+                            root.volume-dragging = false;
+                            if v > 0.5 { root.volume-recall = v; }
+                            root.request-volume(v);
+                        }
+                    }
+                }
+            }
+        }
+
+        if !root.full-screen-active: Rectangle {
             height: 22px * Theme.ui-scale;
             background: Theme.notice-bg;
             border-width: 1px;

@@ -1,0 +1,101 @@
+// Glossy transport buttons in the Windows Media Player 12 library / Now Playing
+// language: silver rim, blue-glass Play orb, smaller chrome companions.
+// Colors come from Theme (original gradients). Do not embed WMPL binaries.
+
+import { Theme } from "theme.slint";
+
+export component TransportOrb inherits Rectangle {
+    in property <image> icon;
+    in property <length> side: 32px * Theme.ui-scale;
+    in property <bool> accent: false;
+    in property <bool> engaged: false;
+    in property <bool> on-dark: false;
+    in property <bool> square: false;
+    in property <bool> slashed: false;
+    in property <string> badge: "";
+    in property <length> optical-x: 0px;
+    in property <string> accessible-name: "";
+    callback clicked;
+
+    private property <bool> lit: root.accent || root.engaged;
+    private property <length> rim: (root.accent ? 3px : 2px) * Theme.ui-scale;
+    private property <color> glyph-ink: root.lit || root.on-dark ? #f4fbff : Theme.transport-ink;
+
+    width: root.side;
+    height: root.side;
+    horizontal-stretch: 0;
+    border-radius: root.square ? (5px * Theme.ui-scale) : (root.side / 2);
+    border-width: 1px;
+    border-color: root.on-dark ? #ffffff66 : #ffffffcc;
+    background: Theme.chrome-rim;
+    accessible-role: button;
+    accessible-label: root.accessible-name;
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+
+    private property <brush> face-brush: root.lit
+        ? (ta.pressed ? Theme.play-orb-pressed : (ta.has-hover ? Theme.play-orb-hover : Theme.play-orb))
+        : root.on-dark
+            ? (ta.pressed ? Theme.chrome-face-dark-pressed : (ta.has-hover ? Theme.chrome-face-dark-hover : Theme.chrome-face-dark))
+            : (ta.pressed ? Theme.chrome-face-pressed : (ta.has-hover ? Theme.chrome-face-hover : Theme.chrome-face));
+
+    Rectangle {
+        x: root.rim;
+        y: root.rim;
+        width: parent.width - 2 * root.rim;
+        height: parent.height - 2 * root.rim;
+        border-radius: root.square ? (3px * Theme.ui-scale) : (self.width / 2);
+        background: root.face-brush;
+        clip: true;
+
+        Rectangle {
+            width: parent.width * 0.78;
+            height: parent.height * 0.46;
+            x: (parent.width - self.width) / 2;
+            y: parent.height * 0.05;
+            border-radius: self.height / 2;
+            background: @linear-gradient(180deg, #ffffff 0%, #ffffff00 100%);
+            opacity: root.lit ? 0.62 : (root.on-dark ? 0.28 : 0.7);
+        }
+        Rectangle {
+            y: parent.height * 0.58;
+            width: 100%;
+            height: parent.height * 0.42;
+            background: @linear-gradient(180deg, #00000000 0%, #04142266 100%);
+            opacity: root.lit ? 0.9 : 0.35;
+        }
+    }
+
+    Image {
+        source: root.icon;
+        width: root.accent ? root.side * 0.34 : root.side * 0.40;
+        height: self.width;
+        x: (parent.width - self.width) / 2 + root.optical-x;
+        y: (parent.height - self.height) / 2 + (ta.pressed ? 1px : 0px);
+        colorize: root.glyph-ink;
+    }
+
+    if root.slashed: Path {
+        x: root.side * 0.22;
+        y: root.side * 0.22;
+        width: root.side * 0.56;
+        height: root.side * 0.56;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M 1 1 L 9 9";
+        stroke: #e24b4b;
+        stroke-width: 1.7px;
+    }
+
+    if root.badge != "": Text {
+        text: root.badge;
+        color: root.glyph-ink;
+        font-size: root.side * 0.28;
+        font-weight: 700;
+        x: parent.width * 0.56;
+        y: parent.height * 0.50;
+    }
+}

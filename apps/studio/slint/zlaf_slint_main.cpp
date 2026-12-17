@@ -210,6 +210,122 @@ slint::Image image_from_rgba(const zlaf::studio::RgbaImageBuffer &src) {
     return slint::Image(buffer);
 }
 
+// Full-screen ambient plate. Slint Image has no Gaussian blur, so this is a CPU
+// stand-in: box-downsample to <=96px (already soft), two separable box-blur
+// passes at radius 6, then a slight darken. Stretching that bitmap over the
+// stage is the album-art wash. Not a copy of any WMPL asset.
+slint::Image make_ambient_blur(const zlaf::studio::RgbaImageBuffer &src) {
+    if (src.empty() || src.width == 0 || src.height == 0 || src.stride < src.width * 4u) {
+        return {};
+    }
+    const size_t need = static_cast<size_t>(src.stride) * static_cast<size_t>(src.height);
+    if (src.pixels.size() < need) {
+        return {};
+    }
+    constexpr uint32_t kMax = 96;
+    const uint32_t longest = std::max(src.width, src.height);
+    uint32_t dw = src.width;
+    uint32_t dh = src.height;
+    if (longest > kMax) {
+        dw = std::max<uint32_t>(1u, (src.width * kMax) / longest);
+        dh = std::max<uint32_t>(1u, (src.height * kMax) / longest);
+    }
+    std::vector<uint8_t> small(static_cast<size_t>(dw) * static_cast<size_t>(dh) * 4u);
+    for (uint32_t y = 0; y < dh; ++y) {
+        const uint32_t y0 = (y * src.height) / dh;
+        const uint32_t y1 = std::min(src.height, std::max(y0 + 1u, ((y + 1u) * src.height) / dh));
+        for (uint32_t x = 0; x < dw; ++x) {
+            const uint32_t x0 = (x * src.width) / dw;
+            const uint32_t x1 = std::min(src.width, std::max(x0 + 1u, ((x + 1u) * src.width) / dw));
+            uint32_t r = 0, g = 0, b = 0, a = 0, n = 0;
+            for (uint32_t sy = y0; sy < y1; ++sy) {
+                const uint8_t *row = src.pixels.data() + static_cast<size_t>(sy) * src.stride;
+                for (uint32_t sx = x0; sx < x1; ++sx) {
+                    const uint8_t *px = row + static_cast<size_t>(sx) * 4u;
+                    r += px[0];
+                    g += px[1];
+                    b += px[2];
+                    a += px[3];
+                    ++n;
+                }
+            }
+            if (n == 0) {
+                n = 1;
+            }
+            uint8_t *dst = small.data() + (static_cast<size_t>(y) * dw + x) * 4u;
+            dst[0] = static_cast<uint8_t>(r / n);
+            dst[1] = static_cast<uint8_t>(g / n);
+            dst[2] = static_cast<uint8_t>(b / n);
+            dst[3] = static_cast<uint8_t>(a / n);
+        }
+    }
+    auto box_blur = [&](int radius) {
+        std::vector<uint8_t> tmp(small.size());
+        for (uint32_t y = 0; y < dh; ++y) {
+            for (uint32_t x = 0; x < dw; ++x) {
+                uint32_t r = 0, g = 0, b = 0, a = 0, n = 0;
+                const int x_begin = static_cast<int>(x) - radius;
+                const int x_end = static_cast<int>(x) + radius;
+                for (int sx = x_begin; sx <= x_end; ++sx) {
+                    const int cx = std::clamp(sx, 0, static_cast<int>(dw) - 1);
+                    const uint8_t *px = small.data() + (static_cast<size_t>(y) * dw + static_cast<uint32_t>(cx)) * 4u;
+                    r += px[0];
+                    g += px[1];
+                    b += px[2];
+                    a += px[3];
+                    ++n;
+                }
+                uint8_t *dst = tmp.data() + (static_cast<size_t>(y) * dw + x) * 4u;
+                dst[0] = static_cast<uint8_t>(r / n);
+                dst[1] = static_cast<uint8_t>(g / n);
+                dst[2] = static_cast<uint8_t>(b / n);
+                dst[3] = static_cast<uint8_t>(a / n);
+            }
+        }
+        for (uint32_t y = 0; y < dh; ++y) {
+            for (uint32_t x = 0; x < dw; ++x) {
+                uint32_t r = 0, g = 0, b = 0, a = 0, n = 0;
+                const int y_begin = static_cast<int>(y) - radius;
+                const int y_end = static_cast<int>(y) + radius;
+                for (int sy = y_begin; sy <= y_end; ++sy) {
+                    const int cy = std::clamp(sy, 0, static_cast<int>(dh) - 1);
+                    const uint8_t *px = tmp.data() + (static_cast<size_t>(cy) * dw + x) * 4u;
+                    r += px[0];
+                    g += px[1];
+                    b += px[2];
+                    a += px[3];
+                    ++n;
+                }
+                uint8_t *dst = small.data() + (static_cast<size_t>(y) * dw + x) * 4u;
+                dst[0] = static_cast<uint8_t>(r / n);
+                dst[1] = static_cast<uint8_t>(g / n);
+                dst[2] = static_cast<uint8_t>(b / n);
+                dst[3] = static_cast<uint8_t>(a / n);
+            }
+        }
+    };
+    box_blur(6);
+    box_blur(6);
+
+    slint::SharedPixelBuffer<slint::Rgba8Pixel> buffer(dw, dh);
+    slint::Rgba8Pixel *dst = buffer.begin();
+    const size_t pixels = static_cast<size_t>(dw) * static_cast<size_t>(dh);
+    for (size_t i = 0; i < pixels; ++i) {
+        const uint8_t *px = small.data() + i * 4u;
+        const uint8_t alpha = px[3];
+        uint8_t r = static_cast<uint8_t>((static_cast<unsigned>(px[0]) * 200u) / 255u);
+        uint8_t g = static_cast<uint8_t>((static_cast<unsigned>(px[1]) * 200u) / 255u);
+        uint8_t b = static_cast<uint8_t>((static_cast<unsigned>(px[2]) * 210u) / 255u);
+        if (alpha != 255) {
+            r = static_cast<uint8_t>((static_cast<unsigned>(r) * alpha + 127u) / 255u);
+            g = static_cast<uint8_t>((static_cast<unsigned>(g) * alpha + 127u) / 255u);
+            b = static_cast<uint8_t>((static_cast<unsigned>(b) * alpha + 127u) / 255u);
+        }
+        dst[i] = slint::Rgba8Pixel{r, g, b, alpha};
+    }
+    return slint::Image(buffer);
+}
+
 bool decode_cover_image(std::span<const uint8_t> bytes, slint::Image &out) {
     zlaf::studio::RgbaImageBuffer rgba;
     if (!zlaf::studio::platform::decode_image_bytes_rgba(bytes, rgba)) {
@@ -331,6 +447,7 @@ struct NowPlayingArtwork {
             if (cache_key != "#none") {
                 cache_key = "#none";
                 publish(ui, fallback);
+                ui.set_now_playing_has_ambient(false);
             }
             return;
         }
@@ -344,12 +461,23 @@ struct NowPlayingArtwork {
             return;
         }
         slint::Image decoded;
+        zlaf::studio::RgbaImageBuffer decoded_rgba;
         bool ok = false;
         bool had_bytes = !meta.art_bytes.empty() || !item.art_bytes.empty();
         auto consider = [&](const std::vector<uint8_t> &candidate) {
             if (ok || candidate.empty()) return;
             had_bytes = true;
-            ok = decode_cover_image(candidate, decoded);
+            zlaf::studio::RgbaImageBuffer rgba;
+            if (!zlaf::studio::platform::decode_image_bytes_rgba(candidate, rgba)) {
+                return;
+            }
+            const slint::Image image = image_from_rgba(rgba);
+            if (image.size().width <= 0 || image.size().height <= 0) {
+                return;
+            }
+            decoded = image;
+            decoded_rgba = std::move(rgba);
+            ok = true;
         };
         /* Embedded bytes already on the player win. Sidecar / folder art is the fallback. */
         consider(meta.art_bytes);
@@ -368,6 +496,13 @@ struct NowPlayingArtwork {
         cache_key = key;
         if (ok) {
             publish(ui, decoded);
+            const slint::Image ambient = make_ambient_blur(decoded_rgba);
+            if (ambient.size().width > 0 && ambient.size().height > 0) {
+                ui.set_now_playing_ambient(ambient);
+                ui.set_now_playing_has_ambient(true);
+            } else {
+                ui.set_now_playing_has_ambient(false);
+            }
         } else {
             if (had_bytes) {
                 ui.set_activity_text(slint::SharedString(
@@ -375,6 +510,7 @@ struct NowPlayingArtwork {
                 ));
             }
             publish(ui, fallback);
+            ui.set_now_playing_has_ambient(false);
         }
     }
 };
@@ -1770,6 +1906,11 @@ int run_slint_self_test() {
         std::fprintf(stderr, "SELF-TEST FAILED: RGBA cover image conversion\n");
         return 1;
     }
+    const slint::Image ambient = make_ambient_blur(rgba);
+    if (ambient.size().width <= 0 || ambient.size().height <= 0) {
+        std::fprintf(stderr, "SELF-TEST FAILED: ambient album-art blur\n");
+        return 1;
+    }
     ui->set_now_playing_artwork(cover);
     ui->set_now_playing_has_artwork(true);
     if (!ui->get_now_playing_has_artwork() || ui->get_now_playing_artwork().size().width != 2) {
@@ -2516,6 +2657,9 @@ void sync_mini_player(
     if (!mini.get_seek_dragging()) {
         mini.set_seek_position(ui.get_seek_position());
     }
+    if (!mini.get_volume_dragging()) {
+        mini.set_volume_percent(ui.get_volume_percent());
+    }
     if (mini.get_ui_scale_percent() != ui.get_ui_scale_percent()) {
         mini.invoke_apply_ui_scale_percent(ui.get_ui_scale_percent());
     }
@@ -3201,6 +3345,10 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         mini->on_request_shuffle([&]() { ui->invoke_request_shuffle(); });
         mini->on_request_loop([&]() { ui->invoke_request_loop(); });
         mini->on_request_seek([&](float value) { ui->invoke_request_seek(value); });
+        mini->on_request_volume([&](float value) {
+            ui->set_volume_percent(value);
+            ui->invoke_request_volume(value);
+        });
     };
     ui->on_request_mini_player([&]() {
         ensure_mini_player();

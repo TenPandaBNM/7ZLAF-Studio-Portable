@@ -20,6 +20,8 @@ export component DragSlider inherits Rectangle {
     in property <color> fill: #8ed7ff;
     in property <color> thumb: #ecf7ff;
     in property <color> border: #668b9e;
+    in property <length> groove-thickness: 5px;
+    in property <length> thumb-diameter: 14px;
     // When true, TouchArea consumes vertical scroll while dragging (seek/EQ inside Flickable).
     in property <bool> block-scroll-while-dragging: true;
 
@@ -71,11 +73,11 @@ export component DragSlider inherits Rectangle {
 
     // Groove
     Rectangle {
-        x: root.vertical ? (parent.width - 5px) / 2 : root.pad;
-        y: root.vertical ? root.pad : (parent.height - 5px) / 2;
-        width: root.vertical ? 5px : root.track-w;
-        height: root.vertical ? root.track-h : 5px;
-        border-radius: 2.5px;
+        x: root.vertical ? (parent.width - root.groove-thickness) / 2 : root.pad;
+        y: root.vertical ? root.pad : (parent.height - root.groove-thickness) / 2;
+        width: root.vertical ? root.groove-thickness : root.track-w;
+        height: root.vertical ? root.track-h : root.groove-thickness;
+        border-radius: root.groove-thickness / 2;
         background: root.groove;
         border-width: 1px;
         border-color: root.border;
@@ -84,27 +86,27 @@ export component DragSlider inherits Rectangle {
     // Fill
     if !root.vertical: Rectangle {
         x: root.pad;
-        y: (parent.height - 5px) / 2;
+        y: (parent.height - root.groove-thickness) / 2;
         width: root.track-w * root.ratio;
-        height: 5px;
-        border-radius: 2.5px;
+        height: root.groove-thickness;
+        border-radius: root.groove-thickness / 2;
         background: root.enabled ? root.fill : root.border;
     }
     if root.vertical: Rectangle {
-        x: (parent.width - 5px) / 2;
-        width: 5px;
+        x: (parent.width - root.groove-thickness) / 2;
+        width: root.groove-thickness;
         // Fill from thumb toward zero (center) for bipolar EQ; toward bottom for unipolar.
         y: root.pad + root.track-h * (1.0 - root.ratio);
         height: root.track-h * root.ratio;
-        border-radius: 2.5px;
+        border-radius: root.groove-thickness / 2;
         background: root.enabled ? root.fill : root.border;
     }
 
     // Thumb
     Rectangle {
-        width: 14px;
-        height: 14px;
-        border-radius: 7px;
+        width: root.thumb-diameter;
+        height: root.thumb-diameter;
+        border-radius: root.thumb-diameter / 2;
         background: root.enabled ? root.thumb : root.border;
         border-width: 1.2px;
         border-color: root.enabled ? root.fill : root.border;
