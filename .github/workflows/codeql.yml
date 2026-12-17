@@ -67,6 +67,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle*
+            android/**/gradle-wrapper.properties
+            android/gradle/libs.versions.toml
+            android/gradle.properties
 
       - name: Set up Android SDK
         if: matrix.language == 'java-kotlin'
@@ -92,13 +98,22 @@ jobs:
           CXX: g++-14
         run: python3 scripts/build.py --ui slint
 
+      # Retry once: CodeQL java-kotlin intermittently fails while resolving AGP
+      # classpath deps from Maven Central (same versions pass on the next run).
       - name: Build Android (Gradle)
         if: matrix.language == 'java-kotlin'
         working-directory: android
         shell: bash
         run: |
           chmod +x ./gradlew
-          ./gradlew assembleDebug -x test --no-daemon
+          for attempt in 1 2; do
+            if ./gradlew assembleDebug -x test --no-daemon; then
+              exit 0
+            fi
+            echo "Android Gradle build failed (attempt ${attempt}); retrying after backoff..."
+            sleep $((attempt * 20))
+          done
+          exit 1
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v4
