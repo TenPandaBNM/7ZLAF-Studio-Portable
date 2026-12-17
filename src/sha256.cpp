@@ -547,91 +547,141 @@ bool find_folder_cover_art(
         return false;
     }
 
-    static constexpr std::array<std::string_view, 6> kImageExts = {
-        ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"
-    };
-    static constexpr std::array<std::string_view, 6> kCoverBases = {
-        "cover", "folder", "front", "album", "artwork", "thumb"
+    static constexpr std::array<std::string_view, 7> kImageExts = {
+        ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".7zart"
     };
 
-    struct Entry {
+    auto readable_file = [](const std::filesystem::directory_entry &de) {
+        std::error_code fec;
+        const auto link = de.symlink_status(fec);
+        if (fec) return false;
+        if (std::filesystem::is_symlink(link)) {
+#ifdef _WIN32
+            WIN32_FIND_DATAW data{};
+            const HANDLE found = FindFirstFileW(de.path().c_str(), &data);
+            if (found == INVALID_HANDLE_VALUE) return false;
+            FindClose(found);
+            const DWORD tag = data.dwReserved0;
+            if ((data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
+                (tag == IO_REPARSE_TAG_SYMLINK || tag == IO_REPARSE_TAG_MOUNT_POINT)) {
+                return false;
+            }
+            const auto followed = std::filesystem::status(de.path(), fec);
+            return !fec && std::filesystem::is_regular_file(followed);
+#else
+            return false;
+#endif
+        }
+        return std::filesystem::is_regular_file(link);
+    };
+
+    auto cover_rank = [](const std::string &base) {
+        if (base == "cover") return 0;
+        if (base == "folder") return 1;
+        if (base == "front") return 2;
+        if (base.find("albumart") != std::string::npos && base.find("large") != std::string::npos) return 3;
+        if (base.find("cover") != std::string::npos) return 4;
+        if (base.find("folder") != std::string::npos) return 5;
+        if (base.find("front") != std::string::npos) return 6;
+        if (base == "album" || base == "artwork" || base == "thumb") return 7;
+        if (base.find("albumart") != std::string::npos && base.find("small") != std::string::npos) return 12;
+        if (base.find("artwork") != std::string::npos || base.find("thumb") != std::string::npos ||
+            base.find("album") != std::string::npos) {
+            return 8;
+        }
+        return 99;
+    };
+
+    struct Cand {
+        int rank = 99;
+        uintmax_t size = 0;
         std::string name_utf8;
         std::filesystem::path full;
     };
-    std::vector<Entry> entries;
-    for (const auto &de : std::filesystem::directory_iterator(folder, ec)) {
-        if (ec) break;
-        if (!de.is_regular_file(ec)) continue;
-        auto u8n = de.path().filename().u8string();
-        std::string n(reinterpret_cast<const char *>(u8n.data()), u8n.size());
-        entries.push_back(Entry{std::move(n), de.path()});
-    }
-    std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
-        return a.name_utf8 < b.name_utf8;
-    });
-
-    std::vector<std::filesystem::path> exact_hits;
-    std::vector<std::pair<int, std::filesystem::path>> named_hits;
-    std::vector<std::pair<uintmax_t, std::filesystem::path>> any_hits;
-
-    for (const auto &ent : entries) {
-        std::string low = ent.name_utf8;
+    std::vector<Cand> named;
+    std::vector<Cand> any;
+    std::vector<Cand> exact;
+    for (std::filesystem::directory_iterator it(
+             folder, std::filesystem::directory_options::skip_permission_denied, ec
+         ), end;
+         it != end;
+         it.increment(ec)) {
+        if (ec) {
+            ec.clear();
+            continue;
+        }
+        if (!readable_file(*it)) continue;
+        auto u8n = it->path().filename().u8string();
+        std::string name(reinterpret_cast<const char *>(u8n.data()), u8n.size());
+        std::string low = name;
         for (char &c : low) {
             if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
         }
-        size_t dot = low.rfind('.');
+        const size_t dot = low.rfind('.');
         if (dot == std::string::npos) continue;
-        std::string base = low.substr(0, dot);
-        std::string ext = low.substr(dot);
-        if (std::find(kImageExts.begin(), kImageExts.end(), ext) == kImageExts.end()) {
+        const std::string base = low.substr(0, dot);
+        const std::string ext = low.substr(dot);
+        if (std::find(kImageExts.begin(), kImageExts.end(), ext) == kImageExts.end()) continue;
+        const uintmax_t fsz = it->file_size(ec);
+        if (ec || fsz == 0 || fsz > (20ull * 1024ull * 1024ull)) {
+            ec.clear();
             continue;
         }
+        Cand cand;
+        cand.size = fsz;
+        cand.name_utf8 = std::move(name);
+        cand.full = it->path();
         if (!stem_low.empty() && base == stem_low) {
-            exact_hits.push_back(ent.full);
-        } else {
-            int rank = 99;
-            for (int i = 0; i < static_cast<int>(kCoverBases.size()); ++i) {
-                if (base == kCoverBases[static_cast<size_t>(i)] ||
-                    base.find(kCoverBases[static_cast<size_t>(i)]) != std::string::npos) {
-                    rank = i;
-                    break;
-                }
-            }
-            if (rank < 99) {
-                named_hits.emplace_back(rank, ent.full);
-            } else {
-                uintmax_t fsz = std::filesystem::file_size(ent.full, ec);
-                if (!ec && fsz > 0) {
-                    any_hits.emplace_back(fsz, ent.full);
-                }
-            }
+            cand.rank = -1;
+            exact.push_back(std::move(cand));
+            continue;
         }
+        cand.rank = cover_rank(base);
+        if (cand.rank < 99) named.push_back(std::move(cand));
+        else any.push_back(std::move(cand));
     }
 
-    std::filesystem::path chosen;
-    if (!exact_hits.empty()) {
-        chosen = exact_hits.front();
-    } else if (!named_hits.empty()) {
-        std::stable_sort(named_hits.begin(), named_hits.end(), [](const auto &a, const auto &b) {
-            return a.first < b.first;
-        });
-        chosen = named_hits.front().second;
-    } else if (!any_hits.empty()) {
-        std::stable_sort(any_hits.begin(), any_hits.end(), [](const auto &a, const auto &b) {
-            return a.first > b.first;
-        });
-        chosen = any_hits.front().second;
-    }
+    std::stable_sort(exact.begin(), exact.end(), [](const Cand &a, const Cand &b) {
+        return a.name_utf8 < b.name_utf8;
+    });
+    std::stable_sort(named.begin(), named.end(), [](const Cand &a, const Cand &b) {
+        if (a.rank != b.rank) return a.rank < b.rank;
+        return a.name_utf8 < b.name_utf8;
+    });
+    std::stable_sort(any.begin(), any.end(), [](const Cand &a, const Cand &b) {
+        return a.size > b.size;
+    });
 
-    if (chosen.empty()) return false;
-    if (!read_file_bytes(chosen, out_bytes) || out_bytes.empty()) {
-        out_bytes.clear();
-        return false;
+    auto take = [&](const Cand &cand) {
+        std::vector<uint8_t> bytes;
+        if (!read_file_bytes(cand.full, bytes) || bytes.empty()) return false;
+        if (bytes.size() >= 6 && std::memcmp(bytes.data(), "7ZART", 5) == 0) {
+            uint8_t *pix = nullptr;
+            size_t plen = 0;
+            const int rc = zlaf_decode_7zart_buffer(bytes.data(), bytes.size(), &pix, &plen, nullptr, 0, nullptr, nullptr);
+            if (rc != ZLAF_OK || !pix || plen == 0) {
+                if (pix) zlaf_free_buffer(pix);
+                return false;
+            }
+            bytes.assign(pix, pix + plen);
+            zlaf_free_buffer(pix);
+        }
+        out_bytes = std::move(bytes);
+        out_filename = cand.name_utf8;
+        out_mime = detect_image_mime(out_bytes.data(), out_bytes.size());
+        return true;
+    };
+    for (const auto &cand : exact) {
+        if (take(cand)) return true;
     }
-    auto u8fn = chosen.filename().u8string();
-    out_filename.assign(reinterpret_cast<const char *>(u8fn.data()), u8fn.size());
-    out_mime = detect_image_mime(out_bytes.data(), out_bytes.size());
-    return true;
+    for (const auto &cand : named) {
+        if (take(cand)) return true;
+    }
+    for (const auto &cand : any) {
+        if (take(cand)) return true;
+    }
+    out_bytes.clear();
+    return false;
 }
 
 } // namespace zlaf

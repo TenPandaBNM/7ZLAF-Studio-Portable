@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -19,10 +20,13 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <sstream>
 #include <string>
@@ -419,10 +423,158 @@ uint64_t art_fingerprint(const std::vector<uint8_t> &bytes) {
     return hash;
 }
 
+struct ArtTint {
+    bool valid = false;
+    float hue = 0.f;
+    float sat = 0.f;
+};
+
+uint8_t hue_channel(float p, float q, float t) {
+    if (t < 0.f) t += 1.f;
+    if (t > 1.f) t -= 1.f;
+    float v = p;
+    if (t < 1.f / 6.f) v = p + (q - p) * 6.f * t;
+    else if (t < 0.5f) v = q;
+    else if (t < 2.f / 3.f) v = p + (q - p) * (2.f / 3.f - t) * 6.f;
+    return static_cast<uint8_t>(std::clamp(v, 0.f, 1.f) * 255.f + 0.5f);
+}
+
+slint::Color hsl_color(float h, float s, float l, uint8_t a) {
+    s = std::clamp(s, 0.f, 1.f);
+    l = std::clamp(l, 0.f, 1.f);
+    uint8_t r = 0, g = 0, b = 0;
+    if (s <= 0.001f) {
+        r = g = b = static_cast<uint8_t>(l * 255.f + 0.5f);
+    } else {
+        const float q = l < 0.5f ? l * (1.f + s) : l + s - l * s;
+        const float p = 2.f * l - q;
+        r = hue_channel(p, q, h + 1.f / 3.f);
+        g = hue_channel(p, q, h);
+        b = hue_channel(p, q, h - 1.f / 3.f);
+    }
+    return slint::Color::from_argb_encoded(
+        (static_cast<uint32_t>(a) << 24) | (static_cast<uint32_t>(r) << 16) |
+        (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(b)
+    );
+}
+
+void rgb_to_hsl(uint8_t r, uint8_t g, uint8_t b, float &h, float &s, float &l) {
+    const float rf = r / 255.f;
+    const float gf = g / 255.f;
+    const float bf = b / 255.f;
+    const float maxv = std::max(rf, std::max(gf, bf));
+    const float minv = std::min(rf, std::min(gf, bf));
+    l = (maxv + minv) * 0.5f;
+    const float d = maxv - minv;
+    if (d < 0.0001f) {
+        h = 0.f;
+        s = 0.f;
+        return;
+    }
+    s = l > 0.5f ? d / (2.f - maxv - minv) : d / (maxv + minv);
+    if (maxv == rf) h = std::fmod((gf - bf) / d + (gf < bf ? 6.f : 0.f), 6.f);
+    else if (maxv == gf) h = (bf - rf) / d + 2.f;
+    else h = (rf - gf) / d + 4.f;
+    h /= 6.f;
+    if (h < 0.f) h += 1.f;
+}
+
+ArtTint sample_art_tint(const zlaf::studio::RgbaImageBuffer &src) {
+    ArtTint tint;
+    if (src.empty() || src.width == 0 || src.height == 0 || src.stride < src.width * 4u) return tint;
+    const size_t need = static_cast<size_t>(src.stride) * src.height;
+    if (src.pixels.size() < need) return tint;
+    const uint32_t step = std::max(1u, std::max(src.width, src.height) / 48u);
+    float hist[24]{};
+    float hue_acc[24]{};
+    float sat_acc[24]{};
+    float weight = 0.f;
+    for (uint32_t y = 0; y < src.height; y += step) {
+        const uint8_t *row = src.pixels.data() + static_cast<size_t>(y) * src.stride;
+        for (uint32_t x = 0; x < src.width; x += step) {
+            const uint8_t *px = row + static_cast<size_t>(x) * 4u;
+            if (px[3] < 128) continue;
+            float h = 0.f, s = 0.f, l = 0.f;
+            rgb_to_hsl(px[0], px[1], px[2], h, s, l);
+            if (s < 0.12f || l < 0.06f || l > 0.94f) continue;
+            const float w = s * (1.f - std::fabs(l - 0.45f));
+            const int bin = std::clamp(static_cast<int>(h * 24.f), 0, 23);
+            hist[bin] += w;
+            hue_acc[bin] += h * w;
+            sat_acc[bin] += s * w;
+            weight += w;
+        }
+    }
+    if (weight < 0.5f) return tint;
+    int best = 0;
+    for (int i = 1; i < 24; ++i) {
+        if (hist[i] > hist[best]) best = i;
+    }
+    if (hist[best] <= 0.f) return tint;
+    tint.valid = true;
+    tint.hue = hue_acc[best] / hist[best];
+    tint.sat = std::clamp(sat_acc[best] / hist[best], 0.28f, 0.7f);
+    return tint;
+}
+
+void paint_art_tint(zlaf::slint_ui::StudioShell &ui, const ArtTint &tint, bool dark) {
+    if (!tint.valid) return;
+    const float h = tint.hue;
+    const float s = tint.sat;
+    if (dark) {
+        ui.invoke_apply_dynamic_palette(
+            true,
+            hsl_color(h, s * 0.85f, 0.16f, 255),
+            hsl_color(h, s * 0.70f, 0.13f, 150),
+            hsl_color(h, s * 0.75f, 0.15f, 214),
+            hsl_color(h, s * 0.62f, 0.18f, 236),
+            hsl_color(h, s * 0.80f, 0.22f, 220),
+            hsl_color(h, std::min(0.78f, s + 0.18f), 0.74f, 255),
+            hsl_color(h, s * 0.70f, 0.28f, 230),
+            hsl_color(h, 0.18f, 0.94f, 255),
+            hsl_color(h, 0.12f, 0.78f, 255),
+            hsl_color(h, s * 0.65f, 0.30f, 255),
+            hsl_color(h, s * 0.70f, 0.18f, 255),
+            hsl_color(h, 0.62f, 0.36f, 255),
+            hsl_color(h, s * 0.50f, 0.05f, 168)
+        );
+    } else {
+        ui.invoke_apply_dynamic_palette(
+            true,
+            hsl_color(h, s * 0.40f, 0.78f, 255),
+            hsl_color(h, s * 0.28f, 0.94f, 170),
+            hsl_color(h, s * 0.32f, 0.86f, 214),
+            hsl_color(h, s * 0.20f, 0.97f, 238),
+            hsl_color(h, s * 0.35f, 0.80f, 220),
+            hsl_color(h, 0.62f, 0.32f, 255),
+            hsl_color(h, s * 0.35f, 0.82f, 230),
+            hsl_color(h, 0.28f, 0.16f, 255),
+            hsl_color(h, 0.16f, 0.32f, 255),
+            hsl_color(h, s * 0.18f, 0.94f, 255),
+            hsl_color(h, s * 0.22f, 0.78f, 255),
+            hsl_color(h, 0.58f, 0.36f, 255),
+            hsl_color(h, s * 0.20f, 0.90f, 80)
+        );
+    }
+}
+
+struct OnlineCoverCache {
+    std::mutex mu;
+    std::map<std::string, std::vector<uint8_t>> ready;
+    std::set<std::string> inflight;
+};
+
 struct NowPlayingArtwork {
     std::string cache_key;
     slint::Image fallback;
     bool fallback_ready = false;
+    bool allow_online = false;
+    bool suppress_theme = false;
+    ArtTint tint;
+    zlaf::studio::UiDispatcher *dispatcher = nullptr;
+    std::shared_ptr<OnlineCoverCache> online = std::make_shared<OnlineCoverCache>();
+    std::shared_ptr<std::atomic<bool>> session_alive = std::make_shared<std::atomic<bool>>(true);
+    std::function<void()> on_ready;
 
     void ensure_fallback() {
         if (fallback_ready) {
@@ -430,6 +582,55 @@ struct NowPlayingArtwork {
         }
         fallback_ready = true;
         fallback = load_default_now_playing_art();
+    }
+
+    void clear_tint(zlaf::slint_ui::StudioShell &ui) {
+        if (!tint.valid) return;
+        tint.valid = false;
+        suppress_theme = true;
+        const auto current = ui.get_color_theme();
+        const std::string name = current.data() ? std::string(current.data()) : std::string("dark");
+        ui.invoke_apply_color_theme(slint::SharedString(name));
+        suppress_theme = false;
+    }
+
+    void reapply_theme(zlaf::slint_ui::StudioShell &ui) const {
+        if (!tint.valid || suppress_theme) return;
+        paint_art_tint(ui, tint, ui.get_theme_is_dark());
+    }
+
+    std::vector<uint8_t> online_cover(const std::string &artist, const std::string &album) {
+        if (!allow_online || artist.empty() || album.empty() || !online || !session_alive) return {};
+        const std::string key = zlaf::studio::ascii_to_lower(artist) + "\n" + zlaf::studio::ascii_to_lower(album);
+        {
+            std::lock_guard<std::mutex> lock(online->mu);
+            const auto it = online->ready.find(key);
+            if (it != online->ready.end()) return it->second;
+            if (!online->inflight.insert(key).second) return {};
+        }
+        auto cache = online;
+        auto alive = session_alive;
+        auto ready = on_ready;
+        std::thread([cache, alive, ready, key, artist, album]() {
+            zlaf::studio::CancellationToken cancel;
+            auto bytes = zlaf::studio::fetch_album_cover_for_display(artist, album, cancel);
+            if (!alive->load()) {
+                std::lock_guard<std::mutex> lock(cache->mu);
+                cache->ready[key] = std::move(bytes);
+                cache->inflight.erase(key);
+                return;
+            }
+            slint::invoke_from_event_loop([cache, alive, ready, key, bytes = std::move(bytes)]() mutable {
+                {
+                    std::lock_guard<std::mutex> lock(cache->mu);
+                    cache->ready[key] = std::move(bytes);
+                    cache->inflight.erase(key);
+                }
+                if (!alive->load()) return;
+                if (ready) ready();
+            });
+        }).detach();
+        return {};
     }
 
     void publish(zlaf::slint_ui::StudioShell &ui, const slint::Image &image) const {
@@ -448,6 +649,7 @@ struct NowPlayingArtwork {
                 cache_key = "#none";
                 publish(ui, fallback);
                 ui.set_now_playing_has_ambient(false);
+                clear_tint(ui);
             }
             return;
         }
@@ -493,6 +695,13 @@ struct NowPlayingArtwork {
                 }
             }
         }
+        if (!ok) {
+            std::string artist = meta.tag_value("artist");
+            if (artist.empty()) artist = item.artist;
+            std::string album = meta.tag_value("album");
+            if (album.empty()) album = item.album;
+            consider(online_cover(artist, album));
+        }
         cache_key = key;
         if (ok) {
             publish(ui, decoded);
@@ -503,6 +712,13 @@ struct NowPlayingArtwork {
             } else {
                 ui.set_now_playing_has_ambient(false);
             }
+            const ArtTint next = sample_art_tint(decoded_rgba);
+            if (next.valid) {
+                tint = next;
+                paint_art_tint(ui, tint, ui.get_theme_is_dark());
+            } else {
+                clear_tint(ui);
+            }
         } else {
             if (had_bytes) {
                 ui.set_activity_text(slint::SharedString(
@@ -511,6 +727,7 @@ struct NowPlayingArtwork {
             }
             publish(ui, fallback);
             ui.set_now_playing_has_ambient(false);
+            clear_tint(ui);
         }
     }
 };
@@ -1269,13 +1486,18 @@ void bind_ui_scale(zlaf::slint_ui::StudioShell &ui, zlaf::slint_bridge::ShellMod
     });
 }
 
-void bind_color_theme(zlaf::slint_ui::StudioShell &ui, zlaf::slint_bridge::ShellModel &model) {
+void bind_color_theme(
+    zlaf::slint_ui::StudioShell &ui,
+    zlaf::slint_bridge::ShellModel &model,
+    const std::function<void()> &after = {}
+) {
     ui.invoke_apply_color_theme(slint::SharedString(model.color_theme()));
-    ui.on_color_theme_changed([&](slint::SharedString name) {
+    ui.on_color_theme_changed([&, after](slint::SharedString name) {
         model.set_color_theme(std::string(name.data()));
         ui.set_status_text(slint::SharedString(
             std::string("Color theme: ") + std::string(name.data())
         ));
+        if (after) after();
     });
 }
 
@@ -1562,6 +1784,133 @@ int self_test_playback_artwork() {
         return 1;
     }
     if (!pixels_visible(embedded.art_bytes, "embedded .7ZLAF cover")) return 1;
+
+    {
+        zlaf::studio::TrackMetadataInfo tagged_case;
+        tagged_case.tags["artist"] = "LE SSERAFIM";
+        tagged_case.tags["album"] = "UNFORGIVEN";
+        if (tagged_case.tag_value("ARTIST") != "LE SSERAFIM" || tagged_case.tag_value("Album") != "UNFORGIVEN") {
+            return fail("tag lookup should ignore ASCII case");
+        }
+    }
+
+    auto encode_track = [&](const char *tags_json, const uint8_t *art, size_t art_len, std::vector<uint8_t> &out) {
+        zlaf_encode_options_t local{};
+        local.backend = ZLAF_BACKEND_V6_POTATO;
+        local.tags_json = tags_json;
+        local.artwork_data = art;
+        local.artwork_len = art_len;
+        uint8_t *buf = nullptr;
+        size_t len = 0;
+        const int enc = zlaf_encode_pcm_to_v5_buffer(pcm.data(), pcm.size(), 1, 2, 48000, &local, &buf, &len, nullptr);
+        if (enc != ZLAF_OK || buf == nullptr || len == 0) {
+            if (buf) zlaf_free_buffer(buf);
+            return false;
+        }
+        out.assign(buf, buf + len);
+        zlaf_free_buffer(buf);
+        return true;
+    };
+
+    const auto album_dir = tmp.path / "shared-album";
+    std::filesystem::create_directories(album_dir, ec);
+    std::vector<uint8_t> with_art;
+    std::vector<uint8_t> no_art;
+    std::vector<uint8_t> other_album;
+    if (!encode_track("{\"album\":\"Shared Album\",\"title\":\"With Art\"}", kBmp, sizeof(kBmp), with_art) ||
+        !encode_track("{\"album\":\"Shared Album\",\"title\":\"No Art\"}", nullptr, 0, no_art) ||
+        !encode_track("{\"album\":\"Other Album\",\"title\":\"No Art\"}", nullptr, 0, other_album) ||
+        !write_all(album_dir / "01-with-art.7zlaf", with_art.data(), with_art.size()) ||
+        !write_all(album_dir / "02-no-art.7zlaf", no_art.data(), no_art.size()) ||
+        !write_all(album_dir / "03-other.7zlaf", other_album.data(), other_album.size())) {
+        return fail("could not write sibling album fixtures");
+    }
+    const auto borrowed = zlaf::studio::inspect_audio_tags_and_art(zlaf::studio::path_to_u8(album_dir / "02-no-art.7zlaf"));
+    if (borrowed.art_source.find("Sibling") == std::string::npos || !pixels_visible(borrowed.art_bytes, "sibling album art")) {
+        std::fprintf(stderr, "SELF-TEST FAILED: sibling artwork source='%s'\n", borrowed.art_source.c_str());
+        return 1;
+    }
+    const auto other = zlaf::studio::inspect_audio_tags_and_art(zlaf::studio::path_to_u8(album_dir / "03-other.7zlaf"));
+    if (!other.art_bytes.empty()) {
+        return fail("a different album in the same folder borrowed artwork");
+    }
+
+    const auto uni_dir = tmp.path / std::filesystem::path(u8"\uC774\uBE0C");
+    std::filesystem::create_directories(uni_dir, ec);
+    std::filesystem::create_directories(uni_dir / ".zlaf_cd_stage_test", ec);
+    const auto uni_track = uni_dir / std::filesystem::path(u8"09 - No\u2010Return.7zlaf");
+    if (!write_all(uni_track, no_art.data(), no_art.size()) ||
+        !write_all(uni_dir / "Folder.jpg", kBmp, sizeof(kBmp))) {
+        return fail("could not write unicode folder artwork");
+    }
+    const auto folder_art = zlaf::studio::inspect_audio_tags_and_art(zlaf::studio::path_to_u8(uni_track));
+    if (folder_art.art_source.find("Folder.jpg") == std::string::npos &&
+        folder_art.art_source.find("Folder") == std::string::npos) {
+        std::fprintf(stderr, "SELF-TEST FAILED: unicode folder art source='%s'\n", folder_art.art_source.c_str());
+        return 1;
+    }
+    if (!pixels_visible(folder_art.art_bytes, "Folder.jpg")) return 1;
+
+    const auto artname_dir = tmp.path / "albumart-rank";
+    std::filesystem::create_directories(artname_dir, ec);
+    if (!write_all(artname_dir / "track.7zlaf", no_art.data(), no_art.size()) ||
+        !write_all(artname_dir / "AlbumArtSmall.jpg", kBmp, sizeof(kBmp)) ||
+        !write_all(artname_dir / "AlbumArt_{B5020207-474E-4720-337D-542A9C42F800}_Large.jpg", kJpeg, sizeof(kJpeg))) {
+        return fail("could not write AlbumArt fixtures");
+    }
+    const auto ranked = zlaf::studio::inspect_audio_tags_and_art(zlaf::studio::path_to_u8(artname_dir / "track.7zlaf"));
+    if (ranked.art_bytes.size() < 3 || ranked.art_bytes[0] != 0xFF || ranked.art_bytes[1] != 0xD8) {
+        std::fprintf(stderr, "SELF-TEST FAILED: AlbumArt Large should win (source='%s')\n", ranked.art_source.c_str());
+        return 1;
+    }
+
+    const auto zart_dir = tmp.path / "folder-7zart";
+    std::filesystem::create_directories(zart_dir, ec);
+    if (!write_all(zart_dir / "track.7zlaf", no_art.data(), no_art.size()) ||
+        !write_all(zart_dir / "folder.7zart", kPlanar7zart, sizeof(kPlanar7zart))) {
+        return fail("could not write folder.7zart");
+    }
+    const auto zart = zlaf::studio::inspect_audio_tags_and_art(zlaf::studio::path_to_u8(zart_dir / "track.7zlaf"));
+    if (zart.art_source.find("folder.7zart") == std::string::npos || !pixels_visible(zart.art_bytes, "folder.7zart")) {
+        std::fprintf(stderr, "SELF-TEST FAILED: folder.7zart source='%s'\n", zart.art_source.c_str());
+        return 1;
+    }
+
+    const auto flac_dir = tmp.path / "flac-picture";
+    std::filesystem::create_directories(flac_dir, ec);
+    std::vector<uint8_t> picture;
+    auto be32 = [&](uint32_t v) {
+        picture.push_back(static_cast<uint8_t>(v >> 24));
+        picture.push_back(static_cast<uint8_t>(v >> 16));
+        picture.push_back(static_cast<uint8_t>(v >> 8));
+        picture.push_back(static_cast<uint8_t>(v));
+    };
+    be32(3);
+    be32(9);
+    picture.insert(picture.end(), {'i','m','a','g','e','/','b','m','p'});
+    be32(0);
+    be32(1);
+    be32(1);
+    be32(24);
+    be32(0);
+    be32(static_cast<uint32_t>(sizeof(kBmp)));
+    picture.insert(picture.end(), kBmp, kBmp + sizeof(kBmp));
+    std::vector<uint8_t> flac = {'f','L','a','C', 0x00, 0x00, 0x00, 34};
+    flac.insert(flac.end(), 34, 0);
+    flac.push_back(static_cast<uint8_t>(0x80 | 6));
+    flac.push_back(static_cast<uint8_t>((picture.size() >> 16) & 0xFF));
+    flac.push_back(static_cast<uint8_t>((picture.size() >> 8) & 0xFF));
+    flac.push_back(static_cast<uint8_t>(picture.size() & 0xFF));
+    flac.insert(flac.end(), picture.begin(), picture.end());
+    if (!write_all(flac_dir / "cover.flac", flac.data(), flac.size()) ||
+        !write_all(flac_dir / "plain.7zlaf", no_art.data(), no_art.size())) {
+        return fail("could not write FLAC picture fixture");
+    }
+    const auto from_flac = zlaf::studio::inspect_audio_tags_and_art(zlaf::studio::path_to_u8(flac_dir / "plain.7zlaf"));
+    if (from_flac.art_source.find("Sibling") == std::string::npos || !pixels_visible(from_flac.art_bytes, "FLAC sibling picture")) {
+        std::fprintf(stderr, "SELF-TEST FAILED: FLAC sibling source='%s'\n", from_flac.art_source.c_str());
+        return 1;
+    }
     return 0;
 }
 
@@ -2137,6 +2486,42 @@ int run_slint_self_test() {
         std::fprintf(stderr, "SELF-TEST FAILED: ambient album-art blur\n");
         return 1;
     }
+    ui->set_now_playing_ambient(ambient);
+    ui->set_now_playing_has_ambient(true);
+    if (!ui->get_now_playing_has_ambient() || ui->get_now_playing_ambient().size().width <= 0) {
+        std::fprintf(stderr, "SELF-TEST FAILED: shell ambient backdrop was not published\n");
+        return 1;
+    }
+    zlaf::studio::RgbaImageBuffer red;
+    red.width = 4;
+    red.height = 4;
+    red.stride = 16;
+    red.pixels.assign(static_cast<size_t>(red.stride) * red.height, 0);
+    for (size_t i = 0; i + 3 < red.pixels.size(); i += 4) {
+        red.pixels[i] = 220;
+        red.pixels[i + 1] = 28;
+        red.pixels[i + 2] = 36;
+        red.pixels[i + 3] = 255;
+    }
+    const ArtTint red_tint = sample_art_tint(red);
+    if (!red_tint.valid || (red_tint.hue > 0.08f && red_tint.hue < 0.92f)) {
+        std::fprintf(stderr, "SELF-TEST FAILED: red cover hue was %.3f\n", red_tint.hue);
+        return 1;
+    }
+    paint_art_tint(*ui, red_tint, true);
+    if (!ui->get_dynamic_palette_on() || ui->get_theme_accent().red() < 160) {
+        std::fprintf(
+            stderr,
+            "SELF-TEST FAILED: dynamic palette accent r=%u\n",
+            static_cast<unsigned>(ui->get_theme_accent().red())
+        );
+        return 1;
+    }
+    ui->invoke_apply_color_theme(slint::SharedString("dark"));
+    if (ui->get_dynamic_palette_on()) {
+        std::fprintf(stderr, "SELF-TEST FAILED: base theme did not clear the art tint\n");
+        return 1;
+    }
     ui->set_now_playing_artwork(cover);
     ui->set_now_playing_has_artwork(true);
     if (!ui->get_now_playing_has_artwork() || ui->get_now_playing_artwork().size().width != 2) {
@@ -2166,10 +2551,10 @@ int run_slint_self_test() {
         auto mini = zlaf::slint_ui::MiniPlayerWindow::create();
         const float portrait_w = mini->get_portrait_width();
         const float portrait_h = mini->get_portrait_height();
-        if (portrait_w < 280.f || portrait_w > 320.f || portrait_h < 540.f || portrait_h > 640.f) {
+        if (portrait_w < 280.f || portrait_w > 400.f || std::abs(portrait_w - portrait_h) > 1.f) {
             std::fprintf(
                 stderr,
-                "SELF-TEST FAILED: mini player portrait size %.1f x %.1f\n",
+                "SELF-TEST FAILED: mini player should be square, got %.1f x %.1f\n",
                 portrait_w,
                 portrait_h
             );
@@ -2890,7 +3275,11 @@ void sync_mini_player(
         mini.invoke_apply_ui_scale_percent(ui.get_ui_scale_percent());
     }
     if (ss(mini.get_color_theme()) != ss(ui.get_color_theme())) {
-        mini.invoke_apply_color_theme(ui.get_color_theme());
+        if (ui.get_dynamic_palette_on()) {
+            mini.set_color_theme(ui.get_color_theme());
+        } else {
+            mini.invoke_apply_color_theme(ui.get_color_theme());
+        }
     }
     const bool shell_has_art = ui.get_now_playing_has_artwork();
     const slint::Image shell_art = ui.get_now_playing_artwork();
@@ -2944,13 +3333,17 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     ui->set_activity_text(slint::SharedString(model.status));
     apply_shell_min_size(*ui);
     bind_ui_scale(*ui, model);
-    bind_color_theme(*ui, model);
     push_encoder_labels(*ui);
     const EncoderUiState encoder_state = read_encoder_ui_state(model.store);
     apply_encoder_ui(*ui, encoder_state);
     sync_encoder_format_version(model.store, encoder_state.id);
     std::string encoder_settings_warning = encoder_state.invalid ? encoder_state.warning : std::string{};
     NowPlayingArtwork now_playing_art;
+    now_playing_art.allow_online = true;
+    now_playing_art.dispatcher = &dispatcher;
+    bind_color_theme(*ui, model, [&]() {
+        if (!now_playing_art.suppress_theme) now_playing_art.reapply_theme(*ui);
+    });
     push_spectrum_to_ui(*ui, viz);
     push_queue_to_ui(*ui, queue);
     push_now_playing(*ui, player, now_playing_art);
@@ -2982,6 +3375,11 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         push_transport_readout(*ui, player, ui->get_seek_dragging());
         push_now_playing(*ui, player, now_playing_art);
         sync_open_mini(true, false);
+    };
+    now_playing_art.on_ready = [&]() {
+        if (!now_playing_art.session_alive->load() || player.is_closing()) return;
+        now_playing_art.cache_key.clear();
+        refresh_transport();
     };
 
     auto persist_appearance = [&]() {
@@ -4255,6 +4653,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         }
     }
     slint::run_event_loop();
+    if (now_playing_art.session_alive) now_playing_art.session_alive->store(false);
     if (mini_window) {
         (*mini_window)->hide();
     }

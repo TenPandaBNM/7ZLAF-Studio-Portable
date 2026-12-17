@@ -49,13 +49,13 @@ export component MiniPlayerWindow inherits Window {
     title: root.now-playing-title;
     // Same embedded original app mark as StudioShell (caption + taskbar).
     icon: BrandAssets.app-logo;
-    // Design size read by --self-test. Preferred size follows UI scale.
-    out property <length> portrait-width: 300px;
-    out property <length> portrait-height: 590px;
+    // Design size read by --self-test. Default frame is square; preferred size follows UI scale.
+    out property <length> portrait-width: 320px;
+    out property <length> portrait-height: 320px;
     preferred-width: root.portrait-width * Theme.ui-scale;
     preferred-height: root.portrait-height * Theme.ui-scale;
     min-width: 280px * Theme.ui-scale;
-    min-height: 540px * Theme.ui-scale;
+    min-height: 280px * Theme.ui-scale;
     background: #0b1014;
     default-font-size: 13px * Theme.ui-scale;
 

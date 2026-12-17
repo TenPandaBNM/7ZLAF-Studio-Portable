@@ -12,6 +12,13 @@
 #include <stdexcept>
 #include <system_error>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace zlaf::studio {
 
 namespace {
@@ -208,12 +215,41 @@ void replace_all_substr(std::string &s, std::string_view needle, std::string_vie
     }
 }
 
+bool is_queueable_file(const std::filesystem::path &path) {
+    std::error_code ec;
+    const auto link = std::filesystem::symlink_status(path, ec);
+    if (ec) return false;
+    if (std::filesystem::is_symlink(link)) {
+#ifdef _WIN32
+        WIN32_FIND_DATAW data{};
+        const HANDLE found = FindFirstFileW(path.c_str(), &data);
+        if (found == INVALID_HANDLE_VALUE) return false;
+        FindClose(found);
+        const DWORD tag = data.dwReserved0;
+        const bool link_reparse = (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
+            (tag == IO_REPARSE_TAG_SYMLINK || tag == IO_REPARSE_TAG_MOUNT_POINT);
+        if (link_reparse) return false;
+        const auto followed = std::filesystem::status(path, ec);
+        return !ec && std::filesystem::is_regular_file(followed);
+#else
+        return false;
+#endif
+    }
+    return std::filesystem::is_regular_file(link);
+}
+
 bool same_canonical_parent(const std::filesystem::path &candidate_file, const std::filesystem::path &track_dir) {
     std::error_code ec1, ec2;
     const auto c1 = std::filesystem::weakly_canonical(candidate_file, ec1);
     const auto c2 = std::filesystem::weakly_canonical(track_dir, ec2);
+    if (!ec1 && !ec2) return c1.parent_path() == c2;
+    /* OneDrive reparse points can fail canonicalization even when both files share a folder. */
+    ec1.clear();
+    ec2.clear();
+    const auto a1 = std::filesystem::absolute(candidate_file, ec1).lexically_normal();
+    const auto a2 = std::filesystem::absolute(track_dir, ec2).lexically_normal();
     if (ec1 || ec2) return false;
-    return c1.parent_path() == c2;
+    return a1.parent_path() == a2;
 }
 
 std::string tag_ci(const TrackMetadataInfo &info, std::string_view key) {
@@ -253,9 +289,16 @@ std::filesystem::path locate_sidecar_7zart(
     std::filesystem::path tagged_hit;
     std::filesystem::path stem_hit;
     std::filesystem::path cover_hit;
-    for (std::filesystem::directory_iterator it(parent_dir, ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code fec;
-        if (!it->is_regular_file(fec) || fec) continue;
+    for (std::filesystem::directory_iterator it(
+             parent_dir, std::filesystem::directory_options::skip_permission_denied, ec
+         ), end;
+         it != end;
+         it.increment(ec)) {
+        if (ec) {
+            ec.clear();
+            continue;
+        }
+        if (!is_queueable_file(it->path())) continue;
         const std::string name = path_to_u8(it->path().filename());
         if (!filename_is_7zart(name)) continue;
         if (!same_canonical_parent(it->path(), parent_dir)) continue;
@@ -274,6 +317,405 @@ std::filesystem::path locate_sidecar_7zart(
     if (!tagged_hit.empty()) return tagged_hit;
     if (!stem_hit.empty()) return stem_hit;
     return cover_hit;
+}
+
+bool looks_like_image(const uint8_t *p, size_t n) {
+    if (!p || n < 2) return false;
+    if (n >= 3 && p[0] == 0xFF && p[1] == 0xD8 && p[2] == 0xFF) return true;
+    if (n >= 8 && std::memcmp(p, "\x89PNG\r\n\x1A\n", 8) == 0) return true;
+    if (n >= 6 && (std::memcmp(p, "GIF87a", 6) == 0 || std::memcmp(p, "GIF89a", 6) == 0)) return true;
+    if (p[0] == 'B' && p[1] == 'M') return true;
+    if (n >= 12 && std::memcmp(p, "RIFF", 4) == 0 && std::memcmp(p + 8, "WEBP", 4) == 0) return true;
+    return false;
+}
+
+bool materialize_art_bytes(const uint8_t *p, size_t n, std::vector<uint8_t> &out) {
+    out.clear();
+    if (!p || n == 0 || n > (16ull * 1024ull * 1024ull)) return false;
+    if (n >= 6 && std::memcmp(p, "7ZART", 5) == 0) {
+        uint8_t *pix = nullptr;
+        size_t plen = 0;
+        const int rc = zlaf_decode_7zart_buffer(p, n, &pix, &plen, nullptr, 0, nullptr, nullptr);
+        if (rc == ZLAF_OK && pix && plen > 0 && looks_like_image(pix, plen)) {
+            out.assign(pix, pix + plen);
+            zlaf_free_buffer(pix);
+            return true;
+        }
+        if (pix) zlaf_free_buffer(pix);
+        return false;
+    }
+    if (!looks_like_image(p, n)) return false;
+    out.assign(p, p + n);
+    return true;
+}
+
+uint32_t read_be_u32(const uint8_t *p) {
+    return (static_cast<uint32_t>(p[0]) << 24) |
+           (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) |
+           static_cast<uint32_t>(p[3]);
+}
+
+uint32_t read_be_u24(const uint8_t *p) {
+    return (static_cast<uint32_t>(p[0]) << 16) |
+           (static_cast<uint32_t>(p[1]) << 8) |
+           static_cast<uint32_t>(p[2]);
+}
+
+bool flac_picture_payload(const uint8_t *p, size_t len, std::vector<uint8_t> &img) {
+    if (len < 32) return false;
+    size_t pos = 4;
+    const uint32_t mime_len = read_be_u32(p + pos);
+    pos += 4;
+    if (pos + mime_len + 4 > len) return false;
+    pos += mime_len;
+    const uint32_t desc_len = read_be_u32(p + pos);
+    pos += 4;
+    if (pos + desc_len + 20 > len) return false;
+    pos += desc_len + 16;
+    const uint32_t data_len = read_be_u32(p + pos);
+    pos += 4;
+    if (data_len == 0 || pos + data_len > len) return false;
+    return materialize_art_bytes(p + pos, data_len, img);
+}
+
+std::string album_from_vorbis(const uint8_t *p, size_t len) {
+    if (len < 8) return {};
+    const uint32_t vlen = read_le_u32(p);
+    size_t pos = 4;
+    if (pos + vlen + 4 > len) return {};
+    pos += vlen;
+    const uint32_t count = read_le_u32(p + pos);
+    pos += 4;
+    for (uint32_t i = 0; i < count && pos + 4 <= len; ++i) {
+        const uint32_t clen = read_le_u32(p + pos);
+        pos += 4;
+        if (pos + clen > len) break;
+        std::string_view sv(reinterpret_cast<const char *>(p + pos), clen);
+        pos += clen;
+        const size_t eq = sv.find('=');
+        if (eq == std::string_view::npos) continue;
+        if (ascii_iequals(sv.substr(0, eq), "album")) return trim_ascii(sv.substr(eq + 1));
+    }
+    return {};
+}
+
+std::string album_from_json_tags(std::string_view json) {
+    JsonValue doc;
+    if (!parse_json(json, doc) || !doc.is_object()) return {};
+    for (const auto &[k, v] : doc.as_object()) {
+        if (ascii_iequals(k, "album")) return trim_ascii(v.as_string());
+    }
+    return {};
+}
+
+bool id3_apic_bytes(const uint8_t *data, size_t len, std::vector<uint8_t> &out) {
+    if (len < 10 || std::memcmp(data, "ID3", 3) != 0) return false;
+    const int ver = data[3];
+    if (ver < 2 || ver > 4) return false;
+    auto synchsafe = [](const uint8_t *p) {
+        return (static_cast<uint32_t>(p[0] & 0x7F) << 21) |
+               (static_cast<uint32_t>(p[1] & 0x7F) << 14) |
+               (static_cast<uint32_t>(p[2] & 0x7F) << 7) |
+               static_cast<uint32_t>(p[3] & 0x7F);
+    };
+    const uint32_t tag_size = synchsafe(data + 6);
+    if (tag_size < 10 || 10ull + tag_size > len) return false;
+    size_t pos = 10;
+    const size_t end = 10ull + tag_size;
+    while (pos + 10 <= end) {
+        if (data[pos] == 0) break;
+        std::string fid;
+        uint32_t fsz = 0;
+        size_t body = 0;
+        if (ver == 2) {
+            if (pos + 6 > end) break;
+            fid.assign(reinterpret_cast<const char *>(data + pos), 3);
+            fsz = read_be_u24(data + pos + 3);
+            body = pos + 6;
+        } else {
+            fid.assign(reinterpret_cast<const char *>(data + pos), 4);
+            fsz = (ver == 4) ? synchsafe(data + pos + 4) : read_be_u32(data + pos + 4);
+            body = pos + 10;
+        }
+        if (fsz > end - body) break;
+        const bool apic = (ver == 2) ? (fid == "PIC") : (fid == "APIC");
+        if (apic && fsz > 4) {
+            const uint8_t *fp = data + body;
+            size_t i = 1;
+            if (ver == 2) {
+                if (fsz < 6) {
+                    pos = body + fsz;
+                    continue;
+                }
+                i = 1 + 3 + 1;
+            } else {
+                while (i < fsz && fp[i] != 0) ++i;
+                if (i >= fsz) {
+                    pos = body + fsz;
+                    continue;
+                }
+                ++i;
+                if (i >= fsz) break;
+                ++i;
+            }
+            const uint8_t enc = fp[0];
+            if (enc == 1 || enc == 2) {
+                while (i + 1 < fsz && !(fp[i] == 0 && fp[i + 1] == 0)) ++i;
+                if (i + 1 < fsz) i += 2;
+            } else {
+                while (i < fsz && fp[i] != 0) ++i;
+                if (i < fsz) ++i;
+            }
+            if (i < fsz && materialize_art_bytes(fp + i, fsz - i, out)) return true;
+        }
+        pos = body + fsz;
+    }
+    return false;
+}
+
+struct BinReader {
+    std::ifstream in;
+    explicit BinReader(const std::filesystem::path &path) : in(path, std::ios::binary) {}
+    bool ok() const { return static_cast<bool>(in); }
+    bool read_exact(void *dst, size_t n) {
+        if (n == 0) return true;
+        in.read(reinterpret_cast<char *>(dst), static_cast<std::streamsize>(n));
+        return static_cast<bool>(in) && static_cast<size_t>(in.gcount()) == n;
+    }
+    bool read_vec(std::vector<uint8_t> &out, size_t n) {
+        out.resize(n);
+        if (!read_exact(out.data(), n)) {
+            out.clear();
+            return false;
+        }
+        return true;
+    }
+    bool skip(uint64_t n) {
+        in.seekg(static_cast<std::streamoff>(n), std::ios::cur);
+        return static_cast<bool>(in);
+    }
+};
+
+struct PeekedCover {
+    std::vector<uint8_t> bytes;
+    std::string album;
+};
+
+bool peek_7zlaf_cover(const std::filesystem::path &path, PeekedCover &out) {
+    BinReader in(path);
+    if (!in.ok()) return false;
+    uint8_t prefix[40]{};
+    if (!in.read_exact(prefix, sizeof(prefix))) return false;
+    int ver = 0;
+    uint32_t tlen = 0;
+    uint32_t alen = 0;
+    if (!parse_7zlaf_header_lengths(prefix, sizeof(prefix), &ver, &tlen, &alen)) return false;
+    if (tlen > (1024u * 1024u) || alen > (16u * 1024u * 1024u)) return false;
+    std::vector<uint8_t> tags;
+    if (tlen > 0 && !in.read_vec(tags, tlen)) return false;
+    if (!tags.empty()) out.album = album_from_json_tags(std::string_view(reinterpret_cast<const char *>(tags.data()), tags.size()));
+    if (alen == 0) return false;
+    std::vector<uint8_t> stored;
+    if (!in.read_vec(stored, alen)) return false;
+    return materialize_art_bytes(stored.data(), stored.size(), out.bytes);
+}
+
+bool peek_flac_cover(const std::filesystem::path &path, PeekedCover &out) {
+    BinReader in(path);
+    if (!in.ok()) return false;
+    uint8_t magic[4]{};
+    if (!in.read_exact(magic, 4) || std::memcmp(magic, "fLaC", 4) != 0) return false;
+    bool last = false;
+    size_t budget = 8ull * 1024ull * 1024ull;
+    bool got_art = false;
+    while (!last && budget >= 4) {
+        uint8_t hdr[4]{};
+        if (!in.read_exact(hdr, 4)) return got_art;
+        last = (hdr[0] & 0x80u) != 0;
+        const uint8_t btype = hdr[0] & 0x7Fu;
+        const uint32_t blen = read_be_u24(hdr + 1);
+        if (blen > budget) return got_art;
+        budget -= blen;
+        if (btype == 4 || btype == 6) {
+            std::vector<uint8_t> block;
+            if (!in.read_vec(block, blen)) return got_art;
+            if (btype == 4 && out.album.empty()) out.album = album_from_vorbis(block.data(), block.size());
+            if (btype == 6 && !got_art) got_art = flac_picture_payload(block.data(), block.size(), out.bytes);
+        } else if (!in.skip(blen)) {
+            return got_art;
+        }
+    }
+    return got_art;
+}
+
+bool peek_riff_or_id3_cover(const std::filesystem::path &path, PeekedCover &out) {
+    BinReader in(path);
+    if (!in.ok()) return false;
+    uint8_t hdr[12]{};
+    if (!in.read_exact(hdr, 12)) return false;
+    if (std::memcmp(hdr, "ID3", 3) == 0) {
+        in.in.clear();
+        in.in.seekg(0, std::ios::beg);
+        const uint32_t tag_size =
+            (static_cast<uint32_t>(hdr[6] & 0x7F) << 21) |
+            (static_cast<uint32_t>(hdr[7] & 0x7F) << 14) |
+            (static_cast<uint32_t>(hdr[8] & 0x7F) << 7) |
+            static_cast<uint32_t>(hdr[9] & 0x7F);
+        const size_t need = std::min<size_t>(10ull + tag_size, 8ull * 1024ull * 1024ull);
+        std::vector<uint8_t> tag;
+        if (!in.read_vec(tag, need)) return false;
+        return id3_apic_bytes(tag.data(), tag.size(), out.bytes);
+    }
+    if (!(std::memcmp(hdr, "RIFF", 4) == 0 && std::memcmp(hdr + 8, "WAVE", 4) == 0)) return false;
+    size_t budget = 64ull * 1024ull * 1024ull;
+    while (budget >= 8) {
+        uint8_t ch[8]{};
+        if (!in.read_exact(ch, 8)) return false;
+        const uint32_t csz = read_le_u32(ch + 4);
+        const uint32_t padded = csz + (csz & 1u);
+        if (padded > budget) return false;
+        budget -= padded;
+        const bool id3 = std::memcmp(ch, "ID3 ", 4) == 0 || std::memcmp(ch, "id3 ", 4) == 0;
+        const bool info = std::memcmp(ch, "LIST", 4) == 0;
+        if ((id3 || info) && csz > 0 && csz <= (8u * 1024u * 1024u)) {
+            std::vector<uint8_t> chunk;
+            if (!in.read_vec(chunk, csz)) return false;
+            if ((csz & 1u) && !in.skip(1)) return !out.bytes.empty();
+            if (id3 && id3_apic_bytes(chunk.data(), chunk.size(), out.bytes)) return true;
+            if (info && chunk.size() >= 4 && std::memcmp(chunk.data(), "INFO", 4) == 0 && out.album.empty()) {
+                size_t ipos = 4;
+                while (ipos + 8 <= chunk.size()) {
+                    const uint32_t isz = read_le_u32(chunk.data() + ipos + 4);
+                    const size_t istart = ipos + 8;
+                    if (istart + isz > chunk.size()) break;
+                    if (std::memcmp(chunk.data() + ipos, "IPRD", 4) == 0) {
+                        out.album = trim_ascii(std::string_view(reinterpret_cast<const char *>(chunk.data() + istart), isz));
+                    }
+                    ipos = istart + isz + (isz & 1u);
+                }
+            }
+        } else if (!in.skip(padded)) {
+            return !out.bytes.empty();
+        }
+    }
+    return !out.bytes.empty();
+}
+
+bool peek_embedded_cover(const std::filesystem::path &path, PeekedCover &out) {
+    const std::string ext = extension_lower_with_dot(path);
+    if (ext == ".7zlaf") return peek_7zlaf_cover(path, out);
+    if (ext == ".flac") return peek_flac_cover(path, out);
+    if (ext == ".wav" || ext == ".wave" || ext == ".mp3") return peek_riff_or_id3_cover(path, out);
+    return false;
+}
+
+bool albums_compatible(std::string_view want, std::string_view got) {
+    if (want.empty() || got.empty()) return true;
+    return ascii_iequals(want, got);
+}
+
+struct SiblingCacheEntry {
+    uint64_t stamp = 0;
+    bool searched = false;
+    std::vector<uint8_t> bytes;
+    std::string source;
+};
+
+std::mutex g_sibling_art_mu;
+std::map<std::string, SiblingCacheEntry> g_sibling_art_cache;
+
+uint64_t folder_art_stamp(const std::filesystem::path &folder) {
+    uint64_t h = 1469598103934665603ull;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(folder, std::filesystem::directory_options::skip_permission_denied, ec), end;
+         it != end;
+         it.increment(ec)) {
+        if (ec) {
+            ec.clear();
+            continue;
+        }
+        if (!is_queueable_file(it->path())) continue;
+        const std::string ext = extension_lower_with_dot(it->path());
+        if (!is_supported_audio_extension(path_to_u8(it->path())) && ext != ".jpg" && ext != ".jpeg" &&
+            ext != ".png" && ext != ".webp" && ext != ".bmp" && ext != ".7zart") {
+            continue;
+        }
+        const auto sz = it->file_size(ec);
+        if (ec) {
+            ec.clear();
+            continue;
+        }
+        h ^= static_cast<uint64_t>(sz);
+        h *= 1099511628211ull;
+        const std::string name = path_to_u8(it->path().filename());
+        for (unsigned char c : name) {
+            h ^= c;
+            h *= 1099511628211ull;
+        }
+    }
+    return h;
+}
+
+bool resolve_sibling_album_artwork_impl(std::string_view track_path, TrackMetadataInfo &info) {
+    std::error_code ec;
+    const auto track = u8_to_path(track_path);
+    if (track.empty()) return false;
+    const auto folder = std::filesystem::absolute(track, ec).parent_path();
+    if (ec || folder.empty() || !std::filesystem::is_directory(folder, ec)) return false;
+    const std::string want_album = tag_ci(info, "album");
+    const std::string folder_key = path_to_u8(folder.lexically_normal()) + "\n" + ascii_to_lower(want_album);
+    const uint64_t stamp = folder_art_stamp(folder);
+    {
+        std::lock_guard<std::mutex> lock(g_sibling_art_mu);
+        const auto it = g_sibling_art_cache.find(folder_key);
+        if (it != g_sibling_art_cache.end() && it->second.searched && it->second.stamp == stamp) {
+            if (it->second.bytes.empty()) return false;
+            info.art_bytes = it->second.bytes;
+            info.art_source = it->second.source;
+            if (info.art_codec.empty()) info.art_codec = "Sibling";
+            return true;
+        }
+    }
+
+    const auto self = std::filesystem::absolute(track, ec).lexically_normal();
+    PeekedCover found;
+    std::string source;
+    int seen = 0;
+    for (std::filesystem::directory_iterator it(folder, std::filesystem::directory_options::skip_permission_denied, ec), end;
+         it != end && seen < 48;
+         it.increment(ec)) {
+        if (ec) {
+            ec.clear();
+            continue;
+        }
+        if (!is_queueable_file(it->path())) continue;
+        if (!is_supported_audio_extension(path_to_u8(it->path()))) continue;
+        const auto other = std::filesystem::absolute(it->path(), ec).lexically_normal();
+        if (ec || other == self) continue;
+        ++seen;
+        PeekedCover peek;
+        if (!peek_embedded_cover(it->path(), peek)) continue;
+        if (!albums_compatible(want_album, peek.album)) continue;
+        found = std::move(peek);
+        source = "Sibling album artwork (" + path_to_u8(it->path().filename()) + ")";
+        break;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(g_sibling_art_mu);
+        SiblingCacheEntry entry;
+        entry.stamp = stamp;
+        entry.searched = true;
+        entry.bytes = found.bytes;
+        entry.source = source;
+        g_sibling_art_cache[folder_key] = std::move(entry);
+    }
+    if (found.bytes.empty()) return false;
+    info.art_bytes = std::move(found.bytes);
+    info.art_source = std::move(source);
+    if (info.art_codec.empty()) info.art_codec = "Sibling";
+    return true;
 }
 
 } // namespace
@@ -476,8 +918,7 @@ int AudioQueue::add_files(const std::vector<std::string> &paths) {
     for (const auto &raw : paths) {
         const auto p = u8_to_path(raw);
         if (!std::filesystem::exists(p, ec) || ec) continue;
-        const auto st = std::filesystem::symlink_status(p, ec);
-        if (ec || std::filesystem::is_symlink(st) || !std::filesystem::is_regular_file(st)) continue;
+        if (!is_queueable_file(p)) continue;
         if (!is_supported_audio_extension(raw)) continue;
         const auto abs = std::filesystem::absolute(p, ec);
         QueueItem item;
@@ -497,9 +938,7 @@ int AudioQueue::add_folder(const std::string &folder_path, bool recursive) {
 
     std::vector<std::string> found;
     auto consider_entry = [&](const std::filesystem::directory_entry &de) {
-        std::error_code lec;
-        const auto st = de.symlink_status(lec);
-        if (lec || std::filesystem::is_symlink(st) || !std::filesystem::is_regular_file(st)) return;
+        if (!is_queueable_file(de.path())) return;
         const std::string u8 = path_to_u8(de.path());
         if (is_supported_audio_extension(u8)) {
             found.push_back(u8);
@@ -1237,6 +1676,31 @@ std::vector<OnlineMetadataCandidate> search_online_metadata(
     return results;
 }
 
+bool resolve_sibling_album_artwork(std::string_view track_path, TrackMetadataInfo &info) {
+    return resolve_sibling_album_artwork_impl(track_path, info);
+}
+
+std::vector<uint8_t> fetch_album_cover_for_display(
+    std::string_view artist,
+    std::string_view album,
+    CancellationToken &cancel
+) {
+    const std::string artist_s = trim_ascii(artist);
+    const std::string album_s = trim_ascii(album);
+    if (artist_s.empty() || album_s.empty() || cancel.is_cancelled()) return {};
+    const auto hits = search_online_metadata(artist_s + " " + album_s, "album", "itunes", nullptr, cancel, {}, nullptr);
+    if (cancel.is_cancelled() || hits.empty()) return {};
+    const OnlineMetadataCandidate *chosen = &hits.front();
+    for (const auto &hit : hits) {
+        if (!hit.art_urls.empty() && ascii_iequals(hit.album, album_s)) {
+            chosen = &hit;
+            break;
+        }
+    }
+    if (chosen->art_urls.empty()) return {};
+    return download_first_available_artwork(chosen->art_urls, cancel);
+}
+
 bool resolve_sidecar_7zart_artwork(std::string_view track_path, TrackMetadataInfo &info, bool decode_pixels) {
     std::error_code ec;
     const auto fp = u8_to_path(track_path);
@@ -1347,6 +1811,10 @@ TrackMetadataInfo inspect_audio_tags_and_art(std::string_view path) {
             info.art_source = fsrc;
             zlaf_free_buffer(fart);
         }
+    }
+
+    if (info.art_bytes.empty()) {
+        resolve_sibling_album_artwork(path, info);
     }
 
     if (!info.art_bytes.empty()) {

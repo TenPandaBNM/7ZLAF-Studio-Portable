@@ -755,6 +755,8 @@ export component StudioShell inherits Window {
     out property <color> button-fg: Theme.button-fg;
     out property <color> accent-button-fg: Theme.accent-button-fg;
     out property <color> button-face: Theme.button-face;
+    out property <color> theme-accent: Theme.accent;
+    out property <bool> dynamic-palette-on: Theme.art-tinted;
 
     in-out property <bool> mica-enabled: true;
     in-out property <bool> mica-supported: true;
@@ -954,6 +956,72 @@ export component StudioShell inherits Window {
         root.color-theme-changed(root.color-theme);
     }
 
+    // Recolors chrome from the current cover. Leaves the WMPL transport dock alone.
+    public function apply-dynamic-palette(
+        active: bool,
+        window: color,
+        content: color,
+        sidebar: color,
+        panel: color,
+        header: color,
+        accent: color,
+        nav: color,
+        text: color,
+        muted: color,
+        button: color,
+        button-deep: color,
+        accent-button: color,
+        scrim: color
+    ) {
+        if !active {
+            Theme.art-tinted = false;
+            return;
+        }
+        Theme.art-tinted = true;
+        Theme.art-scrim = scrim;
+        Theme.window-bg = window;
+        Theme.content-bg = content;
+        Theme.sidebar-bg = sidebar;
+        Theme.panel-bg = panel;
+        Theme.header-bg = header;
+        Theme.toolbar-bg = header;
+        Theme.dialog-bg = panel;
+        Theme.notice-bg = sidebar;
+        Theme.accent = accent;
+        Theme.link = accent;
+        Theme.nav-selected = nav;
+        Theme.nav-hover = nav;
+        Theme.nav-selected-border = accent;
+        Theme.list-bg = panel;
+        Theme.list-alt-bg = sidebar;
+        Theme.list-selected = nav;
+        Theme.list-hover = nav;
+        Theme.table-bg = panel;
+        Theme.table-header-bg = header;
+        Theme.text-primary = text;
+        Theme.text-muted = muted;
+        Theme.text-title = text;
+        Theme.button-face = button;
+        Theme.button-face-hover = button;
+        Theme.button-face-pressed = button-deep;
+        Theme.button-fg = text;
+        Theme.button-fg-hover = text;
+        Theme.button-fg-pressed = text;
+        Theme.accent-button-face = accent-button;
+        Theme.accent-button-face-hover = accent-button;
+        Theme.accent-button-face-pressed = button-deep;
+        Theme.accent-button-fg = #f7fbff;
+        Theme.focus-ring = accent;
+        Theme.spectrum-bar = accent;
+        Theme.panel-border = button-deep;
+        Theme.input-border = button-deep;
+        Theme.button-border = button-deep;
+        Theme.button-gloss = @linear-gradient(180deg, button 0%, button-deep 100%);
+        Theme.button-gloss-hover = @linear-gradient(180deg, button 0%, accent-button 100%);
+        Theme.button-gloss-pressed = @linear-gradient(180deg, button-deep 0%, button 100%);
+        Theme.button-gloss-active = @linear-gradient(180deg, accent-button 0%, button 100%);
+    }
+
     public function open-manual-online-search() {
         root.manual-search-visible = true;
         root.request-manual-online-search();
@@ -1018,7 +1086,29 @@ export component StudioShell inherits Window {
         }
     }
 
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        clip: true;
+        background: Theme.window-bg;
+
+        if root.now-playing-has-ambient && !root.full-screen-active: Image {
+            x: -parent.width * 0.06;
+            y: -parent.height * 0.06;
+            width: parent.width * 1.12;
+            height: parent.height * 1.12;
+            source: root.now-playing-ambient;
+            image-fit: cover;
+        }
+        if root.now-playing-has-ambient && !root.full-screen-active: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.art-scrim;
+        }
+
     VerticalBox {
+        width: 100%;
+        height: 100%;
         padding: 0;
         spacing: 0;
 
@@ -1148,7 +1238,7 @@ export component StudioShell inherits Window {
                 AeroBackdrop {
                     enabled: root.shafts-enabled;
                     strength: root.shaft-strength-percent * 0.01;
-                    watermark: root.current-page == 0 || root.full-screen-active;
+                    watermark: root.current-page == 0 && !root.now-playing-has-ambient;
                 }
 
                 if root.current-page == 0: ScrollView {
@@ -2210,21 +2300,21 @@ export component StudioShell inherits Window {
                 background: Theme.transport-highlight;
             }
             VerticalBox {
-                padding-left: 14px * Theme.ui-scale;
-                padding-right: 14px * Theme.ui-scale;
-                padding-top: 6px * Theme.ui-scale;
-                padding-bottom: 8px * Theme.ui-scale;
-                spacing: 2px * Theme.ui-scale;
+                padding: 0;
+                spacing: 0;
                 HorizontalBox {
-                    spacing: 10px * Theme.ui-scale;
+                    height: 16px * Theme.ui-scale;
+                    padding-left: 12px * Theme.ui-scale;
+                    padding-right: 12px * Theme.ui-scale;
+                    spacing: 8px * Theme.ui-scale;
                     alignment: center;
                     Text {
                         text: root.track-status-label;
                         color: Theme.transport-label;
-                        font-size: 11px * Theme.ui-scale;
+                        font-size: 10px * Theme.ui-scale;
                         vertical-alignment: center;
                         overflow: elide;
-                        width: 168px * Theme.ui-scale;
+                        width: 148px * Theme.ui-scale;
                         horizontal-stretch: 0;
                     }
                     DragSlider {
@@ -2235,9 +2325,9 @@ export component StudioShell inherits Window {
                         groove: Theme.transport-groove;
                         border: Theme.transport-edge;
                         thumb: Theme.transport-thumb;
-                        groove-thickness: 4px * Theme.ui-scale;
-                        thumb-diameter: 12px * Theme.ui-scale;
-                        preferred-height: 18px * Theme.ui-scale;
+                        groove-thickness: 3px * Theme.ui-scale;
+                        thumb-diameter: 8px * Theme.ui-scale;
+                        bar-height: 14px * Theme.ui-scale;
                         horizontal-stretch: 1;
                         changed(v) => { root.seek-dragging = true; root.request-seek(v); }
                         released(v) => { root.seek-dragging = false; root.request-seek(v); }
@@ -2245,41 +2335,43 @@ export component StudioShell inherits Window {
                     Text {
                         text: root.transport-time-label;
                         color: Theme.transport-label;
-                        font-size: 11px * Theme.ui-scale;
+                        font-size: 10px * Theme.ui-scale;
                         vertical-alignment: center;
                         horizontal-alignment: right;
-                        min-width: 84px * Theme.ui-scale;
+                        min-width: 72px * Theme.ui-scale;
                         horizontal-stretch: 0;
                     }
                 }
                 HorizontalBox {
                     alignment: center;
-                    spacing: 8px * Theme.ui-scale;
+                    spacing: 6px * Theme.ui-scale;
+                    padding-top: 1px * Theme.ui-scale;
+                    padding-bottom: 3px * Theme.ui-scale;
                     TransportOrb {
                         icon: OrchidIcons.shuffle;
-                        side: 28px * Theme.ui-scale;
+                        side: 22px * Theme.ui-scale;
                         engaged: root.shuffle-enabled;
                         accessible-name: root.shuffle-enabled ? "Shuffle on" : "Shuffle off";
                         clicked => { root.request-shuffle(); }
                     }
                     TransportOrb {
                         icon: OrchidIcons.loop;
-                        side: 28px * Theme.ui-scale;
+                        side: 22px * Theme.ui-scale;
                         engaged: root.loop-mode-label != "Loop: Off";
                         badge: root.loop-mode-label == "Loop: One" ? "1" : "";
                         accessible-name: root.loop-mode-label;
                         clicked => { root.request-loop(); }
                     }
-                    Rectangle { width: 10px * Theme.ui-scale; height: 1px; background: transparent; }
+                    Rectangle { width: 8px * Theme.ui-scale; height: 1px; background: transparent; }
                     TransportOrb {
                         icon: OrchidIcons.prev;
-                        side: 34px * Theme.ui-scale;
+                        side: 24px * Theme.ui-scale;
                         accessible-name: "Previous track";
                         clicked => { root.request-prev-track(); }
                     }
                     TransportOrb {
                         icon: root.transport-playing ? OrchidIcons.pause : OrchidIcons.play;
-                        side: 54px * Theme.ui-scale;
+                        side: 32px * Theme.ui-scale;
                         accent: true;
                         optical-x: root.transport-playing ? 0px : 1px * Theme.ui-scale;
                         accessible-name: root.transport-playing ? "Pause" : "Play";
@@ -2287,20 +2379,20 @@ export component StudioShell inherits Window {
                     }
                     TransportOrb {
                         icon: OrchidIcons.next;
-                        side: 34px * Theme.ui-scale;
+                        side: 24px * Theme.ui-scale;
                         accessible-name: "Next track";
                         clicked => { root.request-next-track(); }
                     }
                     TransportOrb {
                         icon: OrchidIcons.stop;
-                        side: 30px * Theme.ui-scale;
+                        side: 22px * Theme.ui-scale;
                         accessible-name: "Stop";
                         clicked => { root.request-stop(); }
                     }
-                    Rectangle { width: 12px * Theme.ui-scale; height: 1px; background: transparent; }
+                    Rectangle { width: 8px * Theme.ui-scale; height: 1px; background: transparent; }
                     TransportOrb {
                         icon: OrchidIcons.volume;
-                        side: 30px * Theme.ui-scale;
+                        side: 22px * Theme.ui-scale;
                         slashed: root.volume-percent <= 0.5;
                         accessible-name: root.volume-percent <= 0.5 ? "Unmute" : "Mute";
                         clicked => { root.toggle-speaker(); }
@@ -2313,11 +2405,11 @@ export component StudioShell inherits Window {
                         groove: Theme.transport-groove;
                         border: Theme.transport-edge;
                         thumb: Theme.transport-thumb;
-                        groove-thickness: 4px * Theme.ui-scale;
-                        thumb-diameter: 12px * Theme.ui-scale;
-                        preferred-width: 120px * Theme.ui-scale;
-                        min-width: 100px * Theme.ui-scale;
-                        preferred-height: 22px * Theme.ui-scale;
+                        groove-thickness: 3px * Theme.ui-scale;
+                        thumb-diameter: 8px * Theme.ui-scale;
+                        bar-height: 18px * Theme.ui-scale;
+                        preferred-width: 108px * Theme.ui-scale;
+                        min-width: 88px * Theme.ui-scale;
                         horizontal-stretch: 0;
                         changed(v) => {
                             root.volume-dragging = true;
@@ -2348,6 +2440,7 @@ export component StudioShell inherits Window {
                 overflow: elide;
             }
         }
+    }
     }
 
     if root.settings-visible: Rectangle {

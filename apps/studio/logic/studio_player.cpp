@@ -700,6 +700,9 @@ void PlayerController::play_index(int index) {
                     zlaf_free_buffer(fart);
                 }
             }
+            if (decoded_meta->art_bytes.empty()) {
+                resolve_sibling_album_artwork(item.file_path, *decoded_meta);
+            }
             decoded_pcm->assign(dec.pcm_data, dec.pcm_data + dec.pcm_len);
             enrich_track_file_metrics(*decoded_meta, item.file_path);
             zlaf_free_decoded_audio(&dec);

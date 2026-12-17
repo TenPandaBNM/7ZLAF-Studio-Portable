@@ -116,10 +116,15 @@ export global Theme {
     in-out property <color> link: #8ed7ff;
     in-out property <color> overlay-scrim: #000000cc;
 
+    // True while album art is recoloring chrome. Transport dock colors stay put.
+    in-out property <bool> art-tinted: false;
+    in-out property <color> art-scrim: #061018c0;
+
     // Extra logical UI scale on top of Slint/OS scale-factor (1.0 = 100% / Auto).
     in-out property <float> ui-scale: 1.0;
 
     public function apply-dark() {
+        Theme.art-tinted = false;
         Theme.dark = true;
         Theme.window-bg = #243f51;
         Theme.content-bg = #203847;
@@ -212,6 +217,7 @@ export global Theme {
     }
 
     public function apply-light() {
+        Theme.art-tinted = false;
         Theme.dark = false;
         Theme.window-bg = #8eb6ce;
         Theme.content-bg = #dceefa;

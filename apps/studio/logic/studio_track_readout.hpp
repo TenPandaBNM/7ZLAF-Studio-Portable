@@ -73,5 +73,13 @@ bool resolve_sidecar_7zart_artwork(
     TrackMetadataInfo &info,
     bool decode_pixels = true
 );
+/* Another track in the same folder already carries this album's embedded cover. */
+bool resolve_sibling_album_artwork(std::string_view track_path, TrackMetadataInfo &info);
+/* Display-only cover when the file and its folder have no artwork. One request, no file writes. */
+std::vector<uint8_t> fetch_album_cover_for_display(
+    std::string_view artist,
+    std::string_view album,
+    CancellationToken &cancel
+);
 
 } // namespace zlaf::studio

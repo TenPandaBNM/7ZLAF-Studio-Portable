@@ -22,6 +22,8 @@ export component DragSlider inherits Rectangle {
     in property <color> border: #668b9e;
     in property <length> groove-thickness: 5px;
     in property <length> thumb-diameter: 14px;
+    // 0 keeps the default 28px horizontal bar. Transport seek/volume pass a shorter bar.
+    in property <length> bar-height: 0px;
     // When true, TouchArea consumes vertical scroll while dragging (seek/EQ inside Flickable).
     in property <bool> block-scroll-while-dragging: true;
 
@@ -30,9 +32,9 @@ export component DragSlider inherits Rectangle {
     out property <bool> dragging: false;
 
     min-width: root.vertical ? 28px : 64px;
-    min-height: root.vertical ? 64px : 28px;
+    min-height: root.vertical ? 64px : (root.bar-height > 0px ? root.bar-height : 28px);
     preferred-width: root.vertical ? 32px : 160px;
-    preferred-height: root.vertical ? 120px : 28px;
+    preferred-height: root.vertical ? 120px : (root.bar-height > 0px ? root.bar-height : 28px);
     background: transparent;
     horizontal-stretch: root.vertical ? 0 : 1;
     vertical-stretch: root.vertical ? 1 : 0;

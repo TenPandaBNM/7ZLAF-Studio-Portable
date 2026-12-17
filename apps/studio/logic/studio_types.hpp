@@ -224,8 +224,22 @@ struct TrackMetadataInfo {
     std::string source_path;
 
     std::string tag_value(std::string_view key) const {
-        auto it = tags.find(std::string(key));
-        return (it != tags.end()) ? it->second : std::string{};
+        for (const auto &[k, v] : tags) {
+            if (k.size() != key.size()) continue;
+            bool match = true;
+            for (size_t i = 0; i < k.size(); ++i) {
+                unsigned char a = static_cast<unsigned char>(k[i]);
+                unsigned char b = static_cast<unsigned char>(key[i]);
+                if (a >= 'A' && a <= 'Z') a = static_cast<unsigned char>(a - 'A' + 'a');
+                if (b >= 'A' && b <= 'Z') b = static_cast<unsigned char>(b - 'A' + 'a');
+                if (a != b) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) return v;
+        }
+        return {};
     }
 };
 
