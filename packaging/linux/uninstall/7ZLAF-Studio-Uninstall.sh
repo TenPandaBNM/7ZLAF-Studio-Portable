@@ -749,7 +749,7 @@ tui_header() { # TITLE [RIGHT_TEXT]
 }
 
 tui_read_key() { # sets TUI_KEY to UP, DOWN, LEFT, RIGHT, ENTER, SPACE, ESC, PGUP, PGDN, EOF, or single char
-  local k="" k2="" k3="" k4=""
+  local k="" k2="" k3=""
   if ! IFS= read -rsn1 k; then
     TUI_KEY="EOF"
     return 1
@@ -775,8 +775,8 @@ tui_read_key() { # sets TUI_KEY to UP, DOWN, LEFT, RIGHT, ENTER, SPACE, ESC, PGU
           B) TUI_KEY="DOWN"; return 0 ;;
           C) TUI_KEY="RIGHT"; return 0 ;;
           D) TUI_KEY="LEFT"; return 0 ;;
-          5) IFS= read -rsn1 -t 0.05 k4 || true; TUI_KEY="PGUP"; return 0 ;;
-          6) IFS= read -rsn1 -t 0.05 k4 || true; TUI_KEY="PGDN"; return 0 ;;
+          5) IFS= read -rsn1 -t 0.05 _ || true; TUI_KEY="PGUP"; return 0 ;;
+          6) IFS= read -rsn1 -t 0.05 _ || true; TUI_KEY="PGDN"; return 0 ;;
           Z) TUI_KEY="UP"; return 0 ;;
           *) TUI_KEY="ESC"; return 0 ;;
         esac
