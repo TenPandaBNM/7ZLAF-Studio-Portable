@@ -305,16 +305,19 @@ jobs:
           sha256sum "$MSI_FILE" "$APPIMAGE_FILE" "$FLATPAK_FILE" "$APK_FILE" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-          TITLE="7ZLAF Studio 0.0.6.1-beta6 | Beta 6 — Slint Parity Finish"
+          TITLE="7ZLAF Studio 0.0.6.1-beta7 | Beta 7 — Slint Regression Fixes"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES_FILE" <<EOF
-          ## 7ZLAF Studio \`0.0.6.1-beta6\` — Beta 6 (Slint Parity Finish)
+          ## 7ZLAF Studio \`0.0.6.1-beta7\` — Beta 7 (Slint Regression Fixes)
 
-          **Beta 6** of the native **C11/C++23** rewrite line (\`0.0.6.1-beta6\`, MSI \`ProductVersion\` \`0.6.14\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`. Ultimate++ remains retired. Android Player stays at \`0.0.0.5-a\` (unchanged).
+          **Beta 7** of the native **C11/C++23** rewrite line (\`0.0.6.1-beta7\`, MSI \`ProductVersion\` \`0.6.15\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`. Ultimate++ remains retired. Android Player stays at \`0.0.0.5-a\` (unchanged).
 
           ### Highlights
-          - **Slint parity finish:** Studio UI parity with Qt/rc1 pages (player, queue, Settings, About, changelog), transport/queue wired to studio logic, and CD/conversion/metadata controls connected to existing \`lib7zlaf\` APIs.
-          - **Synchronized identity:** Application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version strings share \`0.0.6.1-beta6\` (MSI \`ProductVersion\` \`0.6.14\`).
+          - **Linux file pickers:** Add audio files, Add folder, and every Browse... / save button use zenity, kdialog, yad or qarma (case-insensitive filters) instead of silently doing nothing.
+          - **Vista/7 Aero glass:** DWM frame-into-client glass with blur-behind on the Studio chrome (Windows 10 accent blur / Windows 11 backdrop fallback), live Aero alpha window opacity (40–100%), and composited Linux translucency.
+          - **Online metadata:** Look up disc online, batch missing-metadata lookup, and page-aware Manual online search apply tags and cover art where they were opened.
+          - **Diagnostics:** Settings > Diagnostics session log viewer with Verbose logging, Clear and Export now; live encoder telemetry on Single track and Batch converter.
+          - **Synchronized identity:** Application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version strings share \`0.0.6.1-beta7\` (MSI \`ProductVersion\` \`0.6.15\`).
           - **Ship UI unchanged:** Slint Royalty-Free Desktop 2.0 remains the sole default Studio frontend on Windows MSI and Linux AppImage/Flatpak, with mandatory AboutSlint attribution and SVG Repo Orchid (\`MIT\`) vector icons.
 
           ### Package Checksums (SHA-256)
