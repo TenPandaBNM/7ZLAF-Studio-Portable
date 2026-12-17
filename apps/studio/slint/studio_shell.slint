@@ -607,12 +607,25 @@ component ManualSearchPanel inherits PanelCard {
     in-out property <string> query;
     in property <string> status-text;
     in property <[string]> results;
+    // Discogs release page per result row ("" for non-Discogs rows).
+    in property <[string]> result-links;
+    in property <string> first-discogs-link;
     in-out property <int> selected-index: -1;
     in property <bool> busy: false;
     in-out property <int> provider-index: 0;
     callback search();
     callback apply-selected();
     callback close-search();
+    callback open-discogs-release(string);
+
+    pure function attribution-link() -> string {
+        if (root.selected-index >= 0 && root.selected-index < root.result-links.length) {
+            if (root.result-links[root.selected-index] != "") {
+                return root.result-links[root.selected-index];
+            }
+        }
+        return root.first-discogs-link;
+    }
 
     title: "Manual online search";
     Text {
@@ -662,6 +675,10 @@ component ManualSearchPanel inherits PanelCard {
                 }
             }
         }
+    }
+    if root.first-discogs-link != "": TextLink {
+        text: "Data provided by Discogs.";
+        clicked => { root.open-discogs-release(root.attribution-link()); }
     }
     HorizontalBox {
         spacing: 8px * Theme.ui-scale;
@@ -958,6 +975,8 @@ export component StudioShell inherits Window {
     in-out property <string> manual-search-query: "";
     in-out property <string> manual-search-status: "Enter an artist, album, or title. Nothing is written until you apply a result.";
     in-out property <[string]> manual-search-results: [];
+    in-out property <[string]> manual-search-links: [];
+    in-out property <string> manual-search-first-discogs-link: "";
     in-out property <int> manual-search-selected: -1;
     in-out property <bool> manual-search-busy: false;
     in-out property <int> manual-search-provider-index: 0;
@@ -1107,6 +1126,7 @@ export component StudioShell inherits Window {
     callback request-manual-online-search();
     callback request-run-online-search();
     callback request-apply-online-search();
+    callback request-open-discogs-release(string);
     callback request-cancel-online-search();
     callback request-refresh-optical-drives();
     callback request-load-cd();
@@ -2093,6 +2113,9 @@ export component StudioShell inherits Window {
                             query <=> root.manual-search-query;
                             status-text: root.manual-search-status;
                             results: root.manual-search-results;
+                            result-links: root.manual-search-links;
+                            first-discogs-link: root.manual-search-first-discogs-link;
+                            open-discogs-release(url) => { root.request-open-discogs-release(url); }
                             selected-index <=> root.manual-search-selected;
                             busy: root.manual-search-busy;
                             provider-index <=> root.manual-search-provider-index;
@@ -2175,6 +2198,9 @@ export component StudioShell inherits Window {
                             query <=> root.manual-search-query;
                             status-text: root.manual-search-status;
                             results: root.manual-search-results;
+                            result-links: root.manual-search-links;
+                            first-discogs-link: root.manual-search-first-discogs-link;
+                            open-discogs-release(url) => { root.request-open-discogs-release(url); }
                             selected-index <=> root.manual-search-selected;
                             busy: root.manual-search-busy;
                             provider-index <=> root.manual-search-provider-index;
@@ -2264,6 +2290,9 @@ export component StudioShell inherits Window {
                             query <=> root.manual-search-query;
                             status-text: root.manual-search-status;
                             results: root.manual-search-results;
+                            result-links: root.manual-search-links;
+                            first-discogs-link: root.manual-search-first-discogs-link;
+                            open-discogs-release(url) => { root.request-open-discogs-release(url); }
                             selected-index <=> root.manual-search-selected;
                             busy: root.manual-search-busy;
                             provider-index <=> root.manual-search-provider-index;
@@ -2359,6 +2388,9 @@ export component StudioShell inherits Window {
                             query <=> root.manual-search-query;
                             status-text: root.manual-search-status;
                             results: root.manual-search-results;
+                            result-links: root.manual-search-links;
+                            first-discogs-link: root.manual-search-first-discogs-link;
+                            open-discogs-release(url) => { root.request-open-discogs-release(url); }
                             selected-index <=> root.manual-search-selected;
                             busy: root.manual-search-busy;
                             provider-index <=> root.manual-search-provider-index;
@@ -2958,6 +2990,12 @@ export component StudioShell inherits Window {
                                             text: root.discogs-token == ""
                                                 ? "No token: Discogs is skipped in automatic lookups and unavailable in Manual online search."
                                                 : "Discogs is searched alongside MusicBrainz and iTunes (rate-limited to 60 requests per minute). The token is stored in settings.json.";
+                                            color: Theme.text-muted;
+                                            font-size: 11px * Theme.ui-scale;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: "This application uses Discogs' API but is not affiliated with, sponsored or endorsed by Discogs. 'Discogs' is a trademark of Zink Media, LLC.";
                                             color: Theme.text-muted;
                                             font-size: 11px * Theme.ui-scale;
                                             wrap: word-wrap;

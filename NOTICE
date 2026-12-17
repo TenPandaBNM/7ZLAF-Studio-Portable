@@ -45,11 +45,17 @@ Studio contributors; see root `LICENSE`, packaged as `licenses/LICENSE.txt`).
    Opt-in HTTPS queries (disabled unless enabled or triggered by the user) talk
    to external third-party services: MusicBrainz (core metadata CC0; non-core
    data CC BY-NC-SA), Cover Art Archive (artwork retains per-image copyright),
-   the Apple iTunes Search API (governed by Apple's promotional API terms), and
+   the Apple iTunes Search API (governed by Apple's promotional API terms),
+   Discogs (only with the user's own personal access token; governed by the
+   Discogs API Terms of Use, which require "Data provided by Discogs"
+   attribution and treat cover images as Restricted Data), and
    the CUETools Database (`https://db.cue.tools`; parity via
    `https://s3.amazonaws.com/p.cuetools.net/<id>`). Metadata, syndrome records, and
    album artwork retrieved from external services or read from user media are
    **not** licensed under this project's MIT License.
+
+   This application uses Discogs' API but is not affiliated with, sponsored or
+   endorsed by Discogs. 'Discogs' is a trademark of Zink Media, LLC.
 4. **Removed Historical Python Prototypes & Historical Git Commits:**
    The former `legacy/` Python / C11 prototypes were deleted in Phase 5.4.
    Active CI, packaging, parity, and playback-harness paths do **not** depend
