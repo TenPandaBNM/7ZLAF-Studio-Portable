@@ -19,7 +19,7 @@ $slintDlls = @(Get-ChildItem -LiteralPath $AppDir -Filter 'slint*.dll' -File -Er
 $slintLicCand = Join-Path $AppDir 'licenses\Slint-Royalty-Free-2.0.txt'
 $isSlintBuild = ($slintDlls.Count -gt 0) -or (Test-Path -LiteralPath $slintLicCand -PathType Leaf)
 if ($isQtBuild -and $isSlintBuild) {
-	throw "Ambiguous Studio payload in $AppDir: both Qt6Widgets.dll and Slint markers present. Rebuild a single UI before packaging."
+	throw "Ambiguous Studio payload in ${AppDir}: both Qt6Widgets.dll and Slint markers present. Rebuild a single UI before packaging."
 }
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
 	throw "Native C++23 Studio application build not found: $exe. Run 'python scripts\build.py --test' first."
