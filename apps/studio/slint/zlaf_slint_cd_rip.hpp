@@ -31,8 +31,8 @@ void clear_cd_rip_disc(zlaf::slint_ui::StudioShell &ui);
 void set_cd_rip_cover_art(std::string_view device, std::span<const uint8_t> bytes);
 
 /**
- * Wire CD rip controls. Does not register `request-lookup-disc-online` or manual search;
- * those belong to the online-metadata workstream.
+ * Wire CD rip controls. Does not register `request-lookup-disc-online`, manual search, or
+ * the output-folder Browse... picker; the shell registers those with the shared pickers.
  * `on_queue_changed` refreshes the player queue after optional autoload.
  * `on_disc_ejected` runs after a successful rip that ejected the tray.
  */
@@ -43,8 +43,7 @@ void bind_cd_rip_controls(
     zlaf::studio::SettingsStore &store,
     zlaf::studio::UiDispatcher &dispatcher,
     std::function<void()> on_queue_changed,
-    std::function<void(const std::string &device)> on_disc_ejected,
-    std::function<void *()> owner_hwnd
+    std::function<void(const std::string &device)> on_disc_ejected
 );
 
 }  // namespace zlaf::slint_bridge

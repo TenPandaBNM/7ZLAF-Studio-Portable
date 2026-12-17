@@ -29,8 +29,15 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
 
     def test_flatpak_manifest_builds_offline_with_pinned_xz_v585(self):
         flatpak_yaml = self._require_file(self.REPO / "packaging" / "linux" / "linux-flatpak.yaml").read_text(encoding="utf-8")
-        self.assertNotIn("build-args:\n        - --share=network", flatpak_yaml)
+        flatpak_sh = self._require_file(self.REPO / "packaging" / "linux" / "build_linux_flatpak.sh").read_text(encoding="utf-8")
+        # CMake FetchContent stays offline; only the Slint module's Cargo crate fetch may use the network.
+        self.assertNotIn("--share=network", flatpak_sh)
+        self.assertEqual(flatpak_yaml.count("build-args:"), 1)
+        studio_module = flatpak_yaml[flatpak_yaml.index("- name: zlaf-studio"):]
+        self.assertIn("build-args:\n        - --share=network", studio_module)
         self.assertIn("-DFETCHCONTENT_FULLY_DISCONNECTED=ON", flatpak_yaml)
+        self.assertIn("-DFETCHCONTENT_SOURCE_DIR_SLINT=", flatpak_yaml)
+        self.assertIn("-DFETCHCONTENT_SOURCE_DIR_CORROSION=", flatpak_yaml)
         self.assertIn("4ff438ec456af147cd881dc2e168c7d555ef5b51", flatpak_yaml)
         self.assertIn("com.github.TenPandaBNM.ZLAFStudio.metainfo.xml", flatpak_yaml)
 
@@ -68,7 +75,7 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
         self.assertIn("v5.37", text)
         html = full.read_text(encoding="utf-8")
         self.assertIn("7ZLAF Studio - Full change log", html)
-        self.assertIn("0.0.6.1-beta6", html)
+        self.assertIn("0.0.6.1-beta7", html)
 
     def test_windows_registry_output_preference_contract_in_native_settings(self):
         """Native Studio reads the same HKCU output preference key the MSI documents."""

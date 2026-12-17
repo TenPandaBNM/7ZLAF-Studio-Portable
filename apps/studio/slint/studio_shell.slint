@@ -196,10 +196,10 @@ component TopTab inherits Rectangle {
 component PanelCard inherits Rectangle {
     in property <string> title;
     in property <length> body-spacing: 6px * Theme.ui-scale;
-    background: Theme.panel-bg;
+    background: Theme.panel-bg.with-alpha(Theme.panel-alpha);
     border-radius: 4px;
     border-width: 1px;
-    border-color: Theme.panel-border;
+    border-color: Theme.panel-border.mix(Theme.glass-highlight, 1.0 - Theme.edge-strength * 0.7);
     clip: true;
 
     VerticalBox {
@@ -337,7 +337,6 @@ component CompactPathRow inherits HorizontalBox {
     callback browse();
 
     spacing: 6px * Theme.ui-scale;
-    alignment: start;
     Text {
         text: root.label;
         min-width: 170px * Theme.ui-scale;
@@ -359,6 +358,60 @@ component CompactPathRow inherits HorizontalBox {
         min-width: 88px * Theme.ui-scale;
         height: Theme.input-height * Theme.ui-scale;
         clicked => { root.browse(); }
+    }
+}
+
+// Recessed live log + progress bar for Single / Batch encodes (rc1 operation telemetry).
+component TelemetryCard inherits PanelCard {
+    in property <string> log-text;
+    in property <float> progress;
+    in property <string> progress-label;
+    title: "Operation telemetry & log";
+    Text {
+        text: root.progress-label;
+        color: Theme.text-primary;
+        font-size: 12px * Theme.ui-scale;
+        wrap: word-wrap;
+    }
+    Rectangle {
+        height: 10px * Theme.ui-scale;
+        background: Theme.list-bg;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: Theme.list-border;
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            height: parent.height;
+            width: parent.width * (root.progress.clamp(0, 100) / 100.0);
+            background: Theme.accent;
+            border-radius: 4px;
+        }
+    }
+    log-well := Rectangle {
+        height: 150px * Theme.ui-scale;
+        background: Theme.input-bg;
+        border-width: 1px;
+        border-color: Theme.steel-border;
+        border-radius: 4px;
+        clip: true;
+        ScrollView {
+            width: 100%;
+            height: 100%;
+            VerticalBox {
+                width: max(120px, log-well.width - 20px);
+                padding: 6px;
+                alignment: start;
+                Text {
+                    text: root.log-text == "" ? "Encoder phases, ratios, speed and SHA-256 verification appear here during conversion." : root.log-text;
+                    color: Theme.input-fg;
+                    font-family: "monospace";
+                    font-size: 11px * Theme.ui-scale;
+                    wrap: word-wrap;
+                    width: parent.width;
+                }
+            }
+        }
     }
 }
 
@@ -534,7 +587,8 @@ component CenteredDialog inherits Rectangle {
             height: 100%;
             padding: 14px * Theme.ui-scale;
             spacing: 8px * Theme.ui-scale;
-            alignment: start;
+            // Keep the default stretch alignment: `start` pins the vertical-stretch scroll
+            // area to its preferred height and leaves the card half empty.
             if root.title != "": Text {
                 text: root.title;
                 color: Theme.text-title;
@@ -562,7 +616,7 @@ component ManualSearchPanel inherits PanelCard {
 
     title: "Manual online search";
     Text {
-        text: "Queries metadata/artwork catalogues only (never uploads audio). Pick a result, then Apply selected to fill Tags.";
+        text: "Queries metadata/artwork catalogues only (never uploads audio). Pick a result, then Apply selected to fill this page's tags and artwork.";
         color: Theme.text-muted;
         font-size: 12px * Theme.ui-scale;
         wrap: word-wrap;
@@ -574,12 +628,12 @@ component ManualSearchPanel inherits PanelCard {
         horizontal-stretch: 1;
     }
     ComboBox {
-        model: ["MusicBrainz + Cover Art Archive", "iTunes"];
+        model: ["MusicBrainz + Cover Art Archive", "iTunes", "Discogs (personal token)"];
         current-index: root.provider-index;
         enabled: !root.busy;
         horizontal-stretch: 1;
         selected(value) => {
-            root.provider-index = value == "iTunes" ? 1 : 0;
+            root.provider-index = value == "iTunes" ? 1 : (value == "Discogs (personal token)" ? 2 : 0);
         }
     }
     Text {
@@ -660,6 +714,14 @@ export struct QueueTableRow {
     length: string,
 }
 
+// One persisted Settings checkbox (Qt kStudioLegacyToggles parity), filled per category by C++.
+export struct SettingToggle {
+    key: string,
+    label: string,
+    tooltip: string,
+    checked: bool,
+}
+
 export struct CdRipTrackRow {
     rip: bool,
     audio: bool,
@@ -671,6 +733,110 @@ export struct CdRipTrackRow {
     title: string,
 }
 // === CD RIP WORKSTREAM (beta6) END ===
+
+// One release in About history / Full change log. section-title is set only on the
+// first visible release of a section so the list can draw a section header there.
+export struct ReleaseNote {
+    section-title: string,
+    section-note: string,
+    heading: string,
+    title: string,
+    meta: string,
+    notes: [string],
+}
+
+component CreditMark inherits HorizontalLayout {
+    in property <image> mark;
+    in property <string> name;
+    in property <length> mark-size: 40px;
+    spacing: 6px * Theme.ui-scale;
+    alignment: start;
+    Image {
+        source: root.mark;
+        width: root.mark-size * Theme.ui-scale;
+        height: root.mark-size * Theme.ui-scale;
+        image-fit: contain;
+        accessible-role: image;
+        accessible-label: root.name + " logo";
+    }
+    Text {
+        text: root.name;
+        color: Theme.text-primary;
+        font-size: 12px * Theme.ui-scale;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
+component CreditsRow inherits HorizontalLayout {
+    in property <length> mark-size: 40px;
+    spacing: 14px * Theme.ui-scale;
+    alignment: start;
+    Text {
+        text: "Credits";
+        color: Theme.accent;
+        font-size: 12px * Theme.ui-scale;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    CreditMark { mark: BrandAssets.enlanda-logo; name: "ENLANDA"; mark-size: root.mark-size; }
+    CreditMark { mark: BrandAssets.acehercules-logo; name: "AceHercules1196"; mark-size: root.mark-size; }
+}
+
+component ReleaseNoteCard inherits VerticalLayout {
+    in property <ReleaseNote> note;
+    in property <bool> compact: false;
+    spacing: 3px * Theme.ui-scale;
+    if root.note.section-title != "": VerticalLayout {
+        spacing: 2px * Theme.ui-scale;
+        padding-top: 6px * Theme.ui-scale;
+        padding-bottom: 4px * Theme.ui-scale;
+        Text {
+            text: root.note.section-title;
+            color: Theme.text-title;
+            font-size: 15px * Theme.ui-scale;
+            font-weight: 700;
+            wrap: word-wrap;
+        }
+        if root.note.section-note != "": Text {
+            text: root.note.section-note;
+            color: Theme.text-muted;
+            font-size: 11px * Theme.ui-scale;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 1px; background: Theme.steel-border; }
+    }
+    Text {
+        text: root.note.title == "" ? root.note.heading : (root.note.heading + "  —  " + root.note.title);
+        color: Theme.accent;
+        font-size: (root.compact ? 12px : 13px) * Theme.ui-scale;
+        font-weight: 700;
+        wrap: word-wrap;
+    }
+    if root.note.meta != "": Text {
+        text: root.note.meta;
+        color: Theme.text-muted;
+        font-size: 11px * Theme.ui-scale;
+        wrap: word-wrap;
+    }
+    for line in root.note.notes: HorizontalLayout {
+        spacing: 6px * Theme.ui-scale;
+        if root.note.notes.length > 1 || !root.compact: Text {
+            text: "\u{2022}";
+            color: Theme.accent;
+            font-size: 12px * Theme.ui-scale;
+            horizontal-stretch: 0;
+        }
+        Text {
+            text: line;
+            color: Theme.text-primary;
+            font-size: 12px * Theme.ui-scale;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+    Rectangle { height: (root.compact ? 2px : 6px) * Theme.ui-scale; }
+}
 
 export component StudioShell inherits Window {
 
@@ -686,10 +852,11 @@ export component StudioShell inherits Window {
     min-width: root.shell-min-width;
     min-height: root.shell-min-height;
     full-screen: root.full-screen-active;
-    background: Theme.window-bg;
+    // Transparent only while the OS composites per-pixel alpha (DWM glass / Linux compositor).
+    background: Theme.glass-chrome ? transparent : Theme.window-bg;
     default-font-size: 13px * Theme.ui-scale;
 
-    in-out property <string> version-label: "0.0.6.1-beta6";
+    in-out property <string> version-label: "0.0.6.1-beta7";
     in-out property <string> status-text: "Ready";
     in-out property <string> header-subtitle: "Parallel encoding, metadata/artwork lookup and CD WAV/7ZLAF ripping";
     in-out property <string> footer-status: "Windows taskbar thumbnail media controls connected.";
@@ -703,10 +870,12 @@ export component StudioShell inherits Window {
     in-out property <string> settings-status-line: "";
     in-out property <bool> about-visible: false;
     in-out property <bool> changelog-visible: false;
-    in-out property <string> about-history-text: "(release history)";
+    in-out property <[ReleaseNote]> about-history: [];
     in-out property <string> about-ai-text: "(AI disclosure)";
     in-out property <string> about-license-text: "(licence summary)";
-    in-out property <string> changelog-text: "(changelog)";
+    in-out property <[ReleaseNote]> changelog-notes: [];
+    in-out property <string> changelog-summary: "";
+    in-out property <int> changelog-filter-index: 0;
     in-out property <string> changelog-source: "";
     out property <string> changelog-action-label: "Full change log";
     in-out property <bool> licenses-visible: false;
@@ -793,6 +962,48 @@ export component StudioShell inherits Window {
     in-out property <bool> manual-search-busy: false;
     in-out property <int> manual-search-provider-index: 0;
     out property <bool> manual-search-is-button: true;
+    // Page that opened Manual online search; Apply writes back there (2 CD, 3 Single, 4 Batch, 5 Metadata).
+    in-out property <int> manual-search-origin: 5;
+
+    // Vista/7 Aero glass (DWM frame sheet + blur-behind) and Linux whole-window alpha.
+    in-out property <bool> aero-glass-enabled: true;
+    in-out property <bool> aero-glass-supported: true;
+    in-out property <int> aero-glass-intensity: 62;
+    in-out property <string> aero-glass-status: "";
+    in-out property <float> surface-opacity: 1.0;
+
+    in-out property <[SettingToggle]> category-toggles: [];
+    callback setting-toggled(string, bool);
+
+    in-out property <string> diagnostics-log-text: "";
+    in-out property <string> diagnostics-status: "";
+    callback request-clear-diagnostics();
+    callback request-export-diagnostics();
+
+    in-out property <string> encode-log: "";
+    in-out property <float> encode-progress: 0;
+    in-out property <string> encode-progress-label: "Idle";
+
+    in-out property <string> single-title: "";
+    in-out property <string> single-artist: "";
+    in-out property <string> single-album: "";
+    in-out property <string> single-year: "";
+    in-out property <string> single-artwork-path: "";
+    callback request-browse-single-artwork();
+
+    in-out property <string> batch-artist: "";
+    in-out property <string> batch-album: "";
+    in-out property <string> batch-year: "";
+    in-out property <string> batch-artwork-path: "";
+    in-out property <bool> batch-lookup-busy: false;
+    in-out property <string> batch-lookup-status: "";
+    callback request-browse-batch-artwork();
+    callback request-batch-online-lookup();
+
+    in-out property <bool> cd-lookup-busy: false;
+
+    in-out property <string> discogs-token: "";
+    callback discogs-token-edited(string);
 
     in-out property <[int]> spectrum-bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     in-out property <float> waveform-rms-l: 0.0;
@@ -866,6 +1077,7 @@ export component StudioShell inherits Window {
     callback request-close-settings();
     callback request-about();
     callback request-changelog();
+    callback request-changelog-filter(int);
     callback request-open-changelog-file();
     callback request-licenses();
     callback request-license-doc(string);
@@ -1041,8 +1253,17 @@ export component StudioShell inherits Window {
     }
 
     public function open-manual-online-search() {
+        root.manual-search-origin = root.current-page;
         root.manual-search-visible = true;
         root.request-manual-online-search();
+    }
+
+    public function apply-glass(active: bool, chrome: float, content: float, panel: float, edges: float) {
+        Theme.glass-chrome = active;
+        Theme.chrome-alpha = active ? chrome : 1.0;
+        Theme.content-alpha = active ? content : 1.0;
+        Theme.panel-alpha = active ? panel : 1.0;
+        Theme.edge-strength = edges;
     }
 
     public function open-settings() {
@@ -1108,7 +1329,9 @@ export component StudioShell inherits Window {
         width: 100%;
         height: 100%;
         clip: true;
-        background: Theme.window-bg;
+        // Linux whole-window alpha (Windows uses a layered HWND instead).
+        opacity: root.surface-opacity;
+        background: Theme.window-bg.with-alpha(Theme.chrome-alpha);
 
         if root.now-playing-has-ambient && !root.full-screen-active: Image {
             x: -parent.width * 0.06;
@@ -1117,6 +1340,7 @@ export component StudioShell inherits Window {
             height: parent.height * 1.12;
             source: root.now-playing-ambient;
             image-fit: cover;
+            opacity: Theme.glass-chrome ? 0.35 : 1.0;
         }
         if root.now-playing-has-ambient && !root.full-screen-active: Rectangle {
             width: 100%;
@@ -1132,7 +1356,7 @@ export component StudioShell inherits Window {
 
         if !root.full-screen-active: Rectangle {
             height: 46px * Theme.ui-scale;
-            background: Theme.header-bg;
+            background: Theme.header-bg.with-alpha(Theme.chrome-alpha);
             border-width: 1px;
             border-color: Theme.toolbar-border;
             HorizontalBox {
@@ -1180,7 +1404,7 @@ export component StudioShell inherits Window {
         if !root.full-screen-active: Rectangle {
             // Tall enough for the 30px launch buttons plus padding so they stay inside the bar.
             height: (Theme.button-height + 14px) * Theme.ui-scale;
-            background: Theme.toolbar-bg;
+            background: Theme.toolbar-bg.with-alpha(Theme.chrome-alpha);
             border-width: 1px;
             border-color: Theme.toolbar-border;
             HorizontalBox {
@@ -1218,7 +1442,7 @@ export component StudioShell inherits Window {
 
             Rectangle {
                 width: Theme.sidebar-width * Theme.ui-scale;
-                background: Theme.sidebar-bg;
+                background: Theme.sidebar-bg.with-alpha(Theme.chrome-alpha);
                 border-width: 1px;
                 border-color: Theme.toolbar-border;
                 VerticalBox {
@@ -1232,30 +1456,36 @@ export component StudioShell inherits Window {
                     SidebarNav { icon: OrchidIcons.batch; label: "Batch converter"; selected: root.current-page == 4; clicked => { root.nav-to(4); } }
                     SidebarNav { icon: OrchidIcons.metadata; label: "Metadata"; selected: root.current-page == 5; clicked => { root.nav-to(5); } }
                     Rectangle { vertical-stretch: 1; background: transparent; }
-                    if root.height >= 700px * Theme.ui-scale: Rectangle {
-                        background: Theme.notice-bg;
-                        border-radius: 4px;
-                        border-width: 1px;
-                        border-color: Theme.notice-border;
-                        clip: true;
-                        VerticalBox {
-                            padding-left: 14px * Theme.ui-scale;
-                            padding-right: 14px * Theme.ui-scale;
-                            padding-top: 12px * Theme.ui-scale;
-                            padding-bottom: 14px * Theme.ui-scale;
-                            Text {
-                                text: root.sidebar-note;
-                                color: Theme.text-muted;
-                                font-size: 11px * Theme.ui-scale;
-                                wrap: word-wrap;
-                            }
+                }
+                // Positioned outside the nav layout: a window-height condition inside it would
+                // feed back into the window's own layout constraints (Slint binding loop).
+                if root.height >= 700px * Theme.ui-scale: Rectangle {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    height: note-layout.preferred-height;
+                    y: parent.height - self.height - 8px;
+                    background: Theme.notice-bg;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: Theme.notice-border;
+                    clip: true;
+                    note-layout := VerticalBox {
+                        padding-left: 14px * Theme.ui-scale;
+                        padding-right: 14px * Theme.ui-scale;
+                        padding-top: 12px * Theme.ui-scale;
+                        padding-bottom: 14px * Theme.ui-scale;
+                        Text {
+                            text: root.sidebar-note;
+                            color: Theme.text-muted;
+                            font-size: 11px * Theme.ui-scale;
+                            wrap: word-wrap;
                         }
                     }
                 }
             }
 
             Rectangle {
-                background: Theme.content-bg;
+                background: Theme.content-bg.with-alpha(Theme.content-alpha);
                 horizontal-stretch: 1;
                 vertical-stretch: 1;
                 clip: true;
@@ -1730,7 +1960,7 @@ export component StudioShell inherits Window {
                             spacing: 8px;
                             Button { text: "Refresh drives"; enabled: !root.cd-rip-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-refresh-optical-drives(); } }
                             Button { text: "Load / scan audio CD"; enabled: !root.cd-rip-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-load-cd(); } }
-                            Button { text: "Look up disc online"; enabled: !root.cd-rip-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-lookup-disc-online(); } }
+                            Button { text: root.cd-lookup-busy ? "Looking up..." : "Look up disc online"; enabled: !root.cd-rip-busy && !root.cd-lookup-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-lookup-disc-online(); } }
                         }
                         HorizontalBox {
                             spacing: 8px;
@@ -1910,15 +2140,36 @@ export component StudioShell inherits Window {
                                 browse => { root.request-browse-single-output(); }
                             }
                             HorizontalBox {
-                                spacing: 8px * Theme.ui-scale;
-                                Button { text: "Manual online search..."; height: Theme.button-height * Theme.ui-scale; clicked => { root.open-manual-online-search(); } }
-                                Button { text: "Look up artwork..."; height: Theme.button-height * Theme.ui-scale; clicked => { root.open-manual-online-search(); } }
+                                spacing: 6px * Theme.ui-scale;
+                                Text { text: "Title override"; min-width: 170px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                LineEdit { text <=> root.single-title; placeholder-text: "Keep source tag"; enabled: !root.encode-busy; horizontal-stretch: 1; height: Theme.input-height * Theme.ui-scale; }
+                            }
+                            HorizontalBox {
+                                spacing: 6px * Theme.ui-scale;
+                                Text { text: "Artist / Album / Year"; min-width: 170px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                LineEdit { text <=> root.single-artist; placeholder-text: "Artist"; enabled: !root.encode-busy; horizontal-stretch: 2; height: Theme.input-height * Theme.ui-scale; }
+                                LineEdit { text <=> root.single-album; placeholder-text: "Album"; enabled: !root.encode-busy; horizontal-stretch: 2; height: Theme.input-height * Theme.ui-scale; }
+                                LineEdit { text <=> root.single-year; placeholder-text: "Year"; enabled: !root.encode-busy; horizontal-stretch: 1; height: Theme.input-height * Theme.ui-scale; }
+                            }
+                            CompactPathRow {
+                                label: "Artwork (optional)";
+                                value <=> root.single-artwork-path;
+                                placeholder: "Replacement cover image";
+                                enabled: !root.encode-busy;
+                                browse => { root.request-browse-single-artwork(); }
                             }
                             HorizontalBox {
                                 spacing: 8px * Theme.ui-scale;
+                                alignment: start;
+                                Button { text: "Manual online search..."; height: Theme.button-height * Theme.ui-scale; clicked => { root.open-manual-online-search(); } }
                                 Button { text: "Start conversion"; enabled: !root.encode-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-start-single-encode(); } }
                                 Button { text: "Cancel operation"; enabled: root.encode-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-cancel-encode(); } }
                             }
+                        }
+                        TelemetryCard {
+                            log-text: root.encode-log;
+                            progress: root.encode-progress;
+                            progress-label: root.encode-progress-label;
                         }
                         if root.manual-search-visible: ManualSearchPanel {
                             query <=> root.manual-search-query;
@@ -1973,15 +2224,41 @@ export component StudioShell inherits Window {
                             }
                             CheckBox { text: "Include subfolders"; checked <=> root.batch-include-subfolders; enabled: !root.encode-busy; }
                             HorizontalBox {
-                                spacing: 8px * Theme.ui-scale;
-                                Button { text: "Manual online search..."; height: Theme.button-height * Theme.ui-scale; clicked => { root.open-manual-online-search(); } }
-                                Button { text: "Look up artwork..."; height: Theme.button-height * Theme.ui-scale; clicked => { root.open-manual-online-search(); } }
+                                spacing: 6px * Theme.ui-scale;
+                                Text { text: "Artist / Album / Year override"; min-width: 170px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                LineEdit { text <=> root.batch-artist; placeholder-text: "Artist"; enabled: !root.encode-busy; horizontal-stretch: 2; height: Theme.input-height * Theme.ui-scale; }
+                                LineEdit { text <=> root.batch-album; placeholder-text: "Album"; enabled: !root.encode-busy; horizontal-stretch: 2; height: Theme.input-height * Theme.ui-scale; }
+                                LineEdit { text <=> root.batch-year; placeholder-text: "Year"; enabled: !root.encode-busy; horizontal-stretch: 1; height: Theme.input-height * Theme.ui-scale; }
+                            }
+                            CompactPathRow {
+                                label: "Album artwork (optional)";
+                                value <=> root.batch-artwork-path;
+                                placeholder: "Cover image embedded in every output";
+                                enabled: !root.encode-busy;
+                                browse => { root.request-browse-batch-artwork(); }
+                            }
+                            Text {
+                                text: root.batch-lookup-status != "" ? root.batch-lookup-status : "Nonempty override fields replace source tags; per-track titles are kept.";
+                                color: Theme.text-muted;
+                                font-size: 11px * Theme.ui-scale;
+                                wrap: word-wrap;
                             }
                             HorizontalBox {
                                 spacing: 8px * Theme.ui-scale;
+                                Button { text: root.batch-lookup-busy ? "Looking up..." : "Look up missing metadata and album art online"; enabled: !root.encode-busy && !root.batch-lookup-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-batch-online-lookup(); } }
+                                Button { text: "Manual online search..."; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.open-manual-online-search(); } }
+                            }
+                            HorizontalBox {
+                                spacing: 8px * Theme.ui-scale;
+                                alignment: start;
                                 Button { text: "Start conversion"; enabled: !root.encode-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-start-batch-encode(); } }
                                 Button { text: "Cancel operation"; enabled: root.encode-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-cancel-encode(); } }
                             }
+                        }
+                        TelemetryCard {
+                            log-text: root.encode-log;
+                            progress: root.encode-progress;
+                            progress-label: root.encode-progress-label;
                         }
                         if root.manual-search-visible: ManualSearchPanel {
                             query <=> root.manual-search-query;
@@ -2357,7 +2634,7 @@ export component StudioShell inherits Window {
         // Mini player and full screen keep the WMPL shelf above; do not reuse it here.
         if !root.full-screen-active: Rectangle {
             vertical-stretch: 0;
-            background: @linear-gradient(180deg, Theme.toolbar-bg 0%, Theme.sidebar-bg 100%);
+            background: @linear-gradient(180deg, Theme.toolbar-bg.with-alpha(Theme.chrome-alpha) 0%, Theme.sidebar-bg.with-alpha(Theme.chrome-alpha) 100%);
             border-width: 1px;
             border-color: Theme.panel-border;
             Rectangle {
@@ -2548,8 +2825,8 @@ export component StudioShell inherits Window {
             HorizontalBox {
                 alignment: center;
                 Rectangle {
-                    width: 720px * Theme.ui-scale;
-                    height: 620px * Theme.ui-scale;
+                    width: max(320px, min(720px * Theme.ui-scale, root.width - 24px));
+                    height: max(260px, min(620px * Theme.ui-scale, root.height - 24px));
                     background: Theme.dialog-bg;
                     border-radius: 6px;
                     border-width: 1px;
@@ -2564,12 +2841,14 @@ export component StudioShell inherits Window {
                             color: Theme.text-title;
                             font-size: 16px * Theme.ui-scale;
                             font-weight: 700;
+                            vertical-stretch: 0;
                         }
                         Text {
                             text: root.settings-path == "" ? "Settings path: (default)" : ("Settings path: " + root.settings-path);
                             color: Theme.text-muted;
                             font-size: 11px * Theme.ui-scale;
                             wrap: word-wrap;
+                            vertical-stretch: 0;
                         }
                         HorizontalBox {
                             vertical-stretch: 1;
@@ -2591,6 +2870,8 @@ export component StudioShell inherits Window {
                                     SettingsCategoryBtn { label: "Metadata"; selected: root.settings-category-index == 5; picked => { root.pick-settings-category(5); } }
                                     SettingsCategoryBtn { label: "Diagnostics"; selected: root.settings-category-index == 6; picked => { root.pick-settings-category(6); } }
                                     SettingsCategoryBtn { label: "System info"; selected: root.settings-category-index == 7; picked => { root.pick-settings-category(7); } }
+                                    // Lets the category column grow so the dialog body fills the card height.
+                                    Rectangle { vertical-stretch: 1; }
                                 }
                             }
                             ScrollView {
@@ -2627,16 +2908,21 @@ export component StudioShell inherits Window {
                                                 root.settings-changed();
                                             }
                                         }
+                                        CheckBox { text: "Aero glass frame and chrome (Vista/7 DWM blur-behind)"; checked <=> root.aero-glass-enabled; enabled: root.aero-glass-supported; toggled => { root.settings-changed(); } }
+                                        Text { text: "Glass color intensity: " + root.aero-glass-intensity + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                        DragSlider { minimum: 20; maximum: 95; value: root.aero-glass-intensity; enabled: root.aero-glass-enabled && root.aero-glass-supported; changed(v) => { root.aero-glass-intensity = v; root.settings-changed(); } }
+                                        if root.aero-glass-status != "": Text { text: root.aero-glass-status; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; wrap: word-wrap; }
                                         CheckBox { text: "Windows Mica window frame"; checked <=> root.mica-enabled; enabled: root.mica-supported; toggled => { root.settings-changed(); } }
                                         CheckBox { text: "Transparent window (Aero alpha)"; checked <=> root.glass-enabled; toggled => { root.settings-changed(); } }
-                                        Text { text: "Glass opacity: " + root.glass-opacity-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
-                                        DragSlider { minimum: 60; maximum: 100; value: root.glass-opacity-percent; changed(v) => { root.glass-opacity-percent = v; root.settings-changed(); } }
+                                        Text { text: "Window opacity: " + root.glass-opacity-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                        DragSlider { minimum: 40; maximum: 100; value: root.glass-opacity-percent; changed(v) => { root.glass-opacity-percent = v; root.settings-changed(); } }
+                                        Text { text: "Applies to the entire window, including controls; may interfere with Mica."; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; wrap: word-wrap; }
                                         CheckBox { text: "Windows 7-inspired light shafts"; checked <=> root.shafts-enabled; toggled => { root.settings-changed(); } }
-                                        Text { text: "Shaft strength: " + root.shaft-strength-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                        Text { text: "Light shaft intensity: " + root.shaft-strength-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
                                         DragSlider { minimum: 0; maximum: 100; value: root.shaft-strength-percent; changed(v) => { root.shaft-strength-percent = v; root.settings-changed(); } }
-                                        Text { text: "Background blur: " + root.glass-blur + " px"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
-                                        DragSlider { minimum: 0; maximum: 30; value: root.glass-blur; changed(v) => { root.glass-blur = v; root.settings-changed(); } }
-                                        Text { text: "Edge refraction: " + root.glass-edges-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                        Text { text: "Simulated background blur: " + root.glass-blur + " px"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                        DragSlider { minimum: 0; maximum: 24; value: root.glass-blur; changed(v) => { root.glass-blur = v; root.settings-changed(); } }
+                                        Text { text: "Simulated edge refraction: " + root.glass-edges-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
                                         DragSlider { minimum: 0; maximum: 100; value: root.glass-edges-percent; changed(v) => { root.glass-edges-percent = v; root.settings-changed(); } }
                                         if root.show-linux-setup: VerticalBox {
                                             spacing: 6px;
@@ -2649,18 +2935,33 @@ export component StudioShell inherits Window {
                                         }
                                     }
 
-                                    if root.settings-category-index == 1: VerticalBox {
-                                        spacing: 6px;
-                                        Text { text: "Playback output and CD playback options (wired from C++ bridge)."; color: Theme.text-muted; wrap: word-wrap; font-size: 12px * Theme.ui-scale; }
-                                        CheckBox { text: "Exclusive WASAPI / direct ALSA output"; toggled => { root.settings-changed(); } }
-                                        CheckBox { text: "Enable 10-band equalizer on shared output"; toggled => { root.settings-changed(); } }
+                                    if root.settings-category-index >= 1 && root.settings-category-index <= 6: VerticalBox {
+                                        spacing: 4px;
+                                        for toggle in root.category-toggles: CheckBox {
+                                            text: toggle.label;
+                                            checked: toggle.checked;
+                                            toggled => { root.setting-toggled(toggle.key, self.checked); }
+                                        }
                                     }
 
-                                    if root.settings-category-index == 2: VerticalBox {
+                                    if root.settings-category-index == 5: VerticalBox {
                                         spacing: 6px;
-                                        CheckBox { text: "Automatically look up CD metadata and cover art online"; toggled => { root.settings-changed(); } }
-                                        CheckBox { text: "C2 error pointers for ripping"; toggled => { root.settings-changed(); } }
-                                        CheckBox { text: "Embed cover art in ripped .7ZLAF"; toggled => { root.settings-changed(); } }
+                                        Text { text: "Discogs token"; color: Theme.text-primary; font-weight: 600; }
+                                        LineEdit {
+                                            text <=> root.discogs-token;
+                                            input-type: password;
+                                            placeholder-text: "Personal access token from discogs.com/settings/developers";
+                                            horizontal-stretch: 1;
+                                            edited(value) => { root.discogs-token-edited(value); }
+                                        }
+                                        Text {
+                                            text: root.discogs-token == ""
+                                                ? "No token: Discogs is skipped in automatic lookups and unavailable in Manual online search."
+                                                : "Discogs is searched alongside MusicBrainz and iTunes (rate-limited to 60 requests per minute). The token is stored in settings.json.";
+                                            color: Theme.text-muted;
+                                            font-size: 11px * Theme.ui-scale;
+                                            wrap: word-wrap;
+                                        }
                                     }
 
                                     if root.settings-category-index == 3: VerticalBox {
@@ -2682,30 +2983,41 @@ export component StudioShell inherits Window {
                                             font-size: 12px * Theme.ui-scale;
                                             wrap: word-wrap;
                                         }
-                                        CheckBox { text: "Write sidecar cover art during conversion"; toggled => { root.settings-changed(); } }
-                                    }
-
-                                    if root.settings-category-index == 4: VerticalBox {
-                                        spacing: 6px;
-                                        CheckBox { text: "Override tags from folder names"; toggled => { root.settings-changed(); } }
-                                        CheckBox { text: "Online lookup for missing artwork"; toggled => { root.settings-changed(); } }
-                                    }
-
-                                    if root.settings-category-index == 5: VerticalBox {
-                                        spacing: 6px;
-                                        CheckBox { text: "Apply tag fields when saving metadata copy"; toggled => { root.settings-changed(); } }
-                                        CheckBox { text: "Apply artwork when saving metadata copy"; toggled => { root.settings-changed(); } }
                                     }
 
                                     if root.settings-category-index == 6: VerticalBox {
                                         spacing: 6px;
-                                        Text { text: "Session diagnostics (C++ populates log views)."; color: Theme.text-muted; wrap: word-wrap; font-size: 12px * Theme.ui-scale; }
-                                        CheckBox { text: "Verbose logging"; toggled => { root.settings-changed(); } }
-                                        CheckBox { text: "Auto-export diagnostics on exit"; toggled => { root.settings-changed(); } }
                                         HorizontalBox {
                                             spacing: 8px;
-                                            Button { text: "Clear diagnostics log"; }
-                                            Button { text: "Export now"; }
+                                            alignment: start;
+                                            Button { text: "Clear diagnostics log"; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-clear-diagnostics(); } }
+                                            Button { text: "Export now"; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-export-diagnostics(); } }
+                                        }
+                                        if root.diagnostics-status != "": Text { text: root.diagnostics-status; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; wrap: word-wrap; }
+                                        diag-log := Rectangle {
+                                            height: 220px * Theme.ui-scale;
+                                            background: Theme.input-bg;
+                                            border-width: 1px;
+                                            border-color: Theme.steel-border;
+                                            border-radius: 4px;
+                                            clip: true;
+                                            ScrollView {
+                                                width: 100%;
+                                                height: 100%;
+                                                VerticalBox {
+                                                    width: max(120px, diag-log.width - 20px);
+                                                    padding: 6px;
+                                                    alignment: start;
+                                                    Text {
+                                                        text: root.diagnostics-log-text == "" ? "No diagnostics recorded yet." : root.diagnostics-log-text;
+                                                        color: Theme.input-fg;
+                                                        font-family: "monospace";
+                                                        font-size: 11px * Theme.ui-scale;
+                                                        wrap: word-wrap;
+                                                        width: parent.width;
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
 
@@ -2761,10 +3073,12 @@ export component StudioShell inherits Window {
                             color: Theme.accent;
                             font-size: 11px * Theme.ui-scale;
                             wrap: word-wrap;
+                            vertical-stretch: 0;
                         }
                         HorizontalBox {
                             spacing: 8px;
                             alignment: start;
+                            vertical-stretch: 0;
                             Button { text: "About 7ZLAF Studio"; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.open-about(); } }
                             Button { text: root.changelog-action-label; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.open-changelog(); } }
                             Button { text: "Reset all settings..."; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.request-reset-settings(); } }
@@ -2827,12 +3141,12 @@ export component StudioShell inherits Window {
     }
 
     if root.about-visible: about-dialog := CenteredDialog {
-        title: "About 7ZLAF Studio";
+        property <bool> wide: about-dialog.body-width >= 600px * Theme.ui-scale;
         HorizontalBox {
-            spacing: 12px;
+            spacing: 12px * Theme.ui-scale;
+            padding: 0px;
             alignment: start;
             vertical-stretch: 0;
-            width: about-dialog.body-width;
             Image {
                 source: BrandAssets.app-logo;
                 width: 64px * Theme.ui-scale;
@@ -2840,18 +3154,49 @@ export component StudioShell inherits Window {
                 image-fit: contain;
                 accessible-label: "7ZLAF Studio logo";
             }
-            Text {
-                text: "7ZLAF Studio " + root.version-label + " — native C++23 (Slint)";
-                color: Theme.text-primary;
-                font-weight: 600;
-                wrap: word-wrap;
-                vertical-alignment: center;
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px * Theme.ui-scale;
                 horizontal-stretch: 1;
+                Text {
+                    text: "About 7ZLAF Studio";
+                    color: Theme.text-title;
+                    font-size: 17px * Theme.ui-scale;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Native C++23 beta build (Slint interface)";
+                    color: Theme.text-primary;
+                    font-size: 12px * Theme.ui-scale;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Version: " + root.version-label;
+                    color: Theme.accent;
+                    font-size: 12px * Theme.ui-scale;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
             }
+        }
+        Text {
+            text: root.version-label + ": native C11/C++23 Slint build over in-process lib7zlaf with responsive player and full-screen controls, parallel V6 encoding, direct .7ZLAF CD ripping and configurable CD loading without autoplay.";
+            color: Theme.text-muted;
+            font-size: 12px * Theme.ui-scale;
+            wrap: word-wrap;
+            vertical-stretch: 0;
+        }
+        Text {
+            text: root.settings-status-line;
+            color: Theme.text-muted;
+            font-size: 11px * Theme.ui-scale;
+            wrap: word-wrap;
+            vertical-stretch: 0;
         }
         Rectangle {
             vertical-stretch: 1;
-            min-height: 80px;
+            min-height: 120px * Theme.ui-scale;
             background: Theme.input-bg;
             border-width: 1px;
             border-color: Theme.steel-border;
@@ -2860,72 +3205,91 @@ export component StudioShell inherits Window {
             ScrollView {
                 width: 100%;
                 height: 100%;
-                VerticalBox {
+                VerticalLayout {
                     width: max(80px, about-dialog.body-width - 28px);
-                    padding: 8px * Theme.ui-scale;
-                    spacing: 8px * Theme.ui-scale;
+                    padding: 10px * Theme.ui-scale;
+                    spacing: 6px * Theme.ui-scale;
                     alignment: start;
                     Text {
-                        text: root.settings-status-line;
-                        color: Theme.text-muted;
-                        font-size: 12px * Theme.ui-scale;
+                        text: "C++23 beta, release candidate and preview history";
+                        color: Theme.text-title;
+                        font-size: 14px * Theme.ui-scale;
+                        font-weight: 700;
                         wrap: word-wrap;
-                        width: parent.width;
                     }
-                    Text { text: "Release history"; color: Theme.accent; font-weight: 600; width: parent.width; }
-                    Text {
-                        text: root.about-history-text;
-                        color: Theme.text-primary;
-                        font-size: 12px * Theme.ui-scale;
-                        wrap: word-wrap;
-                        width: parent.width;
-                    }
-                    Text { text: "AI Disclosure"; color: Theme.accent; font-weight: 600; width: parent.width; }
+                    for note in root.about-history: ReleaseNoteCard { note: note; compact: true; }
+                    Rectangle { height: 1px; background: Theme.steel-border; }
+                    Text { text: "AI Disclosure"; color: Theme.text-title; font-size: 14px * Theme.ui-scale; font-weight: 700; }
                     Text {
                         text: root.about-ai-text;
                         color: Theme.text-primary;
                         font-size: 12px * Theme.ui-scale;
                         wrap: word-wrap;
-                        width: parent.width;
                     }
-                    Text { text: "Licences"; color: Theme.accent; font-weight: 600; width: parent.width; }
+                    Rectangle { height: 1px; background: Theme.steel-border; }
+                    Text { text: "Licences"; color: Theme.text-title; font-size: 14px * Theme.ui-scale; font-weight: 700; }
                     Text {
                         text: root.about-license-text;
                         color: Theme.text-primary;
                         font-size: 12px * Theme.ui-scale;
                         wrap: word-wrap;
-                        width: parent.width;
                     }
                 }
             }
         }
-        HorizontalBox {
-            spacing: 10px;
+        // Explicit AboutSlint size overrides its preferred 100% width/height, which
+        // otherwise expands to the whole window and covers the dialog controls.
+        if about-dialog.wide: HorizontalBox {
+            spacing: 12px * Theme.ui-scale;
+            padding: 0px;
             alignment: start;
             vertical-stretch: 0;
-            // Explicit size overrides AboutSlint's preferred 100% width/height, which
-            // otherwise expands to the whole window and covers the dialog controls.
             AboutSlint {
-                width: 220px * Theme.ui-scale;
-                height: 78px * Theme.ui-scale;
+                width: 200px * Theme.ui-scale;
+                height: 96px * Theme.ui-scale;
                 horizontal-stretch: 0;
                 vertical-stretch: 0;
             }
-            VerticalBox {
+            VerticalLayout {
                 alignment: center;
-                spacing: 4px;
+                spacing: 8px * Theme.ui-scale;
                 horizontal-stretch: 1;
-                vertical-stretch: 0;
                 Text {
                     text: "Built with Slint Royalty-Free Desktop 2.0 — 7ZLAF Studio is MIT licensed.";
                     color: Theme.text-muted;
                     font-size: 12px * Theme.ui-scale;
                     wrap: word-wrap;
                 }
+                CreditsRow { mark-size: 36px; }
             }
         }
+        if !about-dialog.wide: VerticalLayout {
+            spacing: 8px * Theme.ui-scale;
+            vertical-stretch: 0;
+            HorizontalBox {
+                spacing: 10px * Theme.ui-scale;
+                padding: 0px;
+                alignment: start;
+                AboutSlint {
+                    width: 180px * Theme.ui-scale;
+                    height: 96px * Theme.ui-scale;
+                    horizontal-stretch: 0;
+                    vertical-stretch: 0;
+                }
+                Text {
+                    text: "Built with Slint Royalty-Free Desktop 2.0 — 7ZLAF Studio is MIT licensed.";
+                    color: Theme.text-muted;
+                    font-size: 12px * Theme.ui-scale;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+            }
+            CreditsRow { mark-size: 32px; }
+        }
         HorizontalBox {
-            spacing: 8px;
+            spacing: 8px * Theme.ui-scale;
+            padding: 0px;
             alignment: start;
             vertical-stretch: 0;
             Button { text: root.changelog-action-label; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.open-changelog(); } }
@@ -2941,10 +3305,88 @@ export component StudioShell inherits Window {
     }
 
     if root.changelog-visible: changelog-dialog := CenteredDialog {
-        title: "7ZLAF Studio — Full change log";
+        HorizontalBox {
+            spacing: 12px * Theme.ui-scale;
+            padding: 0px;
+            alignment: start;
+            vertical-stretch: 0;
+            Image {
+                source: BrandAssets.app-logo;
+                width: 48px * Theme.ui-scale;
+                height: 48px * Theme.ui-scale;
+                image-fit: contain;
+                accessible-label: "7ZLAF Studio logo";
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px * Theme.ui-scale;
+                horizontal-stretch: 1;
+                Text {
+                    text: "7ZLAF Studio — Full change log";
+                    color: Theme.text-title;
+                    font-size: 17px * Theme.ui-scale;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.changelog-summary;
+                    color: Theme.text-muted;
+                    font-size: 11px * Theme.ui-scale;
+                    wrap: word-wrap;
+                }
+            }
+            if changelog-dialog.body-width >= 560px * Theme.ui-scale: HorizontalLayout {
+                spacing: 6px * Theme.ui-scale;
+                alignment: end;
+                horizontal-stretch: 0;
+                Image {
+                    source: BrandAssets.enlanda-logo;
+                    width: 40px * Theme.ui-scale;
+                    height: 40px * Theme.ui-scale;
+                    image-fit: contain;
+                    accessible-label: "ENLANDA logo";
+                }
+                Image {
+                    source: BrandAssets.acehercules-logo;
+                    width: 40px * Theme.ui-scale;
+                    height: 40px * Theme.ui-scale;
+                    image-fit: contain;
+                    accessible-label: "AceHercules1196 logo";
+                }
+            }
+        }
+        HorizontalBox {
+            spacing: 8px * Theme.ui-scale;
+            padding: 0px;
+            alignment: start;
+            vertical-stretch: 0;
+            Text {
+                text: "Show";
+                color: Theme.text-muted;
+                font-size: 12px * Theme.ui-scale;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: ["All releases", "Studio C++ builds", "Classic player history"];
+                current-index <=> root.changelog-filter-index;
+                min-width: 200px * Theme.ui-scale;
+                horizontal-stretch: 0;
+                selected(value) => { root.request-changelog-filter(root.changelog-filter-index); }
+            }
+            Text {
+                text: root.changelog-source == ""
+                    ? "Offline HTML page not found next to the application."
+                    : ("Offline page: " + root.changelog-source);
+                color: Theme.text-muted;
+                font-size: 11px * Theme.ui-scale;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
         Rectangle {
             vertical-stretch: 1;
-            min-height: 80px;
+            min-height: 120px * Theme.ui-scale;
             background: Theme.input-bg;
             border-width: 1px;
             border-color: Theme.steel-border;
@@ -2953,32 +3395,24 @@ export component StudioShell inherits Window {
             ScrollView {
                 width: 100%;
                 height: 100%;
-                VerticalBox {
+                VerticalLayout {
                     width: max(80px, changelog-dialog.body-width - 28px);
-                    padding: 10px * Theme.ui-scale;
-                    spacing: 8px * Theme.ui-scale;
+                    padding: 12px * Theme.ui-scale;
+                    spacing: 4px * Theme.ui-scale;
                     alignment: start;
-                    Text {
-                        text: root.changelog-source == ""
-                            ? "In-app release notes. The offline HTML page was not found next to the application."
-                            : ("Offline page: " + root.changelog-source);
+                    if root.changelog-notes.length == 0: Text {
+                        text: "No release notes were found in this build.";
                         color: Theme.text-muted;
-                        font-size: 11px * Theme.ui-scale;
-                        wrap: word-wrap;
-                        width: parent.width;
-                    }
-                    Text {
-                        text: root.changelog-text;
-                        color: Theme.text-primary;
                         font-size: 12px * Theme.ui-scale;
                         wrap: word-wrap;
-                        width: parent.width;
                     }
+                    for note in root.changelog-notes: ReleaseNoteCard { note: note; }
                 }
             }
         }
         HorizontalBox {
-            spacing: 8px;
+            spacing: 8px * Theme.ui-scale;
+            padding: 0px;
             alignment: start;
             vertical-stretch: 0;
             Button { text: "Open HTML change log"; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.request-open-changelog-file(); } }

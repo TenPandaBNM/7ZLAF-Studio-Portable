@@ -253,8 +253,7 @@ void bind_cd_rip_controls(
     zlaf::studio::SettingsStore &store,
     zlaf::studio::UiDispatcher &dispatcher,
     std::function<void()> on_queue_changed,
-    std::function<void(const std::string &device)> on_disc_ejected,
-    std::function<void *()> owner_hwnd
+    std::function<void(const std::string &device)> on_disc_ejected
 ) {
     const std::string saved_mode = store.get_string("cd/read_mode", "secure");
     ui->set_cd_read_mode_index(zlaf::studio::ascii_iequals(saved_mode, "fast") ? 1 : 0);
@@ -291,22 +290,6 @@ void bind_cd_rip_controls(
     sync_profile_selectable(*ui, store);
 
     ui->on_request_cd_rip_options_changed([&ui, &store]() mutable {
-        persist_cd_rip_options(*ui, store);
-    });
-    ui->on_request_cd_rip_browse_output([&ui, &store, owner_hwnd]() mutable {
-        if (ui->get_cd_rip_busy()) {
-            return;
-        }
-        const std::string folder = zlaf::studio::platform::pick_folder_win32(
-            owner_hwnd ? owner_hwnd() : nullptr,
-            "Save ripped tracks",
-            ss(ui->get_cd_output_folder())
-        );
-        if (folder.empty()) {
-            ui->set_status_text(slint::SharedString("Output folder browse cancelled"));
-            return;
-        }
-        ui->set_cd_output_folder(slint::SharedString(folder));
         persist_cd_rip_options(*ui, store);
     });
     ui->on_request_cd_rip_toggle([&ui](int index) mutable {

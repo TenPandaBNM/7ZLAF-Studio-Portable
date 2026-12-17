@@ -123,6 +123,17 @@ export global Theme {
     // Extra logical UI scale on top of Slint/OS scale-factor (1.0 = 100% / Auto).
     in-out property <float> ui-scale: 1.0;
 
+    // Vista/7-style glass: when the OS composites translucent pixels (DWM glass sheet +
+    // blur-behind on Windows, a compositor on Linux), chrome bands are tinted at
+    // chrome-alpha so the blurred desktop shows through; content stays near-opaque.
+    in-out property <bool> glass-chrome: false;
+    in-out property <float> chrome-alpha: 1.0;
+    in-out property <float> content-alpha: 1.0;
+    in-out property <float> panel-alpha: 1.0;
+    // Simulated edge refraction 0..1: brightens card / orb rims toward the glass highlight.
+    in-out property <float> edge-strength: 0.6;
+    in-out property <color> glass-highlight: #9fdcff;
+
     public function apply-dark() {
         Theme.art-tinted = false;
         Theme.dark = true;

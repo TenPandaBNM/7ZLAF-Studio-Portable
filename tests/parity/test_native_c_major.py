@@ -118,7 +118,7 @@ def _load_manifest() -> dict:
 
 class NativeCMajorParityTests(unittest.TestCase):
     def test_native_version_and_v6_labels(self):
-        self.assertEqual(native_version(), "0.0.6.1-beta6")
+        self.assertEqual(native_version(), "0.0.6.1-beta7")
         for bid, label in ENCODER_BACKEND_LABELS.items():
             budget = resolve_native_worker_budget(
                 bid,

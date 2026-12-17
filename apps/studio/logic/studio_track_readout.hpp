@@ -48,7 +48,15 @@ bool try_claim_optical_drive(
 );
 void release_optical_drive(std::string_view device, std::string_view owner);
 
-/* Online metadata search, MusicBrainz DiscID lookup, and tag/art inspection */
+/**
+ * Discogs personal access token (Settings > Metadata). Empty disables the "discogs"
+ * provider and drops Discogs from "auto" / "cd_all". Never logged.
+ */
+void set_discogs_user_token(std::string_view token);
+bool discogs_token_configured();
+
+/* Online metadata search, MusicBrainz DiscID lookup, and tag/art inspection.
+   provider: "musicbrainz", "itunes", "discogs", "auto" (all three), "cd_toc", "cd_all". */
 std::vector<OnlineMetadataCandidate> search_online_metadata(
     std::string_view query,
     std::string_view mode,

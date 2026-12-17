@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 634 634" width="634" height="634">
+  <title>AceHercules1196</title>
+  <circle cx="316.5" cy="316.5" r="312.2" fill="#af951e"/>
+  <g fill="none" stroke="#000" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10">
+    <path d="M10.1 403.5 L55.5 312.95 L182 28.95 L599.75 454.6" stroke-width="10.68"/>
+    <path d="M326.8 0 L348.1 632" stroke-width="10.68"/>
+    <path d="M549.85 102 V531" stroke-width="11.3"/>
+    <path d="M0 330.4 L634 316.8" stroke-width="10.6"/>
+  </g>
+  <g fill="none" stroke="#000" stroke-width="9.12" stroke-linecap="butt" stroke-linejoin="miter">
+    <path d="M163.5 251 Q122.75 287.25 157.25 323"/>
+    <path d="M276 251.5 H236.25 V323 M236.25 288.75 H276"/>
+    <path d="M351.5 321 V377.25 H376 M351.5 352.25 H376"/>
+    <path d="M394.75 321 V382.75 M394.75 326.5 H417.25 C440.25 326.5 440.25 355 417.25 355 H394.75 M420 353 L441.75 382.5"/>
+    <path d="M468 325.75 Q436 357.75 471 385.5"/>
+  </g>
+  <circle cx="316.5" cy="316.5" r="312.2" fill="none" stroke="#000" stroke-width="9.5"/>
+</svg>

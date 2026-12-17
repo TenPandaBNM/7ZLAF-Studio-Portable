@@ -4,6 +4,7 @@
 #include "logic/studio_player.hpp"
 #include "logic/studio_settings.hpp"
 #include "logic/studio_types.hpp"
+#include "platform/win_platform_bridge.hpp"
 
 #include <array>
 #include <chrono>
@@ -67,6 +68,30 @@ private:
     int finger_id_ = 0;
 };
 
+/**
+ * Settings > Appearance. Keys stay on the rc1/Qt names (appearance/mica, glass/...) so
+ * existing settings.json files carry over; aero_glass is the Vista/7 DWM glass chrome.
+ */
+struct AppearanceSettings {
+    bool mica = true;
+    bool transparent_window = false;   /* glass/enabled: whole-window alpha */
+    int window_opacity_percent = 94;   /* glass/opacity, [40, 100] */
+    bool light_shafts = true;          /* glass/shafts */
+    int shaft_intensity_percent = 55;  /* glass/shaft_strength, [0, 100] */
+    int background_blur_px = 8;        /* glass/blur, [0, 24] */
+    int edge_refraction_percent = 60;  /* glass/edges, [0, 100] */
+    bool aero_glass = true;            /* appearance/aero_glass */
+    int glass_intensity_percent = 62;  /* appearance/aero_glass_intensity, [20, 95] */
+
+    void clamp() noexcept;
+};
+
+/** Settings > Diagnostics (Qt placeholders/... keys so both frontends agree). */
+struct DiagnosticsSettings {
+    bool verbose = false;      /* placeholders/verbose_logging_var */
+    bool auto_export = false;  /* placeholders/export_logs_var */
+};
+
 /** Resolve settings.json and surface status for the Slint shell (Phase 0/1). */
 struct ShellModel {
     zlaf::studio::SettingsStore store;
@@ -87,6 +112,12 @@ struct ShellModel {
     std::string color_theme() const;
     void set_color_theme(std::string_view theme);
 
+    AppearanceSettings appearance() const;
+    void set_appearance(AppearanceSettings settings);
+
+    DiagnosticsSettings diagnostics() const;
+    void set_diagnostics(const DiagnosticsSettings &settings);
+
     bool xdg_installed() const;
     bool show_linux_setup_controls() const;
     bool should_show_first_run(bool force = false) const;
@@ -104,10 +135,47 @@ std::string path_display(const std::filesystem::path &path);
 /** Clamp preferred min window size to the primary monitor work area when known. */
 void clamp_shell_min_size(int &min_width, int &min_height);
 
-/** Native multi-select open-file dialog for supported audio extensions (Win32 COM; empty elsewhere). */
+/**
+ * Supported audio globs. Each extension is listed lower- and upper-case because GTK and
+ * Qt file filters on Linux are case-sensitive.
+ */
+std::vector<zlaf::studio::platform::FileDialogFilter> audio_open_filters();
+std::vector<zlaf::studio::platform::FileDialogFilter> image_open_filters();
+std::vector<zlaf::studio::platform::FileDialogFilter> zlaf_file_filters();
+
+/**
+ * Win32 COM dialogs are modal on the UI thread and pump messages themselves. Linux
+ * helper processes block, so callers run them on a worker and post the result back.
+ */
+bool file_dialogs_run_on_worker() noexcept;
+
+/** True when a native picker exists (Win32 always; Linux needs zenity/kdialog/yad/qarma). */
+bool native_file_dialog_available() noexcept;
+
+/** Shown instead of a silent no-op when no picker helper is installed. */
+std::string file_dialog_unavailable_hint();
+
+/** Cross-platform pickers (Win32 COM or Linux helper). Empty on cancel. */
+std::vector<std::string> pick_open_paths(
+    void *owner_hwnd,
+    std::string_view title,
+    std::string_view initial_dir,
+    const std::vector<zlaf::studio::platform::FileDialogFilter> &filters,
+    bool allow_multiple
+);
+std::string pick_folder_path(void *owner_hwnd, std::string_view title, std::string_view initial_dir);
+std::string pick_save_path(
+    void *owner_hwnd,
+    std::string_view title,
+    std::string_view initial_path,
+    std::string_view default_ext,
+    const std::vector<zlaf::studio::platform::FileDialogFilter> &filters
+);
+
+/** Multi-select open dialog for supported audio extensions. */
 std::vector<std::string> pick_audio_files(void *owner_hwnd = nullptr);
 
-/** Native folder picker for Add folder (Win32 COM; empty elsewhere). */
+/** Folder picker for Add folder. */
 std::string pick_audio_folder(void *owner_hwnd = nullptr);
 
 /** Build queue row labels from AudioQueue items (display_name). */
@@ -180,7 +248,7 @@ struct OnlineTagFields {
     bool has_artwork = false;
 };
 
-/** "musicbrainz" (default, TLS-pinned) or "itunes". */
+/** 0 "musicbrainz" (default, TLS-pinned), 1 "itunes", 2 "discogs" (needs a Settings token). */
 std::string_view online_metadata_provider_id(int provider_index) noexcept;
 
 /** Artist, album, then title, skipping blanks. Used to pre-fill the search box. */
