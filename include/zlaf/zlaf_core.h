@@ -1008,6 +1008,21 @@ ZLAF_API int zlaf_https_get_mb_caa(
     size_t err_cap
 );
 
+/** HTTPS GET sending `Authorization: <authorization>` (e.g. "Discogs token=...") to `pinned_host`
+    only. Redirects are refused so the credential never reaches another host, and the value is
+    never echoed into err_out. Values containing control characters are rejected. */
+ZLAF_API int zlaf_https_get_authorized(
+    const char *https_url,
+    const char *pinned_host,
+    const char *authorization,
+    uint32_t timeout_ms,
+    uint8_t **out_body,      /* Freed via zlaf_free_buffer */
+    size_t *out_len,
+    uint32_t *out_http_status,
+    char *err_out,
+    size_t err_cap
+);
+
 ZLAF_API int zlaf_lookup_musicbrainz_discid(
     const char *disc_id,
     int32_t expected_track_count,

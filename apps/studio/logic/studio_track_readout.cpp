@@ -1478,31 +1478,75 @@ bool discogs_rate_limit_wait(CancellationToken &cancel) {
     return !cancel.is_cancelled();
 }
 
-/* GET https://api.discogs.com<path>. The token travels as a query parameter (Discogs supports
-   ?token=) and is scrubbed from any error text. */
+/* Push the shared next-request slot out after HTTP 429 so every Discogs caller backs off. */
+void discogs_defer(std::chrono::milliseconds delay) {
+    std::lock_guard<std::mutex> lock(g_discogs_mutex);
+    g_discogs_next_allowed = std::max(g_discogs_next_allowed, std::chrono::steady_clock::now() + delay);
+}
+
+/* GET https://api.discogs.com<path>. The token travels only in the
+   "Authorization: Discogs token=..." header to the pinned api.discogs.com host (never in the URL,
+   never across a redirect). HTTP 429 is retried twice after a cancellable backoff; 401/403 fail
+   fast with a token hint. */
 std::vector<uint8_t> discogs_get(
     const std::string &path_and_query,
     const std::string &token,
     CancellationToken &cancel,
-    std::string *err_out
+    std::string *err_out,
+    uint32_t *http_status_out = nullptr
 ) {
-    if (!discogs_rate_limit_wait(cancel)) return {};
-    const std::string url = "https://api.discogs.com" + path_and_query +
-                            (path_and_query.find('?') == std::string::npos ? "?" : "&") +
-                            "token=" + url_encode_component(token);
+    constexpr int kMaxAttempts = 3;
+    const std::string url = "https://api.discogs.com" + path_and_query;
+    const std::string authorization = "Discogs token=" + token;
+    uint32_t status = 0;
     std::string err;
-    auto bytes = https_get_bytes(url, 12000, &err);
-    if (bytes.empty() && err_out) {
-        const std::string encoded = url_encode_component(token);
-        for (const std::string &secret : {token, encoded}) {
-            if (secret.empty()) continue;
-            for (size_t pos = err.find(secret); pos != std::string::npos; pos = err.find(secret, pos)) {
-                err.replace(pos, secret.size(), "***");
+    for (int attempt = 1; attempt <= kMaxAttempts; ++attempt) {
+        if (!discogs_rate_limit_wait(cancel)) return {};
+        uint8_t *body = nullptr;
+        size_t len = 0;
+        char cerr[512]{};
+        status = 0;
+        const int rc = zlaf_https_get_authorized(
+            url.c_str(), "api.discogs.com", authorization.c_str(), 15000u, &body, &len, &status, cerr, sizeof(cerr)
+        );
+        std::vector<uint8_t> out;
+        if (body && len > 0) out.assign(body, body + len);
+        if (body) zlaf_free_buffer(body);
+        if (rc == ZLAF_OK && status >= 200u && status < 300u) {
+            if (http_status_out) *http_status_out = status;
+            return out;
+        }
+        if (rc == ZLAF_OK && status == 429u && attempt < kMaxAttempts) {
+            // Discogs throttles over a 60 s moving window.
+            discogs_defer(std::chrono::seconds(10 * attempt));
+            continue;
+        }
+        if (rc != ZLAF_OK) {
+            err = cerr[0] ? std::string(cerr) : std::string("request failed");
+        } else if (status == 401u || status == 403u) {
+            err = "the personal access token was rejected (HTTP " + std::to_string(status) +
+                  "); check Settings > Metadata > Discogs token.";
+        } else if (status == 429u) {
+            err = "rate limit reached (HTTP 429); try again in a minute.";
+        } else {
+            err = "request failed (HTTP " + std::to_string(status) + ").";
+        }
+        break;
+    }
+    if (http_status_out) *http_status_out = status;
+    if (err_out) {
+        if (!token.empty()) {
+            for (size_t pos = err.find(token); pos != std::string::npos; pos = err.find(token, pos)) {
+                err.replace(pos, token.size(), "***");
             }
         }
-        *err_out = "Discogs: " + (err.empty() ? std::string("request failed") : err);
+        *err_out = "Discogs: " + err;
     }
-    return bytes;
+    return {};
+}
+
+bool discogs_status_is_terminal(uint32_t status) {
+    return status == 401u || status == 403u || status == 429u;
 }
 
 std::string json_scalar_text(const JsonValue &v) {
@@ -1816,17 +1860,26 @@ std::vector<OnlineMetadataCandidate> search_online_metadata(
             path += "&track=" + url_encode_component(qmeta.title);
         }
         std::string err;
-        auto raw = discogs_get(path, discogs_token, cancel, &err);
-        if (raw.empty() && (qmeta.artist[0] || qmeta.album[0] || qmeta.title[0]) && !cancel.is_cancelled()) {
-            raw = discogs_get("/database/search?type=release&per_page=10&q=" + url_encode_component(term),
-                              discogs_token, cancel, &err);
-        }
-        if (raw.empty()) {
-            if (prov == "discogs" && !err.empty() && !cancel.is_cancelled()) throw std::runtime_error(err);
-            return;
-        }
+        uint32_t status = 0;
+        auto search = [&](const std::string &p, JsonValue &out) {
+            const auto raw = discogs_get(p, discogs_token, cancel, &err, &status);
+            return !raw.empty() &&
+                   parse_json(std::string_view(reinterpret_cast<const char *>(raw.data()), raw.size()), out) &&
+                   out.is_object();
+        };
         JsonValue doc;
-        if (!parse_json(std::string_view(reinterpret_cast<const char *>(raw.data()), raw.size()), doc) || !doc.is_object()) {
+        bool ok = search(path, doc);
+        const bool narrowed = qmeta.artist[0] || qmeta.album[0] || qmeta.title[0];
+        if (narrowed && !cancel.is_cancelled() && !discogs_status_is_terminal(status) &&
+            (!ok || doc.field("results").as_array().empty())) {
+            JsonValue loose;
+            if (search("/database/search?type=release&per_page=10&q=" + url_encode_component(term), loose)) {
+                doc = std::move(loose);
+                ok = true;
+            }
+        }
+        if (!ok) {
+            if (prov == "discogs" && !err.empty() && !cancel.is_cancelled()) throw std::runtime_error(err);
             return;
         }
         std::vector<OnlineMetadataCandidate> found;
