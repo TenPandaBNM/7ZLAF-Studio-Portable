@@ -16,10 +16,15 @@ readonly ORIGIN_PREFIX="${APP_ID##*.}"
 readonly STUDIO_PROCESS="7zlaf-studio"
 readonly LOG_NAME="7zlaf-uninstall.log"
 readonly EXIT_OK=0 EXIT_FAILURE=1 EXIT_USAGE=2
-# Test hook: relocates /opt and /usr/local so the test suite never touches the real ones.
+# Test hooks: SYSROOT relocates /opt and /usr/local; FORCE_TUI lets tests drive the menu on stdin.
 readonly SYS_ROOT="${ZLAF_UNINSTALL_SYSROOT:-}"
+readonly FORCE_TUI="${ZLAF_UNINSTALL_FORCE_TUI:-0}"
 
-DRY_RUN=0 ASSUME_YES=0 REMOVE_APPIMAGES=0 REMOVE_SETTINGS=0
+DRY_RUN=0 ASSUME_YES=0 REMOVE_APPIMAGES=0 REMOVE_SETTINGS=0 USE_TUI="auto"
+TUI_ACTIVE=0 TUI_STTY="" TUI_KEY="" TUI_MSG=""
+BOX_TL="+" BOX_TR="+" BOX_BL="+" BOX_BR="+" BOX_H="-" BOX_V="|"
+SYM_PTR=">" SYM_BULLET="*" SYM_CHECK="X"
+C_RESET="" C_BOLD="" C_DIM="" C_REV="" C_RED="" C_GREEN="" C_YELLOW="" C_CYAN=""
 LOG_FILE=/dev/null BACKUP_DIR="" ERRORS=0 CHANGES=0
 TARGET_USER="" TARGET_HOME="" RUN_AS_TARGET=0
 CONFIG_HOME="" DATA_HOME="" CACHE_HOME="" STATE_HOME="" DESKTOP_DIR=""
@@ -39,6 +44,9 @@ installations), and the menu entries, file associations and icons registered
 for the AppImage. AppImage files, saved settings and your music files are kept
 unless you ask for them to be removed.
 
+When run in a terminal without --yes, --dry-run or --no-ui, an interactive
+keyboard menu opens automatically (arrow keys, 1-3, A, R, L, U, Q).
+
 Options:
   --dry-run            Show what would be removed without changing anything.
   -y, --yes            Do not ask for confirmation (for scripts and unattended use).
@@ -48,6 +56,8 @@ Options:
                        ~/AppImages, ~/.local/bin, ~/bin, /opt and /usr/local/bin.
   --remove-settings    Also delete saved settings and app data (~/.config/7zlaf,
                        ~/.var/app/$APP_ID, ...).
+  --ui, --tui          Open the interactive terminal menu (requires a terminal).
+  --no-ui, --cli       Use plain command-line output instead of the interactive menu.
   --version            Print the tool version.
   -h, --help           Show this help.
 
@@ -73,6 +83,8 @@ parse_args() {
       --purge) REMOVE_APPIMAGES=1 REMOVE_SETTINGS=1 ;;
       --remove-appimages) REMOVE_APPIMAGES=1 ;;
       --remove-settings) REMOVE_SETTINGS=1 ;;
+      --ui | --tui) USE_TUI="1" ;;
+      --no-ui | --cli) USE_TUI="0" ;;
       --version)
         printf '7ZLAF-Studio-Uninstall %s\n' "$TOOL_VERSION"
         exit "$EXIT_OK"
@@ -401,9 +413,18 @@ discover() {
   discover_running
 }
 
-pending_count() {
-  local n=$((${#FLATPAK_REFS[@]} + ${#FLATPAK_REMOTES[@]} + ${#DESKTOP_FILES[@]} + ${#MIME_FILES[@]} +
+core_count() {
+  printf '%s' $((${#FLATPAK_REFS[@]} + ${#FLATPAK_REMOTES[@]} + ${#DESKTOP_FILES[@]} + ${#MIME_FILES[@]} +
     ${#ICON_FILES[@]} + ${#MIMEAPPS_FILES[@]}))
+}
+
+total_found() {
+  printf '%s' $(($(core_count) + ${#APPIMAGES[@]} + ${#APPIMAGE_LINKS[@]} + ${#SETTINGS_PATHS[@]}))
+}
+
+pending_count() {
+  local n
+  n=$(core_count)
   ((REMOVE_APPIMAGES)) && n=$((n + ${#APPIMAGES[@]} + ${#APPIMAGE_LINKS[@]}))
   ((REMOVE_SETTINGS)) && n=$((n + ${#SETTINGS_PATHS[@]}))
   printf '%s' "$n"
@@ -641,6 +662,456 @@ verify() {
   fi
 }
 
+# ---- Interactive terminal GUI (zero dependencies, pure Bash + ANSI) ----------------------
+
+should_use_tui() {
+  [[ $USE_TUI == "0" ]] && return 1
+  if [[ $FORCE_TUI == "1" ]]; then
+    return 0
+  fi
+  ((ASSUME_YES)) && return 1
+  [[ $USE_TUI == "auto" ]] && ((DRY_RUN)) && return 1
+  [[ -t 0 && -t 1 && ${TERM:-dumb} != dumb ]]
+}
+
+tui_init_style() {
+  local loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
+  if [[ ${loc,,} == *utf-8* || ${loc,,} == *utf8* ]]; then
+    BOX_TL="┌" BOX_TR="┐" BOX_BL="└" BOX_BR="┘" BOX_H="─" BOX_V="│"
+    SYM_PTR="▸" SYM_BULLET="•" SYM_CHECK="✓"
+  else
+    BOX_TL="+" BOX_TR="+" BOX_BL="+" BOX_BR="+" BOX_H="-" BOX_V="|"
+    SYM_PTR=">" SYM_BULLET="*" SYM_CHECK="X"
+  fi
+  if [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-dumb} != dumb ]]; then
+    C_RESET=$'\033[0m'
+    C_BOLD=$'\033[1m'
+    C_DIM=$'\033[2m'
+    C_REV=$'\033[7m'
+    C_RED=$'\033[1;31m'
+    C_GREEN=$'\033[1;32m'
+    C_YELLOW=$'\033[1;33m'
+    C_CYAN=$'\033[1;36m'
+  else
+    C_RESET="" C_BOLD="" C_DIM="" C_REV="" C_RED="" C_GREEN="" C_YELLOW="" C_CYAN=""
+  fi
+}
+
+tui_enter() {
+  ((TUI_ACTIVE)) && return 0
+  TUI_ACTIVE=1
+  if [[ -t 0 && -t 1 ]]; then
+    TUI_STTY=$(stty -g 2>/dev/null || true)
+    stty -echo 2>/dev/null || true
+    printf '\033[?1049h\033[?25l'
+  fi
+}
+
+tui_leave() {
+  ((TUI_ACTIVE)) || return 0
+  TUI_ACTIVE=0
+  if [[ -t 0 && -t 1 ]]; then
+    printf '\033[?25h\033[?1049l'
+    if [[ -n $TUI_STTY ]]; then
+      stty "$TUI_STTY" 2>/dev/null || true
+    else
+      stty echo 2>/dev/null || true
+    fi
+  fi
+}
+
+tui_clear() {
+  if [[ -t 1 ]]; then
+    printf '\033[H\033[2J'
+  else
+    printf '\n'
+  fi
+}
+
+tui_hr() { # LEFT RIGHT
+  local line="" i
+  for ((i = 0; i < 66; i++)); do line+="$BOX_H"; done
+  printf '%s%s%s%s%s\n' "$C_CYAN" "$1" "$line" "$2" "$C_RESET"
+}
+
+tui_header() { # TITLE [RIGHT_TEXT]
+  local title=$1 right=${2:-} pad
+  pad=$((62 - ${#title} - ${#right}))
+  ((pad < 1)) && pad=1
+  tui_hr "$BOX_TL" "$BOX_TR"
+  printf '%s%s%s  %s%s%s%*s%s%s%s  %s%s%s\n' \
+    "$C_CYAN" "$BOX_V" "$C_RESET" \
+    "$C_BOLD" "$title" "$C_RESET" \
+    "$pad" "" \
+    "$C_DIM" "$right" "$C_RESET" \
+    "$C_CYAN" "$BOX_V" "$C_RESET"
+  tui_hr "$BOX_BL" "$BOX_BR"
+}
+
+tui_read_key() { # sets TUI_KEY to UP, DOWN, LEFT, RIGHT, ENTER, SPACE, ESC, PGUP, PGDN, EOF, or single char
+  local k="" k2="" k3="" k4=""
+  if ! IFS= read -rsn1 k; then
+    TUI_KEY="EOF"
+    return 1
+  fi
+  if [[ -z $k ]]; then
+    TUI_KEY="ENTER"
+    return 0
+  fi
+  if [[ $k == " " ]]; then
+    TUI_KEY="SPACE"
+    return 0
+  fi
+  if [[ $k == $'\t' ]]; then
+    TUI_KEY="DOWN"
+    return 0
+  fi
+  if [[ $k == $'\e' ]]; then
+    if IFS= read -rsn1 -t 0.05 k2; then
+      if [[ $k2 == "[" || $k2 == "O" ]]; then
+        IFS= read -rsn1 -t 0.05 k3 || true
+        case $k3 in
+          A) TUI_KEY="UP"; return 0 ;;
+          B) TUI_KEY="DOWN"; return 0 ;;
+          C) TUI_KEY="RIGHT"; return 0 ;;
+          D) TUI_KEY="LEFT"; return 0 ;;
+          5) IFS= read -rsn1 -t 0.05 k4 || true; TUI_KEY="PGUP"; return 0 ;;
+          6) IFS= read -rsn1 -t 0.05 k4 || true; TUI_KEY="PGDN"; return 0 ;;
+          Z) TUI_KEY="UP"; return 0 ;;
+          *) TUI_KEY="ESC"; return 0 ;;
+        esac
+      fi
+    fi
+    TUI_KEY="ESC"
+    return 0
+  fi
+  TUI_KEY="$k"
+  return 0
+}
+
+tui_collect_preview_lines() { # populates PREVIEW_LINES array
+  local e
+  PREVIEW_LINES=()
+  for e in "${FLATPAK_REFS[@]}"; do PREVIEW_LINES+=("Flatpak      ${e#* } (${e%% *})"); done
+  for e in "${FLATPAK_REMOTES[@]}"; do PREVIEW_LINES+=("Flatpak repo ${e#* } (${e%% *})"); done
+  for e in "${DESKTOP_FILES[@]}"; do PREVIEW_LINES+=("Menu entry   $(pretty "$e")"); done
+  for e in "${MIME_FILES[@]}"; do PREVIEW_LINES+=("File type    $(pretty "$e")"); done
+  for e in "${ICON_FILES[@]}"; do PREVIEW_LINES+=("Icon         $(pretty "$e")"); done
+  for e in "${MIMEAPPS_FILES[@]}"; do PREVIEW_LINES+=("Associations $(pretty "$e") (7ZLAF lines only)"); done
+  if ((REMOVE_APPIMAGES)); then
+    for e in "${APPIMAGES[@]}"; do PREVIEW_LINES+=("AppImage     $(pretty "$e")"); done
+    for e in "${APPIMAGE_LINKS[@]}"; do PREVIEW_LINES+=("Link         $(pretty "$e")"); done
+  fi
+  if ((REMOVE_SETTINGS)); then
+    for e in "${SETTINGS_PATHS[@]}"; do PREVIEW_LINES+=("Settings     $(pretty "$e")"); done
+  fi
+  for e in "${RUNNING_PIDS[@]}"; do PREVIEW_LINES+=("Running app  $STUDIO_PROCESS (PID $e) will be closed"); done
+}
+
+tui_preview_list() {
+  local -a PREVIEW_LINES=()
+  tui_collect_preview_lines
+  local total=${#PREVIEW_LINES[@]} page_size=12 offset=0 max_off=0 i end
+  ((total > page_size)) && max_off=$((total - page_size))
+
+  while true; do
+    tui_clear
+    tui_header "Exact Items Selected for Removal" "$total item(s)"
+    printf '\n'
+    if ((total == 0)); then
+      printf '  %sNothing is currently selected to remove.%s\n' "$C_YELLOW" "$C_RESET"
+      printf '  Go back and press 1 or 2 to include AppImages or settings.\n'
+    else
+      end=$((offset + page_size))
+      ((end > total)) && end=$total
+      for ((i = offset; i < end; i++)); do
+        printf '  %s %s\n' "$SYM_BULLET" "${PREVIEW_LINES[$i]}"
+      done
+      printf '\n  %sShowing %d-%d of %d%s\n' "$C_DIM" "$((offset + 1))" "$end" "$total" "$C_RESET"
+    fi
+    printf '\n'
+    tui_hr "$BOX_TL" "$BOX_TR"
+    printf '%s%s%s  Keys: Up/Down or PgUp/PgDn Scroll  |  Q / Esc / Enter Back      %s%s%s\n' \
+      "$C_CYAN" "$BOX_V" "$C_RESET" "$C_CYAN" "$BOX_V" "$C_RESET"
+    tui_hr "$BOX_BL" "$BOX_BR"
+
+    tui_read_key || return 0
+    case $TUI_KEY in
+      UP | k | K)
+        ((offset > 0)) && offset=$((offset - 1))
+        ;;
+      DOWN | j | J)
+        ((offset < max_off)) && offset=$((offset + 1))
+        ;;
+      PGUP | b | B)
+        offset=$((offset - page_size))
+        ((offset < 0)) && offset=0
+        ;;
+      PGDN | SPACE)
+        offset=$((offset + page_size))
+        ((offset > max_off)) && offset=$max_off
+        ;;
+      q | Q | ESC | ENTER | l | L)
+        return 0
+        ;;
+    esac
+  done
+}
+
+tui_confirm() { # returns 0 if confirmed, 1 if user goes back
+  local count ai_count st_count ai_status st_status
+  count=$(pending_count)
+  ai_count=$((${#APPIMAGES[@]} + ${#APPIMAGE_LINKS[@]}))
+  st_count=${#SETTINGS_PATHS[@]}
+
+  if ((REMOVE_APPIMAGES)); then
+    ai_status="${C_RED}WILL BE DELETED (${ai_count} item(s))${C_RESET}"
+  else
+    ai_status="${C_GREEN}KEPT SAFE${C_RESET}"
+  fi
+  if ((REMOVE_SETTINGS)); then
+    st_status="${C_RED}WILL BE DELETED (${st_count} folder(s))${C_RESET}"
+  else
+    st_status="${C_GREEN}KEPT SAFE${C_RESET}"
+  fi
+
+  while true; do
+    tui_clear
+    tui_header "Confirm Uninstall" "$TARGET_USER"
+    printf '\n'
+    printf '  %sReady to uninstall 7ZLAF Studio for %s:%s\n\n' "$C_BOLD" "$TARGET_USER" "$C_RESET"
+    printf '    %s Total items to remove : %s%d item(s)%s\n' "$SYM_BULLET" "$C_BOLD" "$count" "$C_RESET"
+    printf '    %s AppImage files        : %s\n' "$SYM_BULLET" "$ai_status"
+    printf '    %s Saved settings        : %s\n' "$SYM_BULLET" "$st_status"
+    printf '    %s Your music files      : %sSAFE (never touched)%s\n' "$SYM_BULLET" "$C_GREEN" "$C_RESET"
+    printf '\n'
+    printf '  %sPress Y to confirm and uninstall now.%s\n' "$C_RED" "$C_RESET"
+    printf '  Press N or Esc to go back to the menu.\n\n'
+    tui_hr "$BOX_TL" "$BOX_TR"
+    printf '%s%s%s  [Y] Yes, Uninstall Now       [N / Esc] Go Back to Menu          %s%s%s\n' \
+      "$C_CYAN" "$BOX_V" "$C_RESET" "$C_CYAN" "$BOX_V" "$C_RESET"
+    tui_hr "$BOX_BL" "$BOX_BR"
+
+    tui_read_key || return 1
+    case $TUI_KEY in
+      y | Y) return 0 ;;
+      n | N | ESC | q | Q) return 1 ;;
+    esac
+  done
+}
+
+tui_checkbox() { # FLAG [COLOR] [RESET_SEQ]
+  local col=${2:-$C_GREEN} rst=${3:-$C_RESET}
+  if (($1)); then
+    printf '[%s%s%s]' "$col" "$SYM_CHECK" "$rst"
+  else
+    printf '[ ]'
+  fi
+}
+
+tui_render_menu() { # CURSOR (0..5)
+  local cur=$1
+  local fp_count desk_count ai_count st_count pend
+  fp_count=$((${#FLATPAK_REFS[@]} + ${#FLATPAK_REMOTES[@]}))
+  desk_count=$((${#DESKTOP_FILES[@]} + ${#MIME_FILES[@]} + ${#ICON_FILES[@]} + ${#MIMEAPPS_FILES[@]}))
+  ai_count=$((${#APPIMAGES[@]} + ${#APPIMAGE_LINKS[@]}))
+  st_count=${#SETTINGS_PATHS[@]}
+  pend=$(pending_count)
+
+  local core_summary="None found"
+  if ((fp_count > 0 && desk_count > 0)); then
+    core_summary="$fp_count Flatpak item(s), $desk_count menu/icon/file item(s)"
+  elif ((fp_count > 0)); then
+    core_summary="$fp_count Flatpak item(s)"
+  elif ((desk_count > 0)); then
+    core_summary="$desk_count menu/icon/file item(s)"
+  fi
+
+  local ai_note st_note
+  if ((ai_count > 0)); then ai_note="(${ai_count} found)"; else ai_note="(none found)"; fi
+  if ((st_count > 0)); then st_note="(${st_count} found)"; else st_note="(none found)"; fi
+
+  local rst0=$C_RESET rst1=$C_RESET rst2=$C_RESET
+  ((cur == 0)) && rst0="${C_RESET}${C_REV}"
+  ((cur == 1)) && rst1="${C_RESET}${C_REV}"
+  ((cur == 2)) && rst2="${C_RESET}${C_REV}"
+
+  local cb1 cb2 cb3
+  cb1=$(tui_checkbox "$REMOVE_APPIMAGES" "$C_GREEN" "$rst0")
+  cb2=$(tui_checkbox "$REMOVE_SETTINGS" "$C_GREEN" "$rst1")
+  cb3=$(tui_checkbox "$DRY_RUN" "$C_YELLOW" "$rst2")
+
+  local run_label run_color
+  if ((DRY_RUN)); then
+    run_label="RUN TEST (PREVIEW ONLY, CHANGE NOTHING) ->"
+    run_color=$C_YELLOW
+  else
+    run_label="UNINSTALL NOW ->"
+    run_color=$C_RED
+  fi
+
+  tui_clear
+  tui_header "7ZLAF Studio Uninstaller (Linux)" "$TOOL_VERSION"
+  printf '  Account: %s%s%s   |   %sYour music files are NEVER deleted.%s\n\n' \
+    "$C_BOLD" "$TARGET_USER" "$C_RESET" "$C_GREEN" "$C_RESET"
+
+  printf '  %sWhat was found on this computer:%s\n' "$C_BOLD" "$C_RESET"
+  printf '   %s App & menu shortcuts : %s\n' "$SYM_BULLET" "$core_summary"
+  printf '   %s AppImage files       : %d found\n' "$SYM_BULLET" "$ai_count"
+  printf '   %s Saved settings       : %d found\n\n' "$SYM_BULLET" "$st_count"
+
+  printf '  %sOptions (press 1-3 or Space to toggle):%s\n' "$C_BOLD" "$C_RESET"
+  local idx ptr hi hi_end
+  local -a rows=(
+    "[1] $cb1 Delete AppImage files too                  $ai_note"
+    "[2] $cb2 Delete saved settings & app data too       $st_note"
+    "[3] $cb3 Test mode (preview only, change nothing)"
+    "[L] View exact list of items to remove             ($pend item(s))"
+    "[U] ${run_color}${run_label}${C_RESET}"
+    "[Q] Cancel and exit (change nothing)"
+  )
+  for idx in 0 1 2; do
+    if ((cur == idx)); then ptr="$SYM_PTR" hi="$C_REV" hi_end="$C_RESET"; else ptr=" " hi="" hi_end=""; fi
+    printf '  %s%s %s%s\n' "$hi" "$ptr" "${rows[$idx]}" "$hi_end"
+  done
+  printf '\n  %sActions:%s\n' "$C_BOLD" "$C_RESET"
+  for idx in 3 4 5; do
+    if ((cur == idx)); then ptr="$SYM_PTR" hi="$C_REV" hi_end="$C_RESET"; else ptr=" " hi="" hi_end=""; fi
+    printf '  %s%s %s%s\n' "$hi" "$ptr" "${rows[$idx]}" "$hi_end"
+  done
+
+  printf '\n'
+  local ai_word="KEPT" st_word="KEPT"
+  ((REMOVE_APPIMAGES)) && ai_word="DELETE"
+  ((REMOVE_SETTINGS)) && st_word="DELETE"
+  if ((DRY_RUN)); then
+    printf '  %sTEST MODE: Will preview %d item(s) — nothing will be deleted.%s\n' "$C_YELLOW" "$pend" "$C_RESET"
+  else
+    printf '  %sSummary:%s Will remove %s%d item(s)%s  (AppImages: %s | Settings: %s)\n' \
+      "$C_BOLD" "$C_RESET" "$C_BOLD" "$pend" "$C_RESET" "$ai_word" "$st_word"
+  fi
+  if [[ -n $TUI_MSG ]]; then
+    printf '  %s%s%s\n' "$C_YELLOW" "$TUI_MSG" "$C_RESET"
+  fi
+
+  printf '\n'
+  tui_hr "$BOX_TL" "$BOX_TR"
+  printf '%s%s%s  Keys: Up/Down Move   Space/Enter Select   1-3 Toggle            %s%s%s\n' \
+    "$C_CYAN" "$BOX_V" "$C_RESET" "$C_CYAN" "$BOX_V" "$C_RESET"
+  printf '%s%s%s        A Select All   R Reset   L List   U Uninstall   Q Quit    %s%s%s\n' \
+    "$C_CYAN" "$BOX_V" "$C_RESET" "$C_CYAN" "$BOX_V" "$C_RESET"
+  tui_hr "$BOX_BL" "$BOX_BR"
+}
+
+tui_run() { # returns 0 to proceed with removal/dry-run, 1 to exit without changes
+  tui_init_style
+  trap tui_leave EXIT
+  tui_enter
+
+  if (($(total_found) == 0)); then
+    tui_clear
+    tui_header "7ZLAF Studio Uninstaller (Linux)" "$TOOL_VERSION"
+    printf '\n'
+    printf '  %s7ZLAF Studio is not installed on this account (%s).%s\n' "$C_GREEN" "$TARGET_USER" "$C_RESET"
+    printf '  Nothing was found to remove.\n\n'
+    printf '  Press any key to exit.\n'
+    tui_read_key || true
+    tui_leave
+    info "Nothing to clean up. 7ZLAF Studio is not installed or registered for $TARGET_USER."
+    return 1
+  fi
+
+  local cur=4 # Start highlight on [U] UNINSTALL NOW so pressing Enter is effortless
+  TUI_MSG=""
+  while true; do
+    tui_render_menu "$cur"
+    TUI_MSG=""
+    if ! tui_read_key; then
+      tui_leave
+      info "Cancelled; nothing was changed."
+      return 1
+    fi
+    case $TUI_KEY in
+      UP | k | K)
+        cur=$(((cur + 5) % 6))
+        ;;
+      DOWN | j | J)
+        cur=$(((cur + 1) % 6))
+        ;;
+      1)
+        REMOVE_APPIMAGES=$((1 - REMOVE_APPIMAGES))
+        cur=0
+        ;;
+      2)
+        REMOVE_SETTINGS=$((1 - REMOVE_SETTINGS))
+        cur=1
+        ;;
+      3)
+        DRY_RUN=$((1 - DRY_RUN))
+        cur=2
+        ;;
+      a | A)
+        REMOVE_APPIMAGES=1
+        REMOVE_SETTINGS=1
+        TUI_MSG="Selected ALL (Full Clean: AppImages + Settings)."
+        ;;
+      r | R)
+        REMOVE_APPIMAGES=0
+        REMOVE_SETTINGS=0
+        DRY_RUN=0
+        TUI_MSG="Reset to safe defaults (AppImages and Settings kept)."
+        ;;
+      l | L)
+        tui_preview_list
+        ;;
+      u | U)
+        if (($(pending_count) == 0)); then
+          TUI_MSG="Nothing selected to remove. Press 1 or 2 to include leftovers, or Q to quit."
+        elif ((DRY_RUN)); then
+          tui_leave
+          return 0
+        elif tui_confirm; then
+          tui_leave
+          return 0
+        else
+          TUI_MSG="Back in menu — nothing was changed."
+        fi
+        ;;
+      q | Q | ESC)
+        tui_leave
+        info "Cancelled; nothing was changed."
+        return 1
+        ;;
+      SPACE | ENTER)
+        case $cur in
+          0) REMOVE_APPIMAGES=$((1 - REMOVE_APPIMAGES)) ;;
+          1) REMOVE_SETTINGS=$((1 - REMOVE_SETTINGS)) ;;
+          2) DRY_RUN=$((1 - DRY_RUN)) ;;
+          3) tui_preview_list ;;
+          4)
+            if (($(pending_count) == 0)); then
+              TUI_MSG="Nothing selected to remove. Press 1 or 2 to include leftovers, or Q to quit."
+            elif ((DRY_RUN)); then
+              tui_leave
+              return 0
+            elif tui_confirm; then
+              tui_leave
+              return 0
+            else
+              TUI_MSG="Back in menu — nothing was changed."
+            fi
+            ;;
+          5)
+            tui_leave
+            info "Cancelled; nothing was changed."
+            return 1
+            ;;
+        esac
+        ;;
+    esac
+  done
+}
+
 # ------------------------------------------------------------------------------------------
 
 main() {
@@ -649,15 +1120,24 @@ main() {
   log_line "=================================================================="
   log_line "7ZLAF-Studio-Uninstall $TOOL_VERSION (${BASH_SOURCE[0]})"
   log_line "arguments: ${*:-(none)}"
-  printf '7ZLAF Studio cleanup utility %s\nLog: %s\n\n' "$TOOL_VERSION" "$LOG_FILE"
 
   resolve_target
-  detail "user $TARGET_USER, home $TARGET_HOME, euid $EUID, dry-run=$DRY_RUN, remove-appimages=$REMOVE_APPIMAGES, remove-settings=$REMOVE_SETTINGS"
+  detail "user $TARGET_USER, home $TARGET_HOME, euid $EUID, dry-run=$DRY_RUN, remove-appimages=$REMOVE_APPIMAGES, remove-settings=$REMOVE_SETTINGS, ui=$USE_TUI"
   detail "config $CONFIG_HOME, data $DATA_HOME, cache $CACHE_HOME, state $STATE_HOME, desktop $DESKTOP_DIR"
   detail "targets: Flatpak $APP_ID (+ extensions), desktop entries named or labelled 7ZLAF Studio"
 
   discover
   local had_flatpak=${#FLATPAK_REFS[@]}
+  if should_use_tui; then
+    if ! tui_run; then
+      detail "exit code $EXIT_OK"
+      return "$EXIT_OK"
+    fi
+    ASSUME_YES=1
+    detail "tui selection: dry-run=$DRY_RUN, remove-appimages=$REMOVE_APPIMAGES, remove-settings=$REMOVE_SETTINGS"
+  fi
+  printf '7ZLAF Studio cleanup utility %s\nLog: %s\n\n' "$TOOL_VERSION" "$LOG_FILE"
+
   ((REMOVE_APPIMAGES)) || KEPT_APPIMAGES=("${APPIMAGES[@]}")
   ((REMOVE_SETTINGS)) || KEPT_SETTINGS=("${SETTINGS_PATHS[@]}")
   if (($(pending_count) == 0)); then

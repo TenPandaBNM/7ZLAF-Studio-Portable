@@ -191,8 +191,21 @@ EOF
 run_tool() { # ARGS... -> sets RC and OUT
   set +e
   OUT=$(env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME -u SUDO_USER \
-    -u APPIMAGE -u APPDIR HOME="$H" TMPDIR="$ROOT/tmp" PATH="$FAKE/bin:$PATH" FAKE_DIR="$FAKE" \
+    -u APPIMAGE -u APPDIR -u ZLAF_UNINSTALL_FORCE_TUI HOME="$H" TMPDIR="$ROOT/tmp" PATH="$FAKE/bin:$PATH" FAKE_DIR="$FAKE" \
     ZLAF_UNINSTALL_SYSROOT="$SYS" bash "$TOOL" "$@" </dev/null 2>&1)
+  RC=$?
+  set -e
+  printf '%s\n' "$OUT" >>"$WORK/output.log"
+}
+
+run_tui() { # KEYS [ARGS...] -> drives the interactive TUI with KEYS on stdin; sets RC and OUT
+  local keys=$1
+  shift
+  set +e
+  OUT=$(printf '%s' "$keys" | env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME -u SUDO_USER \
+    -u APPIMAGE -u APPDIR HOME="$H" TMPDIR="$ROOT/tmp" PATH="$FAKE/bin:$PATH" FAKE_DIR="$FAKE" \
+    ZLAF_UNINSTALL_SYSROOT="$SYS" ZLAF_UNINSTALL_FORCE_TUI=1 NO_COLOR=1 LANG=C \
+    bash "$TOOL" "$@" 2>&1)
   RC=$?
   set -e
   printf '%s\n' "$OUT" >>"$WORK/output.log"
@@ -310,6 +323,49 @@ desktop "$H/.local/share/applications/$APP_ID.desktop" "7ZLAF Studio" "\"$OUTSID
 run_tool --yes --remove-appimages
 check "AppImage outside home and /opt kept" exists "$OUTSIDE"
 check "remove-appimages alone keeps settings" exists "$H/.config/7zlaf/settings.json"
+
+# ---- interactive terminal GUI (TUI) ------------------------------------------------------
+setup
+before=$(snapshot)
+run_tui "q"
+check "TUI quit with q exits 0" test "$RC" -eq 0
+check "TUI quit changes nothing" test "$before" == "$(snapshot)"
+check "TUI renders header and shortcuts" output_has "7ZLAF Studio Uninstaller (Linux)"
+check "TUI cancel message printed" output_has "Cancelled; nothing was changed."
+
+setup
+before=$(snapshot)
+run_tui "123u"
+check "TUI toggle 1+2+3 (dry-run purge) exits 0" test "$RC" -eq 0
+check "TUI dry-run changes nothing" test "$before" == "$(snapshot)"
+check "TUI dry-run previews AppImages" output_has "AppImage      ~/Downloads/7ZLAF-Studio-0.0.6.1-beta8-x86_64.AppImage"
+check "TUI dry-run completes cleanly" output_has "Dry run complete; nothing was changed."
+
+setup
+before=$(snapshot)
+run_tui "lqq"
+check "TUI preview list (l) then quit exits 0" test "$RC" -eq 0
+check "TUI preview list shows exact items" output_has "Exact Items Selected for Removal"
+check "TUI preview list changes nothing" test "$before" == "$(snapshot)"
+
+setup
+before=$(snapshot)
+run_tui "aunq"
+check "TUI confirm cancel (n) then quit exits 0" test "$RC" -eq 0
+check "TUI confirm screen displayed" output_has "Confirm Uninstall"
+check "TUI confirm cancel changes nothing" test "$before" == "$(snapshot)"
+
+setup
+run_tui "auy"
+check "TUI Select All (a) + Uninstall (u) + Confirm (y) exits 0" test "$RC" -eq 0
+check "TUI full clean removed user Flatpak" not_installed "user app $APP_ID x86_64 stable"
+check "TUI full clean removed AppImage" missing "$DL_APPIMAGE"
+check "TUI full clean removed settings" missing "$H/.config/7zlaf"
+kept_unrelated
+
+run_tui "q"
+check "TUI on already-clean account exits 0" test "$RC" -eq 0
+check "TUI reports nothing found on clean account" output_has "Nothing was found to remove."
 
 if ((FAILURES)); then
   printf '\n%d check(s) failed. Tool output: %s\n' "$FAILURES" "$WORK/output.log" >&2

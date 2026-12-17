@@ -84,7 +84,7 @@ The `packaging/linux/build_linux_flatpak.sh` (targeting `org.freedesktop.Platfor
 `7ZLAF-Studio-Uninstall.sh` is the Linux counterpart of `7ZLAF-Studio-Uninstall.exe`. It removes 7ZLAF Studio from your account whether it came from the Flatpak, an AppImage, or both, and clears the menu entries and file associations that outlive a deleted AppImage.
 
 - Every Linux build ships it twice: as a release asset next to the AppImage and Flatpak (`7ZLAF-Studio-Uninstall.sh`), and inside the AppImage (`./7ZLAF-Studio-*.AppImage --uninstall [options]`). The Flatpak sandbox cannot uninstall itself, so Flatpak users run the release asset.
-- Run it as your normal user: `bash 7ZLAF-Studio-Uninstall.sh`. It lists what it found and asks before changing anything. Use `--dry-run` to preview, `--yes` for unattended runs, `--remove-appimages` and/or `--remove-settings` to also delete those, and `--purge` for both.
+- Run it as your normal user: `bash 7ZLAF-Studio-Uninstall.sh`. In a terminal, it automatically opens a built-in keyboard menu (no extra packages needed) showing what was found with single-key shortcuts (`1`–`3` to toggle AppImages, saved settings, or dry-run test mode, `A` for all, `R` to reset, `L` to preview the exact file list, `U`/Enter to uninstall, `Q`/Esc to cancel). Use `--no-ui` (or `--yes` / `--dry-run`) for plain CLI/scripted use, `--remove-appimages` and/or `--remove-settings` to also delete those, and `--purge` for both.
 - Log: `${TMPDIR:-/tmp}/7zlaf-uninstall.log`. Exit code `0` = clean, `1` = failure, `2` = bad arguments or no terminal to confirm on (use `--yes`).
 
 | Package | Removed by default | Removed only with `--purge` (or the specific flag) |
