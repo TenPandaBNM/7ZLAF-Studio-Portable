@@ -1348,23 +1348,29 @@ export component StudioShell inherits Window {
                     SidebarNav { icon: OrchidIcons.batch; label: "Batch converter"; selected: root.current-page == 4; clicked => { root.nav-to(4); } }
                     SidebarNav { icon: OrchidIcons.metadata; label: "Metadata"; selected: root.current-page == 5; clicked => { root.nav-to(5); } }
                     Rectangle { vertical-stretch: 1; background: transparent; }
-                    if root.height >= 700px * Theme.ui-scale: Rectangle {
-                        background: Theme.notice-bg;
-                        border-radius: 4px;
-                        border-width: 1px;
-                        border-color: Theme.notice-border;
-                        clip: true;
-                        VerticalBox {
-                            padding-left: 14px * Theme.ui-scale;
-                            padding-right: 14px * Theme.ui-scale;
-                            padding-top: 12px * Theme.ui-scale;
-                            padding-bottom: 14px * Theme.ui-scale;
-                            Text {
-                                text: root.sidebar-note;
-                                color: Theme.text-muted;
-                                font-size: 11px * Theme.ui-scale;
-                                wrap: word-wrap;
-                            }
+                }
+                // Positioned outside the nav layout: a window-height condition inside it would
+                // feed back into the window's own layout constraints (Slint binding loop).
+                if root.height >= 700px * Theme.ui-scale: Rectangle {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    height: note-layout.preferred-height;
+                    y: parent.height - self.height - 8px;
+                    background: Theme.notice-bg;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: Theme.notice-border;
+                    clip: true;
+                    note-layout := VerticalBox {
+                        padding-left: 14px * Theme.ui-scale;
+                        padding-right: 14px * Theme.ui-scale;
+                        padding-top: 12px * Theme.ui-scale;
+                        padding-bottom: 14px * Theme.ui-scale;
+                        Text {
+                            text: root.sidebar-note;
+                            color: Theme.text-muted;
+                            font-size: 11px * Theme.ui-scale;
+                            wrap: word-wrap;
                         }
                     }
                 }

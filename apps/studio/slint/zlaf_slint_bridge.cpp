@@ -394,8 +394,8 @@ bool native_file_dialog_available() noexcept {
 }
 
 std::string file_dialog_unavailable_hint() {
-    return "No file chooser helper found. Install zenity, kdialog, yad or qarma, "
-           "or type a path into the field.";
+    return "No file chooser found. Install xdg-desktop-portal (with a GTK/KDE backend), zenity "
+           "or kdialog, or type a path into the field.";
 }
 
 std::vector<std::string> pick_open_paths(

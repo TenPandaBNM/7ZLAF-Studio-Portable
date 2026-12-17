@@ -1371,7 +1371,7 @@ std::string build_system_info_report(std::string_view glass_status = {}) {
     oss << "Display backend: " << linux_display_backend() << "\n";
     oss << "Compositor: " << (zlaf::studio::platform::is_linux_compositor_active() ? "active" : "not detected") << "\n";
     const std::string helper = zlaf::studio::platform::linux_file_dialog_helper();
-    oss << "File dialog helper: " << (helper.empty() ? std::string("none (install zenity or kdialog)") : helper) << "\n";
+    oss << "File dialog helper: " << (helper.empty() ? std::string("none (install xdg-desktop-portal, zenity or kdialog)") : helper) << "\n";
 #endif
     if (!glass_status.empty()) {
         oss << "Window " << glass_status << "\n";
@@ -2937,13 +2937,11 @@ void *shell_owner_hwnd(zlaf::slint_ui::StudioShell &ui) {
 #endif
 }
 
-void apply_window_app_icon(void *hwnd) {
 #ifdef _WIN32
+void apply_window_app_icon(void *hwnd) {
     zlaf::studio::platform::apply_win32_app_icon(hwnd);
-#else
-    (void)hwnd;
-#endif
 }
+#endif
 
 void append_encode_log(zlaf::slint_ui::StudioShell &ui, const std::string &line) {
     if (line.empty()) {
@@ -3788,7 +3786,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         diagnostics.log_verbose("runtime", build_runtime_info_line());
 #ifndef _WIN32
         const std::string helper = zlaf::studio::platform::linux_file_dialog_helper();
-        diagnostics.log("picker", helper.empty() ? "No zenity/kdialog/yad/qarma helper on PATH"
+        diagnostics.log("picker", helper.empty() ? "No file chooser: no FileChooser portal and no zenity/kdialog/yad/qarma on PATH"
                                                  : "File dialog helper: " + helper);
 #endif
     }
@@ -5622,6 +5620,10 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             ui->invoke_open_settings();
             ui->set_settings_category_index(6);
             ui->invoke_settings_changed();
+        } else if (page == "add-files") {
+            ui->invoke_request_add_files();
+        } else if (page == "add-folder") {
+            ui->invoke_request_add_folder();
         }
     }
     slint::run_event_loop();

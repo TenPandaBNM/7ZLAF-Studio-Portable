@@ -10,16 +10,22 @@
 
 namespace zlaf::studio::platform {
 
-/** True when zenity, kdialog, yad or qarma is on PATH (always false off Linux). */
+/**
+ * True when zenity, kdialog, yad or qarma is on PATH, or the session bus offers the
+ * org.freedesktop.portal.FileChooser portal (always false off Linux).
+ */
 bool has_native_linux_file_dialog() noexcept;
 
-/** Name of the helper the pickers will run ("zenity", "kdialog", ...), empty if none. */
+/**
+ * Name of the picker backend ("kdialog", "zenity", ..., or "xdg-desktop-portal" when only
+ * the portal is available, e.g. inside Flatpak), empty if none.
+ */
 std::string linux_file_dialog_helper();
 
 /**
- * Blocking helper-process pickers (pipe + fork + execvp + waitpid). Call from a worker
- * thread so the Slint event loop keeps answering compositor pings. Empty on cancel,
- * missing helper, or non-Linux builds.
+ * Blocking pickers: helper processes (pipe + fork + execvp + waitpid) or the FileChooser
+ * portal over D-Bus. Call from a worker thread so the Slint event loop keeps answering
+ * compositor pings. Empty on cancel, missing backend, or non-Linux builds.
  */
 std::vector<std::string> pick_open_files_linux(
     std::string_view title,
@@ -38,8 +44,9 @@ std::string pick_save_file_linux(
 );
 
 /**
- * Best-effort compositor probe: Wayland sessions are always composited; X11 sessions
- * count as composited only on known compositing desktops (or ZLAF_FORCE_TRANSLUCENT=1).
+ * Compositor probe: Wayland sessions are always composited; on X11 the _NET_WM_CM_S<screen>
+ * selection owner decides, falling back to known compositing desktops when libX11 cannot be
+ * loaded. ZLAF_FORCE_TRANSLUCENT=1/0 overrides.
  */
 bool is_linux_compositor_active();
 
