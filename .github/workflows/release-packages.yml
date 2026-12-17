@@ -165,7 +165,8 @@ jobs:
           chmod +x "$APPIMAGE_PATH"
           xvfb-run -a env APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE_PATH" --self-test
 
-      - name: Build Linux x86_64 Flatpak (org.freedesktop.Platform 24.08)
+      # Slint release/1 needs Rust >= 1.95; the 24.08 rust-stable extension is frozen at 1.89.
+      - name: Build Linux x86_64 Flatpak (org.freedesktop.Platform 25.08)
         if: ${{ inputs.reuse_artifact_run_id == '' }}
         id: flatpak
         continue-on-error: true
@@ -173,9 +174,9 @@ jobs:
           set -euo pipefail
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub \
-            org.freedesktop.Platform//24.08 \
-            org.freedesktop.Sdk//24.08 \
-            org.freedesktop.Sdk.Extension.rust-stable//24.08
+            org.freedesktop.Platform//25.08 \
+            org.freedesktop.Sdk//25.08 \
+            org.freedesktop.Sdk.Extension.rust-stable//25.08
           ZLAF_FLATPAK_USER=1 ZLAF_FLATPAK_DISABLE_ROFILES=1 \
             bash packaging/linux/build_linux_flatpak.sh
           FLATPAK_PATH="$(ls -1 packaging/linux/dist/*.flatpak | head -n 1)"
@@ -322,7 +323,7 @@ jobs:
           GAPS=""
           if [[ -n "$FLATPAK_FILE" ]]; then
             ASSETS+=("$FLATPAK_FILE")
-            ROWS+=$'\n'"| \`${FLATPAK_FILE}\` | Linux x86_64 (Flatpak \`org.freedesktop.Platform//24.08\`) | \`$(sha256sum "$FLATPAK_FILE" | awk '{print $1}')\` |"
+            ROWS+=$'\n'"| \`${FLATPAK_FILE}\` | Linux x86_64 (Flatpak \`org.freedesktop.Platform//25.08\`) | \`$(sha256sum "$FLATPAK_FILE" | awk '{print $1}')\` |"
           else
             GAPS+=$'\n'"- Flatpak bundle was not produced by this build; use the AppImage on Linux."
           fi
