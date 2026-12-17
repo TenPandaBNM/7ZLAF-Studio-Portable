@@ -587,7 +587,8 @@ component CenteredDialog inherits Rectangle {
             height: 100%;
             padding: 14px * Theme.ui-scale;
             spacing: 8px * Theme.ui-scale;
-            alignment: start;
+            // Keep the default stretch alignment: `start` pins the vertical-stretch scroll
+            // area to its preferred height and leaves the card half empty.
             if root.title != "": Text {
                 text: root.title;
                 color: Theme.text-title;
@@ -733,6 +734,110 @@ export struct CdRipTrackRow {
 }
 // === CD RIP WORKSTREAM (beta6) END ===
 
+// One release in About history / Full change log. section-title is set only on the
+// first visible release of a section so the list can draw a section header there.
+export struct ReleaseNote {
+    section-title: string,
+    section-note: string,
+    heading: string,
+    title: string,
+    meta: string,
+    notes: [string],
+}
+
+component CreditMark inherits HorizontalLayout {
+    in property <image> mark;
+    in property <string> name;
+    in property <length> mark-size: 40px;
+    spacing: 6px * Theme.ui-scale;
+    alignment: start;
+    Image {
+        source: root.mark;
+        width: root.mark-size * Theme.ui-scale;
+        height: root.mark-size * Theme.ui-scale;
+        image-fit: contain;
+        accessible-role: image;
+        accessible-label: root.name + " logo";
+    }
+    Text {
+        text: root.name;
+        color: Theme.text-primary;
+        font-size: 12px * Theme.ui-scale;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
+component CreditsRow inherits HorizontalLayout {
+    in property <length> mark-size: 40px;
+    spacing: 14px * Theme.ui-scale;
+    alignment: start;
+    Text {
+        text: "Credits";
+        color: Theme.accent;
+        font-size: 12px * Theme.ui-scale;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    CreditMark { mark: BrandAssets.enlanda-logo; name: "ENLANDA"; mark-size: root.mark-size; }
+    CreditMark { mark: BrandAssets.acehercules-logo; name: "AceHercules1196"; mark-size: root.mark-size; }
+}
+
+component ReleaseNoteCard inherits VerticalLayout {
+    in property <ReleaseNote> note;
+    in property <bool> compact: false;
+    spacing: 3px * Theme.ui-scale;
+    if root.note.section-title != "": VerticalLayout {
+        spacing: 2px * Theme.ui-scale;
+        padding-top: 6px * Theme.ui-scale;
+        padding-bottom: 4px * Theme.ui-scale;
+        Text {
+            text: root.note.section-title;
+            color: Theme.text-title;
+            font-size: 15px * Theme.ui-scale;
+            font-weight: 700;
+            wrap: word-wrap;
+        }
+        if root.note.section-note != "": Text {
+            text: root.note.section-note;
+            color: Theme.text-muted;
+            font-size: 11px * Theme.ui-scale;
+            wrap: word-wrap;
+        }
+        Rectangle { height: 1px; background: Theme.steel-border; }
+    }
+    Text {
+        text: root.note.title == "" ? root.note.heading : (root.note.heading + "  —  " + root.note.title);
+        color: Theme.accent;
+        font-size: (root.compact ? 12px : 13px) * Theme.ui-scale;
+        font-weight: 700;
+        wrap: word-wrap;
+    }
+    if root.note.meta != "": Text {
+        text: root.note.meta;
+        color: Theme.text-muted;
+        font-size: 11px * Theme.ui-scale;
+        wrap: word-wrap;
+    }
+    for line in root.note.notes: HorizontalLayout {
+        spacing: 6px * Theme.ui-scale;
+        if root.note.notes.length > 1 || !root.compact: Text {
+            text: "\u{2022}";
+            color: Theme.accent;
+            font-size: 12px * Theme.ui-scale;
+            horizontal-stretch: 0;
+        }
+        Text {
+            text: line;
+            color: Theme.text-primary;
+            font-size: 12px * Theme.ui-scale;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+    Rectangle { height: (root.compact ? 2px : 6px) * Theme.ui-scale; }
+}
+
 export component StudioShell inherits Window {
 
     title: "7ZLAF Studio";
@@ -765,10 +870,12 @@ export component StudioShell inherits Window {
     in-out property <string> settings-status-line: "";
     in-out property <bool> about-visible: false;
     in-out property <bool> changelog-visible: false;
-    in-out property <string> about-history-text: "(release history)";
+    in-out property <[ReleaseNote]> about-history: [];
     in-out property <string> about-ai-text: "(AI disclosure)";
     in-out property <string> about-license-text: "(licence summary)";
-    in-out property <string> changelog-text: "(changelog)";
+    in-out property <[ReleaseNote]> changelog-notes: [];
+    in-out property <string> changelog-summary: "";
+    in-out property <int> changelog-filter-index: 0;
     in-out property <string> changelog-source: "";
     out property <string> changelog-action-label: "Full change log";
     in-out property <bool> licenses-visible: false;
@@ -970,6 +1077,7 @@ export component StudioShell inherits Window {
     callback request-close-settings();
     callback request-about();
     callback request-changelog();
+    callback request-changelog-filter(int);
     callback request-open-changelog-file();
     callback request-licenses();
     callback request-license-doc(string);
@@ -3033,12 +3141,12 @@ export component StudioShell inherits Window {
     }
 
     if root.about-visible: about-dialog := CenteredDialog {
-        title: "About 7ZLAF Studio";
+        property <bool> wide: about-dialog.body-width >= 600px * Theme.ui-scale;
         HorizontalBox {
-            spacing: 12px;
+            spacing: 12px * Theme.ui-scale;
+            padding: 0px;
             alignment: start;
             vertical-stretch: 0;
-            width: about-dialog.body-width;
             Image {
                 source: BrandAssets.app-logo;
                 width: 64px * Theme.ui-scale;
@@ -3046,18 +3154,49 @@ export component StudioShell inherits Window {
                 image-fit: contain;
                 accessible-label: "7ZLAF Studio logo";
             }
-            Text {
-                text: "7ZLAF Studio " + root.version-label + " — native C++23 (Slint)";
-                color: Theme.text-primary;
-                font-weight: 600;
-                wrap: word-wrap;
-                vertical-alignment: center;
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px * Theme.ui-scale;
                 horizontal-stretch: 1;
+                Text {
+                    text: "About 7ZLAF Studio";
+                    color: Theme.text-title;
+                    font-size: 17px * Theme.ui-scale;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Native C++23 beta build (Slint interface)";
+                    color: Theme.text-primary;
+                    font-size: 12px * Theme.ui-scale;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Version: " + root.version-label;
+                    color: Theme.accent;
+                    font-size: 12px * Theme.ui-scale;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
             }
+        }
+        Text {
+            text: root.version-label + ": native C11/C++23 Slint build over in-process lib7zlaf with responsive player and full-screen controls, parallel V6 encoding, direct .7ZLAF CD ripping and configurable CD loading without autoplay.";
+            color: Theme.text-muted;
+            font-size: 12px * Theme.ui-scale;
+            wrap: word-wrap;
+            vertical-stretch: 0;
+        }
+        Text {
+            text: root.settings-status-line;
+            color: Theme.text-muted;
+            font-size: 11px * Theme.ui-scale;
+            wrap: word-wrap;
+            vertical-stretch: 0;
         }
         Rectangle {
             vertical-stretch: 1;
-            min-height: 80px;
+            min-height: 120px * Theme.ui-scale;
             background: Theme.input-bg;
             border-width: 1px;
             border-color: Theme.steel-border;
@@ -3066,72 +3205,91 @@ export component StudioShell inherits Window {
             ScrollView {
                 width: 100%;
                 height: 100%;
-                VerticalBox {
+                VerticalLayout {
                     width: max(80px, about-dialog.body-width - 28px);
-                    padding: 8px * Theme.ui-scale;
-                    spacing: 8px * Theme.ui-scale;
+                    padding: 10px * Theme.ui-scale;
+                    spacing: 6px * Theme.ui-scale;
                     alignment: start;
                     Text {
-                        text: root.settings-status-line;
-                        color: Theme.text-muted;
-                        font-size: 12px * Theme.ui-scale;
+                        text: "C++23 beta, release candidate and preview history";
+                        color: Theme.text-title;
+                        font-size: 14px * Theme.ui-scale;
+                        font-weight: 700;
                         wrap: word-wrap;
-                        width: parent.width;
                     }
-                    Text { text: "Release history"; color: Theme.accent; font-weight: 600; width: parent.width; }
-                    Text {
-                        text: root.about-history-text;
-                        color: Theme.text-primary;
-                        font-size: 12px * Theme.ui-scale;
-                        wrap: word-wrap;
-                        width: parent.width;
-                    }
-                    Text { text: "AI Disclosure"; color: Theme.accent; font-weight: 600; width: parent.width; }
+                    for note in root.about-history: ReleaseNoteCard { note: note; compact: true; }
+                    Rectangle { height: 1px; background: Theme.steel-border; }
+                    Text { text: "AI Disclosure"; color: Theme.text-title; font-size: 14px * Theme.ui-scale; font-weight: 700; }
                     Text {
                         text: root.about-ai-text;
                         color: Theme.text-primary;
                         font-size: 12px * Theme.ui-scale;
                         wrap: word-wrap;
-                        width: parent.width;
                     }
-                    Text { text: "Licences"; color: Theme.accent; font-weight: 600; width: parent.width; }
+                    Rectangle { height: 1px; background: Theme.steel-border; }
+                    Text { text: "Licences"; color: Theme.text-title; font-size: 14px * Theme.ui-scale; font-weight: 700; }
                     Text {
                         text: root.about-license-text;
                         color: Theme.text-primary;
                         font-size: 12px * Theme.ui-scale;
                         wrap: word-wrap;
-                        width: parent.width;
                     }
                 }
             }
         }
-        HorizontalBox {
-            spacing: 10px;
+        // Explicit AboutSlint size overrides its preferred 100% width/height, which
+        // otherwise expands to the whole window and covers the dialog controls.
+        if about-dialog.wide: HorizontalBox {
+            spacing: 12px * Theme.ui-scale;
+            padding: 0px;
             alignment: start;
             vertical-stretch: 0;
-            // Explicit size overrides AboutSlint's preferred 100% width/height, which
-            // otherwise expands to the whole window and covers the dialog controls.
             AboutSlint {
-                width: 220px * Theme.ui-scale;
-                height: 78px * Theme.ui-scale;
+                width: 200px * Theme.ui-scale;
+                height: 96px * Theme.ui-scale;
                 horizontal-stretch: 0;
                 vertical-stretch: 0;
             }
-            VerticalBox {
+            VerticalLayout {
                 alignment: center;
-                spacing: 4px;
+                spacing: 8px * Theme.ui-scale;
                 horizontal-stretch: 1;
-                vertical-stretch: 0;
                 Text {
                     text: "Built with Slint Royalty-Free Desktop 2.0 — 7ZLAF Studio is MIT licensed.";
                     color: Theme.text-muted;
                     font-size: 12px * Theme.ui-scale;
                     wrap: word-wrap;
                 }
+                CreditsRow { mark-size: 36px; }
             }
         }
+        if !about-dialog.wide: VerticalLayout {
+            spacing: 8px * Theme.ui-scale;
+            vertical-stretch: 0;
+            HorizontalBox {
+                spacing: 10px * Theme.ui-scale;
+                padding: 0px;
+                alignment: start;
+                AboutSlint {
+                    width: 180px * Theme.ui-scale;
+                    height: 96px * Theme.ui-scale;
+                    horizontal-stretch: 0;
+                    vertical-stretch: 0;
+                }
+                Text {
+                    text: "Built with Slint Royalty-Free Desktop 2.0 — 7ZLAF Studio is MIT licensed.";
+                    color: Theme.text-muted;
+                    font-size: 12px * Theme.ui-scale;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+            }
+            CreditsRow { mark-size: 32px; }
+        }
         HorizontalBox {
-            spacing: 8px;
+            spacing: 8px * Theme.ui-scale;
+            padding: 0px;
             alignment: start;
             vertical-stretch: 0;
             Button { text: root.changelog-action-label; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.open-changelog(); } }
@@ -3147,10 +3305,88 @@ export component StudioShell inherits Window {
     }
 
     if root.changelog-visible: changelog-dialog := CenteredDialog {
-        title: "7ZLAF Studio — Full change log";
+        HorizontalBox {
+            spacing: 12px * Theme.ui-scale;
+            padding: 0px;
+            alignment: start;
+            vertical-stretch: 0;
+            Image {
+                source: BrandAssets.app-logo;
+                width: 48px * Theme.ui-scale;
+                height: 48px * Theme.ui-scale;
+                image-fit: contain;
+                accessible-label: "7ZLAF Studio logo";
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px * Theme.ui-scale;
+                horizontal-stretch: 1;
+                Text {
+                    text: "7ZLAF Studio — Full change log";
+                    color: Theme.text-title;
+                    font-size: 17px * Theme.ui-scale;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.changelog-summary;
+                    color: Theme.text-muted;
+                    font-size: 11px * Theme.ui-scale;
+                    wrap: word-wrap;
+                }
+            }
+            if changelog-dialog.body-width >= 560px * Theme.ui-scale: HorizontalLayout {
+                spacing: 6px * Theme.ui-scale;
+                alignment: end;
+                horizontal-stretch: 0;
+                Image {
+                    source: BrandAssets.enlanda-logo;
+                    width: 40px * Theme.ui-scale;
+                    height: 40px * Theme.ui-scale;
+                    image-fit: contain;
+                    accessible-label: "ENLANDA logo";
+                }
+                Image {
+                    source: BrandAssets.acehercules-logo;
+                    width: 40px * Theme.ui-scale;
+                    height: 40px * Theme.ui-scale;
+                    image-fit: contain;
+                    accessible-label: "AceHercules1196 logo";
+                }
+            }
+        }
+        HorizontalBox {
+            spacing: 8px * Theme.ui-scale;
+            padding: 0px;
+            alignment: start;
+            vertical-stretch: 0;
+            Text {
+                text: "Show";
+                color: Theme.text-muted;
+                font-size: 12px * Theme.ui-scale;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: ["All releases", "Studio C++ builds", "Classic player history"];
+                current-index <=> root.changelog-filter-index;
+                min-width: 200px * Theme.ui-scale;
+                horizontal-stretch: 0;
+                selected(value) => { root.request-changelog-filter(root.changelog-filter-index); }
+            }
+            Text {
+                text: root.changelog-source == ""
+                    ? "Offline HTML page not found next to the application."
+                    : ("Offline page: " + root.changelog-source);
+                color: Theme.text-muted;
+                font-size: 11px * Theme.ui-scale;
+                overflow: elide;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
         Rectangle {
             vertical-stretch: 1;
-            min-height: 80px;
+            min-height: 120px * Theme.ui-scale;
             background: Theme.input-bg;
             border-width: 1px;
             border-color: Theme.steel-border;
@@ -3159,32 +3395,24 @@ export component StudioShell inherits Window {
             ScrollView {
                 width: 100%;
                 height: 100%;
-                VerticalBox {
+                VerticalLayout {
                     width: max(80px, changelog-dialog.body-width - 28px);
-                    padding: 10px * Theme.ui-scale;
-                    spacing: 8px * Theme.ui-scale;
+                    padding: 12px * Theme.ui-scale;
+                    spacing: 4px * Theme.ui-scale;
                     alignment: start;
-                    Text {
-                        text: root.changelog-source == ""
-                            ? "In-app release notes. The offline HTML page was not found next to the application."
-                            : ("Offline page: " + root.changelog-source);
+                    if root.changelog-notes.length == 0: Text {
+                        text: "No release notes were found in this build.";
                         color: Theme.text-muted;
-                        font-size: 11px * Theme.ui-scale;
-                        wrap: word-wrap;
-                        width: parent.width;
-                    }
-                    Text {
-                        text: root.changelog-text;
-                        color: Theme.text-primary;
                         font-size: 12px * Theme.ui-scale;
                         wrap: word-wrap;
-                        width: parent.width;
                     }
+                    for note in root.changelog-notes: ReleaseNoteCard { note: note; }
                 }
             }
         }
         HorizontalBox {
-            spacing: 8px;
+            spacing: 8px * Theme.ui-scale;
+            padding: 0px;
             alignment: start;
             vertical-stretch: 0;
             Button { text: "Open HTML change log"; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.request-open-changelog-file(); } }

@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -877,98 +878,6 @@ std::string_view html_tag_bare_name(std::string_view tag) {
     return tag.substr(0, end);
 }
 
-bool html_name_eq(std::string_view tag, std::string_view name) {
-    return tag_name_is(html_tag_bare_name(tag), name);
-}
-
-std::string html_to_readable_text(std::string_view html) {
-    std::string out;
-    out.reserve(html.size() / 2);
-    bool skipping = false;
-    std::string skip_close;
-    for (size_t i = 0; i < html.size();) {
-        if (html[i] == '<') {
-            const size_t end = html.find('>', i + 1);
-            if (end == std::string_view::npos) {
-                break;
-            }
-            const std::string_view tag = html.substr(i + 1, end - (i + 1));
-            const size_t first = tag.find_first_not_of(" \t");
-            const bool is_close = first != std::string_view::npos && tag[first] == '/';
-            if (!skipping && !is_close &&
-                (html_name_eq(tag, "head") || html_name_eq(tag, "script") || html_name_eq(tag, "style"))) {
-                skipping = true;
-                skip_close = std::string(html_tag_bare_name(tag));
-            } else if (skipping && is_close && html_name_eq(tag, skip_close)) {
-                skipping = false;
-                skip_close.clear();
-            } else if (!skipping) {
-                if (!is_close && html_name_eq(tag, "li")) {
-                    out += "\n- ";
-                } else if (html_name_eq(tag, "h1") || html_name_eq(tag, "h2") || html_name_eq(tag, "h3") ||
-                           html_name_eq(tag, "p") || html_name_eq(tag, "br") ||
-                           (is_close && (html_name_eq(tag, "h1") || html_name_eq(tag, "h2") ||
-                                         html_name_eq(tag, "h3") || html_name_eq(tag, "p") ||
-                                         html_name_eq(tag, "ul") || html_name_eq(tag, "ol") ||
-                                         html_name_eq(tag, "div") || html_name_eq(tag, "li")))) {
-                    out.push_back('\n');
-                }
-            }
-            i = end + 1;
-            continue;
-        }
-        if (!skipping) {
-            out.push_back(html[i]);
-        }
-        ++i;
-    }
-    replace_all(out, "&amp;", "&");
-    replace_all(out, "&lt;", "<");
-    replace_all(out, "&gt;", ">");
-    replace_all(out, "&quot;", "\"");
-    replace_all(out, "&#39;", "'");
-    replace_all(out, "&#x27;", "'");
-    replace_all(out, "&#X27;", "'");
-    replace_all(out, "&nbsp;", " ");
-    replace_all(out, "\r\n", "\n");
-    replace_all(out, "\r", "\n");
-
-    std::string collapsed;
-    collapsed.reserve(out.size());
-    int newlines = 0;
-    bool space_run = false;
-    for (char c : out) {
-        if (c == '\n') {
-            space_run = false;
-            ++newlines;
-            if (newlines <= 2) {
-                collapsed.push_back('\n');
-            }
-            continue;
-        }
-        if (c == ' ' || c == '\t') {
-            if (newlines > 0 || space_run) {
-                continue;
-            }
-            space_run = true;
-            collapsed.push_back(' ');
-            continue;
-        }
-        newlines = 0;
-        space_run = false;
-        collapsed.push_back(c);
-    }
-    size_t begin = 0;
-    while (begin < collapsed.size() && (collapsed[begin] == '\n' || collapsed[begin] == ' ')) {
-        ++begin;
-    }
-    size_t end = collapsed.size();
-    while (end > begin && (collapsed[end - 1] == '\n' || collapsed[end - 1] == ' ')) {
-        --end;
-    }
-    return collapsed.substr(begin, end - begin);
-}
-
 std::string read_file_utf8(const std::filesystem::path &path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
@@ -1038,57 +947,6 @@ std::filesystem::path find_changelog_json() {
     });
 }
 
-std::string format_changelog_history_json(const std::filesystem::path &path) {
-    if (path.empty()) {
-        return {};
-    }
-    const auto raw = read_file_utf8(path);
-    if (raw.empty()) {
-        return {};
-    }
-    zlaf::studio::JsonValue doc;
-    std::string error;
-    if (!zlaf::studio::parse_json(raw, doc, &error) || !doc.is_object()) {
-        return {};
-    }
-    const zlaf::studio::JsonValue &windows = doc.field("windows");
-    if (!windows.is_array()) {
-        return {};
-    }
-    std::ostringstream oss;
-    oss << "Windows and Linux release history\n";
-    for (const auto &entry : windows.as_array()) {
-        if (!entry.is_object()) {
-            continue;
-        }
-        const std::string version = entry.field("version").as_string();
-        const std::string date = entry.field("date").as_string();
-        const std::string title = entry.field("title").as_string();
-        if (version.empty() && title.empty()) {
-            continue;
-        }
-        oss << "\n[" << version << "]";
-        if (!date.empty()) {
-            oss << " — " << date;
-        }
-        if (!title.empty()) {
-            oss << " — " << title;
-        }
-        oss << "\n";
-        const zlaf::studio::JsonValue &changes = entry.field("changes");
-        if (!changes.is_array()) {
-            continue;
-        }
-        for (const auto &change : changes.as_array()) {
-            const std::string line = change.as_string();
-            if (!line.empty()) {
-                oss << "- " << line << "\n";
-            }
-        }
-    }
-    return oss.str();
-}
-
 struct LicenseDoc {
     const char *label;
     const char *installed_name;
@@ -1148,43 +1006,353 @@ void publish_license_labels(zlaf::slint_ui::StudioShell &ui) {
     ui.set_license_doc_labels(std::make_shared<slint::VectorModel<slint::SharedString>>(std::move(labels)));
 }
 
-std::string load_changelog_text() {
-    std::string html_text;
+std::string decode_html_entities(std::string text) {
+    replace_all(text, "&lt;", "<");
+    replace_all(text, "&gt;", ">");
+    replace_all(text, "&quot;", "\"");
+    replace_all(text, "&#39;", "'");
+    replace_all(text, "&#x27;", "'");
+    replace_all(text, "&#X27;", "'");
+    replace_all(text, "&nbsp;", " ");
+    replace_all(text, "&amp;", "&");
+    return text;
+}
+
+std::string collapse_whitespace(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    bool pending_space = false;
+    for (const char c : text) {
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            pending_space = !out.empty();
+            continue;
+        }
+        if (pending_space) {
+            out.push_back(' ');
+            pending_space = false;
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+struct ReleaseEntry {
+    int section_index = 0;
+    std::string heading;
+    std::string title;
+    std::string meta;
+    std::vector<std::string> notes;
+};
+
+struct ChangelogDoc {
+    std::vector<std::string> section_titles;
+    std::vector<std::string> section_notes;
+    std::vector<ReleaseEntry> entries;
+    std::string snapshot_commit;
+    std::string snapshot_date;
+};
+
+constexpr const char *kStudioBuildsSectionTitle = "Studio C++ builds, release candidates and preview test builds";
+constexpr const char *kClassicSectionTitle = "Windows and Linux release history";
+
+bool is_classic_version(std::string_view heading) {
+    return heading.size() > 1 && heading[0] == 'v' &&
+           std::isdigit(static_cast<unsigned char>(heading[1])) != 0;
+}
+
+int ensure_section(ChangelogDoc &doc, std::string title) {
+    doc.section_titles.push_back(std::move(title));
+    doc.section_notes.emplace_back();
+    return static_cast<int>(doc.section_titles.size()) - 1;
+}
+
+// Reads the generated assets/full-changelog.html (scripts/sync_changelog.py): <h2> sections,
+// <h3> releases ("vX.Y - Title" for classic history), <p><b>Benchmark:</b> ...</p>, <li> notes.
+ChangelogDoc parse_changelog_html(std::string_view html) {
+    ChangelogDoc doc;
+    std::string capture;
+    bool capturing = false;
+    bool skipping = false;
+    std::string skip_close;
+    std::string pending_note;
+    int section = -1;
+    auto section_has_entries = [&](int index) {
+        return !doc.entries.empty() && doc.entries.back().section_index == index;
+    };
+    for (size_t i = 0; i < html.size();) {
+        if (html[i] != '<') {
+            if (capturing) {
+                capture.push_back(html[i]);
+            }
+            ++i;
+            continue;
+        }
+        const size_t end = html.find('>', i + 1);
+        if (end == std::string_view::npos) {
+            break;
+        }
+        const std::string_view tag = html.substr(i + 1, end - (i + 1));
+        i = end + 1;
+        const size_t first = tag.find_first_not_of(" \t");
+        const bool is_close = first != std::string_view::npos && tag[first] == '/';
+        const std::string_view name = html_tag_bare_name(tag);
+        if (skipping) {
+            if (is_close && tag_name_is(name, skip_close)) {
+                skipping = false;
+            }
+            continue;
+        }
+        if (!is_close && (tag_name_is(name, "head") || tag_name_is(name, "script") || tag_name_is(name, "style"))) {
+            skipping = true;
+            skip_close = std::string(name);
+            continue;
+        }
+        if (tag_name_is(name, "br")) {
+            if (capturing) {
+                capture.push_back('\n');
+            }
+            continue;
+        }
+        const bool is_h2 = tag_name_is(name, "h2");
+        const bool is_h3 = tag_name_is(name, "h3");
+        const bool is_li = tag_name_is(name, "li");
+        const bool is_p = tag_name_is(name, "p");
+        if (!(is_h2 || is_h3 || is_li || is_p || tag_name_is(name, "h1"))) {
+            continue;
+        }
+        if (!is_close) {
+            capturing = true;
+            capture.clear();
+            continue;
+        }
+        if (!capturing) {
+            continue;
+        }
+        capturing = false;
+        if (is_p && capture.find("Master build source:") != std::string::npos) {
+            const std::string text = decode_html_entities(capture);
+            const auto src = text.find("Master build source:");
+            const auto date = text.find("Commit date:");
+            if (src != std::string::npos) {
+                std::string commit = collapse_whitespace(text.substr(src + 20, date == std::string::npos ? std::string::npos : date - src - 20));
+                doc.snapshot_commit = commit.substr(0, std::min<size_t>(commit.size(), 7));
+            }
+            if (date != std::string::npos) {
+                const std::string when = collapse_whitespace(text.substr(date + 12));
+                doc.snapshot_date = when.substr(0, std::min<size_t>(when.size(), 10));
+            }
+            continue;
+        }
+        std::string text = collapse_whitespace(decode_html_entities(capture));
+        if (text.empty()) {
+            continue;
+        }
+        if (is_h2) {
+            section = ensure_section(doc, section < 0 ? std::string(kStudioBuildsSectionTitle) : text);
+            doc.section_notes[static_cast<size_t>(section)] = std::move(pending_note);
+            pending_note.clear();
+        } else if (is_h3) {
+            if (section < 0) {
+                section = ensure_section(doc, kStudioBuildsSectionTitle);
+            }
+            ReleaseEntry entry;
+            entry.section_index = section;
+            entry.heading = std::move(text);
+            if (is_classic_version(entry.heading)) {
+                const auto dash = entry.heading.find(" - ");
+                if (dash != std::string::npos) {
+                    entry.title = entry.heading.substr(dash + 3);
+                    entry.heading.resize(dash);
+                }
+            }
+            doc.entries.push_back(std::move(entry));
+        } else if (is_li) {
+            if (section >= 0 && section_has_entries(section)) {
+                doc.entries.back().notes.push_back(std::move(text));
+            }
+        } else if (is_p) {
+            if (text.starts_with("Benchmark:") && section >= 0 && section_has_entries(section)) {
+                doc.entries.back().meta = std::move(text);
+            } else if (section >= 0 && !section_has_entries(section)) {
+                auto &note = doc.section_notes[static_cast<size_t>(section)];
+                note = note.empty() ? std::move(text) : note + " " + text;
+            } else {
+                pending_note = std::move(text);
+            }
+        }
+    }
+    return doc;
+}
+
+// kStudioPreviewChanges lines look like "0.0.6.1-beta7: summary" or "Beta 6: summary";
+// untagged feature lines are grouped under one "Earlier preview highlights" entry.
+std::vector<ReleaseEntry> parse_preview_changes(std::string_view text, int section_index) {
+    std::vector<ReleaseEntry> entries;
+    constexpr std::string_view kEarlier = "Earlier preview highlights";
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        const size_t nl = text.find('\n', pos);
+        std::string line = collapse_whitespace(text.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos));
+        pos = nl == std::string_view::npos ? text.size() + 1 : nl + 1;
+        if (line.empty()) {
+            continue;
+        }
+        const size_t colon = line.find(": ");
+        const bool tagged = colon != std::string::npos && colon <= 40 &&
+                            (std::isdigit(static_cast<unsigned char>(line[0])) != 0 || line.starts_with("Beta "));
+        if (tagged) {
+            ReleaseEntry entry;
+            entry.section_index = section_index;
+            entry.heading = line.substr(0, colon);
+            entry.notes.push_back(line.substr(colon + 2));
+            entries.push_back(std::move(entry));
+            continue;
+        }
+        if (entries.empty() || entries.back().heading != kEarlier) {
+            ReleaseEntry entry;
+            entry.section_index = section_index;
+            entry.heading = std::string(kEarlier);
+            entries.push_back(std::move(entry));
+        }
+        entries.back().notes.push_back(std::move(line));
+    }
+    return entries;
+}
+
+std::vector<ReleaseEntry> load_changelog_json_entries(const std::filesystem::path &path, int section_index) {
+    std::vector<ReleaseEntry> entries;
+    if (path.empty()) {
+        return entries;
+    }
+    const auto raw = read_file_utf8(path);
+    zlaf::studio::JsonValue doc;
+    std::string error;
+    if (raw.empty() || !zlaf::studio::parse_json(raw, doc, &error) || !doc.is_object()) {
+        return entries;
+    }
+    const zlaf::studio::JsonValue &windows = doc.field("windows");
+    if (!windows.is_array()) {
+        return entries;
+    }
+    for (const auto &item : windows.as_array()) {
+        if (!item.is_object()) {
+            continue;
+        }
+        ReleaseEntry entry;
+        entry.section_index = section_index;
+        entry.heading = item.field("version").as_string();
+        entry.title = item.field("title").as_string();
+        if (entry.heading.empty() && entry.title.empty()) {
+            continue;
+        }
+        const std::string benchmark = item.field("benchmark").as_string();
+        if (!benchmark.empty()) {
+            entry.meta = "Benchmark: " + benchmark;
+        }
+        const zlaf::studio::JsonValue &changes = item.field("changes");
+        if (changes.is_array()) {
+            for (const auto &change : changes.as_array()) {
+                if (!change.as_string().empty()) {
+                    entry.notes.push_back(change.as_string());
+                }
+            }
+        }
+        entries.push_back(std::move(entry));
+    }
+    return entries;
+}
+
+ChangelogDoc load_changelog_doc() {
+    ChangelogDoc doc;
     const auto html_path = find_changelog_html();
     if (!html_path.empty()) {
-        const auto raw = read_file_utf8(html_path);
-        if (!raw.empty()) {
-            html_text = html_to_readable_text(raw);
+        doc = parse_changelog_html(read_file_utf8(html_path));
+    }
+    const bool has_studio = std::any_of(doc.entries.begin(), doc.entries.end(),
+                                        [](const ReleaseEntry &e) { return !is_classic_version(e.heading); });
+    const bool has_classic = std::any_of(doc.entries.begin(), doc.entries.end(),
+                                         [](const ReleaseEntry &e) { return is_classic_version(e.heading); });
+    if (has_studio && has_classic) {
+        return doc;
+    }
+    ChangelogDoc fallback;
+    const int studio = ensure_section(fallback, kStudioBuildsSectionTitle);
+    fallback.entries = parse_preview_changes(zlaf::studio::kStudioPreviewChanges, studio);
+    auto classic = load_changelog_json_entries(find_changelog_json(), 1);
+    if (!classic.empty()) {
+        ensure_section(fallback, kClassicSectionTitle);
+        fallback.entries.insert(fallback.entries.end(), std::make_move_iterator(classic.begin()),
+                                std::make_move_iterator(classic.end()));
+    }
+    return fallback;
+}
+
+std::shared_ptr<slint::VectorModel<zlaf::slint_ui::ReleaseNote>> build_release_model(
+    const std::vector<ReleaseEntry> &entries,
+    const std::vector<std::string> &section_titles,
+    const std::vector<std::string> &section_notes,
+    int filter
+) {
+    std::vector<zlaf::slint_ui::ReleaseNote> rows;
+    rows.reserve(entries.size());
+    int last_section = -1;
+    for (const auto &entry : entries) {
+        const bool classic = entry.section_index > 0;
+        if ((filter == 1 && classic) || (filter == 2 && !classic)) {
+            continue;
+        }
+        zlaf::slint_ui::ReleaseNote row;
+        if (entry.section_index != last_section) {
+            const auto idx = static_cast<size_t>(entry.section_index);
+            row.section_title = slint::SharedString(idx < section_titles.size() ? section_titles[idx] : std::string());
+            row.section_note = slint::SharedString(idx < section_notes.size() ? section_notes[idx] : std::string());
+            last_section = entry.section_index;
+        }
+        row.heading = slint::SharedString(entry.heading);
+        row.title = slint::SharedString(entry.title);
+        row.meta = slint::SharedString(entry.meta);
+        std::vector<slint::SharedString> notes(entry.notes.begin(), entry.notes.end());
+        row.notes = std::make_shared<slint::VectorModel<slint::SharedString>>(std::move(notes));
+        rows.push_back(std::move(row));
+    }
+    return std::make_shared<slint::VectorModel<zlaf::slint_ui::ReleaseNote>>(std::move(rows));
+}
+
+void publish_changelog(zlaf::slint_ui::StudioShell &ui, int filter) {
+    const ChangelogDoc doc = load_changelog_doc();
+    ui.set_changelog_notes(build_release_model(doc.entries, doc.section_titles, doc.section_notes, filter));
+    size_t studio = 0;
+    size_t classic = 0;
+    std::string newest_classic;
+    std::string oldest_classic;
+    for (const auto &entry : doc.entries) {
+        if (entry.section_index > 0) {
+            ++classic;
+            if (newest_classic.empty()) {
+                newest_classic = entry.heading;
+            }
+            oldest_classic = entry.heading;
+        } else {
+            ++studio;
         }
     }
-    const auto json_text = format_changelog_history_json(find_changelog_json());
-    const auto classic = html_text.find("Windows and Linux release history");
-    const bool html_preview_ok =
-        html_text.size() > 500 &&
-        html_text.find("0.0.6.1") != std::string::npos &&
-        html_text.find("0.0.6.0-rc1") != std::string::npos;
-    if (html_preview_ok && !json_text.empty() && classic != std::string::npos) {
-        std::string preview = html_text.substr(0, classic);
-        while (!preview.empty() && (preview.back() == '\n' || preview.back() == ' ')) {
-            preview.pop_back();
+    std::string summary = std::to_string(studio) + " Studio builds";
+    if (classic > 0) {
+        summary += " \u00b7 " + std::to_string(classic) + " classic player releases (" + oldest_classic +
+                   "\u2013" + newest_classic + ")";
+    }
+    summary += " \u00b7 newest first";
+    if (!doc.snapshot_commit.empty()) {
+        summary += " \u00b7 master snapshot " + doc.snapshot_commit;
+        if (!doc.snapshot_date.empty()) {
+            summary += " (" + doc.snapshot_date + ")";
         }
-        preview += "\n\n";
-        preview += json_text;
-        return preview;
     }
-    if (html_preview_ok) {
-        return html_text;
-    }
-    std::string composed = "7ZLAF Studio — Full change log\n\n";
-    composed += zlaf::studio::kStudioPreviewChanges;
-    if (!json_text.empty()) {
-        composed += "\n\n";
-        composed += json_text;
-    } else if (!html_text.empty()) {
-        composed += "\n\n";
-        composed += html_text;
-    }
-    return composed;
+    ui.set_changelog_summary(slint::SharedString(summary));
+    const auto html_path = find_changelog_html();
+    ui.set_changelog_source(slint::SharedString(
+        html_path.empty() ? std::string() : zlaf::slint_bridge::path_display(html_path)
+    ));
 }
 
 bool open_file_with_shell(const std::filesystem::path &path) {
@@ -1443,19 +1611,55 @@ bool copy_utf8_to_clipboard(const std::string &utf8) {
 #endif
 }
 
+bool write_snapshot_bmp(const slint::SharedPixelBuffer<slint::Rgba8Pixel> &shot, const std::filesystem::path &path) {
+    const uint32_t width = shot.width();
+    const uint32_t height = shot.height();
+    if (width == 0 || height == 0) {
+        return false;
+    }
+    std::ofstream out(path, std::ios::binary);
+    if (!out) {
+        return false;
+    }
+    const uint32_t pixel_bytes = width * height * 4u;
+    auto put16 = [&](uint16_t v) { out.put(static_cast<char>(v & 0xff)); out.put(static_cast<char>(v >> 8)); };
+    auto put32 = [&](uint32_t v) { for (int i = 0; i < 4; ++i) out.put(static_cast<char>((v >> (8 * i)) & 0xff)); };
+    out.put('B');
+    out.put('M');
+    put32(54u + pixel_bytes);
+    put32(0);
+    put32(54u);
+    put32(40u);
+    put32(width);
+    put32(static_cast<uint32_t>(-static_cast<int32_t>(height)));
+    put16(1);
+    put16(32);
+    put32(0);
+    put32(pixel_bytes);
+    put32(2835);
+    put32(2835);
+    put32(0);
+    put32(0);
+    for (const auto &px : shot) {
+        out.put(static_cast<char>(px.b));
+        out.put(static_cast<char>(px.g));
+        out.put(static_cast<char>(px.r));
+        out.put(static_cast<char>(px.a));
+    }
+    return static_cast<bool>(out);
+}
+
 void populate_about_texts(zlaf::slint_ui::StudioShell &ui) {
-    ui.set_about_history_text(slint::SharedString(zlaf::studio::kStudioPreviewChanges));
+    ui.set_about_history(build_release_model(
+        parse_preview_changes(zlaf::studio::kStudioPreviewChanges, 0), {}, {}, 0
+    ));
     ui.set_about_ai_text(slint::SharedString(zlaf::studio::kStudioAboutAiDisclosure));
     ui.set_about_license_text(slint::SharedString(
         std::string(zlaf_license_notice()) +
         "\n\nIcons from SVG Repo (https://www.svgrepo.com): Orchid Line Interface Icons by Orchid "
         "(MIT License; see SVGRepo-Orchid-MIT.txt)."
     ));
-    const auto changelog_path = find_changelog_html();
-    ui.set_changelog_source(slint::SharedString(
-        changelog_path.empty() ? std::string() : zlaf::slint_bridge::path_display(changelog_path)
-    ));
-    ui.set_changelog_text(slint::SharedString(load_changelog_text()));
+    publish_changelog(ui, ui.get_changelog_filter_index());
     publish_license_labels(ui);
     ui.set_license_doc_index(0);
     ui.set_license_doc_text(slint::SharedString(load_license_text(kLicenseDocs[0].label)));
@@ -2202,21 +2406,82 @@ int run_slint_self_test() {
                      changelog_action.c_str());
         return 1;
     }
-    const std::string changelog_body(ui->get_changelog_text().data());
-    if (changelog_body.size() < 500 ||
-        changelog_body.find("Full change log") == std::string::npos ||
-        changelog_body.find("0.0.6.1") == std::string::npos ||
-        changelog_body.find("0.0.6.0-rc1") == std::string::npos ||
-        changelog_body.find("Slint parity") == std::string::npos ||
-        changelog_body.find("v5.37") == std::string::npos) {
-        std::fprintf(stderr, "SELF-TEST FAILED: full changelog text was not loaded (len=%zu)\n",
-                     changelog_body.size());
+    struct ReleaseScan {
+        size_t rows = 0;
+        size_t sections = 0;
+        std::string first_heading;
+        bool has_rc1 = false;
+        bool has_slint_parity = false;
+        bool has_classic_benchmark = false;
+        bool has_classic = false;
+        bool has_studio = false;
+        bool duplicated_title = false;
+        bool stale_upp = false;
+    };
+    auto scan_releases = [](const std::shared_ptr<slint::Model<zlaf::slint_ui::ReleaseNote>> &model) {
+        ReleaseScan scan;
+        if (!model) {
+            return scan;
+        }
+        scan.rows = model->row_count();
+        for (size_t i = 0; i < scan.rows; ++i) {
+            const auto row = model->row_data(i);
+            if (!row) {
+                continue;
+            }
+            const std::string heading(row->heading.data());
+            std::string notes;
+            if (row->notes) {
+                for (size_t n = 0; n < row->notes->row_count(); ++n) {
+                    notes += std::string(row->notes->row_data(n).value_or(slint::SharedString()).data()) + "\n";
+                }
+            }
+            if (i == 0) {
+                scan.first_heading = heading;
+            }
+            scan.sections += row->section_title.empty() ? 0 : 1;
+            scan.has_rc1 = scan.has_rc1 || heading == "0.0.6.0-rc1";
+            scan.has_slint_parity = scan.has_slint_parity || notes.find("Slint parity") != std::string::npos;
+            const bool classic = is_classic_version(heading);
+            scan.has_classic = scan.has_classic || classic;
+            scan.has_studio = scan.has_studio || !classic;
+            if (heading == "v5.37" && !row->title.empty() &&
+                std::string(row->meta.data()).starts_with("Benchmark:")) {
+                scan.has_classic_benchmark = true;
+            }
+            scan.duplicated_title = scan.duplicated_title || heading.find("Full change log") != std::string::npos;
+            scan.stale_upp = scan.stale_upp || notes.find("Ultimate++ (v2026") != std::string::npos ||
+                             notes.find("unified Ultimate++") != std::string::npos;
+        }
+        return scan;
+    };
+    const ReleaseScan changelog_scan = scan_releases(ui->get_changelog_notes());
+    if (changelog_scan.rows < 50 || changelog_scan.first_heading != "0.0.6.1-beta7" ||
+        changelog_scan.sections < 2 || !changelog_scan.has_rc1 || !changelog_scan.has_slint_parity ||
+        !changelog_scan.has_classic_benchmark || changelog_scan.duplicated_title) {
+        std::fprintf(stderr, "SELF-TEST FAILED: full change log releases were not loaded (rows=%zu first='%s')\n",
+                     changelog_scan.rows, changelog_scan.first_heading.c_str());
         return 1;
     }
-    const std::string about_history(ui->get_about_history_text().data());
-    if (about_history.size() < 200 || about_history.find("0.0.6.1-beta7") == std::string::npos ||
-        about_history.find("0.0.6.0-rc1") == std::string::npos) {
-        std::fprintf(stderr, "SELF-TEST FAILED: About release history is too short\n");
+    if (std::string(ui->get_changelog_summary().data()).find("v1.0") == std::string::npos) {
+        std::fprintf(stderr, "SELF-TEST FAILED: change log summary missing classic range\n");
+        return 1;
+    }
+    publish_changelog(*ui, 1);
+    const ReleaseScan studio_scan = scan_releases(ui->get_changelog_notes());
+    publish_changelog(*ui, 2);
+    const ReleaseScan classic_scan = scan_releases(ui->get_changelog_notes());
+    publish_changelog(*ui, 0);
+    if (studio_scan.has_classic || !studio_scan.has_studio || classic_scan.has_studio ||
+        !classic_scan.has_classic || classic_scan.sections != 1) {
+        std::fprintf(stderr, "SELF-TEST FAILED: change log section filter\n");
+        return 1;
+    }
+    const ReleaseScan about_scan = scan_releases(ui->get_about_history());
+    if (about_scan.rows < 8 || about_scan.first_heading != "0.0.6.1-beta7" || !about_scan.has_rc1 ||
+        about_scan.stale_upp) {
+        std::fprintf(stderr, "SELF-TEST FAILED: About release history (rows=%zu first='%s')\n",
+                     about_scan.rows, about_scan.first_heading.c_str());
         return 1;
     }
     if (std::string(ui->get_changelog_source().data()).empty()) {
@@ -4063,12 +4328,11 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         ui->set_about_visible(true);
     });
     ui->on_request_changelog([&]() {
-        const auto path = find_changelog_html();
-        ui->set_changelog_source(slint::SharedString(
-            path.empty() ? std::string() : zlaf::slint_bridge::path_display(path)
-        ));
-        ui->set_changelog_text(slint::SharedString(load_changelog_text()));
+        publish_changelog(*ui, ui->get_changelog_filter_index());
         ui->set_changelog_visible(true);
+    });
+    ui->on_request_changelog_filter([&](int filter) {
+        publish_changelog(*ui, filter);
     });
     ui->on_request_open_changelog_file([&]() {
         const auto path = find_changelog_html();
@@ -5624,6 +5888,17 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             ui->invoke_request_add_files();
         } else if (page == "add-folder") {
             ui->invoke_request_add_folder();
+        }
+        // Renders the window to a BMP and exits; desktop grabs miss GPU-composited
+        // or occluded windows.
+        if (const char *out = std::getenv("ZLAF_SCREENSHOT_OUT"); out != nullptr && out[0] != '\0') {
+            const std::filesystem::path out_path(out);
+            slint::Timer::single_shot(std::chrono::milliseconds(1500), [&ui, out_path]() {
+                if (const auto shot = ui->window().take_snapshot()) {
+                    write_snapshot_bmp(*shot, out_path);
+                }
+                slint::quit_event_loop();
+            });
         }
     }
     slint::run_event_loop();
