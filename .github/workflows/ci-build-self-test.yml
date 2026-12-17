@@ -52,6 +52,7 @@ jobs:
             libasound2-dev \
             libcurl4-openssl-dev \
             liblzma-dev \
+            libgdk-pixbuf2.0-dev \
             xvfb
 
       - name: Build Slint Studio, CLI & run CTest (--self-test)

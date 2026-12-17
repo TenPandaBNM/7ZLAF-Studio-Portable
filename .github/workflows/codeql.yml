@@ -58,7 +58,8 @@ jobs:
             libx11-dev \
             libasound2-dev \
             libcurl4-openssl-dev \
-            liblzma-dev
+            liblzma-dev \
+            libgdk-pixbuf2.0-dev
 
       - name: Set up JDK 21
         if: matrix.language == 'java-kotlin'
