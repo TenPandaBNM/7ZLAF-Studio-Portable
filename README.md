@@ -132,7 +132,7 @@ Install Flatpak for your distribution, download `7ZLAF-Studio-0.0.6.1-beta7-x86_
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak install --user flathub org.freedesktop.Platform//24.08
+flatpak install --user flathub org.freedesktop.Platform//25.08
 flatpak install --user ./7ZLAF-Studio-0.0.6.1-beta7-x86_64.flatpak
 flatpak run com.github.TenPandaBNM.ZLAFStudio
 ```
@@ -204,7 +204,7 @@ Open [the static UI preview](docs/design-preview/ui-preview.html) in a browser t
 
 A retired historical Python Qt prototype (removed in Phase 5.4; parity now uses frozen `tests/parity/fixtures/legacy_v0/` plus native `lib7zlaf`) served as the design baseline for the native C++23 desktop application (`apps/studio/`, sole default ship UI **Slint** per [ADR-002](docs/adr/ADR-002-slint-desktop-ui.md)). The supplied 7ZLAF logo is the default album artwork (`assets/default-album-art.png`). Its original styles also draw inspiration from [Aero10](https://github.com/vaporvance/aero10); it does not bundle Aero10 assets or require system theme modifications. Add files or a folder (or pass file/folder paths on the command line), then double-click a queued track to play. Play/pause, stop, previous/next, **Loop** (`Off`, `Loop All`, `Loop One`), deterministic **Shuffle**, seek and volume stay synchronized across the main, **Mini player** and **Full screen** views, with live track metadata, artwork and spectrum, plus a **Clear queue** button on both the Player inspector and Play Queue page that safely cancels any in-flight decode. **Artwork & tags** opens the **Metadata** page directly. Use close or Escape to return to the main window. On Linux, direct launches require a working Wayland session (Slint/Qt dual-track builds use the native Wayland path, not X11 or XWayland).
 
-The `0.0.6.1-beta7` Linux Flatpak (`org.freedesktop.Platform//24.08`) and AppImage run the native C++23 **Slint (Royalty-Free Desktop 2.0)** desktop application (`7zlaf-studio`) with theme-tinted **SVG Repo Orchid (`MIT`)** vector icons; Ultimate++ and the retired Python/Tk classic player are no longer shipped. The Flatpak uses the same application ID (`com.github.TenPandaBNM.ZLAFStudio`) and branch as the stable release and upgrades it cleanly when installed.
+The `0.0.6.1-beta7` Linux Flatpak (`org.freedesktop.Platform//25.08`) and AppImage run the native C++23 **Slint (Royalty-Free Desktop 2.0)** desktop application (`7zlaf-studio`) with theme-tinted **SVG Repo Orchid (`MIT`)** vector icons; Ultimate++ and the retired Python/Tk classic player are no longer shipped. The Flatpak uses the same application ID (`com.github.TenPandaBNM.ZLAFStudio`) and branch as the stable release and upgrades it cleanly when installed.
 
 For the AppImage, make the downloaded file executable (`chmod +x 7ZLAF-Studio-0.0.6.1-beta7-x86_64.AppImage`) and run it from a Wayland session. It is an x86_64 Linux build, so older distributions may not provide compatible system libraries. FUSE is normally required; if unavailable, run it with `--appimage-extract-and-run`. See [docs/INSTALLERS.md](docs/INSTALLERS.md) for build and compatibility details.
 
