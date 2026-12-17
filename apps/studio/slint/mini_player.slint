@@ -176,8 +176,10 @@ export component MiniPlayerWindow inherits Window {
 
                 if root.now-playing-has-artwork: Image {
                     source: root.now-playing-artwork;
-                    width: 100%;
-                    height: 100%;
+                    x: 0px;
+                    y: 0px;
+                    width: root.art-side;
+                    height: root.art-side;
                     image-fit: contain;
                 }
                 if !root.now-playing-has-artwork: Image {

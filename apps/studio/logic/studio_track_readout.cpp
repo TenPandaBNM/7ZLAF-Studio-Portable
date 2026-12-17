@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -213,6 +214,66 @@ bool same_canonical_parent(const std::filesystem::path &candidate_file, const st
     const auto c2 = std::filesystem::weakly_canonical(track_dir, ec2);
     if (ec1 || ec2) return false;
     return c1.parent_path() == c2;
+}
+
+std::string tag_ci(const TrackMetadataInfo &info, std::string_view key) {
+    for (const auto &[k, v] : info.tags) {
+        if (ascii_iequals(k, key)) return trim_ascii(v);
+    }
+    return {};
+}
+
+bool filename_is_7zart(std::string_view name) {
+    return name.size() >= 6 && ascii_iequals(name.substr(name.size() - 6), ".7zart");
+}
+
+/* Same-folder sidecar: art_file tag, then track.7zart / track.7ZART, then cover.7zart. */
+std::filesystem::path locate_sidecar_7zart(
+    const std::filesystem::path &track_file,
+    std::string_view art_file_tag
+) {
+    std::error_code ec;
+    const auto parent_dir = std::filesystem::absolute(track_file, ec).parent_path();
+    if (parent_dir.empty() || !std::filesystem::is_directory(parent_dir, ec)) {
+        return {};
+    }
+
+    auto accept = [&](const std::filesystem::path &cand) -> bool {
+        std::error_code fec;
+        return std::filesystem::is_regular_file(cand, fec) && !fec && same_canonical_parent(cand, parent_dir);
+    };
+
+    const std::string tagged = trim_ascii(art_file_tag);
+    if (!tagged.empty() && zlaf_validate_art_filename(tagged.c_str()) == ZLAF_OK) {
+        const auto cand = parent_dir / u8_to_path(tagged);
+        if (accept(cand)) return cand;
+    }
+
+    const std::string stem = path_to_u8(track_file.stem());
+    std::filesystem::path tagged_hit;
+    std::filesystem::path stem_hit;
+    std::filesystem::path cover_hit;
+    for (std::filesystem::directory_iterator it(parent_dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code fec;
+        if (!it->is_regular_file(fec) || fec) continue;
+        const std::string name = path_to_u8(it->path().filename());
+        if (!filename_is_7zart(name)) continue;
+        if (!same_canonical_parent(it->path(), parent_dir)) continue;
+        if (tagged_hit.empty() && !tagged.empty() && ascii_iequals(name, tagged)) {
+            tagged_hit = it->path();
+        }
+        const auto dot = name.find_last_of('.');
+        const std::string base = (dot == std::string::npos) ? name : name.substr(0, dot);
+        if (stem_hit.empty() && ascii_iequals(base, stem)) {
+            stem_hit = it->path();
+        } else if (cover_hit.empty() && ascii_iequals(base, "cover")) {
+            cover_hit = it->path();
+        }
+        if (!tagged_hit.empty() && !stem_hit.empty() && !cover_hit.empty()) break;
+    }
+    if (!tagged_hit.empty()) return tagged_hit;
+    if (!stem_hit.empty()) return stem_hit;
+    return cover_hit;
 }
 
 } // namespace
@@ -776,19 +837,8 @@ void enrich_track_file_metrics(TrackMetadataInfo &info, std::string_view path) {
             info.container_version = "v6";
         }
 
-        const auto parent_dir = std::filesystem::absolute(fp, ec).parent_path();
-        std::filesystem::path sidecar_path;
-        const std::string art_file = trim_ascii(info.tag_value("art_file"));
-        if (!art_file.empty() && zlaf_validate_art_filename(art_file.c_str()) == ZLAF_OK) {
-            const auto cand = parent_dir / u8_to_path(art_file);
-            if (std::filesystem::is_regular_file(cand, ec) && same_canonical_parent(cand, parent_dir)) {
-                sidecar_path = cand;
-            }
-        }
-        if (sidecar_path.empty()) {
-            sidecar_path = parent_dir / (path_to_u8(fp.stem()) + ".7zart");
-        }
-        if (std::filesystem::is_regular_file(sidecar_path, ec)) {
+        const auto sidecar_path = locate_sidecar_7zart(fp, tag_ci(info, "art_file"));
+        if (!sidecar_path.empty() && std::filesystem::is_regular_file(sidecar_path, ec)) {
             const uint64_t sc_size = static_cast<uint64_t>(std::filesystem::file_size(sidecar_path, ec));
             const std::string sc_name = path_to_u8(sidecar_path.filename());
             if (info.art_bytes.empty() && sc_size > 0) {
@@ -1191,24 +1241,10 @@ bool resolve_sidecar_7zart_artwork(std::string_view track_path, TrackMetadataInf
     std::error_code ec;
     const auto fp = u8_to_path(track_path);
     if (!std::filesystem::exists(fp, ec) || ec) return false;
-    const auto parent_dir = std::filesystem::absolute(fp, ec).parent_path();
 
-    std::string art_file = trim_ascii(info.tag_value("art_file"));
-    std::filesystem::path sibling;
-    if (!art_file.empty() && zlaf_validate_art_filename(art_file.c_str()) == ZLAF_OK) {
-        const auto cand = parent_dir / u8_to_path(art_file);
-        if (std::filesystem::is_regular_file(cand, ec) && same_canonical_parent(cand, parent_dir)) {
-            sibling = cand;
-        }
-    }
-    if (sibling.empty()) {
-        const auto stem_cand = parent_dir / (path_to_u8(fp.stem()) + ".7zart");
-        if (std::filesystem::is_regular_file(stem_cand, ec) && same_canonical_parent(stem_cand, parent_dir)) {
-            sibling = stem_cand;
-            art_file = path_to_u8(stem_cand.filename());
-        }
-    }
+    const auto sibling = locate_sidecar_7zart(fp, tag_ci(info, "art_file"));
     if (sibling.empty()) return false;
+    const std::string art_file = path_to_u8(sibling.filename());
     if (!decode_pixels) return true;
 
     uint8_t *pix = nullptr;

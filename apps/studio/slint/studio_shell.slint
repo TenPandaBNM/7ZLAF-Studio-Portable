@@ -213,17 +213,22 @@ component CoverArtWell inherits Rectangle {
     border-width: 1px;
     border-color: Theme.panel-border;
     clip: true;
+    /* Size from the well, not 100% of a conditional, so the image cannot collapse to 0. */
     if root.has-artwork: Image {
         source: root.artwork;
-        width: 100%;
-        height: 100%;
+        x: 0px;
+        y: 0px;
+        width: root.side;
+        height: root.side;
         image-fit: contain;
     }
-    if !root.has-artwork: Text {
-        text: "7ZLAF";
-        color: Theme.accent;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    if !root.has-artwork: Image {
+        source: BrandAssets.app-logo;
+        width: root.side * 0.72;
+        height: self.width;
+        x: (root.side - self.width) / 2;
+        y: (root.side - self.height) / 2;
+        image-fit: contain;
     }
 }
 
