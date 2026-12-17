@@ -51,6 +51,36 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
         self.assertIn("7ZLAF-Studio-Uninstall.exe", release)
         self.assertNotIn("Setup.exe", release)
 
+    def test_linux_uninstall_utility_is_flatpak_synced_and_shipped(self):
+        linux = self.REPO / "packaging" / "linux"
+        tool = self._require_file(linux / "uninstall" / "7ZLAF-Studio-Uninstall.sh").read_text(encoding="utf-8")
+        self._require_file(linux / "uninstall" / "test_uninstall.sh")
+        flatpak_yaml = self._require_file(linux / "linux-flatpak.yaml").read_text(encoding="utf-8")
+        build_appimage = self._require_file(linux / "build_linux_appimage.sh").read_text(encoding="utf-8")
+        apprun = self._require_file(linux / "appimage" / "AppRun").read_text(encoding="utf-8")
+        release = self._require_file(self.REPO / ".github" / "workflows" / "release-packages.yml").read_text(encoding="utf-8")
+        ci = self._require_file(self.REPO / ".github" / "workflows" / "ci-build-self-test.yml").read_text(encoding="utf-8")
+
+        app_id = re.search(r"^app-id:\s*(\S+)", flatpak_yaml, re.MULTILINE).group(1)
+        self.assertIn(f'readonly APP_ID="{app_id}"', tool)
+        version = re.search(r'readonly TOOL_VERSION="([^"]+)"', tool).group(1)
+        self.assertIn(f"7ZLAF-Studio-{version}-x86_64.AppImage", build_appimage)
+        for flag in ("--dry-run", "--yes", "--purge", "--remove-appimages", "--remove-settings"):
+            self.assertIn(flag, tool)
+        self.assertIn("7zlaf-uninstall.log", tool)
+        self.assertNotIn("\r\n", tool)
+
+        self.assertIn("uninstall/7ZLAF-Studio-Uninstall.sh", build_appimage)
+        self.assertIn("usr/bin/7zlaf-studio-uninstall", build_appimage)
+        self.assertIn("--uninstall", apprun)
+        self.assertIn("usr/bin/7zlaf-studio-uninstall", apprun)
+
+        self.assertIn("packaging/linux/dist/7ZLAF-Studio-Uninstall.sh", release)
+        self.assertIn("LINUX_UNINSTALL_FILE", release)
+        self.assertIn("test_uninstall.sh", release)
+        self.assertIn("test_uninstall.sh", ci)
+        self.assertNotIn("Setup.exe", release)
+
     def test_flatpak_manifest_builds_offline_with_pinned_xz_v585(self):
         flatpak_yaml = self._require_file(self.REPO / "packaging" / "linux" / "linux-flatpak.yaml").read_text(encoding="utf-8")
         flatpak_sh = self._require_file(self.REPO / "packaging" / "linux" / "build_linux_flatpak.sh").read_text(encoding="utf-8")

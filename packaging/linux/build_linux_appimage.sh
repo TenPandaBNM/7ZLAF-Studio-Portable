@@ -41,6 +41,7 @@ for file in \
   "$REPO_ROOT/assets/full-changelog.html" \
   "$REPO_ROOT/assets/default-album-art.png" \
   "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.appdata.xml" \
+  "$ROOT/uninstall/7ZLAF-Studio-Uninstall.sh" \
   "$REPO_ROOT/LICENSE" \
   "$REPO_ROOT/NOTICE" \
   "$THIRD_PARTY_LIC_DIR/liblzma-COPYING.0BSD.txt" \
@@ -70,6 +71,7 @@ mkdir -p \
 
 install -Dm755 "$BUILD_DIR_NATIVE/7zlaf-studio" "$APPDIR/usr/bin/7zlaf-studio"
 install -Dm755 "$BUILD_DIR_NATIVE/7zlaf-cli" "$APPDIR/usr/bin/7zlaf-cli"
+install -Dm755 "$ROOT/uninstall/7ZLAF-Studio-Uninstall.sh" "$APPDIR/usr/bin/7zlaf-studio-uninstall"
 install -Dm644 "$REPO_ROOT/assets/full-changelog.html" "$APPDIR/usr/share/zlaf-studio/full-changelog.html"
 install -Dm644 "$REPO_ROOT/assets/default-album-art.png" "$APPDIR/usr/share/zlaf-studio/default-album-art.png"
 
@@ -81,6 +83,7 @@ install -Dm644 "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.appdata.xml" \
 install -Dm644 "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.xml" "$APPDIR/usr/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml"
 sed -i 's/\r$//' \
   "$APPDIR/AppRun" \
+  "$APPDIR/usr/bin/7zlaf-studio-uninstall" \
   "$APPDIR/com.github.TenPandaBNM.ZLAFStudio.desktop" \
   "$APPDIR/usr/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop" \
   "$APPDIR/usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.metainfo.xml" \

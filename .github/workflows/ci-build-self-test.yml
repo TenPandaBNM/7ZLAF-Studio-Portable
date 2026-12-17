@@ -58,6 +58,11 @@ jobs:
       - name: Build Slint Studio, CLI & run CTest (--self-test)
         run: xvfb-run -a python3 scripts/build.py --ui slint --test
 
+      - name: Lint & test Linux cleanup utility (7ZLAF-Studio-Uninstall.sh)
+        run: |
+          shellcheck -x packaging/linux/uninstall/7ZLAF-Studio-Uninstall.sh packaging/linux/uninstall/test_uninstall.sh
+          bash packaging/linux/uninstall/test_uninstall.sh
+
       - name: Verify offline changelog JSON snapshot
         # Default checkout is enough: --check compares release-note content to JSON
         # and self-validates stamped commit/date metadata (no PR head SHA fetch).

@@ -169,6 +169,7 @@ jobs:
           test -f "$APPIMAGE_PATH"
           chmod +x "$APPIMAGE_PATH"
           xvfb-run -a env APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE_PATH" --self-test
+          APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE_PATH" --uninstall --version
 
       # Slint release/1 needs Rust >= 1.95; the 24.08 rust-stable extension is frozen at 1.89.
       - name: Build Linux x86_64 Flatpak (org.freedesktop.Platform 25.08)
@@ -187,15 +188,24 @@ jobs:
           FLATPAK_PATH="$(ls -1 packaging/linux/dist/*.flatpak | head -n 1)"
           test -f "$FLATPAK_PATH"
 
+      # Staged from the checkout even when reusing packages, so every release ships the current tool.
+      - name: Test & stage Linux cleanup utility (7ZLAF-Studio-Uninstall.sh)
+        run: |
+          set -euo pipefail
+          bash packaging/linux/uninstall/test_uninstall.sh
+          install -Dm755 packaging/linux/uninstall/7ZLAF-Studio-Uninstall.sh packaging/linux/dist/7ZLAF-Studio-Uninstall.sh
+
       - name: Compute Linux package checksums
         run: |
           set -euo pipefail
           cd packaging/linux/dist
           # AppImage is required; Flatpak is preferred but may be absent if its step failed.
           test -n "$(ls -1 *.AppImage 2>/dev/null | head -n 1)"
+          test -f 7ZLAF-Studio-Uninstall.sh
           {
             sha256sum *.AppImage
             if ls -1 *.flatpak >/dev/null 2>&1; then sha256sum *.flatpak; fi
+            sha256sum 7ZLAF-Studio-Uninstall.sh
           } > SHA256SUMS-linux.txt
           cat SHA256SUMS-linux.txt
 
@@ -206,6 +216,7 @@ jobs:
           path: |
             packaging/linux/dist/*.AppImage
             packaging/linux/dist/*.flatpak
+            packaging/linux/dist/7ZLAF-Studio-Uninstall.sh
             packaging/linux/dist/SHA256SUMS-linux.txt
           if-no-files-found: error
 
@@ -319,10 +330,12 @@ jobs:
           UNINSTALL_FILE="$(first_match '7ZLAF-Studio-Uninstall.exe')"
           APPIMAGE_FILE="$(first_match '*.AppImage')"
           FLATPAK_FILE="$(first_match '*.flatpak')"
+          LINUX_UNINSTALL_FILE="$(first_match '7ZLAF-Studio-Uninstall.sh')"
           APK_FILE="$(first_match '7ZLAF-Player-V*.apk')"
           test -n "$MSI_FILE"
           test -n "$UNINSTALL_FILE"
           test -n "$APPIMAGE_FILE"
+          test -n "$LINUX_UNINSTALL_FILE"
 
           ASSETS=("$MSI_FILE" "$UNINSTALL_FILE" "$APPIMAGE_FILE")
           ROWS="| \`${MSI_FILE}\` | Windows 10/11 x64 (MSI only) | \`$(sha256sum "$MSI_FILE" | awk '{print $1}')\` |"
@@ -335,6 +348,8 @@ jobs:
           else
             GAPS+=$'\n'"- Flatpak bundle was not produced by this build; use the AppImage on Linux."
           fi
+          ASSETS+=("$LINUX_UNINSTALL_FILE")
+          ROWS+=$'\n'"| \`${LINUX_UNINSTALL_FILE}\` | Linux cleanup utility for the AppImage & Flatpak (bash script; not an installer) | \`$(sha256sum "$LINUX_UNINSTALL_FILE" | awk '{print $1}')\` |"
           if [[ -n "$APK_FILE" ]]; then
             ASSETS+=("$APK_FILE")
             ROWS+=$'\n'"| \`${APK_FILE}\` | Android 8.0+ (\`minSdk 26\`) | \`$(sha256sum "$APK_FILE" | awk '{print $1}')\` |"
@@ -367,6 +382,7 @@ jobs:
           - **Windows:** install the MSI (per-user). Requires the Microsoft Visual C++ 2015–2022 Redistributable (x64).
           - **Windows downgrade / "A newer version of 7ZLAF Studio is already installed":** run \`7ZLAF-Studio-Uninstall.exe\` as administrator first. It removes every installed 7ZLAF Studio MSI and leftover Windows Installer registration so any version installs cleanly (log: \`%TEMP%\\7zlaf-uninstall.log\`).
           - **Linux:** \`chmod +x\` the AppImage and run it, or \`flatpak install --user <bundle>.flatpak\`.
+          - **Linux uninstall / clean reinstall:** run \`bash 7ZLAF-Studio-Uninstall.sh\` (or \`./<AppImage> --uninstall\`). It uninstalls the 7ZLAF Studio Flatpak and removes its menu entries, file associations and icons; add \`--purge\` to also delete AppImage files and saved settings, or \`--dry-run\` to preview (log: \`/tmp/7zlaf-uninstall.log\`).
 
           ### Known gaps
           - Linux glass/translucency is not yet visually confirmed on real GPUs; GNOME (Mutter + \`xdg-desktop-portal-gnome\`) is untested.
