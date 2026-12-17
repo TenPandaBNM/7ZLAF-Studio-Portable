@@ -283,9 +283,9 @@ def main() -> None:
     parser.add_argument("--build-dir", type=Path, default=source_dir / "build")
     parser.add_argument(
         "--ui",
-        choices=("auto", "upp", "qt", "win32"),
+        choices=("auto", "slint", "qt", "win32"),
         default="auto",
-        help="Select desktop Studio GUI toolkit (-DZLAF_STUDIO_UI). Default 'auto' chooses Ultimate++ on Windows and Qt 6 Wayland on Linux.",
+        help="Select desktop Studio GUI toolkit (-DZLAF_STUDIO_UI). Default 'auto' resolves to Slint (requires Rust or installed Slint). Optional dual-track: qt, win32.",
     )
     parser.add_argument("--test", action="store_true", help="Run CTest verification suite after building.")
     parser.add_argument(
@@ -353,10 +353,8 @@ def main() -> None:
 
     effective_ui = args.ui
     if effective_ui == "auto":
-        if (source_dir / "apps" / "studio" / "upp" / "zlaf_upp_main.cpp").is_file():
-            effective_ui = "upp"
-        else:
-            effective_ui = "qt"
+        # Mirror CMake auto: ship UI is Slint-only (qt/win32 remain explicit dual-track).
+        effective_ui = "slint"
 
     if sys.platform == "win32" and effective_ui == "qt" and qt_prefix is not None:
         studio_exe = build_dir / "7ZLAF-Studio.exe"
@@ -412,6 +410,13 @@ def main() -> None:
             if plug_path.is_dir():
                 shutil.rmtree(plug_path, ignore_errors=True)
 
+    # Stage changelog for out-of-tree builds (self-test / About look under build_dir/assets/).
+    changelog_src = source_dir / "assets" / "full-changelog.html"
+    if changelog_src.is_file():
+        assets_dst = build_dir / "assets"
+        assets_dst.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(changelog_src, assets_dst / "full-changelog.html")
+
     # Stage third-party license notices alongside build outputs (and Qt SPDX SBOMs only for Qt UI builds)
     lic_dst = build_dir / "licenses"
     if lic_dst.is_dir() and effective_ui != "qt":
@@ -434,7 +439,7 @@ def main() -> None:
                 continue
             if effective_ui != "qt" and lf.name in qt_only_lics:
                 continue
-            if effective_ui == "qt" and lf.name == "UltimatePP-BSD-2-Clause.txt":
+            if effective_ui != "slint" and lf.name == "Slint-Royalty-Free-2.0.txt":
                 continue
             shutil.copy2(lf, lic_dst / lf.name)
     hw_lic_dir = hwinfo_prebuilt / "licenses"

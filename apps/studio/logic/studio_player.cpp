@@ -103,6 +103,10 @@ uint64_t steady_micros() noexcept {
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now).count());
 }
 
+/* Ring (~1 s) + device (~3 s) + FFT window headroom → ~8 s lookback for audible-synced spectrum. */
+constexpr double kVizHistorySeconds = 8.0;
+constexpr uint64_t kAudibleInterpClampMs = 40;
+
 } // namespace
 
 struct PlayerController::PrimedCdStream {
@@ -307,6 +311,149 @@ void PlayerController::cancel_jobs() {
     }
 }
 
+void PlayerController::reset_audible_cursor(uint64_t frame) noexcept {
+    track_start_frame_.store(frame, std::memory_order_relaxed);
+    last_audible_frame_.store(frame, std::memory_order_relaxed);
+    audible_interp_base_.store(frame, std::memory_order_relaxed);
+    audible_interp_stamp_us_.store(steady_micros(), std::memory_order_relaxed);
+    audible_interp_seek_gen_.store(seek_generation_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+}
+
+void PlayerController::clear_viz_pcm_history_unlocked() noexcept {
+    viz_pcm_history_.clear();
+    viz_pcm_base_frame_ = 0;
+    viz_pcm_capacity_frames_ = 0;
+}
+
+void PlayerController::ensure_viz_pcm_capacity_unlocked(
+    uint32_t sample_rate,
+    uint16_t channels,
+    uint16_t sample_width
+) {
+    if (sample_rate == 0 || channels == 0 || sample_width == 0) return;
+    const uint64_t want = static_cast<uint64_t>(
+        std::llround(static_cast<double>(sample_rate) * kVizHistorySeconds)
+    );
+    if (want == viz_pcm_capacity_frames_ && !viz_pcm_history_.empty()) return;
+    viz_pcm_capacity_frames_ = std::max<uint64_t>(want, 4096);
+    const size_t frame_bytes = static_cast<size_t>(channels) * sample_width;
+    viz_pcm_history_.clear();
+    viz_pcm_history_.reserve(static_cast<size_t>(viz_pcm_capacity_frames_) * frame_bytes);
+    viz_pcm_base_frame_ = 0;
+}
+
+void PlayerController::append_viz_pcm_history_unlocked(
+    uint64_t absolute_frame,
+    const uint8_t *pcm,
+    size_t frames,
+    uint32_t sample_rate,
+    uint16_t channels,
+    uint16_t sample_width
+) {
+    if (pcm == nullptr || frames == 0 || channels == 0 || sample_width == 0) return;
+    ensure_viz_pcm_capacity_unlocked(
+        sample_rate ? sample_rate : 44100u,
+        channels,
+        sample_width
+    );
+    const size_t frame_bytes = static_cast<size_t>(channels) * sample_width;
+    if (viz_pcm_history_.empty()) {
+        viz_pcm_base_frame_ = absolute_frame;
+    } else {
+        const uint64_t end = viz_pcm_base_frame_ + (viz_pcm_history_.size() / frame_bytes);
+        if (absolute_frame > end + 64 || absolute_frame + frames < viz_pcm_base_frame_) {
+            /* Discontinuity (seek / gap): restart history at this chunk. */
+            viz_pcm_history_.clear();
+            viz_pcm_base_frame_ = absolute_frame;
+        } else if (absolute_frame < end) {
+            /* Overlap: drop the overlapping prefix of the new chunk. */
+            const uint64_t skip = end - absolute_frame;
+            if (skip >= frames) return;
+            pcm += static_cast<size_t>(skip) * frame_bytes;
+            frames -= static_cast<size_t>(skip);
+            absolute_frame = end;
+        } else if (absolute_frame > end) {
+            /* Small gap: pad with silence so indexing stays contiguous. */
+            const size_t gap = static_cast<size_t>(absolute_frame - end);
+            viz_pcm_history_.insert(viz_pcm_history_.end(), gap * frame_bytes, 0);
+        }
+    }
+    viz_pcm_history_.insert(viz_pcm_history_.end(), pcm, pcm + frames * frame_bytes);
+    const size_t cap_bytes = static_cast<size_t>(viz_pcm_capacity_frames_) * frame_bytes;
+    if (viz_pcm_history_.size() > cap_bytes) {
+        const size_t drop = viz_pcm_history_.size() - cap_bytes;
+        const size_t drop_frames = drop / frame_bytes;
+        viz_pcm_history_.erase(viz_pcm_history_.begin(), viz_pcm_history_.begin() + static_cast<std::ptrdiff_t>(drop_frames * frame_bytes));
+        viz_pcm_base_frame_ += drop_frames;
+    }
+}
+
+uint64_t PlayerController::get_audible_frame_position() const noexcept {
+    const uint64_t seek_gen = seek_generation_.load(std::memory_order_acquire);
+    const uint64_t written = played_frames_.load(std::memory_order_acquire);
+    const uint64_t track_start = track_start_frame_.load(std::memory_order_relaxed);
+
+    uint64_t ring_queued = 0;
+    uint64_t device_queued = 0;
+    if (audio_stream_ != nullptr) {
+        ring_queued = zlaf_audio_stream_get_queued_ring_frames(audio_stream_);
+        device_queued = zlaf_audio_stream_get_buffered_output_frames(audio_stream_);
+    }
+    const uint64_t total_queued = ring_queued + device_queued;
+    uint64_t base_audible = (written > total_queued) ? (written - total_queued) : track_start;
+    if (base_audible < track_start) {
+        base_audible = track_start;
+    }
+    if (base_audible > written) {
+        base_audible = written;
+    }
+
+    const bool interpolate = playing_.load(std::memory_order_relaxed) &&
+                             !paused_.load(std::memory_order_relaxed) &&
+                             audio_stream_ != nullptr;
+
+    uint64_t audible = base_audible;
+    if (interpolate && current_meta_.sample_rate > 0) {
+        const uint64_t prev_gen = audible_interp_seek_gen_.load(std::memory_order_relaxed);
+        if (prev_gen != seek_gen) {
+            audible_interp_seek_gen_.store(seek_gen, std::memory_order_relaxed);
+            audible_interp_base_.store(base_audible, std::memory_order_relaxed);
+            audible_interp_stamp_us_.store(steady_micros(), std::memory_order_relaxed);
+        } else {
+            const uint64_t prev_base = audible_interp_base_.load(std::memory_order_relaxed);
+            if (base_audible != prev_base) {
+                audible_interp_base_.store(base_audible, std::memory_order_relaxed);
+                audible_interp_stamp_us_.store(steady_micros(), std::memory_order_relaxed);
+            } else {
+                const uint64_t stamp = audible_interp_stamp_us_.load(std::memory_order_relaxed);
+                const uint64_t now = steady_micros();
+                if (now > stamp) {
+                    const uint64_t elapsed_us = now - stamp;
+                    const uint64_t clamp_us = kAudibleInterpClampMs * 1000ull;
+                    const uint64_t use_us = std::min(elapsed_us, clamp_us);
+                    const uint64_t delta = (use_us * static_cast<uint64_t>(current_meta_.sample_rate)) / 1000000ull;
+                    audible = base_audible + delta;
+                    if (audible > written) {
+                        audible = written;
+                    }
+                }
+            }
+        }
+    }
+
+    if (seek_gen == audible_interp_seek_gen_.load(std::memory_order_relaxed)) {
+        const uint64_t last = last_audible_frame_.load(std::memory_order_relaxed);
+        if (audible < last) {
+            audible = last;
+        }
+    }
+    if (audible > written) {
+        audible = written;
+    }
+    last_audible_frame_.store(audible, std::memory_order_relaxed);
+    return audible;
+}
+
 void PlayerController::stop_playback_stream() {
     stream_abort_.store(true);
     playing_.store(false);
@@ -324,6 +471,10 @@ void PlayerController::stop_playback_stream() {
     if (!claimed_cd_device_.empty()) {
         release_optical_drive(claimed_cd_device_, "direct CD playback");
         claimed_cd_device_.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lk(pcm_mutex_);
+        clear_viz_pcm_history_unlocked();
     }
     last_spectrum_levels_.fill(0);
     spectrum_snapshot_.clear();
@@ -549,6 +700,9 @@ void PlayerController::play_index(int index) {
                     zlaf_free_buffer(fart);
                 }
             }
+            if (decoded_meta->art_bytes.empty()) {
+                resolve_sibling_album_artwork(item.file_path, *decoded_meta);
+            }
             decoded_pcm->assign(dec.pcm_data, dec.pcm_data + dec.pcm_len);
             enrich_track_file_metrics(*decoded_meta, item.file_path);
             zlaf_free_decoded_audio(&dec);
@@ -628,11 +782,15 @@ bool PlayerController::start_pcm_stream(
         std::lock_guard<std::mutex> lk(pcm_mutex_);
         active_pcm_ = std::move(pcm);
         active_pcm_base_frame_ = 0;
+        /* Full-file PCM is already retained in active_pcm_; rolling viz history is for CD/streaming. */
+        clear_viz_pcm_history_unlocked();
         stream_fatal_error_.clear();
     }
 
+    seek_generation_.fetch_add(1, std::memory_order_acq_rel);
     played_frames_.store(0);
     seek_target_frame_.store(-1);
+    reset_audible_cursor(0);
     stream_abort_.store(false);
     stream_eof_.store(false);
     playing_.store(true);
@@ -682,7 +840,9 @@ bool PlayerController::start_pcm_stream(
                 }
                 if (loop_one && total_frames > 0) {
                     cursor = 0;
+                    seek_generation_.fetch_add(1, std::memory_order_acq_rel);
                     played_frames_.store(0, std::memory_order_relaxed);
+                    reset_audible_cursor(0);
                     for (auto &f : filters) f.reset_state();
                     continue;
                 }
@@ -845,11 +1005,25 @@ bool PlayerController::start_primed_cd_stream(
         std::lock_guard<std::mutex> lk(pcm_mutex_);
         active_pcm_ = initial_pcm;
         active_pcm_base_frame_ = 0;
+        clear_viz_pcm_history_unlocked();
+        ensure_viz_pcm_capacity_unlocked(44100, 2, 2);
+        if (!initial_pcm.empty()) {
+            append_viz_pcm_history_unlocked(
+                0,
+                initial_pcm.data(),
+                initial_pcm.size() / 4,
+                44100,
+                2,
+                2
+            );
+        }
         stream_fatal_error_.clear();
     }
 
+    seek_generation_.fetch_add(1, std::memory_order_acq_rel);
     played_frames_.store(0);
     seek_target_frame_.store(-1);
+    reset_audible_cursor(0);
     stream_abort_.store(false);
     stream_eof_.store(false);
     playing_.store(true);
@@ -884,6 +1058,13 @@ bool PlayerController::start_primed_cd_stream(
                 cursor_frame = std::min<uint64_t>(static_cast<uint64_t>(seek_req), total_frames);
                 cursor_frame = (cursor_frame / kFramesPerSector) * kFramesPerSector;
                 played_frames_.store(cursor_frame, std::memory_order_relaxed);
+                {
+                    std::lock_guard<std::mutex> lk(pcm_mutex_);
+                    clear_viz_pcm_history_unlocked();
+                    ensure_viz_pcm_capacity_unlocked(44100, 2, 2);
+                    active_pcm_.clear();
+                    active_pcm_base_frame_ = cursor_frame;
+                }
                 for (auto &f : filters) f.reset_state();
             }
             if (paused_.load(std::memory_order_relaxed)) {
@@ -899,7 +1080,14 @@ bool PlayerController::start_primed_cd_stream(
                 }
                 if (loop_one && total_sectors > 0) {
                     cursor_frame = 0;
+                    seek_generation_.fetch_add(1, std::memory_order_acq_rel);
                     played_frames_.store(0, std::memory_order_relaxed);
+                    reset_audible_cursor(0);
+                    {
+                        std::lock_guard<std::mutex> lk(pcm_mutex_);
+                        clear_viz_pcm_history_unlocked();
+                        ensure_viz_pcm_capacity_unlocked(44100, 2, 2);
+                    }
                     for (auto &f : filters) f.reset_state();
                     continue;
                 }
@@ -956,10 +1144,12 @@ bool PlayerController::start_primed_cd_stream(
             }
 
             const size_t chunk_bytes = static_cast<size_t>(take_sec) * ZLAF_CD_SECTOR_BYTES;
+            const size_t chunk_frames = chunk_bytes / 4;
             {
                 std::lock_guard<std::mutex> lk(pcm_mutex_);
                 active_pcm_.assign(sec_buf.data(), sec_buf.data() + chunk_bytes);
                 active_pcm_base_frame_ = cursor_frame;
+                append_viz_pcm_history_unlocked(cursor_frame, sec_buf.data(), chunk_frames, 44100, 2, 2);
             }
 
             bool bypass = true;
@@ -987,7 +1177,6 @@ bool PlayerController::start_primed_cd_stream(
                         filters[b].configure_peaking(44100.0, kEqFreqs[b], 1.41, static_cast<double>(last_gains[b]));
                     }
                 }
-                const size_t chunk_frames = chunk_bytes / 4;
                 if (dsp_buf.size() < chunk_bytes) dsp_buf.resize(chunk_bytes);
                 for (size_t f = 0; f < chunk_frames; ++f) {
                     for (uint16_t c = 0; c < 2; ++c) {
@@ -1051,11 +1240,19 @@ void PlayerController::toggle_play_pause() {
     if (paused_.load()) {
         paused_.store(false);
         playing_.store(true);
+        /* Resume interpolation from the frozen audible cursor. */
+        audible_interp_base_.store(last_audible_frame_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        audible_interp_stamp_us_.store(steady_micros(), std::memory_order_relaxed);
         zlaf_audio_stream_set_paused(audio_stream_, 0);
         emit_status("Resumed " + current_item_.display_name());
     } else {
+        /* Freeze interpolation immediately so the visualiser does not drift while paused. */
+        const uint64_t frozen = get_audible_frame_position();
         paused_.store(true);
         playing_.store(false);
+        last_audible_frame_.store(frozen, std::memory_order_relaxed);
+        audible_interp_base_.store(frozen, std::memory_order_relaxed);
+        audible_interp_stamp_us_.store(steady_micros(), std::memory_order_relaxed);
         zlaf_audio_stream_set_paused(audio_stream_, 1);
         emit_status("Paused " + current_item_.display_name());
     }
@@ -1066,9 +1263,11 @@ void PlayerController::stop() {
     const bool was_active = (audio_stream_ != nullptr) || has_job("DecodeTrack");
     stop_requested_.store(true);
     playback_generation_.fetch_add(1);
+    seek_generation_.fetch_add(1, std::memory_order_acq_rel);
     cancel_job("DecodeTrack");
     stop_playback_stream();
     played_frames_.store(0);
+    reset_audible_cursor(0);
     if (was_active) {
         emit_status("Playback stopped.");
     }
@@ -1114,8 +1313,23 @@ void PlayerController::skip(int delta) {
 void PlayerController::seek_seconds(int seconds) {
     if (!audio_stream_ || current_meta_.sample_rate == 0) return;
     const uint64_t target = static_cast<uint64_t>(std::max(0, seconds)) * current_meta_.sample_rate;
+    seek_generation_.fetch_add(1, std::memory_order_acq_rel);
     seek_target_frame_.store(static_cast<int64_t>(target));
     played_frames_.store(target);
+    reset_audible_cursor(target);
+    if (audio_stream_) {
+        zlaf_audio_stream_flush(audio_stream_);
+    }
+    {
+        std::lock_guard<std::mutex> lk(pcm_mutex_);
+        if (current_item_.is_cd_track) {
+            clear_viz_pcm_history_unlocked();
+            ensure_viz_pcm_capacity_unlocked(44100, 2, 2);
+            active_pcm_.clear();
+            active_pcm_base_frame_ = target;
+        }
+        /* File PCM stays in active_pcm_; audible index simply moves. */
+    }
     emit_changed();
 }
 
@@ -1320,12 +1534,20 @@ void PlayerController::poll_playback_tick() {
     }
 
     if (stream_eof_.load()) {
+        /* Drain ring + device pipeline so audible cursor can reach the final samples. */
+        const uint64_t ring_q = audio_stream_ ? zlaf_audio_stream_get_queued_ring_frames(audio_stream_) : 0;
+        const uint64_t dev_q = audio_stream_ ? zlaf_audio_stream_get_buffered_output_frames(audio_stream_) : 0;
+        if (ring_q + dev_q > 64) {
+            emit_changed();
+            return;
+        }
         stop_playback_stream();
         const int next = choose_next_index(1, true);
         if (next >= 0) {
             play_index(next);
         } else {
             played_frames_.store(0);
+            reset_audible_cursor(0);
             emit_status("Playback finished.");
             emit_changed();
         }
@@ -1334,7 +1556,8 @@ void PlayerController::poll_playback_tick() {
 }
 
 bool PlayerController::sample_spectrum_frame() {
-    if (!spectrum_wanted_.load() || !playing_.load() || paused_.load()) return false;
+    /* Allow spectrum during EOF drain (playing_ still true) and while audible catches up. */
+    if (!spectrum_wanted_.load() || (!playing_.load() && !stream_eof_.load()) || paused_.load()) return false;
     if (current_meta_.sample_rate < 40 || current_meta_.channels == 0 || current_meta_.sample_width == 0) return false;
 
     const uint16_t ch = current_meta_.channels;
@@ -1346,33 +1569,46 @@ bool PlayerController::sample_spectrum_frame() {
     double sum_sq_r = 0.0;
     size_t rms_count = 0;
 
+    const uint64_t global_playhead = get_audible_frame_position();
+
     {
         std::lock_guard<std::mutex> lk(pcm_mutex_);
-        const size_t total_f = frame_bytes ? active_pcm_.size() / frame_bytes : 0;
-        if (total_f < 64) return false;
         sample_rate = current_meta_.sample_rate;
         const int sr_scale = std::max(1, static_cast<int>(std::lround(static_cast<double>(sample_rate) / 48000.0)));
         win_frames = static_cast<size_t>(4096) * static_cast<size_t>(sr_scale);
-        const uint64_t global_playhead = played_frames_.load();
-        const size_t playhead_f = (global_playhead > active_pcm_base_frame_)
-            ? static_cast<size_t>(global_playhead - active_pcm_base_frame_)
-            : 0;
         const size_t half_n = win_frames / 2;
-        const ptrdiff_t ideal_start = static_cast<ptrdiff_t>(playhead_f) - static_cast<ptrdiff_t>(half_n);
-
         const size_t scratch_samples = win_frames * ch;
         if (spectrum_scratch_.size() < scratch_samples) {
             spectrum_scratch_.resize(scratch_samples);
         }
         std::fill(spectrum_scratch_.begin(), spectrum_scratch_.begin() + scratch_samples, 0.0f);
 
-        const size_t file_start = ideal_start < 0 ? 0 : std::min(static_cast<size_t>(ideal_start), total_f);
+        const uint8_t *src = nullptr;
+        uint64_t src_base = 0;
+        size_t src_frames = 0;
+        if (!viz_pcm_history_.empty()) {
+            src = viz_pcm_history_.data();
+            src_base = viz_pcm_base_frame_;
+            src_frames = viz_pcm_history_.size() / frame_bytes;
+        } else {
+            src = active_pcm_.data();
+            src_base = active_pcm_base_frame_;
+            src_frames = frame_bytes ? active_pcm_.size() / frame_bytes : 0;
+        }
+        if (src_frames < 64 || src == nullptr) return false;
+
+        const size_t playhead_f = (global_playhead > src_base)
+            ? static_cast<size_t>(global_playhead - src_base)
+            : 0;
+        const ptrdiff_t ideal_start = static_cast<ptrdiff_t>(playhead_f) - static_cast<ptrdiff_t>(half_n);
+
+        const size_t file_start = ideal_start < 0 ? 0 : std::min(static_cast<size_t>(ideal_start), src_frames);
         const size_t scratch_off = ideal_start < 0 ? static_cast<size_t>(-ideal_start) : 0;
         const size_t max_copy = (scratch_off < win_frames) ? (win_frames - scratch_off) : 0;
-        const size_t available = total_f - file_start;
+        const size_t available = src_frames - file_start;
         const size_t file_frames = std::min(max_copy, available);
         if (file_frames > 0) {
-            const uint8_t *base = active_pcm_.data() + file_start * frame_bytes;
+            const uint8_t *base = src + file_start * frame_bytes;
             for (size_t t = 0; t < file_frames; ++t) {
                 const uint8_t *row = base + t * frame_bytes;
                 float *dst = spectrum_scratch_.data() + (scratch_off + t) * ch;

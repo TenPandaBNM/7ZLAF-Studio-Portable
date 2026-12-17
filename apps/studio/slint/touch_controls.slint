@@ -1,0 +1,207 @@
+// Phase 3 (#52) touch/pointer controls for Slint — keep theming via `in` colors so
+// Phase 4 can restyle Theme without rewriting gesture logic.
+//
+// Hardware checklist (Win/Linux touchscreens @ 100% and 150–200% UI scale):
+// 1) Single-tap Play/Pause once (no bounce / synthetic mouse double-fire)
+// 2) Double-tap a queue row to activate; single-tap only selects
+// 3) Drag seek, volume, EQ bands, and page ScrollView without stuck capture
+// 4) ComboBox / DropList open + pick with tap
+// 5) Finger leave / cancel releases slider capture (ZLAF_TRACE_INPUT=1 helps)
+
+import { HorizontalBox } from "std-widgets.slint";
+
+export component DragSlider inherits Rectangle {
+    in-out property <float> value: 0.0;
+    in property <float> minimum: 0.0;
+    in property <float> maximum: 100.0;
+    in property <bool> enabled: true;
+    in property <bool> vertical: false;
+    in property <color> groove: #142633;
+    in property <color> fill: #8ed7ff;
+    in property <color> thumb: #ecf7ff;
+    in property <color> border: #668b9e;
+    in property <length> groove-thickness: 5px;
+    in property <length> thumb-diameter: 14px;
+    // 0 keeps the default 28px horizontal bar. Transport seek/volume pass a shorter bar.
+    in property <length> bar-height: 0px;
+    // When true, TouchArea consumes vertical scroll while dragging (seek/EQ inside Flickable).
+    in property <bool> block-scroll-while-dragging: true;
+
+    callback changed(float);
+    callback released(float);
+    out property <bool> dragging: false;
+
+    min-width: root.vertical ? 28px : 64px;
+    min-height: root.vertical ? 64px : (root.bar-height > 0px ? root.bar-height : 28px);
+    preferred-width: root.vertical ? 32px : 160px;
+    preferred-height: root.vertical ? 120px : (root.bar-height > 0px ? root.bar-height : 28px);
+    background: transparent;
+    horizontal-stretch: root.vertical ? 0 : 1;
+    vertical-stretch: root.vertical ? 1 : 0;
+
+    private property <float> span: max(0.0001, root.maximum - root.minimum);
+    private property <float> ratio: clamp((root.value - root.minimum) / root.span, 0.0, 1.0);
+    private property <length> pad: 8px;
+    private property <length> track-w: max(2px, self.width - 2 * root.pad);
+    private property <length> track-h: max(2px, self.height - 2 * root.pad);
+
+    pure function clamp(v: float, lo: float, hi: float) -> float {
+        max(lo, min(hi, v));
+    }
+
+    function set-from-pointer(mx: length, my: length) {
+        if !root.enabled {
+            return;
+        }
+        if root.vertical {
+            let usable = max(1px, root.height - 2 * root.pad);
+            let t = clamp(1.0 - ((my - root.pad) / usable), 0.0, 1.0);
+            root.apply-value(root.minimum + t * root.span);
+        } else {
+            let usable = max(1px, root.width - 2 * root.pad);
+            let t = clamp((mx - root.pad) / usable, 0.0, 1.0);
+            root.apply-value(root.minimum + t * root.span);
+        }
+    }
+
+    function apply-value(v: float) {
+        let next = root.clamp(v, root.minimum, root.maximum);
+        if abs(next - root.value) < 0.0001 {
+            return;
+        }
+        root.value = next;
+        root.changed(next);
+    }
+
+    // Groove
+    Rectangle {
+        x: root.vertical ? (parent.width - root.groove-thickness) / 2 : root.pad;
+        y: root.vertical ? root.pad : (parent.height - root.groove-thickness) / 2;
+        width: root.vertical ? root.groove-thickness : root.track-w;
+        height: root.vertical ? root.track-h : root.groove-thickness;
+        border-radius: root.groove-thickness / 2;
+        background: root.groove;
+        border-width: 1px;
+        border-color: root.border;
+    }
+
+    // Fill
+    if !root.vertical: Rectangle {
+        x: root.pad;
+        y: (parent.height - root.groove-thickness) / 2;
+        width: root.track-w * root.ratio;
+        height: root.groove-thickness;
+        border-radius: root.groove-thickness / 2;
+        background: root.enabled ? root.fill : root.border;
+    }
+    if root.vertical: Rectangle {
+        x: (parent.width - root.groove-thickness) / 2;
+        width: root.groove-thickness;
+        // Fill from thumb toward zero (center) for bipolar EQ; toward bottom for unipolar.
+        y: root.pad + root.track-h * (1.0 - root.ratio);
+        height: root.track-h * root.ratio;
+        border-radius: root.groove-thickness / 2;
+        background: root.enabled ? root.fill : root.border;
+    }
+
+    // Thumb
+    Rectangle {
+        width: root.thumb-diameter;
+        height: root.thumb-diameter;
+        border-radius: root.thumb-diameter / 2;
+        background: root.enabled ? root.thumb : root.border;
+        border-width: 1.2px;
+        border-color: root.enabled ? root.fill : root.border;
+        x: root.vertical
+            ? (parent.width - self.width) / 2
+            : root.pad + root.track-w * root.ratio - self.width / 2;
+        y: root.vertical
+            ? root.pad + root.track-h * (1.0 - root.ratio) - self.height / 2
+            : (parent.height - self.height) / 2;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+
+        pointer-event(event) => {
+            if event.button != PointerEventButton.left {
+                return;
+            }
+            if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                if root.dragging {
+                    root.dragging = false;
+                    root.released(root.value);
+                }
+                return;
+            }
+            if event.kind == PointerEventKind.down {
+                root.dragging = true;
+                root.set-from-pointer(self.mouse-x, self.mouse-y);
+            }
+        }
+
+        moved => {
+            if root.dragging && root.enabled {
+                root.set-from-pointer(self.mouse-x, self.mouse-y);
+            }
+        }
+
+        // Prefer keeping vertical finger motion on the slider vs parent Flickable while dragging.
+        scroll-event(event) => {
+            if root.block-scroll-while-dragging && root.dragging {
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+export component QueueTrackRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    in property <color> text-color: #e4f0f7;
+    in property <color> muted-color: #c3d9e7;
+    in property <color> selected-bg: #356b88;
+    in property <color> hover-bg: #385e73;
+    in property <float> ui-scale: 1.0;
+
+    callback select-clicked;
+    callback activate-double-clicked;
+
+    min-height: 36px * root.ui-scale;
+    preferred-height: 36px * root.ui-scale;
+    border-radius: 4px;
+    background: root.selected ? root.selected-bg : transparent;
+    border-width: root.selected ? 1px : 0px;
+    border-color: #83b4cb;
+
+    HorizontalBox {
+        padding-left: 10px * root.ui-scale;
+        padding-right: 8px * root.ui-scale;
+        alignment: start;
+        Text {
+            text: root.label;
+            color: root.selected ? root.text-color : root.muted-color;
+            font-size: 13px * root.ui-scale;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    // Single-tap selects; double-tap activates. Slint fires clicked before double-clicked.
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.select-clicked(); }
+        double-clicked => { root.activate-double-clicked(); }
+    }
+
+    states [
+        hover when ta.has-hover && !root.selected: {
+            background: root.hover-bg;
+        }
+        pressed when ta.pressed: {
+            background: root.selected-bg;
+        }
+    ]
+}

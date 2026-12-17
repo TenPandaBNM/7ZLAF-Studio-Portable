@@ -49,6 +49,13 @@ std::string apply_win32_window_chrome(
     int opacity_percent = 100
 );
 
+/**
+ * Set the Win32 caption (ICON_SMALL) and Alt+Tab/taskbar (ICON_BIG) icons from
+ * the EXE's RT_ICON resource 101 (`apps/studio/win32/zlaf_studio.rc`). No-op
+ * when hwnd is null/invalid or the resource is missing. Safe stub off Windows.
+ */
+void apply_win32_app_icon(void *hwnd);
+
 std::vector<MonitorWorkArea> enumerate_win32_monitors();
 
 /* Native COM IFileOpenDialog / IFileSaveDialog UTF-16 longPathAware pickers */

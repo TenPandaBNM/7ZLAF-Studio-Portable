@@ -13,6 +13,8 @@
 /.venv/
 /.windows-build-venv/
 /.winbuild-venv/
+ui-tests/.venv/
+ui-tests/screenshots/
 __pycache__/
 *.py[cod]
 
@@ -26,3 +28,6 @@ android/dist/
 # Local AI / editor scratch plans
 .cursor/plans/
 
+
+/build-slint/
+/build-playback/

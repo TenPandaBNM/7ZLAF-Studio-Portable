@@ -1,7 +1,7 @@
-# Project licence compatibility matrix (`0.0.6.1-beta5` post-remediation)
+# Project licence compatibility matrix (`0.0.6.1-beta6` post-remediation)
 
-**Updated:** 2026-12-15. Following the Windows migration to statically linked **Ultimate++ (`v2026.1`, `BSD-2-Clause`)** (see [ADR-001](../adr/ADR-001-desktop-ui-toolkit.md)) and earlier removal of GPL-2.0+ `Mutagen`, GPL-3.0 `Qt6VirtualKeyboard`, nonfree Linux `ffmpeg.bin`, and Android LGPLv3 `ffmpeg-kit-min`, the active third-party dependency stack consists solely of:
-- **Windows Desktop (`7ZLAF-Studio.exe` & `7zlaf-cli.exe`):** 100% permissive static/in-process stack — `BSD-2-Clause` (`Ultimate++ v2026.1`, `LZ4`, `xxHash`), `0BSD` (`liblzma`), `MIT` (`lfreist/hwinfo`), `BSD-3-Clause` (PCI IDs), `Zlib` (`zlib`), and `libpng-2.0` (`libpng`) — **zero LGPL/GPL runtime DLLs shipped**.
+**Updated:** 2026-12-16. Sole default ship UI is **Slint Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT — [ADR-002](../adr/ADR-002-slint-desktop-ui.md)). Ultimate++ is retired/removed; optional Qt/`win32` dual-track remains ([ADR-001](../adr/ADR-001-desktop-ui-toolkit.md) historical). Earlier removals of GPL Mutagen, Qt6VirtualKeyboard, nonfree `ffmpeg.bin`, and Android `ffmpeg-kit-min` still apply. The active third-party dependency stack consists of:
+- **Windows Desktop (`7ZLAF-Studio.exe` & `7zlaf-cli.exe`):** Slint RF Desktop 2.0 runtime (AboutSlint + `licenses/Slint-Royalty-Free-2.0.txt`; may ship `slint*.dll`) plus `0BSD` (`liblzma`), `MIT` (`lfreist/hwinfo`), `BSD-3-Clause` (PCI IDs) — **zero LGPL/GPL runtime DLLs** on the default Slint ship path.
 - **Linux Desktop (`7zlaf-studio` & `7zlaf-cli` on native Wayland):** `0BSD` (`liblzma`), `MIT` (`lfreist/hwinfo`), `BSD-3-Clause` (PCI IDs), and **dynamically linked** `LGPL-3.0` Qt 6 Wayland shared libraries (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg`, `Qt6WaylandClient` & standard plugins).
 - **Android (`7ZLAF Player`):** `0BSD` (`org.tukaani:xz`) and `Apache-2.0` (AndroidX, Jetpack Compose, Media3, Kotlin).
 

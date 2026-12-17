@@ -2,8 +2,12 @@
 <h1>7ZLAF Studio - Full change log</h1>
 <h2>Release candidate and Experimental Qt preview test builds</h2>
 <p>Release candidate and historical preview notes describe each build at that stage; hardware acceptance items remain noted explicitly.</p>
+<h3>0.0.6.1-beta6</h3><ul>
+<li>Slint parity finish: Studio UI parity with Qt/rc1 pages (player, queue, Settings, About, changelog), transport/queue wired to studio logic, and CD/conversion/metadata controls connected to existing lib7zlaf APIs.</li>
+<li>Synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta6 (MSI ProductVersion 0.6.14).</li>
+</ul>
 <h3>0.0.6.1-beta5</h3><ul>
-<li>Unified cross-platform Ultimate++ v2026.1 (BSD-2-Clause) desktop UI &amp; SVG Repo Orchid (MIT) vector icons: unifies Windows x64 (MSI) and Linux x86_64 (AppImage &amp; org.freedesktop.Platform//24.08 Flatpak via GTK3 wayland,x11) over decoupled C++23 zlaf_studio_logic with zero Qt 6 LGPL-3.0 runtime DLLs/plugins, theme-tinted SVG icons, focus-safe editing/dropdowns, Win32 SMTC/taskbar + DWM Mica/Aero glass, and WIC/gdk-pixbuf .7ZART artwork decoding.</li>
+<li>Slint Royalty-Free Desktop 2.0 ship UI (AboutSlint required; app stays MIT) &amp; SVG Repo Orchid (MIT) vector icons: sole default Studio frontend on Windows x64 (MSI) and Linux x86_64 (AppImage &amp; org.freedesktop.Platform//24.08 Flatpak) over decoupled C++23 zlaf_studio_logic; Ultimate++ retired/removed.</li>
 <li>Audit remediation &amp; hardware hardening: bounded LZMA2 dictionary/output caps, strict 7ZART v3 SOF &amp; PNG header validation, Linux ALSA S24_LE LSB alignment, UTF-8 codepoint metadata similarity, and Windows reserved device-stem rejection.</li>
 <li>Packaging &amp; Android 0.0.0.5-a parity: offline Flatpak xz v5.8.5 staging, MSI unplugged-drive CostFinalize resilience + VC++ 14.44+ check (MSI ProductVersion 0.6.13), and Android 0.0.0.5-a universal hardware-aware progressive .7ZLAF decode (1..128+ homogeneous, 4-core &amp; big.LITTLE SoCs), disk-streamed Hi-Res (96 kHz / 24-bit) URGENT_AUDIO playback with pause/resume partial-write parking, Media3 rotation survival, compact-DAP/tablet layouts, searchable hierarchical Android Settings/About/Changelog menu, and Android 8+ to 16+ Dark/Light design schemes with live visual preview selection cards.</li>
 </ul>
@@ -58,7 +62,7 @@
 <li>Linux discovers kernel ALSA analog/USB outputs omitted by PortAudio and checks exact hardware stream formats.</li>
 <li>CD ripping supports verified .7ZLAF output and Secure/Fast reads with independent C2/CTDB controls.</li>
 <li>Manual online metadata and artwork selection is available for CD, single-track and batch conversion.</li>
-<li>Separate saved automatic CD queue and online metadata/artwork toggles never start playback automatically.</li>
+<li>Separate saved automatic CD playback and online metadata/artwork toggles never start playback automatically.</li>
 <li>MSI ProductVersion advances to 0.6.5 for upgrades from beta 4; physical DAC/optical-drive acceptance remains outstanding.</li>
 </ul>
 <h3>0.0.6.0 beta 4</h3><ul>
@@ -93,7 +97,7 @@
 <li>Added native Wayland review packages and an AppImage, window transparency, the About dialog, and appearance fixes.</li>
 <li>These builds were experimental and did not connect the preview media controls.</li>
 </ul>
-<p>Master build source: 07b592b6f826285651a4432bc59b9d7f9a7cbfd5<br>Commit date: 2026-12-11T22:27:22Z</p>
+<p>Master build source: d36fd75de9bddb4c38b4acdfa19c25bad9594f43<br>Commit date: 2026-12-16T23:13:16Z</p>
 <p>Release notes and benchmarks reproduced from master. These describe the production player, not features connected in the experimental Qt preview.</p>
 <h2>Windows and Linux release history</h2>
 <h3>v5.37 - Bit-Perfect S16_LE 44.1kHz Audio CD Playback Unified Into Main File Player UI</h3>

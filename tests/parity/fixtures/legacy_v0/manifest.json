@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "description": "Frozen golden corpus for native decode parity (Phase 5.2). Deterministic C-major / impulse PCM vectors encoded via native lib7zlaf before legacy/ removal. Artwork may be stored as raw PNG or 7ZART depending on encoder size heuristics; manifest records presence and digests.",
+  "encoder": "native_lib7zlaf",
+  "files": [
+    {
+      "file": "c_major_16_44100_stereo_potato.7zlaf",
+      "backend": "v6_potato",
+      "channels": 2,
+      "sample_width": 2,
+      "sample_rate": 44100,
+      "num_frames": 8000,
+      "pcm_sha256": "fc302d0711f7ce9990209a0f7f0c8d0609e38faea98edcc84743d77b71dd2884",
+      "pcm_bytes": 32000,
+      "tags": {
+        "title": "C Major Chord",
+        "artist": "7ZLAF Legacy Corpus",
+        "album": "legacy_v0",
+        "year": "2026",
+        "genre": "Test"
+      },
+      "artwork_present": true,
+      "artwork_sha256": "f2e5989e4bdc9b78b544caefc254608ef5571ff96a7542352eed1bdcd428858c",
+      "decoded_artwork_bytes": 99,
+      "contains_7zart_magic": false,
+      "encoder_generation": "V6",
+      "encoder_backend": "v6_potato",
+      "container_bytes": 4105
+    },
+    {
+      "file": "c_major_16_48000_mono_standard.7zlaf",
+      "backend": "v6_standard",
+      "channels": 1,
+      "sample_width": 2,
+      "sample_rate": 48000,
+      "num_frames": 6000,
+      "pcm_sha256": "3517ee05f359c3c0dfab3a720b799537a2aa30d1788aa60100021f0da4304a5e",
+      "pcm_bytes": 12000,
+      "tags": {
+        "title": "Mono C Major",
+        "artist": "7ZLAF Legacy Corpus",
+        "album": "legacy_v0",
+        "year": "2026"
+      },
+      "artwork_present": false,
+      "artwork_sha256": null,
+      "decoded_artwork_bytes": 0,
+      "contains_7zart_magic": false,
+      "encoder_generation": "V6",
+      "encoder_backend": "v6_standard",
+      "container_bytes": 2056
+    },
+    {
+      "file": "impulse_24_96000_stereo_high.7zlaf",
+      "backend": "v6_high",
+      "channels": 2,
+      "sample_width": 3,
+      "sample_rate": 96000,
+      "num_frames": 4096,
+      "pcm_sha256": "313d1b9d9b2fc3e1c1e85d552c9f2c7d266f49d012b24f1e56a63964d08136f2",
+      "pcm_bytes": 24576,
+      "tags": {
+        "title": "24-bit Impulse",
+        "artist": "7ZLAF Legacy Corpus",
+        "album": "legacy_v0",
+        "year": "2026"
+      },
+      "artwork_present": true,
+      "artwork_sha256": "f2e5989e4bdc9b78b544caefc254608ef5571ff96a7542352eed1bdcd428858c",
+      "decoded_artwork_bytes": 99,
+      "contains_7zart_magic": false,
+      "encoder_generation": "V6",
+      "encoder_backend": "v6_high",
+      "container_bytes": 4188
+    }
+  ]
+}

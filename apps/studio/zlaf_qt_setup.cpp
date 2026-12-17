@@ -90,7 +90,9 @@ LinuxFirstRunSetupDialog::LinuxFirstRunSetupDialog(
     setMinimumSize(640, 560);
     resize(740, 720);
 
+    // Canonical original mark: multi-size ICO (taskbar/EXE) + full PNG (HiDPI chrome).
     QIcon win_icon(QStringLiteral(":/assets/7zlaf-studio.ico"));
+    win_icon.addFile(QStringLiteral(":/assets/7zlaf-studio-icon.png"));
     if (win_icon.isNull()) {
         win_icon = QIcon(QStringLiteral(":/assets/7zlaf-studio-icon.png"));
     }

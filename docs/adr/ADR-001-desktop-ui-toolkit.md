@@ -1,9 +1,9 @@
 # ADR-001: Desktop UI Toolkit Selection — Ultimate++ (`v2026.1`) on Windows + Option A Native Wayland Guard on Linux
 
 - **Date:** 2026-12-15
-- **Status:** Accepted
+- **Status:** Accepted (historical). **Superseded by [ADR-002](ADR-002-slint-desktop-ui.md)** (2026-12-16): Slint Royalty-Free Desktop 2.0 is the sole default desktop Studio UI; the Slint licensing exclusion in §1.4 no longer applies. Ultimate++ has since been **retired and removed** from the tree (`apps/studio/upp/`, `third_party/upp/`, `ZLAF_STUDIO_UI=upp`). Gate scorecard below remains historical evidence for the U++ evaluation period only.
 - **Branch:** `feat/desktop-ui-migration`
-- **Evaluated Candidates:** Ultimate++ `v2026.1` (`3c17f5508ddf5338257deed87b6fb8dfda61e093`), Slint `1.x` (excluded on licensing policy), Qt 6.12.1 Widgets (baseline / Linux native Wayland target under Option A)
+- **Evaluated Candidates:** Ultimate++ `v2026.1` (`3c17f5508ddf5338257deed87b6fb8dfda61e093`), Slint `1.x` (originally excluded on licensing policy; later accepted under RF Desktop 2.0 — see ADR-002), Qt 6.12.1 Widgets (baseline / Linux native Wayland target under Option A)
 
 ---
 

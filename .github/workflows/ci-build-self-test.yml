@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   linux-build-self-test:
-    name: Linux x86_64 Ultimate++ build + CTest / self-test
+    name: Linux x86_64 Slint build + CTest / self-test
     runs-on: ubuntu-24.04
     env:
       CC: gcc-14
@@ -23,7 +23,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Install native C11/C++23 and GTK3/X11/ALSA build dependencies
+      - name: Install Rust toolchain (Slint FetchContent)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install native C11/C++23, Slint/X11, and ALSA build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -37,26 +40,30 @@ jobs:
             python3-numpy \
             python3-pil \
             python3-tk \
-            libgtk-3-dev \
-            libgdk-pixbuf-2.0-dev \
-            libfreetype-dev \
             libfontconfig1-dev \
-            libpng-dev \
-            zlib1g-dev \
+            libfreetype-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-render0-dev \
+            libxcb1-dev \
             libx11-dev \
-            libxinerama-dev \
-            libxrender-dev \
-            libxft-dev \
-            libxext-dev \
             libasound2-dev \
             libcurl4-openssl-dev \
             liblzma-dev \
+            libgdk-pixbuf2.0-dev \
             xvfb
 
-      - name: Build unified Ultimate++ Studio, CLI & run CTest (--self-test)
-        run: xvfb-run -a python3 scripts/build.py --ui upp --test
+      - name: Build Slint Studio, CLI & run CTest (--self-test)
+        run: xvfb-run -a python3 scripts/build.py --ui slint --test
 
-      - name: Run lightweight Python parity checks (no hardware)
+      - name: Verify offline changelog JSON snapshot
+        # Default checkout is enough: --check compares release-note content to JSON
+        # and self-validates stamped commit/date metadata (no PR head SHA fetch).
+        run: python3 scripts/sync_changelog.py --ref HEAD --check
+
+      - name: Run lightweight Python parity + native playback harness (null sink)
         run: |
           python3 -m unittest \
             tests.parity.test_sync_changelog \
@@ -64,10 +71,12 @@ jobs:
             tests.parity.test_verify_cli \
             tests.parity.test_audit_artifacts \
             tests.parity.test_native_c_major \
+            tests.playback_harness.test_playback \
+            tests.playback_harness.test_playback_app \
             -v
 
-  windows-upp-build-self-test:
-    name: Windows x64 Ultimate++ build + CTest / self-test
+  windows-slint-build-self-test:
+    name: Windows x64 Slint build + CTest / self-test
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -78,19 +87,57 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install Rust toolchain (Slint FetchContent)
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Set up MSVC x64 developer environment
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
 
-      - name: Build pure C11/C++23 Ultimate++ Studio, CLI & run CTest (--self-test)
-        run: python scripts/build.py --ui upp --test
+      - name: Build pure C11/C++23 Slint Studio, CLI & run CTest (--self-test)
+        run: python scripts/build.py --ui slint --test
 
-      - name: Run Python parity & binary/licence audit unit tests
+      - name: Verify offline changelog JSON snapshot
+        # Default checkout is enough: --check compares release-note content to JSON
+        # and self-validates stamped commit/date metadata (no PR head SHA fetch).
+        run: python scripts/sync_changelog.py --ref HEAD --check
+
+      - name: Run Python parity, audit & native playback harness unit tests
         run: |
           python -m unittest `
             tests.parity.test_sync_changelog `
             tests.parity.test_installer `
             tests.parity.test_verify_cli `
             tests.parity.test_audit_artifacts `
+            tests.parity.test_native_c_major `
+            tests.playback_harness.test_playback `
+            tests.playback_harness.test_playback_app `
             -v
+
+  slint-ui-tests:
+    name: Slint UI tests (uv + OIDC)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: ui-tests
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Authenticate to Slint UI Testing index (OIDC)
+        uses: slint-ui/ui-testing-auth@v1
+
+      - name: Sync ui-tests dependencies
+        run: uv sync
+
+      - name: Run Slint UI smoke tests
+        run: uv run pytest -v

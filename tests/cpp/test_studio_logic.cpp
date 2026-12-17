@@ -1,4 +1,5 @@
 #include "logic/aero_backdrop_renderer.hpp"
+#include "logic/studio_cd_rip.hpp"
 #include "logic/studio_dispatcher.hpp"
 #include "logic/studio_encoder_log.hpp"
 #include "logic/studio_hydrator.hpp"
@@ -239,20 +240,55 @@ bool test_first_run_setup() {
 
     const auto xdg_dir = tmp.path / "xdg_data";
     const auto custom_out = tmp.path / "custom_rips";
+    /* Verified Exec= requires a real on-disk executable (Windows stubs + Linux). */
+    const auto fake_exe = tmp.path / "7zlaf-studio";
+    {
+        std::ofstream exe_ofs(fake_exe, std::ios::binary | std::ios::trunc);
+        REQUIRE_TRUE(static_cast<bool>(exe_ofs), "failed to create fake 7zlaf-studio executable");
+        exe_ofs << "#!/bin/sh\n";
+        exe_ofs.flush();
+    }
+#ifndef _WIN32
+    {
+        std::error_code perm_ec;
+        std::filesystem::permissions(
+            fake_exe,
+            std::filesystem::perms::owner_all | std::filesystem::perms::group_read |
+                std::filesystem::perms::group_exec | std::filesystem::perms::others_read |
+                std::filesystem::perms::others_exec,
+            std::filesystem::perm_options::add,
+            perm_ec
+        );
+    }
+#endif
+    REQUIRE_TRUE(!platform::install_user_xdg_integration(xdg_dir, "/usr/bin/missing-7zlaf-studio"),
+                 "install_user_xdg_integration should reject a missing Exec target");
     fresh_cfg.set_string("setup/default_output_dir", path_to_u8(custom_out));
     fresh_cfg.set_string("appearance/theme", "dark");
     fresh_cfg.set_string("conversion/encoder_backend", ZLAF_BACKEND_V6_HIGH);
     fresh_cfg.set_bool("placeholders/cd_auto_load_var", false);
-    REQUIRE_TRUE(platform::install_user_xdg_integration(xdg_dir, "/usr/bin/7zlaf-studio"),
+    REQUIRE_TRUE(platform::install_user_xdg_integration(xdg_dir, path_to_u8(fake_exe)),
                  "install_user_xdg_integration failed");
     fresh_cfg.set_bool("setup/xdg_desktop_installed", true);
     fresh_cfg.set_bool("setup/initial_setup_completed", true);
     REQUIRE_TRUE(fresh_cfg.save(), "fresh_cfg.save failed");
 
-    REQUIRE_TRUE(std::filesystem::exists(xdg_dir / "applications" / "com.github.TenPandaBNM.ZLAFStudio.desktop"),
-                 "XDG .desktop file was not created");
+    const auto desktop_path = xdg_dir / "applications" / "com.github.TenPandaBNM.ZLAFStudio.desktop";
+    REQUIRE_TRUE(std::filesystem::exists(desktop_path), "XDG .desktop file was not created");
     REQUIRE_TRUE(std::filesystem::exists(xdg_dir / "mime" / "packages" / "com.github.TenPandaBNM.ZLAFStudio.xml"),
                  "XDG MIME .xml file was not created");
+    {
+        std::ifstream df(desktop_path, std::ios::binary);
+        REQUIRE_TRUE(static_cast<bool>(df), "failed to read generated .desktop file");
+        const std::string body((std::istreambuf_iterator<char>(df)), std::istreambuf_iterator<char>());
+        const std::string exe_u8 = path_to_u8(fake_exe);
+        REQUIRE_TRUE(body.find("Exec=\"" + exe_u8 + "\" %F") != std::string::npos,
+                     "Exec= must quote the verified executable path");
+        REQUIRE_TRUE(body.find("Comment=Play, rip and encode lossless .7ZLAF audio\n") != std::string::npos,
+                     "Comment must be backend-neutral");
+        REQUIRE_TRUE(body.find("native Wayland") == std::string::npos,
+                     "Comment must not mention Wayland-only backend");
+    }
     REQUIRE_TRUE(!should_show_linux_initial_setup(fresh_cfg, false, true),
                  "completed setup triggered should_show_linux_initial_setup again");
     REQUIRE_TRUE(default_output_folder(&fresh_cfg) == path_to_native_u8(custom_out),
@@ -538,6 +574,70 @@ bool test_passive_poll_quietness() {
     return true;
 }
 
+bool test_cd_rip_plan() {
+    const auto root = std::filesystem::temp_directory_path() / "zlaf_cd_rip_plan_test";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(root, ec);
+    REQUIRE_TRUE(!ec, "Could not create CD rip plan test directory");
+
+    REQUIRE_TRUE(cd_rip_track_filename(1, false, "Hello") == "01 - Hello.wav", "WAV filename");
+    REQUIRE_TRUE(cd_rip_track_filename(1, true, "Hello") == "01 - Hello.7ZLAF", ".7ZLAF filename");
+    REQUIRE_TRUE(cd_rip_track_filename(3, false, "") == "Track 03.wav", "empty title filename");
+    const std::string album = cd_album_subfolder_name("A:B", "disc");
+    REQUIRE_TRUE(album.find(':') == std::string::npos, "album folder keeps a colon");
+
+    CdRipJob job;
+    job.output_root = path_to_u8(root);
+    job.album = "Plan Album";
+    job.musicbrainz_disc_id = "disc";
+    job.format = CdRipFormat::Both;
+    job.device = "TESTDRIVE";
+    CdRipSelection track;
+    track.track.track_number = 1;
+    track.track.start_lba = 0;
+    track.track.sectors = 10;
+    track.title = "Hello";
+    job.selected.push_back(track);
+    job.disc_tracks.push_back(track.track);
+
+    CdRipPlan plan;
+    std::string err;
+    REQUIRE_TRUE(plan_cd_rip_outputs(job, plan, err), "plan both formats");
+    REQUIRE_TRUE(plan.tracks.size() == 1, "one planned track");
+    REQUIRE_TRUE(!plan.tracks[0].wav_path.empty() && !plan.tracks[0].zlaf_path.empty(), "WAV and .7ZLAF paths");
+
+    CdRipSelection duplicate = track;
+    job.selected.push_back(duplicate);
+    REQUIRE_TRUE(!plan_cd_rip_outputs(job, plan, err), "duplicate filename must be refused");
+    REQUIRE_TRUE(err.find("duplicate") != std::string::npos, "duplicate error text");
+    job.selected.pop_back();
+
+    const auto wav = u8_to_path(job.output_root) / u8_to_path(cd_album_subfolder_name(job.album, job.musicbrainz_disc_id)) /
+                     u8_to_path("01 - Hello.wav");
+    std::filesystem::create_directories(wav.parent_path(), ec);
+    {
+        std::ofstream existing(wav, std::ios::binary);
+        existing << "x";
+    }
+    REQUIRE_TRUE(!plan_cd_rip_outputs(job, plan, err), "existing output must be refused");
+    REQUIRE_TRUE(err.find("already exists") != std::string::npos, "overwrite error text");
+
+    job.album = "Ctdb Album";
+    job.use_ctdb = true;
+    CdTrackEntry extra = track.track;
+    extra.track_number = 2;
+    extra.start_lba = 10;
+    job.disc_tracks.push_back(extra);
+    CancellationToken cancel;
+    CdRipOutcome outcome;
+    REQUIRE_TRUE(!rip_selected_cd_tracks(job, cancel, {}, outcome, err), "partial CTDB selection must fail closed");
+    REQUIRE_TRUE(err.find("CTDB") != std::string::npos, "CTDB error text");
+
+    std::filesystem::remove_all(root, ec);
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -552,6 +652,8 @@ int main() {
     std::printf("  [PASS] test_job_cancellation\n");
     if (!test_passive_poll_quietness()) return 1;
     std::printf("  [PASS] test_passive_poll_quietness\n");
+    if (!test_cd_rip_plan()) return 1;
+    std::printf("  [PASS] test_cd_rip_plan\n");
     std::printf("All zlaf_studio_logic tests passed.\n");
     return 0;
 }

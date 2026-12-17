@@ -1,0 +1,312 @@
+// Phase 4 (#49) — rc1 dark/light Theme tokens sampled from docs/screenshots/rc1-win11-*.png
+// and apps/studio/zlaf_qt_styles.hpp (kStyleDark / kStyleLight). UI Scale only multiplies
+// sizes; apply-dark/apply-light reassigns colors without resetting Theme.ui-scale.
+// #50: button-fg / accent-button-fg adapt for contrast on the active face (dark→light ink,
+// light→dark ink).
+
+export global Theme {
+    // scheme: true = rc1 dark (default ship look), false = rc1 light
+    in-out property <bool> dark: true;
+
+    in-out property <color> window-bg: #243f51;
+    in-out property <color> content-bg: #203847;
+    in-out property <color> sidebar-bg: #223b4b;
+    in-out property <color> panel-bg: #263f4f;
+    in-out property <color> panel-border: #668b9e;
+    in-out property <color> header-bg: #2c536b;
+    in-out property <color> text-primary: #e4f0f7;
+    in-out property <color> text-muted: #c3d9e7;
+    in-out property <color> text-title: #e4f4ff;
+    in-out property <color> accent: #8ed7ff;
+    in-out property <color> nav-selected: #356b88;
+    in-out property <color> nav-selected-border: #83b4cb;
+    in-out property <color> nav-hover: #385e73;
+    in-out property <length> sidebar-width: 188px;
+
+    // Buttons — dark faces in dark theme (rc1 QPushButton), light faces in light theme.
+    in-out property <color> button-face: #426477;
+    in-out property <color> button-face-hover: #4b819c;
+    in-out property <color> button-face-pressed: #285d78;
+    in-out property <color> button-face-disabled: #304958;
+    in-out property <color> button-border: #7898a8;
+    in-out property <color> button-border-focus: #9edcf7;
+    in-out property <color> button-fg: #edf7fc;            // light ink on dark face (~8:1)
+    in-out property <color> button-fg-hover: #ffffff;
+    in-out property <color> button-fg-pressed: #ffffff;
+    in-out property <color> button-fg-disabled: #b6c8d1;
+
+    in-out property <color> accent-button-face: #0763ae;
+    in-out property <color> accent-button-face-hover: #0a74c8;
+    in-out property <color> accent-button-face-pressed: #05518c;
+    in-out property <color> accent-button-fg: #f5fcff;     // ≥8:1 on #0763ae
+
+    // Lists / tables
+    in-out property <color> list-bg: #233947;
+    in-out property <color> list-alt-bg: #2d4858;
+    in-out property <color> list-border: #638397;
+    in-out property <color> list-selected: #386e8c;
+    in-out property <color> list-selected-fg: #ffffff;
+    in-out property <color> list-hover: #385e73;
+
+    // Scrollbars (custom paint; std-widgets ScrollView follows Palette.color-scheme)
+    in-out property <color> scrollbar-track: #1a2e3c;
+    in-out property <color> scrollbar-thumb: #55788c;
+    in-out property <color> scrollbar-thumb-hover: #6a94aa;
+    in-out property <length> scrollbar-thickness: 8px;
+
+    // Inputs — recessed navy (rc1). Light theme reassigns these in apply-light.
+    in-out property <color> input-bg: #0f1c26;
+    in-out property <color> input-fg: #e6f4fb;
+    in-out property <color> input-border: #3c5c72;
+    in-out property <color> input-placeholder: #8aa3b3;
+
+    // Tables, visualizer well, glossy bevels (rc1 split-horizon).
+    in-out property <color> table-bg: #12202b;
+    in-out property <color> table-header-bg: #233e50;
+    in-out property <color> visualizer-bg: #071019;
+    in-out property <color> steel-border: #3c5c72;
+    in-out property <color> refraction-border: #527c96;
+    in-out property <color> eq-amber: #d9a760;
+    in-out property <brush> button-gloss: @linear-gradient(180deg, #315369 0%, #264357 49%, #1b3344 50%, #172c3b 100%);
+    in-out property <brush> button-gloss-hover: @linear-gradient(180deg, #3c6784 0%, #31556c 49%, #23465a 50%, #1e3c4e 100%);
+    in-out property <brush> button-gloss-pressed: @linear-gradient(180deg, #1b3344 0%, #172c3b 49%, #264357 50%, #315369 100%);
+    in-out property <brush> button-gloss-active: @linear-gradient(180deg, #3d6e8c 0%, #315a74 49%, #244a60 50%, #1c3e52 100%);
+    in-out property <brush> orb-gloss-primary: @radial-gradient(circle, #b7e6ff 0%, #1a7ec4 46%, #043e6e 100%);
+    in-out property <brush> orb-gloss-secondary: @radial-gradient(circle, #9ec0d2 0%, #3a6278 48%, #172c3b 100%);
+
+    // WMPL-style transport chrome for mini player / fullscreen overlays.
+    // The MAIN window dock uses Theme.sidebar-bg + shell orbs (beta4), not these.
+    in-out property <brush> transport-dock: @linear-gradient(180deg, #f6fbfee0 0%, #d7e8f3d4 48%, #c5dcecd0 100%);
+    in-out property <color> transport-edge: #8eacbf;
+    in-out property <color> transport-highlight: #ffffffd4;
+    in-out property <color> transport-label: #163044;
+    in-out property <color> transport-ink: #1a3346;
+    in-out property <brush> chrome-rim: @linear-gradient(180deg, #ffffff 0%, #e6eef4 20%, #b7c6d2 46%, #7d93a3 52%, #d7e2eb 80%, #f7fbfe 100%);
+    in-out property <brush> chrome-face: @radial-gradient(circle, #ffffff 0%, #e6f0f6 42%, #c3d3e0 100%);
+    in-out property <brush> chrome-face-hover: @radial-gradient(circle, #ffffff 0%, #f4f9fc 40%, #d4e3ee 100%);
+    in-out property <brush> chrome-face-pressed: @radial-gradient(circle, #d4e0e8 0%, #c0d0dc 58%, #a8bac8 100%);
+    in-out property <brush> chrome-face-dark: @radial-gradient(circle, #708090 0%, #2a3642 50%, #10161c 100%);
+    in-out property <brush> chrome-face-dark-hover: @radial-gradient(circle, #8b9bab 0%, #3a4854 50%, #1a222a 100%);
+    in-out property <brush> chrome-face-dark-pressed: @radial-gradient(circle, #1a222a 0%, #24303a 55%, #4c5c6a 100%);
+    in-out property <brush> play-orb: @radial-gradient(circle, #f5fcff 0%, #6ec0f2 18%, #1a86d4 46%, #0a5696 78%, #063868 100%);
+    in-out property <brush> play-orb-hover: @radial-gradient(circle, #ffffff 0%, #8ed0f8 20%, #2494e2 48%, #0c62a8 80%, #084274 100%);
+    in-out property <brush> play-orb-pressed: @radial-gradient(circle, #b7daf4 0%, #0e6aaf 40%, #06365f 100%);
+    in-out property <color> transport-groove: #b5cddd;
+    in-out property <color> transport-fill: #0e78c8;
+    in-out property <color> transport-thumb: #f8fcff;
+
+    in-out property <length> button-height: 30px;
+    in-out property <length> dialog-button-height: 32px;
+    in-out property <length> input-height: 28px;
+
+    // Focus rings (inputs / buttons / lists)
+    in-out property <color> focus-ring: #91c8e1;
+
+    // Spectrum / stage chrome
+    in-out property <color> spectrum-bg: #07121e;
+    in-out property <color> spectrum-border: #2d526b;
+    in-out property <color> spectrum-bar: #91bde0;
+
+    // Dialog / chrome extras (sampled from Qt kStyleDark)
+    in-out property <color> dialog-bg: #1d303e;
+    in-out property <color> toolbar-bg: #2b4a5d;
+    in-out property <color> toolbar-border: #60879b;
+    in-out property <color> notice-bg: #2b4657;
+    in-out property <color> notice-border: #76b8df;
+    in-out property <color> link: #8ed7ff;
+    in-out property <color> overlay-scrim: #000000cc;
+
+    // True while album art is recoloring chrome. Transport dock colors stay put.
+    in-out property <bool> art-tinted: false;
+    in-out property <color> art-scrim: #061018c0;
+
+    // Extra logical UI scale on top of Slint/OS scale-factor (1.0 = 100% / Auto).
+    in-out property <float> ui-scale: 1.0;
+
+    public function apply-dark() {
+        Theme.art-tinted = false;
+        Theme.dark = true;
+        Theme.window-bg = #243f51;
+        Theme.content-bg = #203847;
+        Theme.sidebar-bg = #223b4b;
+        Theme.panel-bg = #263f4f;
+        Theme.panel-border = #668b9e;
+        Theme.header-bg = #2c536b;
+        Theme.text-primary = #e4f0f7;
+        Theme.text-muted = #c3d9e7;
+        Theme.text-title = #e4f4ff;
+        Theme.accent = #8ed7ff;
+        Theme.nav-selected = #356b88;
+        Theme.nav-selected-border = #83b4cb;
+        Theme.nav-hover = #385e73;
+
+        Theme.button-face = #426477;
+        Theme.button-face-hover = #4b819c;
+        Theme.button-face-pressed = #285d78;
+        Theme.button-face-disabled = #304958;
+        Theme.button-border = #7898a8;
+        Theme.button-border-focus = #9edcf7;
+        Theme.button-fg = #edf7fc;
+        Theme.button-fg-hover = #ffffff;
+        Theme.button-fg-pressed = #ffffff;
+        Theme.button-fg-disabled = #b6c8d1;
+
+        Theme.accent-button-face = #0763ae;
+        Theme.accent-button-face-hover = #0a74c8;
+        Theme.accent-button-face-pressed = #05518c;
+        Theme.accent-button-fg = #f5fcff;
+
+        Theme.list-bg = #233947;
+        Theme.list-alt-bg = #2d4858;
+        Theme.list-border = #638397;
+        Theme.list-selected = #386e8c;
+        Theme.list-selected-fg = #ffffff;
+        Theme.list-hover = #385e73;
+
+        Theme.scrollbar-track = #1a2e3c;
+        Theme.scrollbar-thumb = #55788c;
+        Theme.scrollbar-thumb-hover = #6a94aa;
+
+        Theme.input-bg = #0f1c26;
+        Theme.input-fg = #e6f4fb;
+        Theme.input-border = #3c5c72;
+        Theme.input-placeholder = #8aa3b3;
+        Theme.focus-ring = #91c8e1;
+        Theme.table-bg = #12202b;
+        Theme.table-header-bg = #233e50;
+        Theme.visualizer-bg = #071019;
+        Theme.steel-border = #3c5c72;
+        Theme.refraction-border = #527c96;
+        Theme.eq-amber = #d9a760;
+        Theme.button-gloss = @linear-gradient(180deg, #315369 0%, #264357 49%, #1b3344 50%, #172c3b 100%);
+        Theme.button-gloss-hover = @linear-gradient(180deg, #3c6784 0%, #31556c 49%, #23465a 50%, #1e3c4e 100%);
+        Theme.button-gloss-pressed = @linear-gradient(180deg, #1b3344 0%, #172c3b 49%, #264357 50%, #315369 100%);
+        Theme.button-gloss-active = @linear-gradient(180deg, #3d6e8c 0%, #315a74 49%, #244a60 50%, #1c3e52 100%);
+        Theme.orb-gloss-primary = @radial-gradient(circle, #b7e6ff 0%, #1a7ec4 46%, #043e6e 100%);
+        Theme.orb-gloss-secondary = @radial-gradient(circle, #9ec0d2 0%, #3a6278 48%, #172c3b 100%);
+        Theme.transport-dock = @linear-gradient(180deg, #f6fbfee0 0%, #d7e8f3d4 48%, #c5dcecd0 100%);
+        Theme.transport-edge = #8eacbf;
+        Theme.transport-highlight = #ffffffd4;
+        Theme.transport-label = #163044;
+        Theme.transport-ink = #1a3346;
+        Theme.chrome-rim = @linear-gradient(180deg, #ffffff 0%, #e6eef4 20%, #b7c6d2 46%, #7d93a3 52%, #d7e2eb 80%, #f7fbfe 100%);
+        Theme.chrome-face = @radial-gradient(circle, #ffffff 0%, #e6f0f6 42%, #c3d3e0 100%);
+        Theme.chrome-face-hover = @radial-gradient(circle, #ffffff 0%, #f4f9fc 40%, #d4e3ee 100%);
+        Theme.chrome-face-pressed = @radial-gradient(circle, #d4e0e8 0%, #c0d0dc 58%, #a8bac8 100%);
+        Theme.chrome-face-dark = @radial-gradient(circle, #708090 0%, #2a3642 50%, #10161c 100%);
+        Theme.chrome-face-dark-hover = @radial-gradient(circle, #8b9bab 0%, #3a4854 50%, #1a222a 100%);
+        Theme.chrome-face-dark-pressed = @radial-gradient(circle, #1a222a 0%, #24303a 55%, #4c5c6a 100%);
+        Theme.play-orb = @radial-gradient(circle, #f5fcff 0%, #6ec0f2 18%, #1a86d4 46%, #0a5696 78%, #063868 100%);
+        Theme.play-orb-hover = @radial-gradient(circle, #ffffff 0%, #8ed0f8 20%, #2494e2 48%, #0c62a8 80%, #084274 100%);
+        Theme.play-orb-pressed = @radial-gradient(circle, #b7daf4 0%, #0e6aaf 40%, #06365f 100%);
+        Theme.transport-groove = #b5cddd;
+        Theme.transport-fill = #0e78c8;
+        Theme.transport-thumb = #f8fcff;
+
+        Theme.spectrum-bg = #071019;
+        Theme.spectrum-border = #2d526b;
+        Theme.spectrum-bar = #91bde0;
+
+        Theme.dialog-bg = #1d303e;
+        Theme.toolbar-bg = #2b4a5d;
+        Theme.toolbar-border = #60879b;
+        Theme.notice-bg = #2b4657;
+        Theme.notice-border = #76b8df;
+        Theme.link = #8ed7ff;
+        Theme.overlay-scrim = #000000cc;
+    }
+
+    public function apply-light() {
+        Theme.art-tinted = false;
+        Theme.dark = false;
+        Theme.window-bg = #8eb6ce;
+        Theme.content-bg = #dceefa;
+        Theme.sidebar-bg = #d4e8f3;
+        Theme.panel-bg = #f7fcff;
+        Theme.panel-border = #aecbdd;
+        Theme.header-bg = #b9dbe9;
+        Theme.text-primary = #1d3445;
+        Theme.text-muted = #50697a;
+        Theme.text-title = #193d56;
+        Theme.accent = #0067a3;
+        Theme.nav-selected = #b2ddf1;
+        Theme.nav-selected-border = #91bbd0;
+        Theme.nav-hover = #d9eef9;
+
+        // Light faces — #50 dark ink for ≥4.5:1 contrast
+        Theme.button-face = #e4f0f7;
+        Theme.button-face-hover = #d4e6f2;
+        Theme.button-face-pressed = #b9d4e6;
+        Theme.button-face-disabled = #e8eef1;
+        Theme.button-border = #8296a3;
+        Theme.button-border-focus = #3d9bce;
+        Theme.button-fg = #1a3448;
+        Theme.button-fg-hover = #0f2838;
+        Theme.button-fg-pressed = #0a1f2c;
+        Theme.button-fg-disabled = #657b87;
+
+        Theme.accent-button-face = #0763ae;
+        Theme.accent-button-face-hover = #0a74c8;
+        Theme.accent-button-face-pressed = #05518c;
+        Theme.accent-button-fg = #f5fcff;
+
+        Theme.list-bg = #ffffff;
+        Theme.list-alt-bg = #f2f8fb;
+        Theme.list-border = #a4bdcc;
+        Theme.list-selected = #c4e6f6;
+        Theme.list-selected-fg = #193d56;
+        Theme.list-hover = #d9eef9;
+
+        Theme.scrollbar-track = #edf6fb;
+        Theme.scrollbar-thumb = #91b4c7;
+        Theme.scrollbar-thumb-hover = #729db4;
+
+        Theme.input-bg = #ffffff;
+        Theme.input-fg = #1d3445;
+        Theme.input-border = #8da7b7;
+        Theme.input-placeholder = #657b87;
+        Theme.focus-ring = #3896c4;
+        Theme.table-bg = #ffffff;
+        Theme.table-header-bg = #d4e6f0;
+        Theme.visualizer-bg = #071019;
+        Theme.steel-border = #8da7b7;
+        Theme.refraction-border = #6a90a8;
+        Theme.eq-amber = #b8741a;
+        Theme.button-gloss = @linear-gradient(180deg, #f8fcff 0%, #e7f1f8 49%, #d5e4ee 50%, #c9dbe8 100%);
+        Theme.button-gloss-hover = @linear-gradient(180deg, #ffffff 0%, #eef6fb 49%, #dceaf3 50%, #d0e2ee 100%);
+        Theme.button-gloss-pressed = @linear-gradient(180deg, #c9dbe8 0%, #d5e4ee 49%, #e7f1f8 50%, #f8fcff 100%);
+        Theme.button-gloss-active = @linear-gradient(180deg, #d7eef9 0%, #c5e2f2 49%, #b7d7ea 50%, #a9cce2 100%);
+        Theme.orb-gloss-primary = @radial-gradient(circle, #d7f1ff 0%, #1a7ec4 48%, #05518c 100%);
+        Theme.orb-gloss-secondary = @radial-gradient(circle, #ffffff 0%, #d5e6f2 55%, #b7d0e2 100%);
+        Theme.transport-dock = @linear-gradient(180deg, #ffffffee 0%, #e7f3fbe6 50%, #d4e8f4e0 100%);
+        Theme.transport-edge = #a9c4d4;
+        Theme.transport-highlight = #ffffff;
+        Theme.transport-label = #1d3445;
+        Theme.transport-ink = #1a3448;
+        Theme.chrome-rim = @linear-gradient(180deg, #ffffff 0%, #e6eef4 20%, #b7c6d2 46%, #7d93a3 52%, #d7e2eb 80%, #f7fbfe 100%);
+        Theme.chrome-face = @radial-gradient(circle, #ffffff 0%, #eef5f9 42%, #d0dee8 100%);
+        Theme.chrome-face-hover = @radial-gradient(circle, #ffffff 0%, #f7fbfe 38%, #e0ebf3 100%);
+        Theme.chrome-face-pressed = @radial-gradient(circle, #d5e2ec 0%, #c5d5e2 58%, #b3c6d4 100%);
+        Theme.chrome-face-dark = @radial-gradient(circle, #708090 0%, #2a3642 50%, #10161c 100%);
+        Theme.chrome-face-dark-hover = @radial-gradient(circle, #8b9bab 0%, #3a4854 50%, #1a222a 100%);
+        Theme.chrome-face-dark-pressed = @radial-gradient(circle, #1a222a 0%, #24303a 55%, #4c5c6a 100%);
+        Theme.play-orb = @radial-gradient(circle, #f5fcff 0%, #6ec0f2 18%, #1a86d4 46%, #0a5696 78%, #063868 100%);
+        Theme.play-orb-hover = @radial-gradient(circle, #ffffff 0%, #8ed0f8 20%, #2494e2 48%, #0c62a8 80%, #084274 100%);
+        Theme.play-orb-pressed = @radial-gradient(circle, #b7daf4 0%, #0e6aaf 40%, #06365f 100%);
+        Theme.transport-groove = #c5d8e6;
+        Theme.transport-fill = #0c74c2;
+        Theme.transport-thumb = #ffffff;
+
+        Theme.spectrum-bg = #071019;
+        Theme.spectrum-border = #2d526b;
+        Theme.spectrum-bar = #91bde0;
+
+        Theme.dialog-bg = #f3faff;
+        Theme.toolbar-bg = #dceefa;
+        Theme.toolbar-border = #91b4c7;
+        Theme.notice-bg = #e8f4fb;
+        Theme.notice-border = #3d9bce;
+        Theme.link = #0067a3;
+        Theme.overlay-scrim = #00000099;
+    }
+}

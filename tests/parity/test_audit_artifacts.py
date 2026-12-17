@@ -57,24 +57,24 @@ class AuditArtifactsTests(unittest.TestCase):
             errs = audit_artifacts.validate_windows_msi_stage_platforms(stage)
             self.assertTrue(any("qwindows.dll" in e for e in errs))
 
-    def test_upp_qt_free_msi_stage_validates_cleanly_and_requires_bsd2_notice(self):
+    def test_slint_qt_free_msi_stage_validates_cleanly_and_requires_rf_notice(self):
         with tempfile.TemporaryDirectory() as tmp:
-            stage = Path(tmp) / "msi-stage-upp"
+            stage = Path(tmp) / "msi-stage-slint"
             (stage / "licenses").mkdir(parents=True)
             pe_stub = _make_minimal_pe64()
             (stage / "7ZLAF-Studio.exe").write_bytes(pe_stub)
             (stage / "7zlaf_core.dll").write_bytes(pe_stub)
-            # Missing UltimatePP-BSD-2-Clause.txt is flagged
+            # Missing Slint-Royalty-Free-2.0.txt is flagged
             errs_missing = audit_artifacts.validate_windows_msi_stage_platforms(stage)
-            self.assertTrue(any("UltimatePP-BSD-2-Clause.txt" in e for e in errs_missing))
-            # Adding UltimatePP-BSD-2-Clause.txt yields 0 platform errors and 0 needs-review rows
-            (stage / "licenses" / "UltimatePP-BSD-2-Clause.txt").write_text(
-                "BSD 2-Clause License (Ultimate++)\n", encoding="utf-8"
+            self.assertTrue(any("Slint-Royalty-Free-2.0.txt" in e for e in errs_missing))
+            # Adding Slint RF notice yields 0 platform errors
+            (stage / "licenses" / "Slint-Royalty-Free-2.0.txt").write_text(
+                "Slint Royalty-Free Desktop 2.0\n", encoding="utf-8"
             )
             self.assertEqual(audit_artifacts.validate_windows_msi_stage_platforms(stage), [])
             rows = {Path(r["file"]).name: r for r in audit_artifacts.scan_windows_msi_stage(stage, stage)}
-            self.assertEqual(rows["7ZLAF-Studio.exe"]["status"], "verified-first-party-0bsd-mit-bsd2-static")
-            self.assertEqual(rows["UltimatePP-BSD-2-Clause.txt"]["status"], "bundled-license-or-spdx-notice")
+            self.assertEqual(rows["7ZLAF-Studio.exe"]["status"], "verified-first-party-mit-slint-rf")
+            self.assertEqual(rows["Slint-Royalty-Free-2.0.txt"]["status"], "bundled-license-or-spdx-notice")
 
     def test_qt6_virtualkeyboard_and_tainted_binaries_flagged_before_prefix_allowlist(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -120,24 +120,24 @@ class AuditArtifactsTests(unittest.TestCase):
             self.assertEqual(rows["libqxcb.so"]["status"], "needs-review")
             self.assertEqual(rows["libQt6VirtualKeyboard.so.6"]["status"], "needs-review")
 
-    def test_linux_upp_qt_free_stage_classifies_bsd2_cleanly(self):
+    def test_linux_slint_qt_free_stage_classifies_rf_cleanly(self):
         with tempfile.TemporaryDirectory() as tmp:
-            stage = Path(tmp) / "linux-stage-upp"
+            stage = Path(tmp) / "linux-stage-slint"
             (stage / "usr" / "bin").mkdir(parents=True)
             (stage / "usr" / "share" / "licenses" / "7zlaf-studio").mkdir(parents=True)
             elf_stub = _make_minimal_elf64()
             (stage / "usr" / "bin" / "7zlaf-studio").write_bytes(elf_stub)
             (stage / "usr" / "bin" / "7zlaf-cli").write_bytes(elf_stub)
-            (stage / "usr" / "share" / "licenses" / "7zlaf-studio" / "UltimatePP-BSD-2-Clause.txt").write_text(
-                "BSD 2-Clause License (Ultimate++)\n", encoding="utf-8"
+            (stage / "usr" / "share" / "licenses" / "7zlaf-studio" / "Slint-Royalty-Free-2.0.txt").write_text(
+                "Slint Royalty-Free Desktop 2.0\n", encoding="utf-8"
             )
             (stage / "usr" / "share" / "licenses" / "7zlaf-studio" / "SVGRepo-Orchid-MIT.txt").write_text(
                 "MIT License (Icons from SVG Repo)\n", encoding="utf-8"
             )
             rows = {Path(r["file"]).name: r for r in audit_artifacts.scan_linux_stage(stage, stage)}
-            self.assertEqual(rows["7zlaf-studio"]["status"], "verified-first-party-0bsd-mit-bsd2-static")
+            self.assertEqual(rows["7zlaf-studio"]["status"], "verified-first-party-mit-slint-rf")
             self.assertEqual(rows["7zlaf-cli"]["status"], "verified-first-party-0bsd-mit-static")
-            self.assertEqual(rows["UltimatePP-BSD-2-Clause.txt"]["status"], "bundled-license-or-spdx-notice")
+            self.assertEqual(rows["Slint-Royalty-Free-2.0.txt"]["status"], "bundled-license-or-spdx-notice")
             self.assertEqual(rows["SVGRepo-Orchid-MIT.txt"]["status"], "bundled-license-or-spdx-notice")
 
     def test_cli_exits_nonzero_on_needs_review_and_missing_stage(self):

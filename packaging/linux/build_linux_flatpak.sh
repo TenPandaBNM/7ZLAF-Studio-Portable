@@ -31,7 +31,7 @@ for req in \
   "$REPO_ROOT/LICENSE" \
   "$REPO_ROOT/NOTICE" \
   "$THIRD_PARTY_LIC_DIR/liblzma-COPYING.0BSD.txt" \
-  "$THIRD_PARTY_LIC_DIR/UltimatePP-BSD-2-Clause.txt" \
+  "$THIRD_PARTY_LIC_DIR/Slint-Royalty-Free-2.0.txt" \
   "$THIRD_PARTY_LIC_DIR/SVGRepo-Orchid-MIT.txt" \
   "$THIRD_PARTY_LIC_DIR/lfreist-hwinfo-MIT.txt" \
   "$REPO_ROOT/third_party/hwinfo/PCI-IDS-LICENSE.txt"; do
@@ -58,7 +58,7 @@ if [[ "${ZLAF_FLATPAK_DISABLE_ROFILES:-0}" == "1" ]] || ! command -v rofiles-fus
 fi
 flatpak-builder "${FB_ARGS[@]}" "$FLATPAK_BUILD" "$ROOT/linux-flatpak.yaml"
 
-OUTPUT="${ZLAF_FLATPAK_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.6.1-beta5-x86_64.flatpak}"
+OUTPUT="${ZLAF_FLATPAK_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.6.1-beta6-x86_64.flatpak}"
 mkdir -p "$(dirname "$OUTPUT")"
 flatpak build-bundle "$REPO" "$OUTPUT" "$APP_ID" "$BRANCH"
 flatpak build-update-repo "$REPO"

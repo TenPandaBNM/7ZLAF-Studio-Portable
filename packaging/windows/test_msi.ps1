@@ -1,4 +1,4 @@
-param([string]$MsiPath = (Join-Path $PSScriptRoot 'dist\7ZLAF-Studio-0.0.6.1-beta5-x64.msi'))
+param([string]$MsiPath = (Join-Path $PSScriptRoot 'dist\7ZLAF-Studio-0.0.6.1-beta6-x64.msi'))
 $ErrorActionPreference = 'Stop'
 $installer = New-Object -ComObject WindowsInstaller.Installer
 $msi = [System.IO.Path]::GetFullPath($MsiPath)
@@ -100,8 +100,8 @@ function SimulateOptions([hashtable]$presetProps, [hashtable]$expectedProps) {
 
 $properties = @{}
 Rows 'SELECT `Property`, `Value` FROM `Property`' 2 | ForEach-Object { $properties[$_[0]] = $_[1] }
-Check ($properties['ProductName'] -eq '7ZLAF Studio 0.0.6.1-beta5') 'Incorrect installer product name'
-Check ($properties['ProductVersion'] -eq '0.6.13') 'Incorrect numeric MSI product version'
+Check ($properties['ProductName'] -eq '7ZLAF Studio 0.0.6.1-beta6') 'Incorrect installer product name'
+Check ($properties['ProductVersion'] -eq '0.6.14') 'Incorrect numeric MSI product version'
 Check ($properties['UpgradeCode'] -eq '{6C9F0F19-76AF-4B10-8AE5-14654E2CB56C}') 'Incorrect MSI UpgradeCode'
 Check ($properties['WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT'] -eq 'Launch 7ZLAF Studio') 'Missing ExitDialog Launch checkbox text'
 foreach ($secureProp in @(
@@ -151,7 +151,7 @@ Check ([bool]($launchConditions -match 'VCREDIST_X64_OK')) 'Missing VC++ 14.44+ 
 # Verify MajorUpgrade table & RemoveExistingProducts action so upgrading from older Qt 6 MSIs removes all legacy Qt6*.dll / platforms\ components cleanly
 $upgradeRows = @(Rows 'SELECT `UpgradeCode`, `VersionMin`, `VersionMax`, `Attributes` FROM `Upgrade`' 4)
 Check ($upgradeRows.Count -ge 1) 'Missing Upgrade table rows for MajorUpgrade cleanup of prior Qt6 MSI components'
-Check ([bool]($upgradeRows | Where-Object { $_[0] -eq '{6C9F0F19-76AF-4B10-8AE5-14654E2CB56C}' -and $_[2] -eq '0.6.13' })) 'Missing MajorUpgrade rule targeting prior < 0.6.13 installations'
+Check ([bool]($upgradeRows | Where-Object { $_[0] -eq '{6C9F0F19-76AF-4B10-8AE5-14654E2CB56C}' -and $_[2] -eq '0.6.14' })) 'Missing MajorUpgrade rule targeting prior < 0.6.14 installations'
 $execActions = @(Rows 'SELECT `Action` FROM `InstallExecuteSequence`' 1 | ForEach-Object { $_[0] })
 Check ($execActions -contains 'FindRelatedProducts') 'Missing FindRelatedProducts in InstallExecuteSequence'
 Check ($execActions -contains 'RemoveExistingProducts') 'Missing RemoveExistingProducts in InstallExecuteSequence (required to purge old Qt6*.dll on upgrade)'
@@ -194,6 +194,7 @@ foreach ($name in @(
 	Check ([bool]($files -match ('(^|\|)' + [regex]::Escape($name) + '$'))) "Missing required native runtime or attribution file: $name"
 }
 $hasQtPayload = [bool]($files -match '(^|\|)Qt6Widgets\.dll$')
+$hasSlintPayload = [bool]($files -match '(^|\|)[Ss]lint.*\.dll$') -or [bool]($files -match '(^|\|)Slint-Royalty-Free-2\.0\.txt$')
 if ($hasQtPayload) {
 	Check ([bool]($files -match '(^|\|)qwindows\.dll$')) 'Missing required Qt Windows platform plugin platforms\qwindows.dll in Qt MSI payload'
 	foreach ($qtLic in @('LGPL-3.0.txt', 'GPL-3.0.txt', 'Qt6-LGPL-NOTICE.txt')) {
@@ -208,9 +209,9 @@ if ($hasQtPayload) {
 		Check ($spdxMatches.Count -eq 1) "Expected single Qt 6 SPDX attribution manifest for $spdxPrefix*.spdx, found $($spdxMatches.Count)"
 	}
 } else {
-	Check ([bool](-not ($files -match '(^|\|)Qt6.*\.dll$'))) 'Unexpected Qt6*.dll in pure C++23 Ultimate++ Windows MSI payload'
-	Check ([bool](-not ($files -match '(^|\|)qwindows\.dll$'))) 'Unexpected qwindows.dll in pure C++23 Ultimate++ Windows MSI payload'
-	Check ([bool]($files -match '(^|\|)UltimatePP-BSD-2-Clause\.txt$')) 'Missing required UltimatePP-BSD-2-Clause.txt attribution in Ultimate++ Windows MSI payload'
+	Check ([bool](-not ($files -match '(^|\|)Qt6.*\.dll$'))) 'Unexpected Qt6*.dll in Slint Windows MSI payload'
+	Check ([bool](-not ($files -match '(^|\|)qwindows\.dll$'))) 'Unexpected qwindows.dll in Slint Windows MSI payload'
+	Check ([bool]($files -match '(^|\|)Slint-Royalty-Free-2\.0\.txt$')) 'Missing required Slint-Royalty-Free-2.0.txt attribution in Slint Windows MSI payload'
 }
 
 $registry = @(Rows 'SELECT `Key`, `Name`, `Value` FROM `Registry`' 3 | ForEach-Object { $_ -join '|' })

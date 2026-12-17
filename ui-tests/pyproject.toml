@@ -1,0 +1,29 @@
+[project]
+name = "7zlaf-studio-ui-tests"
+version = "0.1.0"
+description = "Slint UI Testing smoke suite for 7ZLAF Studio"
+requires-python = ">=3.11"
+dependencies = [
+    "pytest>=8.3.5",
+    "slint-testing>=0.6.1",
+]
+
+[tool.uv]
+package = false
+
+# slint-testing is distributed through Slint's private index; everything else uses PyPI.
+[[tool.uv.index]]
+name = "slint-private"
+url = "https://testing.slint.dev/simple/"
+explicit = true
+
+[tool.uv.sources]
+slint-testing = { index = "slint-private" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+markers = [
+    "requires_aut: needs a Slint Studio binary built with system-testing support",
+]

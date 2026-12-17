@@ -1339,6 +1339,8 @@ void test_v5_metadata_update_artwork_contracts() {
 
 void test_concurrent_audio_stream_flush_handshake() {
     CHECK(zlaf_audio_stream_flush(nullptr) == ZLAF_ERR_INVALID_ARG, "flush(nullptr) returns ZLAF_ERR_INVALID_ARG");
+    CHECK(zlaf_audio_stream_get_buffered_output_frames(nullptr) == 0, "buffered_output_frames(nullptr) is 0");
+    CHECK(zlaf_audio_stream_get_queued_ring_frames(nullptr) == 0, "queued_ring_frames(nullptr) is 0");
 
     /* Exercise concurrent producer write + worker-acknowledged flush if a default audio output device is active */
     zlaf_audio_stream_config_t cfg{};
@@ -1358,6 +1360,7 @@ void test_concurrent_audio_stream_flush_handshake() {
             size_t wr = 0;
             CHECK(zlaf_audio_stream_write_pcm(stream, silence_chunk.data(), silence_chunk.size(), &wr) == ZLAF_OK, "stream write before flush");
             CHECK(zlaf_audio_stream_flush(stream) == ZLAF_OK, "race-free stream flush handshake");
+            CHECK(zlaf_audio_stream_get_queued_ring_frames(stream) == 0, "ring empty after flush");
         }
         /* Post-flush write must never be wiped by a stale asynchronous flush flag */
         CHECK(zlaf_audio_stream_set_paused(stream, 1) == ZLAF_OK, "pause stream");
@@ -1369,6 +1372,9 @@ void test_concurrent_audio_stream_flush_handshake() {
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
         const size_t post_avail = zlaf_audio_stream_available_write(stream);
         CHECK(post_avail < full_avail, "post-flush queued audio remained intact in ring buffer");
+        CHECK(zlaf_audio_stream_get_queued_ring_frames(stream) > 0, "queued ring frames visible after write while paused");
+        /* Lock-free latency query must be callable from the test/UI thread without hanging. */
+        (void)zlaf_audio_stream_get_buffered_output_frames(stream);
         zlaf_audio_stream_close(stream);
     }
 }
@@ -2049,8 +2055,8 @@ void test_xz_decompression_bomb_and_7zart_bounds() {
 
 int main() {
     std::printf("=== Running native lib7zlaf C++23 verification suite (%s) ===\n", zlaf_version_string());
-    if (std::strcmp(zlaf_version_string(), "0.0.6.1-beta5") != 0) {
-        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.6.1-beta5, got %s\n", zlaf_version_string());
+    if (std::strcmp(zlaf_version_string(), "0.0.6.1-beta6") != 0) {
+        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.6.1-beta6, got %s\n", zlaf_version_string());
         return 1;
     }
     if (std::strstr(zlaf_license_notice(), "AceHercules1196") == nullptr) {

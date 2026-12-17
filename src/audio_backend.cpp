@@ -383,6 +383,7 @@ struct AlsaApi {
     int (*pcm_pause)(void *, int){nullptr};
     long (*pcm_writei)(void *, const void *, unsigned long){nullptr};
     int (*pcm_recover)(void *, int, int){nullptr};
+    int (*pcm_delay)(void *, long *){nullptr};
     const char *(*strerror_fn)(int){nullptr};
 
     int (*hw_malloc)(void **){nullptr};
@@ -420,6 +421,7 @@ struct AlsaApi {
             pcm_pause = reinterpret_cast<decltype(pcm_pause)>(sym("snd_pcm_pause"));
             pcm_writei = reinterpret_cast<decltype(pcm_writei)>(sym("snd_pcm_writei"));
             pcm_recover = reinterpret_cast<decltype(pcm_recover)>(sym("snd_pcm_recover"));
+            pcm_delay = reinterpret_cast<decltype(pcm_delay)>(sym("snd_pcm_delay"));
             strerror_fn = reinterpret_cast<decltype(strerror_fn)>(sym("snd_strerror"));
 
             hw_malloc = reinterpret_cast<decltype(hw_malloc)>(sym("snd_pcm_hw_params_malloc"));
@@ -596,10 +598,13 @@ struct PulseSampleSpec {
 
 struct PulseApi {
     void *handle{nullptr};
+    void *handle_simple{nullptr};
     void *(*simple_new)(const char *, const char *, int, const char *, const char *, const PulseSampleSpec *, const void *, const void *, int *){nullptr};
     void (*simple_free)(void *){nullptr};
     int (*simple_write)(void *, const void *, size_t, int *){nullptr};
     int (*simple_flush)(void *, int *){nullptr};
+    /* Returns latency in microseconds (pa_usec_t); optional on older Pulse. */
+    uint64_t (*simple_get_latency)(void *, int *){nullptr};
     const char *(*strerror_fn)(int){nullptr};
 
     std::once_flag load_once;
@@ -607,16 +612,18 @@ struct PulseApi {
 
     bool load() {
         std::call_once(load_once, [this]() {
-            handle = dlopen("libpulse-simple.so.0", RTLD_LAZY | RTLD_LOCAL);
-            if (handle == nullptr) {
+            handle_simple = dlopen("libpulse-simple.so.0", RTLD_LAZY | RTLD_LOCAL);
+            if (handle_simple == nullptr) {
                 loaded = false;
                 return;
             }
-            simple_new = reinterpret_cast<decltype(simple_new)>(dlsym(handle, "pa_simple_new"));
-            simple_free = reinterpret_cast<decltype(simple_free)>(dlsym(handle, "pa_simple_free"));
-            simple_write = reinterpret_cast<decltype(simple_write)>(dlsym(handle, "pa_simple_write"));
-            simple_flush = reinterpret_cast<decltype(simple_flush)>(dlsym(handle, "pa_simple_flush"));
-            strerror_fn = reinterpret_cast<decltype(strerror_fn)>(dlsym(handle, "pa_strerror"));
+            handle = handle_simple;
+            simple_new = reinterpret_cast<decltype(simple_new)>(dlsym(handle_simple, "pa_simple_new"));
+            simple_free = reinterpret_cast<decltype(simple_free)>(dlsym(handle_simple, "pa_simple_free"));
+            simple_write = reinterpret_cast<decltype(simple_write)>(dlsym(handle_simple, "pa_simple_write"));
+            simple_flush = reinterpret_cast<decltype(simple_flush)>(dlsym(handle_simple, "pa_simple_flush"));
+            simple_get_latency = reinterpret_cast<decltype(simple_get_latency)>(dlsym(handle_simple, "pa_simple_get_latency"));
+            strerror_fn = reinterpret_cast<decltype(strerror_fn)>(dlsym(handle_simple, "pa_strerror"));
             loaded = simple_new && simple_free && simple_write && simple_flush;
         });
         return loaded;
@@ -764,6 +771,7 @@ struct zlaf_audio_stream_s {
     uint16_t src_channels{2};
     uint16_t src_sample_width{2};
     uint32_t stream_rate{44100};
+    uint32_t device_rate{44100}; /* hardware / server rate when it differs from stream_rate */
     uint16_t stream_channels{2};
     uint16_t stream_container_bytes{2};
     uint16_t stream_valid_bits{16};
@@ -781,6 +789,25 @@ struct zlaf_audio_stream_s {
     std::atomic<float> linear_gain{1.0f};
     std::atomic<uint64_t> frames_rendered{0};
     std::atomic<uint64_t> underrun_count{0};
+    /* Source-rate frames still in the device/OS pipeline (updated only on the render thread). */
+    std::atomic<uint64_t> buffered_output_frames{0};
+    uint64_t fixed_latency_device_frames{0}; /* WASAPI GetStreamLatency etc., in device-rate frames */
+
+    /** Publish device-pipeline delay in source-rate frames (atomics only; no locks). */
+    void publish_buffered_device_frames(uint64_t device_frames) noexcept {
+        const uint32_t src = stream_rate ? stream_rate : 1u;
+        const uint32_t dev = device_rate ? device_rate : src;
+        uint64_t total_dev = device_frames + fixed_latency_device_frames;
+        uint64_t src_frames = total_dev;
+        if (dev != src) {
+            src_frames = (total_dev * static_cast<uint64_t>(src) + (dev / 2u)) / static_cast<uint64_t>(dev);
+        }
+        buffered_output_frames.store(src_frames, std::memory_order_relaxed);
+    }
+
+    void clear_buffered_output() noexcept {
+        buffered_output_frames.store(0, std::memory_order_relaxed);
+    }
 
     // Invoked exclusively on the render consumer thread so read_pos_ never races with producer writes.
     template <typename ResetFn>
@@ -790,6 +817,7 @@ struct zlaf_audio_stream_s {
             return;
         }
         ring.clear();
+        clear_buffered_output();
         on_reset();
         {
             std::lock_guard<std::mutex> lk(flush_mtx);
@@ -802,6 +830,7 @@ struct zlaf_audio_stream_s {
         {
             std::lock_guard<std::mutex> lk(flush_mtx);
             worker_running.store(false, std::memory_order_release);
+            clear_buffered_output();
             const uint64_t req = flush_req_seq.load(std::memory_order_acquire);
             if (flush_ack_seq.load(std::memory_order_relaxed) < req) {
                 ring.clear();
@@ -1206,6 +1235,7 @@ ZLAF_API int zlaf_audio_stream_open(
     stream->src_channels = cfg->channels;
     stream->src_sample_width = cfg->sample_width;
     stream->stream_rate = cfg->sample_rate;
+    stream->device_rate = cfg->sample_rate;
     stream->stream_channels = cfg->channels;
     stream->stream_container_bytes = container_bytes;
     stream->stream_valid_bits = valid_bits;
@@ -1217,6 +1247,7 @@ ZLAF_API int zlaf_audio_stream_open(
     stream->win_device_id = utf8_to_wide(dev_id.c_str());
     stream->win_wf = wf;
     stream->buffer_ms = (cfg->buffer_ms > 0) ? cfg->buffer_ms : (want_excl ? 40u : 60u);
+    stream->clear_buffered_output();
     dev->Release();
 
     std::atomic<int> init_state{0}; // 0 = pending, 1 = ok, -1 = failed
@@ -1336,6 +1367,17 @@ ZLAF_API int zlaf_audio_stream_open(
             return;
         }
 
+        REFERENCE_TIME stream_latency_hns = 0;
+        if (SUCCEEDED(client->GetStreamLatency(&stream_latency_hns)) && stream_latency_hns > 0 &&
+            stream->stream_rate > 0) {
+            const double lat_sec = static_cast<double>(stream_latency_hns) / 10000000.0;
+            stream->fixed_latency_device_frames = static_cast<uint64_t>(
+                std::llround(lat_sec * static_cast<double>(stream->device_rate))
+            );
+        } else {
+            stream->fixed_latency_device_frames = 0;
+        }
+
         stream->worker_running.store(true, std::memory_order_release);
         init_state.store(1, std::memory_order_release);
 
@@ -1343,6 +1385,13 @@ ZLAF_API int zlaf_audio_stream_open(
         bool running_hw = true;
         int excl_timeouts = 0;
         int getbuf_failures = 0;
+
+        auto publish_wasapi_padding = [&]() noexcept {
+            UINT32 pad = 0;
+            if (SUCCEEDED(client->GetCurrentPadding(&pad))) {
+                stream->publish_buffered_device_frames(pad);
+            }
+        };
 
         while (!stream->stop_requested.load(std::memory_order_acquire)) {
             stream->service_pending_flush([&]() {
@@ -1355,6 +1404,7 @@ ZLAF_API int zlaf_audio_stream_open(
             if (want_pause && running_hw) {
                 client->Stop();
                 running_hw = false;
+                publish_wasapi_padding();
             } else if (!want_pause && !running_hw) {
                 if (FAILED(client->Start())) {
                     std::lock_guard<std::mutex> lk(stream->meta_mutex);
@@ -1380,6 +1430,9 @@ ZLAF_API int zlaf_audio_stream_open(
                     }
                     UINT32 pad_chk = 0;
                     const HRESULT hr_chk = client->GetCurrentPadding(&pad_chk);
+                    if (SUCCEEDED(hr_chk)) {
+                        stream->publish_buffered_device_frames(pad_chk);
+                    }
                     if (FAILED(hr_chk) || ++excl_timeouts >= 40) {
                         std::lock_guard<std::mutex> lk(stream->meta_mutex);
                         stream->last_error = "WASAPI exclusive audio endpoint stopped responding or disconnected.";
@@ -1396,6 +1449,7 @@ ZLAF_API int zlaf_audio_stream_open(
                     stream->last_error = "WASAPI endpoint invalidated during playback.";
                     break;
                 }
+                stream->publish_buffered_device_frames(padding);
                 frames_to_write = (buffer_frames > padding) ? (buffer_frames - padding) : 0;
                 if (frames_to_write == 0) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(4));
@@ -1449,6 +1503,7 @@ ZLAF_API int zlaf_audio_stream_open(
             if (got_frames > 0) {
                 stream->frames_rendered.fetch_add(got_frames, std::memory_order_relaxed);
             }
+            publish_wasapi_padding();
         }
 
         if (running_hw) {
@@ -1542,6 +1597,7 @@ ZLAF_API int zlaf_audio_stream_open(
         stream->src_channels = cfg->channels;
         stream->src_sample_width = cfg->sample_width;
         stream->stream_rate = cfg->sample_rate;
+        stream->device_rate = cfg->sample_rate;
         stream->stream_channels = cfg->channels;
         stream->stream_container_bytes = cb;
         stream->stream_valid_bits = vb;
@@ -1553,6 +1609,8 @@ ZLAF_API int zlaf_audio_stream_open(
         stream->alsa_pcm = pcm;
         stream->alsa_format = chosen_fmt;
         stream->lsb_aligned_24in32 = (chosen_fmt == ZLAF_SND_PCM_FORMAT_S24_LE);
+        stream->fixed_latency_device_frames = 0;
+        stream->clear_buffered_output();
         stream->worker_running.store(true, std::memory_order_release);
 
         stream->worker = std::jthread([stream]() {
@@ -1560,18 +1618,31 @@ ZLAF_API int zlaf_audio_stream_open(
             const size_t frame_bytes = static_cast<size_t>(stream->stream_channels) * stream->stream_container_bytes;
             const size_t chunk_frames = 512;
             std::vector<uint8_t> buf(chunk_frames * frame_bytes, 0);
+            auto publish_alsa_delay = [&]() noexcept {
+                if (!a.pcm_delay || !stream->alsa_pcm) {
+                    return;
+                }
+                long delay_frames = 0;
+                if (a.pcm_delay(stream->alsa_pcm, &delay_frames) == 0 && delay_frames > 0) {
+                    stream->publish_buffered_device_frames(static_cast<uint64_t>(delay_frames));
+                } else if (delay_frames <= 0) {
+                    stream->publish_buffered_device_frames(0);
+                }
+            };
             while (!stream->stop_requested.load(std::memory_order_acquire)) {
                 stream->service_pending_flush([&]() {
                     if (a.pcm_drop) a.pcm_drop(stream->alsa_pcm);
                     a.pcm_prepare(stream->alsa_pcm);
                 });
                 if (stream->paused.load(std::memory_order_acquire)) {
+                    publish_alsa_delay();
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     continue;
                 }
                 const size_t got = stream->ring.read(buf.data(), buf.size());
                 const size_t frames = got / frame_bytes;
                 if (frames == 0) {
+                    publish_alsa_delay();
                     std::this_thread::sleep_for(std::chrono::milliseconds(3));
                     continue;
                 }
@@ -1589,6 +1660,7 @@ ZLAF_API int zlaf_audio_stream_open(
                 } else {
                     stream->frames_rendered.fetch_add(static_cast<uint64_t>(wr), std::memory_order_relaxed);
                 }
+                publish_alsa_delay();
             }
             if (a.pcm_drop) a.pcm_drop(stream->alsa_pcm);
             a.pcm_close(stream->alsa_pcm);
@@ -1628,6 +1700,7 @@ ZLAF_API int zlaf_audio_stream_open(
         stream->src_channels = cfg->channels;
         stream->src_sample_width = cfg->sample_width;
         stream->stream_rate = cfg->sample_rate;
+        stream->device_rate = cfg->sample_rate;
         stream->stream_channels = cfg->channels;
         stream->stream_container_bytes = 4;
         stream->stream_valid_bits = 32;
@@ -1637,24 +1710,46 @@ ZLAF_API int zlaf_audio_stream_open(
         stream->active_name = "PipeWire / PulseAudio Shared";
         stream->backend_label = "PulseAudio/PipeWire Shared (not bit-perfect)";
         stream->pulse_simple = pa;
+        stream->fixed_latency_device_frames = 0;
+        stream->clear_buffered_output();
         stream->worker_running.store(true, std::memory_order_release);
 
         stream->worker = std::jthread([stream]() {
             auto& p = pulse_api();
             const size_t frame_bytes = static_cast<size_t>(stream->stream_channels) * 4;
             std::vector<uint8_t> buf(512 * frame_bytes, 0);
+            auto publish_pulse_latency = [&]() noexcept {
+                if (!p.simple_get_latency || !stream->pulse_simple) {
+                    return;
+                }
+                int pe = 0;
+                const uint64_t usec = p.simple_get_latency(stream->pulse_simple, &pe);
+                if (pe != 0) {
+                    return;
+                }
+                const uint32_t rate = stream->device_rate ? stream->device_rate : stream->stream_rate;
+                if (rate == 0) {
+                    stream->publish_buffered_device_frames(0);
+                    return;
+                }
+                const uint64_t device_frames =
+                    (usec * static_cast<uint64_t>(rate) + 500000ull) / 1000000ull;
+                stream->publish_buffered_device_frames(device_frames);
+            };
             while (!stream->stop_requested.load(std::memory_order_acquire)) {
                 stream->service_pending_flush([&]() {
                     int pe = 0;
                     p.simple_flush(stream->pulse_simple, &pe);
                 });
                 if (stream->paused.load(std::memory_order_acquire)) {
+                    publish_pulse_latency();
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     continue;
                 }
                 const size_t got = stream->ring.read(buf.data(), buf.size());
                 const size_t frames = got / frame_bytes;
                 if (frames == 0) {
+                    publish_pulse_latency();
                     std::this_thread::sleep_for(std::chrono::milliseconds(4));
                     continue;
                 }
@@ -1669,6 +1764,7 @@ ZLAF_API int zlaf_audio_stream_open(
                 int pe = 0;
                 if (p.simple_write(stream->pulse_simple, buf.data(), frames * frame_bytes, &pe) >= 0) {
                     stream->frames_rendered.fetch_add(frames, std::memory_order_relaxed);
+                    publish_pulse_latency();
                 } else {
                     std::string em = "PulseAudio/PipeWire playback stream write failed";
                     if (p.strerror_fn) em += std::string(": ") + p.strerror_fn(pe);
@@ -1777,6 +1873,25 @@ ZLAF_API size_t zlaf_audio_stream_available_write(const zlaf_audio_stream_t *str
     const size_t in_fb = static_cast<size_t>(stream->src_channels) * static_cast<size_t>(stream->src_sample_width);
     const size_t out_fb = static_cast<size_t>(stream->stream_channels) * static_cast<size_t>(stream->stream_container_bytes);
     return (stream->ring.available_write() / out_fb) * in_fb;
+}
+
+ZLAF_API uint64_t zlaf_audio_stream_get_queued_ring_frames(const zlaf_audio_stream_t *stream) {
+    if (stream == nullptr) {
+        return 0;
+    }
+    const size_t out_fb = static_cast<size_t>(stream->stream_channels) *
+                          static_cast<size_t>(stream->stream_container_bytes);
+    if (out_fb == 0) {
+        return 0;
+    }
+    return static_cast<uint64_t>(stream->ring.available_read() / out_fb);
+}
+
+ZLAF_API uint64_t zlaf_audio_stream_get_buffered_output_frames(const zlaf_audio_stream_t *stream) {
+    if (stream == nullptr) {
+        return 0;
+    }
+    return stream->buffered_output_frames.load(std::memory_order_relaxed);
 }
 
 ZLAF_API int zlaf_audio_stream_set_paused(zlaf_audio_stream_t *stream, int paused) {

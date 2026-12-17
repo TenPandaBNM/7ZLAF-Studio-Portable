@@ -1059,28 +1059,50 @@ std::vector<OnlineMetadataCandidate> search_online_metadata(
 bool resolve_sidecar_7zart_artwork(const QString &track_path, TrackMetadataInfo &info, bool decode_pixels) {
     const QFileInfo fi(track_path);
     if (!fi.exists()) return false;
-    QString art_file = info.tags.value(QStringLiteral("art_file")).trimmed();
+    QString art_file;
+    for (auto it = info.tags.constBegin(); it != info.tags.constEnd(); ++it) {
+        if (it.key().compare(QStringLiteral("art_file"), Qt::CaseInsensitive) == 0) {
+            art_file = it.value().trimmed();
+            break;
+        }
+    }
     QString sibling;
+    const QString track_dir = QFileInfo(fi.absolutePath()).canonicalFilePath();
+    auto same_dir = [&](const QFileInfo &sib_fi) {
+        return sib_fi.exists() && sib_fi.isFile() &&
+               QFileInfo(sib_fi.canonicalFilePath()).absolutePath() == track_dir;
+    };
     if (!art_file.isEmpty()) {
         const QByteArray art_u8 = art_file.toUtf8();
         if (zlaf_validate_art_filename(art_u8.constData()) == ZLAF_OK) {
-            const QString cand = QDir(fi.absolutePath()).filePath(art_file);
-            const QFileInfo sib_fi(cand);
-            if (sib_fi.exists() && sib_fi.isFile() &&
-                QFileInfo(sib_fi.canonicalFilePath()).absolutePath() ==
-                    QFileInfo(fi.absolutePath()).canonicalFilePath()) {
-                sibling = cand;
-            }
+            const QFileInfo sib_fi(QDir(fi.absolutePath()).filePath(art_file));
+            if (same_dir(sib_fi)) sibling = sib_fi.absoluteFilePath();
         }
     }
     if (sibling.isEmpty()) {
-        const QString stem_cand = QDir(fi.absolutePath()).filePath(fi.completeBaseName() + QStringLiteral(".7zart"));
-        const QFileInfo stem_fi(stem_cand);
-        if (stem_fi.exists() && stem_fi.isFile() &&
-            QFileInfo(stem_fi.canonicalFilePath()).absolutePath() ==
-                QFileInfo(fi.absolutePath()).canonicalFilePath()) {
-            sibling = stem_cand;
-            art_file = stem_fi.fileName();
+        const QString stem = fi.completeBaseName();
+        QString tagged_hit;
+        QString stem_hit;
+        QString cover_hit;
+        const QFileInfoList entries = QDir(fi.absolutePath()).entryInfoList(QDir::Files | QDir::Readable);
+        for (const QFileInfo &ent : entries) {
+            if (!ent.fileName().endsWith(QStringLiteral(".7zart"), Qt::CaseInsensitive)) continue;
+            if (!same_dir(ent)) continue;
+            if (tagged_hit.isEmpty() && !art_file.isEmpty() &&
+                ent.fileName().compare(art_file, Qt::CaseInsensitive) == 0) {
+                tagged_hit = ent.absoluteFilePath();
+            }
+            if (stem_hit.isEmpty() && ent.completeBaseName().compare(stem, Qt::CaseInsensitive) == 0) {
+                stem_hit = ent.absoluteFilePath();
+            } else if (cover_hit.isEmpty() &&
+                       ent.completeBaseName().compare(QStringLiteral("cover"), Qt::CaseInsensitive) == 0) {
+                cover_hit = ent.absoluteFilePath();
+            }
+        }
+        const QString chosen = !tagged_hit.isEmpty() ? tagged_hit : (!stem_hit.isEmpty() ? stem_hit : cover_hit);
+        if (!chosen.isEmpty()) {
+            sibling = chosen;
+            art_file = QFileInfo(chosen).fileName();
         }
     }
     if (sibling.isEmpty()) return false;

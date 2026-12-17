@@ -1,0 +1,3034 @@
+
+// Slint Studio shell — rc1/Qt parity layout (6 pages), settings/about/changelog modals.
+
+import { AboutSlint, Button, CheckBox, ComboBox, HorizontalBox, VerticalBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
+import { BrandAssets, OrchidIcons } from "icons.slint";
+import { DragSlider, QueueTrackRow } from "touch_controls.slint";
+import { TransportOrb } from "transport_chrome.slint";
+import { Theme } from "theme.slint";
+// Same compilation unit as MiniPlayerWindow so Theme stays one Slint library.
+// Do not also list mini_player.slint in slint_target_sources.
+export { MiniPlayerWindow } from "mini_player.slint";
+
+component IconGlyph inherits Image {
+    in property <image> glyph;
+    in property <color> ink: Theme.button-fg;
+    in property <length> size: 14px * Theme.ui-scale;
+    source: root.glyph;
+    width: root.size;
+    height: root.size;
+    colorize: root.ink;
+}
+
+// Vertically centers a fixed-size control inside a dock row.
+component DockCell inherits VerticalLayout {
+    alignment: center;
+    padding: 0px;
+    spacing: 0px;
+    @children
+}
+
+component RectButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> accent: false;
+    in property <bool> show-label: false;
+    callback clicked;
+
+    private property <color> face: root.accent ? Theme.accent-button-face : Theme.button-face;
+    private property <color> ink: !root.enabled
+        ? Theme.button-fg-disabled
+        : (root.accent ? Theme.accent-button-fg : Theme.button-fg);
+
+    min-height: Theme.button-height * Theme.ui-scale;
+    min-width: root.show-label ? 0px : 36px * Theme.ui-scale;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Theme.refraction-border;
+    background: !root.enabled ? Theme.button-face-disabled : (root.accent ? root.face : Theme.button-gloss);
+    opacity: root.enabled ? 1.0 : 0.72;
+    horizontal-stretch: 0;
+
+    HorizontalBox {
+        padding-left: root.show-label ? 12px * Theme.ui-scale : 6px * Theme.ui-scale;
+        padding-right: root.show-label ? 14px * Theme.ui-scale : 6px * Theme.ui-scale;
+        padding-top: 5px * Theme.ui-scale;
+        padding-bottom: 5px * Theme.ui-scale;
+        spacing: 8px * Theme.ui-scale;
+        alignment: center;
+        if !root.show-label || root.icon.width > 0: IconGlyph {
+            glyph: root.icon;
+            ink: root.ink;
+            size: 14px * Theme.ui-scale;
+        }
+        if root.show-label: Text {
+            text: root.label;
+            color: root.ink;
+            font-size: 13px * Theme.ui-scale;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            min-width: 0px;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+        mouse-cursor: root.enabled ? pointer : default;
+    }
+    states [
+        hover when ta.has-hover && root.enabled && !ta.pressed: {
+            background: root.accent ? Theme.accent-button-face-hover : Theme.button-gloss-hover;
+            border-color: Theme.button-border-focus;
+            ink: root.accent ? Theme.accent-button-fg : Theme.button-fg-hover;
+        }
+        pressed when ta.pressed && root.enabled: {
+            background: root.accent ? Theme.accent-button-face-pressed : Theme.button-gloss-pressed;
+            border-color: Theme.focus-ring;
+            ink: root.accent ? Theme.accent-button-fg : Theme.button-fg-pressed;
+        }
+    ]
+}
+
+component TextLink inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    background: transparent;
+    min-height: 28px * Theme.ui-scale;
+
+    private property <color> ink: root.enabled ? Theme.link : Theme.text-muted;
+
+    lbl := Text {
+        text: root.text;
+        color: root.ink;
+        font-size: 13px * Theme.ui-scale;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+        mouse-cursor: root.enabled ? pointer : default;
+    }
+    states [
+        hover when ta.has-hover && root.enabled: { ink: Theme.accent; }
+    ]
+}
+
+component SidebarNav inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked;
+
+    height: 34px * Theme.ui-scale;
+    border-radius: 4px;
+    background: root.selected ? Theme.nav-selected : transparent;
+    border-width: root.selected ? 1px : 0px;
+    border-color: Theme.nav-selected-border;
+
+    HorizontalBox {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 8px * Theme.ui-scale;
+        alignment: start;
+        IconGlyph {
+            glyph: root.icon;
+            ink: Theme.text-primary;
+            size: 16px * Theme.ui-scale;
+        }
+        Text {
+            text: root.label;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+            font-size: 13px * Theme.ui-scale;
+            font-weight: root.selected ? 600 : 400;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+    states [
+        hover when ta.has-hover && !root.selected: { background: Theme.nav-hover; }
+    ]
+}
+
+component TopTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked;
+
+    border-radius: 4px;
+    background: root.selected ? Theme.button-gloss-active : transparent;
+    border-width: root.selected ? 1px : 0px;
+    border-color: root.selected ? Theme.refraction-border : transparent;
+    min-height: 28px * Theme.ui-scale;
+
+    HorizontalBox {
+        padding-left: 10px * Theme.ui-scale;
+        padding-right: 10px * Theme.ui-scale;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.selected ? Theme.text-primary : Theme.text-muted;
+            font-size: 12px * Theme.ui-scale;
+            font-weight: root.selected ? 700 : 400;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+    states [
+        hover when ta.has-hover && !root.selected: { background: Theme.nav-hover; }
+    ]
+}
+
+component PanelCard inherits Rectangle {
+    in property <string> title;
+    in property <length> body-spacing: 6px * Theme.ui-scale;
+    background: Theme.panel-bg;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Theme.panel-border;
+    clip: true;
+
+    VerticalBox {
+        padding: 8px * Theme.ui-scale;
+        spacing: root.body-spacing;
+        alignment: start;
+        if root.title != "": Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: 13px * Theme.ui-scale;
+            font-weight: 600;
+        }
+        @children
+    }
+}
+
+component CoverArtWell inherits Rectangle {
+    in property <image> artwork;
+    in property <bool> has-artwork: false;
+    in property <length> side: 108px;
+    width: root.side;
+    height: root.side;
+    background: #142433;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Theme.panel-border;
+    clip: true;
+    /* Size from the well, not 100% of a conditional, so the image cannot collapse to 0. */
+    if root.has-artwork: Image {
+        source: root.artwork;
+        x: 0px;
+        y: 0px;
+        width: root.side;
+        height: root.side;
+        image-fit: contain;
+    }
+    if !root.has-artwork: Image {
+        source: BrandAssets.app-logo;
+        width: root.side * 0.72;
+        height: self.width;
+        x: (root.side - self.width) / 2;
+        y: (root.side - self.height) / 2;
+        image-fit: contain;
+    }
+}
+
+component PageHeading inherits VerticalBox {
+    in property <string> title;
+    in property <string> subtitle;
+    spacing: 4px;
+    alignment: start;
+    Text {
+        text: root.title;
+        color: Theme.text-primary;
+        font-size: 20px * Theme.ui-scale;
+        font-weight: 600;
+    }
+    Text {
+        text: root.subtitle;
+        color: Theme.text-muted;
+        font-size: 13px * Theme.ui-scale;
+        wrap: word-wrap;
+    }
+}
+
+component AeroBackdrop inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <float> strength: 0.55;
+    in property <bool> watermark: false;
+
+    x: 0px;
+    y: 0px;
+    width: 100%;
+    height: 100%;
+
+    property <float> shaft-opacity: root.enabled ? min(0.9, 0.16 + root.strength * 0.75) : 0.0;
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        opacity: root.shaft-opacity;
+        background: Theme.dark
+            ? @linear-gradient(118deg, #ffffff00 0%, #ffffff00 6%, #d7ecff44 15%, #ffffff00 26%, #ffffff00 40%, #f7fbff3a 52%, #ffffff00 64%, #ffffff00 76%, #d7ecff30 86%, #ffffff00 96%)
+            : @linear-gradient(118deg, #ffffff00 0%, #ffffff00 6%, #ffffff66 15%, #ffffff00 26%, #ffffff00 40%, #ffffff55 52%, #ffffff00 64%, #ffffff00 76%, #ffffff44 86%, #ffffff00 96%);
+    }
+
+    if root.watermark: Image {
+        source: BrandAssets.app-logo;
+        width: min(parent.width, parent.height) * 0.42;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2 - 20px;
+        opacity: Theme.dark ? 0.07 : 0.14;
+        image-fit: contain;
+    }
+}
+
+// VerticalBox carries default padding; zero it so ten bands fit a narrow column.
+component EqBand inherits VerticalBox {
+    in property <string> caption;
+    in-out property <float> gain;
+    callback changed(float);
+    padding: 0px;
+    spacing: 2px;
+    horizontal-stretch: 1;
+    min-width: 12px * Theme.ui-scale;
+    DragSlider {
+        vertical: true;
+        minimum: -12;
+        maximum: 12;
+        value <=> root.gain;
+        fill: Theme.eq-amber;
+        groove: Theme.input-bg;
+        border: Theme.steel-border;
+        thumb: Theme.button-face;
+        min-width: 12px * Theme.ui-scale;
+        preferred-width: 18px * Theme.ui-scale;
+        changed(v) => { root.changed(v); }
+    }
+    Text {
+        text: root.caption;
+        color: Theme.text-muted;
+        font-size: 9px * Theme.ui-scale;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+}
+
+component CompactPathRow inherits HorizontalBox {
+    in property <string> label;
+    in-out property <string> value;
+    in property <string> placeholder: "";
+    in property <string> browse-label: "Browse...";
+    in property <bool> enabled: true;
+    callback browse();
+
+    spacing: 6px * Theme.ui-scale;
+    alignment: start;
+    Text {
+        text: root.label;
+        min-width: 170px * Theme.ui-scale;
+        color: Theme.text-primary;
+        font-size: 12px * Theme.ui-scale;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    LineEdit {
+        text <=> root.value;
+        placeholder-text: root.placeholder;
+        enabled: root.enabled;
+        horizontal-stretch: 1;
+        height: Theme.input-height * Theme.ui-scale;
+    }
+    Button {
+        text: root.browse-label;
+        enabled: root.enabled;
+        min-width: 88px * Theme.ui-scale;
+        height: Theme.input-height * Theme.ui-scale;
+        clicked => { root.browse(); }
+    }
+}
+
+component QueueGridRow inherits Rectangle {
+    in property <string> index-label;
+    in property <string> file-name;
+    in property <string> artist;
+    in property <string> length;
+    in property <bool> selected: false;
+    callback select-clicked();
+    callback activate-double-clicked();
+
+    height: 30px * Theme.ui-scale;
+    background: root.selected ? Theme.list-selected : transparent;
+
+    HorizontalBox {
+        padding-left: 8px * Theme.ui-scale;
+        padding-right: 8px * Theme.ui-scale;
+        spacing: 8px * Theme.ui-scale;
+        Text {
+            text: root.index-label;
+            min-width: 40px * Theme.ui-scale;
+            color: Theme.text-primary;
+            font-size: 12px * Theme.ui-scale;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.file-name;
+            horizontal-stretch: 2;
+            color: Theme.text-primary;
+            font-size: 12px * Theme.ui-scale;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.artist;
+            horizontal-stretch: 1;
+            min-width: 100px * Theme.ui-scale;
+            color: Theme.text-muted;
+            font-size: 12px * Theme.ui-scale;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.length;
+            min-width: 64px * Theme.ui-scale;
+            color: Theme.text-primary;
+            font-size: 12px * Theme.ui-scale;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.select-clicked(); }
+        double-clicked => { root.activate-double-clicked(); }
+    }
+}
+
+component SpectrumVisualiser inherits Rectangle {
+    in property <[int]> bands;
+    in property <float> rms-l;
+    in property <float> rms-r;
+    in property <string> audible-label;
+    in property <bool> show-audible: false;
+
+    preferred-height: 108px * Theme.ui-scale;
+    min-height: 96px * Theme.ui-scale;
+    background: Theme.visualizer-bg;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Theme.spectrum-border;
+
+    VerticalBox {
+        padding: 8px;
+        spacing: 6px;
+        if root.show-audible: Text {
+            text: root.audible-label;
+            color: Theme.text-muted;
+            font-size: 11px * Theme.ui-scale;
+        }
+        HorizontalBox {
+            spacing: 3px;
+            padding-left: 4px;
+            padding-right: 4px;
+            alignment: stretch;
+            for level[index] in root.bands: Rectangle {
+                horizontal-stretch: 1;
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height * (level.clamp(0, 100) / 100);
+                    y: parent.height - self.height;
+                    background: Theme.spectrum-bar;
+                }
+            }
+        }
+        HorizontalBox {
+            spacing: 8px;
+            height: 10px;
+            Rectangle {
+                horizontal-stretch: 1;
+                background: #122433;
+                border-radius: 2px;
+                Rectangle {
+                    width: parent.width * root.rms-l.clamp(0, 1);
+                    height: parent.height;
+                    background: #6ec8a0;
+                    border-radius: 2px;
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                background: #122433;
+                border-radius: 2px;
+                Rectangle {
+                    width: parent.width * root.rms-r.clamp(0, 1);
+                    height: parent.height;
+                    background: #6ea0c8;
+                    border-radius: 2px;
+                }
+            }
+        }
+    }
+}
+
+component ModalCard inherits Rectangle {
+    in property <string> title;
+    background: Theme.dialog-bg;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.panel-border;
+
+    VerticalBox {
+        padding: 16px * Theme.ui-scale;
+        spacing: 10px * Theme.ui-scale;
+        alignment: start;
+        if root.title != "": Text {
+            text: root.title;
+            color: Theme.text-title;
+            font-size: 17px * Theme.ui-scale;
+            font-weight: 700;
+        }
+        @children
+    }
+}
+
+// Fixed card centered on a full-window scrim. The card height tracks the window so a
+// hard minimum cannot push Close / Back past the bottom. Long copy belongs in a
+// stretch ScrollView; footers stay vertical-stretch 0. body-width is the wrap width.
+component CenteredDialog inherits Rectangle {
+    in property <string> title;
+    out property <length> body-width: max(120px, card.width - 40px);
+
+    width: 100%;
+    height: 100%;
+    background: Theme.overlay-scrim;
+
+    TouchArea { }
+
+    card := Rectangle {
+        width: max(280px, min(720px * Theme.ui-scale, parent.width - 24px));
+        height: min(parent.height - 24px, 720px * Theme.ui-scale);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.dialog-bg;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.panel-border;
+        clip: true;
+
+        VerticalBox {
+            height: 100%;
+            padding: 14px * Theme.ui-scale;
+            spacing: 8px * Theme.ui-scale;
+            alignment: start;
+            if root.title != "": Text {
+                text: root.title;
+                color: Theme.text-title;
+                font-size: 17px * Theme.ui-scale;
+                font-weight: 700;
+                wrap: word-wrap;
+                width: parent.width;
+                vertical-stretch: 0;
+            }
+            @children
+        }
+    }
+}
+
+component ManualSearchPanel inherits PanelCard {
+    in-out property <string> query;
+    in property <string> status-text;
+    in property <[string]> results;
+    in-out property <int> selected-index: -1;
+    in property <bool> busy: false;
+    in-out property <int> provider-index: 0;
+    callback search();
+    callback apply-selected();
+    callback close-search();
+
+    title: "Manual online search";
+    Text {
+        text: "Queries metadata/artwork catalogues only (never uploads audio). Pick a result, then Apply selected to fill Tags.";
+        color: Theme.text-muted;
+        font-size: 12px * Theme.ui-scale;
+        wrap: word-wrap;
+    }
+    LineEdit {
+        placeholder-text: "Artist / album / title query";
+        text <=> root.query;
+        enabled: !root.busy;
+        horizontal-stretch: 1;
+    }
+    ComboBox {
+        model: ["MusicBrainz + Cover Art Archive", "iTunes"];
+        current-index: root.provider-index;
+        enabled: !root.busy;
+        horizontal-stretch: 1;
+        selected(value) => {
+            root.provider-index = value == "iTunes" ? 1 : 0;
+        }
+    }
+    Text {
+        text: root.status-text;
+        color: Theme.text-muted;
+        font-size: 12px * Theme.ui-scale;
+        wrap: word-wrap;
+    }
+    if root.results.length > 0: ScrollView {
+        height: 148px * Theme.ui-scale;
+        VerticalBox {
+            alignment: start;
+            spacing: 2px;
+            for label[index] in root.results: QueueTrackRow {
+                label: label;
+                selected: root.selected-index == index;
+                text-color: Theme.text-primary;
+                muted-color: Theme.text-muted;
+                selected-bg: Theme.nav-selected;
+                hover-bg: Theme.nav-hover;
+                ui-scale: Theme.ui-scale;
+                select-clicked => { root.selected-index = index; }
+                activate-double-clicked => {
+                    root.selected-index = index;
+                    root.apply-selected();
+                }
+            }
+        }
+    }
+    HorizontalBox {
+        spacing: 8px * Theme.ui-scale;
+        Button {
+            text: root.busy ? "Searching..." : "Search";
+            enabled: !root.busy;
+            clicked => { root.search(); }
+        }
+        Button {
+            text: "Apply selected";
+            enabled: !root.busy && root.selected-index >= 0;
+            clicked => { root.apply-selected(); }
+        }
+        Button { text: "Close search"; clicked => { root.close-search(); } }
+    }
+}
+
+component SettingsCategoryBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback picked;
+
+    height: 32px * Theme.ui-scale;
+    border-radius: 4px;
+    background: root.selected ? Theme.nav-selected : transparent;
+    border-width: root.selected ? 1px : 0px;
+    border-color: Theme.nav-selected-border;
+
+    Text {
+        x: 10px;
+        text: root.label;
+        color: Theme.text-primary;
+        font-size: 12px * Theme.ui-scale;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        clicked => { root.picked(); }
+        mouse-cursor: pointer;
+    }
+    states [
+        hover when ta.has-hover && !root.selected: { background: Theme.nav-hover; }
+    ]
+}
+
+// === CD RIP WORKSTREAM (beta6) BEGIN ===
+export struct QueueTableRow {
+    index-label: string,
+    file-name: string,
+    artist: string,
+    length: string,
+}
+
+export struct CdRipTrackRow {
+    rip: bool,
+    audio: bool,
+    number: int,
+    start-lba: int,
+    sectors: int,
+    track-label: string,
+    duration-label: string,
+    title: string,
+}
+// === CD RIP WORKSTREAM (beta6) END ===
+
+export component StudioShell inherits Window {
+
+    title: "7ZLAF Studio";
+    // Title-bar / taskbar icon (winit). Original mark embedded by Slint compiler.
+    // Windows EXE also embeds assets/7zlaf-studio.ico via zlaf_studio.rc; C++
+    // apply_win32_app_icon() reinforces caption/taskbar from that resource.
+    icon: BrandAssets.app-logo;
+    preferred-width: 1200px;
+    preferred-height: 800px;
+    in-out property <length> shell-min-width: 860px;
+    in-out property <length> shell-min-height: 620px;
+    min-width: root.shell-min-width;
+    min-height: root.shell-min-height;
+    full-screen: root.full-screen-active;
+    background: Theme.window-bg;
+    default-font-size: 13px * Theme.ui-scale;
+
+    in-out property <string> version-label: "0.0.6.1-beta6";
+    in-out property <string> status-text: "Ready";
+    in-out property <string> header-subtitle: "Parallel encoding, metadata/artwork lookup and CD WAV/7ZLAF ripping";
+    in-out property <string> footer-status: "Windows taskbar thumbnail media controls connected.";
+    in-out property <string> sidebar-note: "C++23 beta build\nPlayback, direct CD, CTDB verify/repair, conversion, metadata copy and diagnostics are connected.";
+    in-out property <string> settings-path: "";
+    in-out property <int> current-page: 0;
+    out property <int> page-count: 6;
+
+    in-out property <bool> settings-visible: false;
+    in-out property <int> settings-category-index: 0;
+    in-out property <string> settings-status-line: "";
+    in-out property <bool> about-visible: false;
+    in-out property <bool> changelog-visible: false;
+    in-out property <string> about-history-text: "(release history)";
+    in-out property <string> about-ai-text: "(AI disclosure)";
+    in-out property <string> about-license-text: "(licence summary)";
+    in-out property <string> changelog-text: "(changelog)";
+    in-out property <string> changelog-source: "";
+    out property <string> changelog-action-label: "Full change log";
+    in-out property <bool> licenses-visible: false;
+    in-out property <int> license-doc-index: 0;
+    in-out property <[string]> license-doc-labels: ["7ZLAF Studio — MIT License (LICENSE)"];
+    in-out property <string> license-doc-text: "";
+    in-out property <string> system-info-text: "";
+    in-out property <string> system-info-status: "Not queried. Select Detect to run a local hardware inventory.";
+    // About / changelog / licences keep a pinned Back or Close. Back returns to Settings
+    // or the overlay underneath; Close dismisses when nothing is underneath.
+    out property <bool> about-close-available: true;
+    out property <string> about-close-label: root.settings-visible ? "Back" : "Close";
+    out property <bool> changelog-close-available: true;
+    out property <string> changelog-close-label: (root.about-visible || root.settings-visible) ? "Back" : "Close";
+    out property <bool> licenses-close-available: true;
+    out property <string> licenses-close-label: (root.about-visible || root.settings-visible) ? "Back" : "Close";
+
+    in-out property <int> ui-scale-percent: 0;
+    in-out property <int> ui-scale-index: 0;
+    in-out property <[string]> optical-drives: ["No optical drive"];
+    in-out property <string> optical-drive-label: "No optical drive";
+    in-out property <string> cd-playback-status: "No optical drive selected. Click Refresh drives to scan.";
+    // === CD RIP WORKSTREAM (beta6) BEGIN ===
+    in-out property <[CdRipTrackRow]> cd-rip-tracks: [];
+    in-out property <bool> cd-rip-select-all: true;
+    in-out property <string> cd-rip-device: "";
+    in-out property <int> cd-rip-leadout: 0;
+    in-out property <string> cd-rip-ctdb-toc: "";
+    in-out property <string> cd-rip-discid: "";
+    in-out property <string> cd-artist: "";
+    in-out property <string> cd-album: "";
+    in-out property <string> cd-year: "";
+    in-out property <string> cd-rip-meta-status: "No online disc metadata loaded.";
+    in-out property <int> cd-read-mode-index: 0;
+    in-out property <int> cd-output-format-index: 0;
+    in-out property <int> cd-profile-index: 0;
+    in-out property <bool> cd-profile-selectable: false;
+    in-out property <string> cd-output-folder: "";
+    in-out property <string> cd-read-offset-text: "0";
+    in-out property <bool> cd-use-c2: false;
+    in-out property <bool> cd-use-ctdb: false;
+    in-out property <bool> cd-embed-art: true;
+    in-out property <bool> cd-rip-busy: false;
+    in-out property <float> cd-rip-progress: 0;
+    in-out property <string> cd-rip-progress-label: "Idle";
+    in-out property <string> cd-rip-log: "";
+    private property <string> cd-output-folder-caption: root.cd-output-format-index == 1 ? "Save .7ZLAF tracks to" : (root.cd-output-format-index == 2 ? "Save WAV and .7ZLAF tracks to" : "Save WAV tracks to");
+    private property <string> cd-rip-action-label: root.cd-output-format-index == 1 ? "Rip selected tracks to .7ZLAF" : (root.cd-output-format-index == 2 ? "Rip selected tracks to WAV + .7ZLAF" : "Rip selected tracks to WAV");
+    private property <string> cd-format-notice: root.cd-output-format-index == 0
+        ? "Output: uncompressed 16-bit/44.1 kHz WAV with track metadata and optional artwork. Existing files are never overwritten."
+        : "Output: verified lossless .7ZLAF with track metadata and optional artwork. Existing files are never overwritten.";
+    // === CD RIP WORKSTREAM (beta6) END ===
+    in-out property <string> output-status-label: "Default output device — configure in Settings > Playback.";
+    in-out property <string> activity-text: "Ready. Add audio files, then double-click a queued track to play.";
+    in-out property <string> queue-summary-label: "0 queued tracks";
+    in-out property <bool> xdg-installed: false;
+    in-out property <bool> show-linux-setup: false;
+    in-out property <bool> xdg-opt-in: true;
+    in-out property <bool> first-run-visible: false;
+
+    in-out property <string> color-theme: "dark";
+    in-out property <int> color-theme-index: 0;
+    out property <bool> theme-is-dark: Theme.dark;
+    out property <color> button-fg: Theme.button-fg;
+    out property <color> accent-button-fg: Theme.accent-button-fg;
+    out property <color> button-face: Theme.button-face;
+    out property <color> theme-accent: Theme.accent;
+    out property <bool> dynamic-palette-on: Theme.art-tinted;
+
+    in-out property <bool> mica-enabled: true;
+    in-out property <bool> mica-supported: true;
+    in-out property <bool> glass-enabled: false;
+    in-out property <int> glass-opacity-percent: 94;
+    in-out property <bool> shafts-enabled: true;
+    in-out property <int> shaft-strength-percent: 55;
+    in-out property <int> glass-blur: 8;
+    in-out property <int> glass-edges-percent: 60;
+
+    in-out property <bool> manual-search-visible: false;
+    in-out property <string> manual-search-query: "";
+    in-out property <string> manual-search-status: "Enter an artist, album, or title. Nothing is written until you apply a result.";
+    in-out property <[string]> manual-search-results: [];
+    in-out property <int> manual-search-selected: -1;
+    in-out property <bool> manual-search-busy: false;
+    in-out property <int> manual-search-provider-index: 0;
+    out property <bool> manual-search-is-button: true;
+
+    in-out property <[int]> spectrum-bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    in-out property <float> waveform-rms-l: 0.0;
+    in-out property <float> waveform-rms-r: 0.0;
+    in-out property <string> audible-position-label: "Audible: --:--";
+
+    in-out property <bool> transport-playing: false;
+    in-out property <bool> shuffle-enabled: false;
+    in-out property <string> loop-mode-label: "Loop: Off";
+    in-out property <float> seek-position: 0.0;
+    in-out property <float> volume-percent: 70.0;
+    in-out property <image> now-playing-ambient;
+    in-out property <bool> now-playing-has-ambient: false;
+    private property <float> volume-recall: 70.0;
+    in-out property <int> selected-track: -1;
+    in-out property <[string]> queue-labels: [];
+    in-out property <[QueueTableRow]> queue-rows: [];
+    in-out property <string> queue-empty-label: "Queue empty — Add audio files or a folder.";
+    in-out property <string> now-playing-title: "No track loaded";
+    in-out property <string> now-playing-detail: "Select a queued track to play.";
+    in-out property <image> now-playing-artwork;
+    in-out property <bool> now-playing-has-artwork: false;
+    in-out property <[string]> encoder-backend-labels: [
+        "V6 - Standard (8 Threads mode)",
+        "V6 - Potato (1 Thread Mode)",
+        "V6 - High (1/2 CPU Mode)",
+        "V6 - Experimental (ALL THE THREADS)",
+        "Standard v5 (multi-core)",
+    ];
+    in-out property <int> encoder-backend-index: 0;
+    in-out property <string> encoder-backend-note: "";
+    callback encoder-backend-selected(string);
+    in-out property <string> transport-time-label: "0:00 / 0:00";
+    in-out property <string> track-status-label: "No track loaded";
+    in-out property <bool> full-screen-active: false;
+    // True while the separate portrait MiniPlayerWindow is open. Does not collapse this shell.
+    in-out property <bool> mini-player-active: false;
+    in-out property <float> eq-band-0: 0.0;
+    in-out property <float> eq-band-1: 0.0;
+    in-out property <float> eq-band-2: 0.0;
+    in-out property <float> eq-band-3: 0.0;
+    in-out property <float> eq-band-4: 0.0;
+    in-out property <float> eq-band-5: 0.0;
+    in-out property <float> eq-band-6: 0.0;
+    in-out property <float> eq-band-7: 0.0;
+    in-out property <float> eq-band-8: 0.0;
+    in-out property <float> eq-band-9: 0.0;
+    out property <bool> seek-dragging: false;
+    out property <bool> volume-dragging: false;
+
+    in-out property <string> single-source-path: "";
+    in-out property <string> single-output-path: "";
+    in-out property <string> batch-input-folder: "";
+    in-out property <string> batch-output-folder: "";
+    in-out property <bool> batch-include-subfolders: true;
+    in-out property <string> meta-source-path: "";
+    in-out property <string> meta-output-path: "";
+    in-out property <string> meta-artwork-path: "";
+    in-out property <string> meta-title: "";
+    in-out property <string> meta-artist: "";
+    in-out property <string> meta-album: "";
+    in-out property <string> meta-year: "";
+    in-out property <string> meta-status: "Select a queued file or browse a .7ZLAF to load tags.";
+    in-out property <bool> meta-remove-artwork: false;
+    in-out property <bool> meta-busy: false;
+    in-out property <bool> encode-busy: false;
+
+    callback select-page(int);
+    callback request-about-slint();
+    callback request-open-settings();
+    callback request-close-settings();
+    callback request-about();
+    callback request-changelog();
+    callback request-open-changelog-file();
+    callback request-licenses();
+    callback request-license-doc(string);
+    callback request-reset-settings();
+    callback request-refresh-system-info();
+    callback request-copy-system-info();
+    callback settings-changed();
+    callback request-settings-save();
+    callback request-mini-player();
+    callback request-full-screen();
+    callback request-prev-track();
+    callback request-next-track();
+    callback request-play-pause();
+    callback request-stop();
+    callback request-shuffle();
+    callback request-loop();
+    callback request-seek(float);
+    callback request-volume(float);
+    callback request-eq-band(int, float);
+    callback request-select-track(int);
+    callback request-activate-track(int);
+    callback request-add-files();
+    callback request-add-folder();
+    callback request-clear-queue();
+    callback request-remove-selected();
+    callback request-artwork-tags();
+    callback request-manual-online-search();
+    callback request-run-online-search();
+    callback request-apply-online-search();
+    callback request-cancel-online-search();
+    callback request-refresh-optical-drives();
+    callback request-load-cd();
+    callback request-play-cd();
+    callback request-eject-cd();
+    // === CD RIP WORKSTREAM (beta6) BEGIN ===
+    callback request-lookup-disc-online();
+    callback request-cd-rip-start();
+    callback request-cancel-cd-rip();
+    callback request-cd-rip-browse-output();
+    callback request-cd-rip-options-changed();
+    callback request-cd-rip-toggle(int);
+    callback request-cd-rip-set-title(int, string);
+    callback request-cd-rip-select-all(bool);
+    // === CD RIP WORKSTREAM (beta6) END ===
+    callback request-browse-single-source();
+    callback request-browse-single-output();
+    callback request-start-single-encode();
+    callback request-cancel-encode();
+    callback request-cancel-metadata();
+    callback request-browse-batch-input();
+    callback request-browse-batch-output();
+    callback request-start-batch-encode();
+    callback request-browse-meta-source();
+    callback request-load-metadata();
+    callback request-browse-meta-output();
+    callback request-browse-artwork();
+    callback request-save-metadata();
+    callback ui-scale-changed(int);
+    callback color-theme-changed(string);
+    callback request-install-xdg(bool);
+    callback first-run-completed(bool);
+
+    public function go-to-page(index: int) {
+        if index >= 0 && index < root.page-count {
+            root.current-page = index;
+            root.select-page(index);
+        }
+    }
+
+    public function apply-ui-scale-percent(percent: int) {
+        root.ui-scale-percent = percent;
+        if percent <= 0 {
+            Theme.ui-scale = 1.0;
+            root.ui-scale-index = 0;
+        } else if percent <= 100 {
+            Theme.ui-scale = 1.0;
+            root.ui-scale-index = 1;
+        } else if percent <= 125 {
+            Theme.ui-scale = 1.25;
+            root.ui-scale-index = 2;
+        } else if percent <= 150 {
+            Theme.ui-scale = 1.5;
+            root.ui-scale-index = 3;
+        } else if percent <= 175 {
+            Theme.ui-scale = 1.75;
+            root.ui-scale-index = 4;
+        } else {
+            Theme.ui-scale = 2.0;
+            root.ui-scale-index = 5;
+        }
+        root.ui-scale-changed(percent);
+    }
+
+    public function apply-color-theme(name: string) {
+        if name == "light" {
+            Theme.apply-light();
+            Palette.color-scheme = ColorScheme.light;
+            root.color-theme = "light";
+            root.color-theme-index = 1;
+        } else {
+            Theme.apply-dark();
+            Palette.color-scheme = ColorScheme.dark;
+            root.color-theme = "dark";
+            root.color-theme-index = 0;
+        }
+        root.color-theme-changed(root.color-theme);
+    }
+
+    // Recolors chrome from the current cover. Leaves the WMPL transport dock alone.
+    public function apply-dynamic-palette(
+        active: bool,
+        window: color,
+        content: color,
+        sidebar: color,
+        panel: color,
+        header: color,
+        accent: color,
+        nav: color,
+        text: color,
+        muted: color,
+        button: color,
+        button-deep: color,
+        accent-button: color,
+        scrim: color
+    ) {
+        if !active {
+            Theme.art-tinted = false;
+            return;
+        }
+        Theme.art-tinted = true;
+        Theme.art-scrim = scrim;
+        Theme.window-bg = window;
+        Theme.content-bg = content;
+        Theme.sidebar-bg = sidebar;
+        Theme.panel-bg = panel;
+        Theme.header-bg = header;
+        Theme.toolbar-bg = header;
+        Theme.dialog-bg = panel;
+        Theme.notice-bg = sidebar;
+        Theme.accent = accent;
+        Theme.link = accent;
+        Theme.nav-selected = nav;
+        Theme.nav-hover = nav;
+        Theme.nav-selected-border = accent;
+        Theme.list-bg = panel;
+        Theme.list-alt-bg = sidebar;
+        Theme.list-selected = nav;
+        Theme.list-hover = nav;
+        Theme.table-bg = panel;
+        Theme.table-header-bg = header;
+        Theme.text-primary = text;
+        Theme.text-muted = muted;
+        Theme.text-title = text;
+        Theme.button-face = button;
+        Theme.button-face-hover = button;
+        Theme.button-face-pressed = button-deep;
+        Theme.button-fg = text;
+        Theme.button-fg-hover = text;
+        Theme.button-fg-pressed = text;
+        Theme.accent-button-face = accent-button;
+        Theme.accent-button-face-hover = accent-button;
+        Theme.accent-button-face-pressed = button-deep;
+        Theme.accent-button-fg = #f7fbff;
+        Theme.focus-ring = accent;
+        Theme.spectrum-bar = accent;
+        Theme.panel-border = button-deep;
+        Theme.input-border = button-deep;
+        Theme.button-border = button-deep;
+        Theme.button-gloss = @linear-gradient(180deg, button 0%, button-deep 100%);
+        Theme.button-gloss-hover = @linear-gradient(180deg, button 0%, accent-button 100%);
+        Theme.button-gloss-pressed = @linear-gradient(180deg, button-deep 0%, button 100%);
+        Theme.button-gloss-active = @linear-gradient(180deg, accent-button 0%, button 100%);
+    }
+
+    public function open-manual-online-search() {
+        root.manual-search-visible = true;
+        root.request-manual-online-search();
+    }
+
+    public function open-settings() {
+        root.settings-visible = true;
+        root.request-open-settings();
+    }
+
+    public function close-settings() {
+        root.settings-visible = false;
+        root.request-close-settings();
+    }
+
+    public function open-about() {
+        root.request-about();
+        root.about-visible = true;
+    }
+
+    public function open-changelog() {
+        root.request-changelog();
+        root.changelog-visible = true;
+    }
+
+    public function open-licenses() {
+        root.request-licenses();
+        root.licenses-visible = true;
+    }
+
+    // One step back: About returns to Settings (still open underneath) or the page
+    // that opened it. Changelog and licence texts return to About when it is open.
+    public function close-about() {
+        root.about-visible = false;
+    }
+
+    public function close-changelog() {
+        root.changelog-visible = false;
+    }
+
+    public function close-licenses() {
+        root.licenses-visible = false;
+    }
+
+    function pick-settings-category(index: int) {
+        root.settings-category-index = index;
+        root.settings-changed();
+    }
+
+    function nav-to(page: int) {
+        root.go-to-page(page);
+    }
+
+    function toggle-speaker() {
+        if root.volume-percent <= 0.5 {
+            root.volume-percent = root.volume-recall < 1.0 ? 70.0 : root.volume-recall;
+            root.request-volume(root.volume-percent);
+        } else {
+            root.volume-recall = root.volume-percent;
+            root.volume-percent = 0.0;
+            root.request-volume(0.0);
+        }
+    }
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        clip: true;
+        background: Theme.window-bg;
+
+        if root.now-playing-has-ambient && !root.full-screen-active: Image {
+            x: -parent.width * 0.06;
+            y: -parent.height * 0.06;
+            width: parent.width * 1.12;
+            height: parent.height * 1.12;
+            source: root.now-playing-ambient;
+            image-fit: cover;
+        }
+        if root.now-playing-has-ambient && !root.full-screen-active: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.art-scrim;
+        }
+
+    VerticalBox {
+        width: 100%;
+        height: 100%;
+        padding: 0;
+        spacing: 0;
+
+        if !root.full-screen-active: Rectangle {
+            height: 46px * Theme.ui-scale;
+            background: Theme.header-bg;
+            border-width: 1px;
+            border-color: Theme.toolbar-border;
+            HorizontalBox {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px * Theme.ui-scale;
+                alignment: start;
+                Image {
+                    source: BrandAssets.app-logo;
+                    width: 20px * Theme.ui-scale;
+                    height: 20px * Theme.ui-scale;
+                    image-fit: contain;
+                    accessible-label: "7ZLAF Studio logo";
+                }
+                Text {
+                    text: "7ZLAF Studio";
+                    color: Theme.text-title;
+                    font-size: 16px * Theme.ui-scale;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.version-label;
+                    color: Theme.text-muted;
+                    font-size: 12px * Theme.ui-scale;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.header-subtitle;
+                    color: Theme.text-muted;
+                    font-size: 11px * Theme.ui-scale;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                RectButton {
+                    icon: OrchidIcons.settings;
+                    label: "Settings";
+                    show-label: true;
+                    clicked => { root.open-settings(); }
+                }
+            }
+        }
+
+        if !root.full-screen-active: Rectangle {
+            // Tall enough for the 30px launch buttons plus padding so they stay inside the bar.
+            height: (Theme.button-height + 14px) * Theme.ui-scale;
+            background: Theme.toolbar-bg;
+            border-width: 1px;
+            border-color: Theme.toolbar-border;
+            HorizontalBox {
+                padding-left: 8px;
+                padding-right: 12px;
+                padding-top: 6px * Theme.ui-scale;
+                padding-bottom: 6px * Theme.ui-scale;
+                spacing: 8px * Theme.ui-scale;
+                alignment: start;
+                TopTab { label: "Player"; selected: root.current-page == 0; clicked => { root.nav-to(0); } }
+                TopTab { label: "Queue"; selected: root.current-page == 1; clicked => { root.nav-to(1); } }
+                TopTab { label: "CD ripper"; selected: root.current-page == 2; clicked => { root.nav-to(2); } }
+                TopTab { label: "Single track"; selected: root.current-page == 3; clicked => { root.nav-to(3); } }
+                TopTab { label: "Batch converter"; selected: root.current-page == 4; clicked => { root.nav-to(4); } }
+                TopTab { label: "Metadata"; selected: root.current-page == 5; clicked => { root.nav-to(5); } }
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+                RectButton {
+                    icon: OrchidIcons.mini-player;
+                    label: "Mini player";
+                    show-label: true;
+                    clicked => { root.request-mini-player(); }
+                }
+                RectButton {
+                    icon: OrchidIcons.fullscreen;
+                    label: "Full screen";
+                    show-label: true;
+                    clicked => { root.request-full-screen(); }
+                }
+            }
+        }
+
+        if !root.full-screen-active: HorizontalBox {
+            spacing: 0;
+            vertical-stretch: 1;
+
+            Rectangle {
+                width: Theme.sidebar-width * Theme.ui-scale;
+                background: Theme.sidebar-bg;
+                border-width: 1px;
+                border-color: Theme.toolbar-border;
+                VerticalBox {
+                    padding: 8px;
+                    spacing: 3px;
+                    alignment: start;
+                    SidebarNav { icon: OrchidIcons.music-player; label: "Music player"; selected: root.current-page == 0; clicked => { root.nav-to(0); } }
+                    SidebarNav { icon: OrchidIcons.play-queue; label: "Play queue"; selected: root.current-page == 1; clicked => { root.nav-to(1); } }
+                    SidebarNav { icon: OrchidIcons.disc; label: "CD ripper"; selected: root.current-page == 2; clicked => { root.nav-to(2); } }
+                    SidebarNav { icon: OrchidIcons.single-track; label: "Single track"; selected: root.current-page == 3; clicked => { root.nav-to(3); } }
+                    SidebarNav { icon: OrchidIcons.batch; label: "Batch converter"; selected: root.current-page == 4; clicked => { root.nav-to(4); } }
+                    SidebarNav { icon: OrchidIcons.metadata; label: "Metadata"; selected: root.current-page == 5; clicked => { root.nav-to(5); } }
+                    Rectangle { vertical-stretch: 1; background: transparent; }
+                    if root.height >= 700px * Theme.ui-scale: Rectangle {
+                        background: Theme.notice-bg;
+                        border-radius: 4px;
+                        border-width: 1px;
+                        border-color: Theme.notice-border;
+                        clip: true;
+                        VerticalBox {
+                            padding-left: 14px * Theme.ui-scale;
+                            padding-right: 14px * Theme.ui-scale;
+                            padding-top: 12px * Theme.ui-scale;
+                            padding-bottom: 14px * Theme.ui-scale;
+                            Text {
+                                text: root.sidebar-note;
+                                color: Theme.text-muted;
+                                font-size: 11px * Theme.ui-scale;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                background: Theme.content-bg;
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
+                clip: true;
+
+                AeroBackdrop {
+                    enabled: root.shafts-enabled;
+                    strength: root.shaft-strength-percent * 0.01;
+                    watermark: root.current-page == 0 && !root.now-playing-has-ambient;
+                }
+
+                if root.current-page == 0: Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                    background: transparent;
+                    clip: true;
+                    HorizontalBox {
+                        padding: 12px * Theme.ui-scale;
+                        spacing: 12px * Theme.ui-scale;
+                        alignment: stretch;
+                        ScrollView {
+                        horizontal-stretch: 1;
+                        min-width: 300px * Theme.ui-scale;
+                        vertical-stretch: 1;
+                        VerticalBox {
+                            spacing: 8px * Theme.ui-scale;
+                            alignment: start;
+                            padding-right: 4px * Theme.ui-scale;
+                            PageHeading { title: "Music player"; subtitle: "A place for your music collection"; }
+                            PanelCard {
+                                title: "";
+                                HorizontalBox {
+                                    spacing: 12px * Theme.ui-scale;
+                                    CoverArtWell {
+                                        artwork: root.now-playing-artwork;
+                                        has-artwork: root.now-playing-has-artwork;
+                                        side: 120px * Theme.ui-scale;
+                                    }
+                                        VerticalBox {
+                                        spacing: 6px;
+                                        horizontal-stretch: 1;
+                                        Text { text: root.now-playing-title; color: Theme.accent; font-weight: 600; overflow: elide; }
+                                        Text { text: root.now-playing-detail; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; overflow: elide; }
+                                        HorizontalBox {
+                                            padding: 0px;
+                                            spacing: 6px * Theme.ui-scale;
+                                            alignment: stretch;
+                                            RectButton { icon: OrchidIcons.plus; label: "Add audio files"; show-label: true; horizontal-stretch: 1; clicked => { root.request-add-files(); } }
+                                        }
+                                        if root.width >= 1000px * Theme.ui-scale: HorizontalBox {
+                                            padding: 0px;
+                                            spacing: 6px * Theme.ui-scale;
+                                            alignment: stretch;
+                                            RectButton { icon: OrchidIcons.folder; label: "Add folder"; show-label: true; horizontal-stretch: 1; clicked => { root.request-add-folder(); } }
+                                            RectButton { icon: OrchidIcons.metadata; label: "Artwork & tags"; show-label: true; horizontal-stretch: 1; clicked => { root.request-artwork-tags(); } }
+                                        }
+                                        if root.width < 1000px * Theme.ui-scale: RectButton { icon: OrchidIcons.folder; label: "Add folder"; show-label: true; clicked => { root.request-add-folder(); } }
+                                        if root.width < 1000px * Theme.ui-scale: RectButton { icon: OrchidIcons.metadata; label: "Artwork & tags"; show-label: true; clicked => { root.request-artwork-tags(); } }
+                                    }
+                                }
+                            }
+                            PanelCard {
+                                title: "CD playback";
+                                HorizontalBox {
+                                    padding: 0px;
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Image {
+                                        source: root.now-playing-has-artwork ? root.now-playing-artwork : BrandAssets.app-logo;
+                                        width: 28px * Theme.ui-scale;
+                                        height: 28px * Theme.ui-scale;
+                                        image-fit: contain;
+                                        accessible-label: "Disc";
+                                    }
+                                    VerticalBox {
+                                        padding: 0px;
+                                        spacing: 0px;
+                                        horizontal-stretch: 1;
+                                        Text {
+                                            text: root.cd-playback-status;
+                                            color: Theme.text-primary;
+                                            font-size: 12px * Theme.ui-scale;
+                                            wrap: word-wrap;
+                                        }
+                                        TextLink {
+                                            text: "Settings > Playback > CD playback";
+                                            min-height: 22px * Theme.ui-scale;
+                                            clicked => {
+                                                root.settings-category-index = 1;
+                                                root.open-settings();
+                                            }
+                                        }
+                                    }
+                                }
+                                ComboBox {
+                                    model: root.optical-drives;
+                                    current-value <=> root.optical-drive-label;
+                                    horizontal-stretch: 1;
+                                }
+                                HorizontalBox {
+                                    spacing: 6px * Theme.ui-scale;
+                                    Button { text: "Refresh"; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-refresh-optical-drives(); } }
+                                    Button { text: "Load CD"; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-load-cd(); } }
+                                    Button { text: "Play CD"; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-play-cd(); } }
+                                    Button { text: "Eject"; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-eject-cd(); } }
+                                }
+                            }
+                            PanelCard {
+                                title: "Visualizer";
+                                SpectrumVisualiser {
+                                    bands: root.spectrum-bands;
+                                    rms-l: root.waveform-rms-l;
+                                    rms-r: root.waveform-rms-r;
+                                    audible-label: root.audible-position-label;
+                                    show-audible: root.transport-playing;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                        }
+                        ScrollView {
+                        // Fixed share so a wide child can never push over the left column.
+                        width: max(268px * Theme.ui-scale, min(parent.width * 0.38, 440px * Theme.ui-scale));
+                        horizontal-stretch: 0;
+                        vertical-stretch: 1;
+                        VerticalBox {
+                            spacing: 8px * Theme.ui-scale;
+                            alignment: start;
+                            padding-right: 4px * Theme.ui-scale;
+                            PanelCard {
+                                title: "Now playing";
+                                body-spacing: 5px * Theme.ui-scale;
+                                    Text { text: root.now-playing-title; color: Theme.text-primary; font-weight: 600; overflow: elide; }
+                                Text { text: root.now-playing-detail; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; overflow: elide; }
+                                Text { text: "Play queue"; color: Theme.text-primary; font-weight: 600; font-size: 12px * Theme.ui-scale; }
+                                Rectangle {
+                                    height: 28px * Theme.ui-scale;
+                                    clip: true;
+                                    background: transparent;
+                                    if root.queue-rows.length == 0 && root.queue-labels.length == 0: Text {
+                                        text: root.queue-empty-label;
+                                        color: Theme.text-muted;
+                                        font-size: 12px * Theme.ui-scale;
+                                        wrap: word-wrap;
+                                    }
+                                    VerticalBox {
+                                        alignment: start;
+                                        spacing: 0px;
+                                        if root.queue-rows.length > 0: VerticalBox {
+                                            spacing: 0px;
+                                            for row in root.queue-rows: Text {
+                                                text: row.index-label + "  " + row.file-name;
+                                                color: Theme.text-muted;
+                                                font-size: 12px * Theme.ui-scale;
+                                                height: 18px * Theme.ui-scale;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        if root.queue-rows.length == 0: VerticalBox {
+                                            spacing: 0px;
+                                            for label in root.queue-labels: Text {
+                                                text: label;
+                                                color: Theme.text-muted;
+                                                font-size: 12px * Theme.ui-scale;
+                                                height: 18px * Theme.ui-scale;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: root.queue-summary-label;
+                                    color: Theme.text-muted;
+                                    font-size: 12px * Theme.ui-scale;
+                                    overflow: elide;
+                                }
+                                HorizontalBox {
+                                    padding: 0px;
+                                    spacing: 8px * Theme.ui-scale;
+                                    alignment: stretch;
+                                    Button {
+                                        text: "Clear queue";
+                                        height: Theme.button-height * Theme.ui-scale;
+                                        horizontal-stretch: 1;
+                                        enabled: root.queue-labels.length > 0 || root.queue-rows.length > 0;
+                                        clicked => { root.request-clear-queue(); }
+                                    }
+                                    Button {
+                                        text: "Open queue";
+                                        height: Theme.button-height * Theme.ui-scale;
+                                        horizontal-stretch: 1;
+                                        clicked => { root.nav-to(1); }
+                                    }
+                                }
+                            }
+                            PanelCard {
+                                title: "Output";
+                                Text { text: root.output-status-label; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; wrap: word-wrap; }
+                            }
+                            PanelCard {
+                                title: "";
+                                body-spacing: 5px * Theme.ui-scale;
+                                HorizontalBox {
+                                    padding: 0px;
+                                    spacing: 8px * Theme.ui-scale;
+                                    alignment: stretch;
+                                    IconGlyph { glyph: OrchidIcons.equalizer; size: 16px * Theme.ui-scale; }
+                                    Text {
+                                        text: "Equalizer";
+                                        color: Theme.text-primary;
+                                        font-size: 13px * Theme.ui-scale;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Button {
+                                        text: "Flat";
+                                        height: Theme.button-height * Theme.ui-scale;
+                                        clicked => {
+                                            root.eq-band-0 = 0.0; root.eq-band-1 = 0.0; root.eq-band-2 = 0.0; root.eq-band-3 = 0.0; root.eq-band-4 = 0.0;
+                                            root.eq-band-5 = 0.0; root.eq-band-6 = 0.0; root.eq-band-7 = 0.0; root.eq-band-8 = 0.0; root.eq-band-9 = 0.0;
+                                            root.request-eq-band(-1, 0.0);
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: "Shared output only; bypassed in bit-perfect and CD bypass modes.";
+                                    color: Theme.text-muted;
+                                    font-size: 11px * Theme.ui-scale;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalBox {
+                                    padding: 0px;
+                                    spacing: 1px * Theme.ui-scale;
+                                    alignment: stretch;
+                                    height: 80px * Theme.ui-scale;
+                                    EqBand { caption: "31"; gain <=> root.eq-band-0; changed(v) => { root.request-eq-band(0, v); } }
+                                    EqBand { caption: "62"; gain <=> root.eq-band-1; changed(v) => { root.request-eq-band(1, v); } }
+                                    EqBand { caption: "125"; gain <=> root.eq-band-2; changed(v) => { root.request-eq-band(2, v); } }
+                                    EqBand { caption: "250"; gain <=> root.eq-band-3; changed(v) => { root.request-eq-band(3, v); } }
+                                    EqBand { caption: "500"; gain <=> root.eq-band-4; changed(v) => { root.request-eq-band(4, v); } }
+                                    EqBand { caption: "1k"; gain <=> root.eq-band-5; changed(v) => { root.request-eq-band(5, v); } }
+                                    EqBand { caption: "2k"; gain <=> root.eq-band-6; changed(v) => { root.request-eq-band(6, v); } }
+                                    EqBand { caption: "4k"; gain <=> root.eq-band-7; changed(v) => { root.request-eq-band(7, v); } }
+                                    EqBand { caption: "8k"; gain <=> root.eq-band-8; changed(v) => { root.request-eq-band(8, v); } }
+                                    EqBand { caption: "16k"; gain <=> root.eq-band-9; changed(v) => { root.request-eq-band(9, v); } }
+                                }
+                            }
+                            PanelCard {
+                                title: "Activity";
+                                Text { text: root.activity-text; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; wrap: word-wrap; }
+                            }
+                        }
+                        }
+                    }
+                }
+
+                if root.current-page == 1: Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                    background: transparent;
+                    VerticalBox {
+                        padding: 12px * Theme.ui-scale;
+                        spacing: 8px * Theme.ui-scale;
+                        PageHeading { title: "Play queue"; subtitle: "Double-click a track to play. Single-tap selects."; }
+                        Rectangle {
+                            vertical-stretch: 1;
+                            background: Theme.table-bg;
+                            border-width: 1px;
+                            border-color: Theme.steel-border;
+                            border-radius: 4px;
+                            clip: true;
+                            VerticalBox {
+                                spacing: 0px;
+                                padding: 0px;
+                                Rectangle {
+                                    height: 28px * Theme.ui-scale;
+                                    background: Theme.table-header-bg;
+                                    HorizontalBox {
+                                        padding-left: 8px * Theme.ui-scale;
+                                        padding-right: 8px * Theme.ui-scale;
+                                        spacing: 8px * Theme.ui-scale;
+                                        Text { text: "#"; min-width: 40px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
+                                        Text { text: "File"; horizontal-stretch: 2; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
+                                        Text { text: "Artist"; horizontal-stretch: 1; min-width: 100px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
+                                        Text { text: "Length"; min-width: 64px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; horizontal-alignment: right; }
+                                    }
+                                }
+                                Rectangle {
+                                    vertical-stretch: 1;
+                                    background: Theme.table-bg;
+                                    if root.queue-rows.length == 0 && root.queue-labels.length == 0: Text {
+                                        text: root.queue-empty-label;
+                                        color: Theme.text-muted;
+                                        font-size: 13px * Theme.ui-scale;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        wrap: word-wrap;
+                                        width: parent.width;
+                                    }
+                                    if root.queue-rows.length > 0 || root.queue-labels.length > 0: ScrollView {
+                                        width: 100%;
+                                        height: 100%;
+                                        VerticalBox {
+                                            alignment: start;
+                                            spacing: 0px;
+                                            if root.queue-rows.length > 0: VerticalBox {
+                                                spacing: 0px;
+                                                for row[index] in root.queue-rows: QueueGridRow {
+                                                    index-label: row.index-label;
+                                                    file-name: row.file-name;
+                                                    artist: row.artist;
+                                                    length: row.length;
+                                                    selected: root.selected-track == index;
+                                                    select-clicked => { root.selected-track = index; root.request-select-track(index); }
+                                                    activate-double-clicked => { root.selected-track = index; root.request-activate-track(index); }
+                                                }
+                                            }
+                                            if root.queue-rows.length == 0: VerticalBox {
+                                                spacing: 0px;
+                                                for label[index] in root.queue-labels: QueueGridRow {
+                                                    index-label: "" + (index + 1);
+                                                    file-name: label;
+                                                    artist: "—";
+                                                    length: "—";
+                                                    selected: root.selected-track == index;
+                                                    select-clicked => { root.selected-track = index; root.request-select-track(index); }
+                                                    activate-double-clicked => { root.selected-track = index; root.request-activate-track(index); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalBox {
+                            spacing: 8px * Theme.ui-scale;
+                            alignment: start;
+                            Button {
+                                text: "Remove";
+                                enabled: root.selected-track >= 0;
+                                min-width: 90px * Theme.ui-scale;
+                                height: Theme.dialog-button-height * Theme.ui-scale;
+                                horizontal-stretch: 0;
+                                clicked => { root.request-remove-selected(); }
+                            }
+                            Button {
+                                text: "Clear queue";
+                                enabled: root.queue-labels.length > 0 || root.queue-rows.length > 0;
+                                min-width: 108px * Theme.ui-scale;
+                                height: Theme.dialog-button-height * Theme.ui-scale;
+                                horizontal-stretch: 0;
+                                clicked => { root.request-clear-queue(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; background: transparent; }
+                        }
+                    }
+                }
+
+                // === CD RIP WORKSTREAM (beta6) BEGIN ===
+                if root.current-page == 2: ScrollView {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                    VerticalBox {
+                        padding: 10px * Theme.ui-scale;
+                        spacing: 6px * Theme.ui-scale;
+                        alignment: start;
+                        PageHeading {
+                            title: "CD ripper";
+                            subtitle: "Rip selected tracks to WAV and/or .7ZLAF. Direct CD playback stays on the Music player. Existing files are never overwritten.";
+                        }
+                        HorizontalBox {
+                            spacing: 8px;
+                            Text { text: "Optical drive"; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
+                            ComboBox {
+                                model: root.optical-drives;
+                                current-value <=> root.optical-drive-label;
+                                enabled: !root.cd-rip-busy;
+                                horizontal-stretch: 1;
+                                min-width: 200px * Theme.ui-scale;
+                            }
+                        }
+                        HorizontalBox {
+                            spacing: 8px;
+                            Text { text: "CD read mode"; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
+                            ComboBox {
+                                model: ["Secure (re-read & verify sectors)", "Fast / Burst (single pass, unverified)"];
+                                current-index: root.cd-read-mode-index;
+                                enabled: !root.cd-rip-busy;
+                                horizontal-stretch: 1;
+                                selected(value) => {
+                                    root.cd-read-mode-index = value == "Fast / Burst (single pass, unverified)" ? 1 : 0;
+                                    root.request-cd-rip-options-changed();
+                                }
+                            }
+                        }
+                        HorizontalBox {
+                            spacing: 8px;
+                            Text { text: "Output format"; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
+                            ComboBox {
+                                model: ["WAV (uncompressed PCM)", ".7ZLAF (lossless compressed)", "Both (WAV + .7ZLAF)"];
+                                current-index: root.cd-output-format-index;
+                                enabled: !root.cd-rip-busy;
+                                horizontal-stretch: 1;
+                                selected(value) => {
+                                    root.cd-output-format-index = value == ".7ZLAF (lossless compressed)" ? 1 : (value == "Both (WAV + .7ZLAF)" ? 2 : 0);
+                                    root.request-cd-rip-options-changed();
+                                }
+                            }
+                        }
+                        HorizontalBox {
+                            spacing: 8px;
+                            Text { text: "Compression profile (.7ZLAF)"; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
+                            ComboBox {
+                                model: ["Fast", "Aggressive", "Insane"];
+                                current-index: root.cd-profile-index;
+                                enabled: !root.cd-rip-busy && root.cd-output-format-index != 0 && root.cd-profile-selectable;
+                                horizontal-stretch: 1;
+                                selected(value) => {
+                                    root.cd-profile-index = value == "Insane" ? 2 : (value == "Aggressive" ? 1 : 0);
+                                    root.request-cd-rip-options-changed();
+                                }
+                            }
+                        }
+                        if root.cd-output-format-index != 0 && !root.cd-profile-selectable: Text {
+                            text: "Compression profile is chosen by the V6 encoder backend (Settings > Conversion).";
+                            color: Theme.text-muted;
+                            font-size: 11px * Theme.ui-scale;
+                            wrap: word-wrap;
+                        }
+                        HorizontalBox {
+                            spacing: 8px;
+                            Text { text: root.cd-output-folder-caption; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
+                            LineEdit {
+                                text <=> root.cd-output-folder;
+                                enabled: !root.cd-rip-busy;
+                                horizontal-stretch: 1;
+                                edited(value) => { root.cd-output-folder = value; root.request-cd-rip-options-changed(); }
+                            }
+                            Button {
+                                text: "Browse...";
+                                enabled: !root.cd-rip-busy;
+                                clicked => { root.request-cd-rip-browse-output(); }
+                            }
+                        }
+                        HorizontalBox {
+                            spacing: 8px;
+                            Text { text: "Drive read offset"; color: Theme.text-primary; vertical-alignment: center; min-width: 160px * Theme.ui-scale; }
+                            LineEdit {
+                                text <=> root.cd-read-offset-text;
+                                enabled: !root.cd-rip-busy;
+                                width: 120px * Theme.ui-scale;
+                                horizontal-stretch: 0;
+                                height: Theme.input-height * Theme.ui-scale;
+                                placeholder-text: "0";
+                                edited(value) => { root.cd-read-offset-text = value; root.request-cd-rip-options-changed(); }
+                            }
+                            Text { text: "samples"; color: Theme.text-muted; vertical-alignment: center; }
+                        }
+                        Text {
+                            text: root.cd-format-notice + (root.cd-read-mode-index == 1 ? " Fast / Burst is a single unverified pass." : "");
+                            color: Theme.text-muted;
+                            font-size: 11px * Theme.ui-scale;
+                            wrap: word-wrap;
+                        }
+                        HorizontalBox {
+                            spacing: 8px;
+                            Button { text: "Refresh drives"; enabled: !root.cd-rip-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-refresh-optical-drives(); } }
+                            Button { text: "Load / scan audio CD"; enabled: !root.cd-rip-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-load-cd(); } }
+                            Button { text: "Look up disc online"; enabled: !root.cd-rip-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-lookup-disc-online(); } }
+                        }
+                        HorizontalBox {
+                            spacing: 8px;
+                            Button { text: "Eject"; enabled: !root.cd-rip-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-eject-cd(); } }
+                            Button { text: root.cd-rip-action-label; enabled: !root.cd-rip-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-cd-rip-start(); } }
+                            Button { text: "Manual online search..."; enabled: !root.cd-rip-busy; horizontal-stretch: 1; height: Theme.button-height * Theme.ui-scale; clicked => { root.open-manual-online-search(); } }
+                        }
+                        HorizontalBox {
+                            spacing: 8px;
+                            Text { text: "Artist"; color: Theme.text-muted; vertical-alignment: center; }
+                            LineEdit { text <=> root.cd-artist; enabled: !root.cd-rip-busy; placeholder-text: "Artist"; horizontal-stretch: 1; }
+                            Text { text: "Album"; color: Theme.text-muted; vertical-alignment: center; }
+                            LineEdit { text <=> root.cd-album; enabled: !root.cd-rip-busy; placeholder-text: "Album"; horizontal-stretch: 1; }
+                            Text { text: "Year"; color: Theme.text-muted; vertical-alignment: center; }
+                            LineEdit { text <=> root.cd-year; enabled: !root.cd-rip-busy; placeholder-text: "Year"; min-width: 72px; }
+                        }
+                        Text {
+                            text: root.cd-rip-meta-status;
+                            color: Theme.text-muted;
+                            font-size: 12px * Theme.ui-scale;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: root.cd-playback-status;
+                            color: Theme.text-primary;
+                            font-size: 12px * Theme.ui-scale;
+                            wrap: word-wrap;
+                        }
+                        HorizontalBox {
+                            spacing: 12px;
+                            CheckBox { text: "C2 error pointers"; checked <=> root.cd-use-c2; enabled: !root.cd-rip-busy; toggled => { root.request-cd-rip-options-changed(); } }
+                            CheckBox { text: "CTDB whole-disc verify and repair"; checked <=> root.cd-use-ctdb; enabled: !root.cd-rip-busy; toggled => { root.request-cd-rip-options-changed(); } }
+                            CheckBox { text: "Embed cover art"; checked <=> root.cd-embed-art; enabled: !root.cd-rip-busy; toggled => { root.request-cd-rip-options-changed(); } }
+                        }
+                        CheckBox {
+                            text: "Select all";
+                            checked <=> root.cd-rip-select-all;
+                            enabled: !root.cd-rip-busy && root.cd-rip-tracks.length > 0;
+                            toggled => { root.request-cd-rip-select-all(root.cd-rip-select-all); }
+                        }
+                        Rectangle {
+                            min-height: 170px * Theme.ui-scale;
+                            vertical-stretch: 1;
+                            background: Theme.table-bg;
+                            border-width: 1px;
+                            border-color: Theme.steel-border;
+                            border-radius: 4px;
+                            VerticalBox {
+                                padding: 8px;
+                                spacing: 4px;
+                                alignment: start;
+                                HorizontalBox {
+                                    spacing: 8px;
+                                    Text { text: "Rip"; min-width: 36px; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                    Text { text: "Track"; min-width: 48px; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                    Text { text: "Duration"; min-width: 72px; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                    Text { text: "Track title"; horizontal-stretch: 1; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                }
+                                if root.cd-rip-tracks.length == 0: Text {
+                                    text: "Load / scan an audio CD to list tracks.";
+                                    color: Theme.text-muted;
+                                    font-size: 12px * Theme.ui-scale;
+                                    wrap: word-wrap;
+                                }
+                                for track[index] in root.cd-rip-tracks: HorizontalBox {
+                                    spacing: 8px;
+                                    CheckBox {
+                                        checked: track.rip;
+                                        enabled: track.audio && !root.cd-rip-busy;
+                                        toggled => { root.request-cd-rip-toggle(index); }
+                                    }
+                                    Text { text: track.track-label; min-width: 48px; color: Theme.text-primary; vertical-alignment: center; }
+                                    Text { text: track.duration-label; min-width: 72px; color: Theme.text-primary; vertical-alignment: center; }
+                                    LineEdit {
+                                        text: track.title;
+                                        enabled: !root.cd-rip-busy;
+                                        horizontal-stretch: 1;
+                                        edited(value) => { root.request-cd-rip-set-title(index, value); }
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            text: root.cd-rip-progress-label;
+                            color: Theme.text-primary;
+                            font-size: 12px * Theme.ui-scale;
+                            wrap: word-wrap;
+                        }
+                        Rectangle {
+                            height: 10px * Theme.ui-scale;
+                            background: Theme.list-bg;
+                            border-radius: 4px;
+                            border-width: 1px;
+                            border-color: Theme.list-border;
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                height: parent.height;
+                                width: parent.width * (root.cd-rip-progress.clamp(0, 100) / 100.0);
+                                background: Theme.accent;
+                            }
+                        }
+                        Rectangle {
+                            min-height: 48px * Theme.ui-scale;
+                            max-height: 72px * Theme.ui-scale;
+                            background: Theme.table-bg;
+                            border-width: 1px;
+                            border-color: Theme.list-border;
+                            border-radius: 4px;
+                            ScrollView {
+                                VerticalBox {
+                                    padding: 8px;
+                                    alignment: start;
+                                    Text {
+                                        text: root.cd-rip-log == "" ? "Rip log" : root.cd-rip-log;
+                                        color: Theme.text-muted;
+                                        font-size: 11px * Theme.ui-scale;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                        Button {
+                            text: "Cancel operation";
+                            enabled: root.cd-rip-busy;
+                            height: Theme.button-height * Theme.ui-scale;
+                            clicked => { root.request-cancel-cd-rip(); }
+                        }
+                        if root.manual-search-visible: ManualSearchPanel {
+                            query <=> root.manual-search-query;
+                            status-text: root.manual-search-status;
+                            results: root.manual-search-results;
+                            selected-index <=> root.manual-search-selected;
+                            busy: root.manual-search-busy;
+                            provider-index <=> root.manual-search-provider-index;
+                            search => { root.request-run-online-search(); }
+                            apply-selected => { root.request-apply-online-search(); }
+                            close-search => {
+                                root.manual-search-visible = false;
+                                root.request-cancel-online-search();
+                            }
+                        }
+                    }
+                }
+                // === CD RIP WORKSTREAM (beta6) END ===
+
+                if root.current-page == 3: ScrollView {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                    VerticalBox {
+                        padding: 12px * Theme.ui-scale;
+                        spacing: 6px * Theme.ui-scale;
+                        alignment: start;
+                        PageHeading { title: "Single track"; subtitle: "Convert one audio file to .7ZLAF. Existing files are never overwritten."; }
+                        PanelCard {
+                            title: "Conversion";
+                            Text {
+                                text: root.encoder-backend-note;
+                                color: Theme.text-muted;
+                                font-size: 12px * Theme.ui-scale;
+                                wrap: word-wrap;
+                            }
+                            CompactPathRow {
+                                label: "Source file";
+                                value <=> root.single-source-path;
+                                placeholder: "Path to source audio";
+                                enabled: !root.encode-busy;
+                                browse => { root.request-browse-single-source(); }
+                            }
+                            CompactPathRow {
+                                label: "Output .7ZLAF";
+                                value <=> root.single-output-path;
+                                placeholder: "Destination path";
+                                enabled: !root.encode-busy;
+                                browse => { root.request-browse-single-output(); }
+                            }
+                            HorizontalBox {
+                                spacing: 8px * Theme.ui-scale;
+                                Button { text: "Manual online search..."; height: Theme.button-height * Theme.ui-scale; clicked => { root.open-manual-online-search(); } }
+                                Button { text: "Look up artwork..."; height: Theme.button-height * Theme.ui-scale; clicked => { root.open-manual-online-search(); } }
+                            }
+                            HorizontalBox {
+                                spacing: 8px * Theme.ui-scale;
+                                Button { text: "Start conversion"; enabled: !root.encode-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-start-single-encode(); } }
+                                Button { text: "Cancel operation"; enabled: root.encode-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-cancel-encode(); } }
+                            }
+                        }
+                        if root.manual-search-visible: ManualSearchPanel {
+                            query <=> root.manual-search-query;
+                            status-text: root.manual-search-status;
+                            results: root.manual-search-results;
+                            selected-index <=> root.manual-search-selected;
+                            busy: root.manual-search-busy;
+                            provider-index <=> root.manual-search-provider-index;
+                            search => { root.request-run-online-search(); }
+                            apply-selected => { root.request-apply-online-search(); }
+                            close-search => {
+                                root.manual-search-visible = false;
+                                root.request-cancel-online-search();
+                            }
+                        }
+                    }
+                }
+
+                if root.current-page == 4: ScrollView {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                    VerticalBox {
+                        padding: 12px * Theme.ui-scale;
+                        spacing: 6px * Theme.ui-scale;
+                        alignment: start;
+                        PageHeading { title: "Batch converter"; subtitle: "Convert every supported file in a folder. Existing outputs are skipped."; }
+                        PanelCard {
+                            title: "Batch job";
+                            Text {
+                                text: root.encoder-backend-note == ""
+                                    ? "Encoder backend and thread budget follow Settings > Conversion."
+                                    : root.encoder-backend-note;
+                                color: Theme.text-muted;
+                                font-size: 12px * Theme.ui-scale;
+                                wrap: word-wrap;
+                            }
+                            CompactPathRow {
+                                label: "Input folder";
+                                value <=> root.batch-input-folder;
+                                placeholder: "Folder containing source audio";
+                                enabled: !root.encode-busy;
+                                browse => { root.request-browse-batch-input(); }
+                            }
+                            CompactPathRow {
+                                label: "Output folder";
+                                value <=> root.batch-output-folder;
+                                placeholder: "Destination folder";
+                                enabled: !root.encode-busy;
+                                browse => { root.request-browse-batch-output(); }
+                            }
+                            CheckBox { text: "Include subfolders"; checked <=> root.batch-include-subfolders; enabled: !root.encode-busy; }
+                            HorizontalBox {
+                                spacing: 8px * Theme.ui-scale;
+                                Button { text: "Manual online search..."; height: Theme.button-height * Theme.ui-scale; clicked => { root.open-manual-online-search(); } }
+                                Button { text: "Look up artwork..."; height: Theme.button-height * Theme.ui-scale; clicked => { root.open-manual-online-search(); } }
+                            }
+                            HorizontalBox {
+                                spacing: 8px * Theme.ui-scale;
+                                Button { text: "Start conversion"; enabled: !root.encode-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-start-batch-encode(); } }
+                                Button { text: "Cancel operation"; enabled: root.encode-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-cancel-encode(); } }
+                            }
+                        }
+                        if root.manual-search-visible: ManualSearchPanel {
+                            query <=> root.manual-search-query;
+                            status-text: root.manual-search-status;
+                            results: root.manual-search-results;
+                            selected-index <=> root.manual-search-selected;
+                            busy: root.manual-search-busy;
+                            provider-index <=> root.manual-search-provider-index;
+                            search => { root.request-run-online-search(); }
+                            apply-selected => { root.request-apply-online-search(); }
+                            close-search => {
+                                root.manual-search-visible = false;
+                                root.request-cancel-online-search();
+                            }
+                        }
+                    }
+                }
+
+                if root.current-page == 5: ScrollView {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                    VerticalBox {
+                        padding: 12px * Theme.ui-scale;
+                        spacing: 6px * Theme.ui-scale;
+                        alignment: start;
+                        PageHeading { title: "Metadata"; subtitle: "Non-destructive metadata copy editor (.7ZLAF v5). The source file is not overwritten."; }
+                        PanelCard {
+                            title: "Tags";
+                            HorizontalBox {
+                                spacing: 6px * Theme.ui-scale;
+                                Text {
+                                    text: "Source";
+                                    min-width: 170px * Theme.ui-scale;
+                                    color: Theme.text-primary;
+                                    font-size: 12px * Theme.ui-scale;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit {
+                                    text <=> root.meta-source-path;
+                                    placeholder-text: "Audio file";
+                                    horizontal-stretch: 1;
+                                    height: Theme.input-height * Theme.ui-scale;
+                                    enabled: !root.meta-busy;
+                                }
+                                Button { text: "Browse..."; min-width: 88px * Theme.ui-scale; height: Theme.input-height * Theme.ui-scale; enabled: !root.meta-busy; clicked => { root.request-browse-meta-source(); } }
+                                Button { text: "Load"; height: Theme.input-height * Theme.ui-scale; enabled: !root.meta-busy; clicked => { root.request-load-metadata(); } }
+                            }
+                            HorizontalBox {
+                                spacing: 6px * Theme.ui-scale;
+                                Text { text: "Title"; min-width: 170px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                LineEdit { text <=> root.meta-title; placeholder-text: "Title"; horizontal-stretch: 1; height: Theme.input-height * Theme.ui-scale; enabled: !root.meta-busy; }
+                            }
+                            HorizontalBox {
+                                spacing: 6px * Theme.ui-scale;
+                                Text { text: "Artist"; min-width: 170px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                LineEdit { text <=> root.meta-artist; placeholder-text: "Artist"; horizontal-stretch: 1; height: Theme.input-height * Theme.ui-scale; enabled: !root.meta-busy; }
+                            }
+                            HorizontalBox {
+                                spacing: 6px * Theme.ui-scale;
+                                Text { text: "Album"; min-width: 170px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                LineEdit { text <=> root.meta-album; placeholder-text: "Album"; horizontal-stretch: 1; height: Theme.input-height * Theme.ui-scale; enabled: !root.meta-busy; }
+                            }
+                            HorizontalBox {
+                                spacing: 6px * Theme.ui-scale;
+                                Text { text: "Year"; min-width: 170px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                LineEdit { text <=> root.meta-year; placeholder-text: "Year"; width: 120px * Theme.ui-scale; horizontal-stretch: 0; height: Theme.input-height * Theme.ui-scale; enabled: !root.meta-busy; }
+                            }
+                            CompactPathRow {
+                                label: "Artwork";
+                                value <=> root.meta-artwork-path;
+                                placeholder: "Replacement image (optional)";
+                                enabled: !root.meta-busy;
+                                browse => { root.request-browse-artwork(); }
+                            }
+                            CompactPathRow {
+                                label: "Output .7ZLAF copy";
+                                value <=> root.meta-output-path;
+                                placeholder: "New .7ZLAF (source is not overwritten)";
+                                enabled: !root.meta-busy;
+                                browse => { root.request-browse-meta-output(); }
+                            }
+                            CheckBox {
+                                text: "Remove embedded artwork";
+                                checked <=> root.meta-remove-artwork;
+                                enabled: !root.meta-busy;
+                            }
+                            Text { text: root.meta-status; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; wrap: word-wrap; }
+                            HorizontalBox {
+                                spacing: 8px * Theme.ui-scale;
+                                Button { text: "Manual online search..."; height: Theme.button-height * Theme.ui-scale; clicked => { root.open-manual-online-search(); } }
+                                Button { text: "Save edited copy"; enabled: !root.meta-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-save-metadata(); } }
+                                Button { text: "Cancel operation"; enabled: root.meta-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-cancel-metadata(); } }
+                            }
+                        }
+                        if root.manual-search-visible: ManualSearchPanel {
+                            query <=> root.manual-search-query;
+                            status-text: root.manual-search-status;
+                            results: root.manual-search-results;
+                            selected-index <=> root.manual-search-selected;
+                            busy: root.manual-search-busy;
+                            provider-index <=> root.manual-search-provider-index;
+                            search => { root.request-run-online-search(); }
+                            apply-selected => { root.request-apply-online-search(); }
+                            close-search => {
+                                root.manual-search-visible = false;
+                                root.request-cancel-online-search();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.full-screen-active: Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            background: #071019;
+            property <length> stage-art: min(self.width, self.height) * 0.36;
+
+            if !root.now-playing-has-ambient: AeroBackdrop {
+                enabled: root.shafts-enabled;
+                strength: root.shaft-strength-percent * 0.01;
+                watermark: false;
+            }
+            if root.now-playing-has-ambient: Image {
+                source: root.now-playing-ambient;
+                width: parent.width * 1.14;
+                height: parent.height * 1.14;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                image-fit: cover;
+            }
+            if root.now-playing-has-ambient: Rectangle {
+                width: 100%;
+                height: 100%;
+                background: #06101866;
+            }
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                background: @radial-gradient(circle, #00000000 38%, #000000aa 100%);
+            }
+
+            if root.now-playing-has-ambient: Rectangle {
+                width: parent.stage-art + 20px;
+                height: parent.stage-art + 22px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2 - 16px * Theme.ui-scale;
+                background: #00000055;
+                border-radius: 3px;
+            }
+            if root.now-playing-has-ambient: Rectangle {
+                width: parent.stage-art;
+                height: parent.stage-art;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2 - 28px * Theme.ui-scale;
+                clip: true;
+                border-width: 1px;
+                border-color: #ffffff44;
+                Image {
+                    source: root.now-playing-artwork;
+                    width: 100%;
+                    height: 100%;
+                    image-fit: cover;
+                }
+            }
+            if !root.now-playing-has-ambient: Image {
+                source: BrandAssets.app-logo;
+                width: min(parent.width, parent.height) * 0.18;
+                height: self.width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2 - 28px * Theme.ui-scale;
+                opacity: 0.5;
+                image-fit: contain;
+            }
+
+            HorizontalBox {
+                x: 28px * Theme.ui-scale;
+                y: 28px * Theme.ui-scale;
+                spacing: 12px * Theme.ui-scale;
+                alignment: start;
+                if root.now-playing-has-ambient: Rectangle {
+                    width: 64px * Theme.ui-scale;
+                    height: self.width;
+                    clip: true;
+                    border-width: 1px;
+                    border-color: #ffffff33;
+                    Image {
+                        source: root.now-playing-artwork;
+                        width: 100%;
+                        height: 100%;
+                        image-fit: cover;
+                    }
+                }
+                VerticalBox {
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: root.now-playing-title;
+                        color: #f7fbff;
+                        font-size: 18px * Theme.ui-scale;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.now-playing-detail;
+                        color: #d5e4ee;
+                        font-size: 13px * Theme.ui-scale;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            Rectangle {
+                x: parent.width - self.width - 16px * Theme.ui-scale;
+                y: 16px * Theme.ui-scale;
+                width: 32px * Theme.ui-scale;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: #00000066;
+                border-width: 1px;
+                border-color: #ffffff44;
+                accessible-role: button;
+                accessible-label: "Exit full screen";
+                Image {
+                    source: OrchidIcons.fullscreen;
+                    width: 16px * Theme.ui-scale;
+                    height: self.width;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    colorize: #f4fbff;
+                }
+                TouchArea {
+                    clicked => { root.request-full-screen(); }
+                    mouse-cursor: pointer;
+                }
+            }
+
+            Rectangle {
+                y: parent.height - self.height;
+                width: 100%;
+                height: 96px * Theme.ui-scale;
+                background: @linear-gradient(180deg, #00000000 0%, #000000b0 42%, #000000dd 100%);
+                VerticalBox {
+                    padding-bottom: 10px * Theme.ui-scale;
+                    spacing: 2px;
+                    DragSlider {
+                        minimum: 0;
+                        maximum: 1000;
+                        value <=> root.seek-position;
+                        fill: #3cb0f0;
+                        groove: #ffffff28;
+                        border: #ffffff14;
+                        thumb: #f7fbff;
+                        groove-thickness: 3px * Theme.ui-scale;
+                        thumb-diameter: 10px * Theme.ui-scale;
+                        preferred-height: 16px * Theme.ui-scale;
+                        changed(v) => { root.seek-dragging = true; root.request-seek(v); }
+                        released(v) => { root.seek-dragging = false; root.request-seek(v); }
+                    }
+                    HorizontalBox {
+                        alignment: center;
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            border-radius: 24px * Theme.ui-scale;
+                            background: #101820cc;
+                            border-width: 1px;
+                            border-color: #ffffff2e;
+                            HorizontalBox {
+                                padding-left: 14px * Theme.ui-scale;
+                                padding-right: 12px * Theme.ui-scale;
+                                padding-top: 4px * Theme.ui-scale;
+                                padding-bottom: 4px * Theme.ui-scale;
+                                spacing: 6px * Theme.ui-scale;
+                                alignment: center;
+                                Text {
+                                    text: root.transport-time-label;
+                                    color: #e8f4fb;
+                                    font-size: 12px * Theme.ui-scale;
+                                    vertical-alignment: center;
+                                    min-width: 84px * Theme.ui-scale;
+                                }
+                                TransportOrb {
+                                    icon: OrchidIcons.shuffle;
+                                    side: 26px * Theme.ui-scale;
+                                    on-dark: true;
+                                    engaged: root.shuffle-enabled;
+                                    accessible-name: root.shuffle-enabled ? "Shuffle on" : "Shuffle off";
+                                    clicked => { root.request-shuffle(); }
+                                }
+                                TransportOrb {
+                                    icon: OrchidIcons.loop;
+                                    side: 26px * Theme.ui-scale;
+                                    on-dark: true;
+                                    engaged: root.loop-mode-label != "Loop: Off";
+                                    badge: root.loop-mode-label == "Loop: One" ? "1" : "";
+                                    accessible-name: root.loop-mode-label;
+                                    clicked => { root.request-loop(); }
+                                }
+                                TransportOrb {
+                                    icon: OrchidIcons.stop;
+                                    side: 26px * Theme.ui-scale;
+                                    on-dark: true;
+                                    accessible-name: "Stop";
+                                    clicked => { root.request-stop(); }
+                                }
+                                TransportOrb {
+                                    icon: OrchidIcons.prev;
+                                    side: 28px * Theme.ui-scale;
+                                    on-dark: true;
+                                    accessible-name: "Previous track";
+                                    clicked => { root.request-prev-track(); }
+                                }
+                                TransportOrb {
+                                    icon: root.transport-playing ? OrchidIcons.pause : OrchidIcons.play;
+                                    side: 44px * Theme.ui-scale;
+                                    accent: true;
+                                    optical-x: root.transport-playing ? 0px : 1px * Theme.ui-scale;
+                                    accessible-name: root.transport-playing ? "Pause" : "Play";
+                                    clicked => { root.request-play-pause(); }
+                                }
+                                TransportOrb {
+                                    icon: OrchidIcons.next;
+                                    side: 28px * Theme.ui-scale;
+                                    on-dark: true;
+                                    accessible-name: "Next track";
+                                    clicked => { root.request-next-track(); }
+                                }
+                                TransportOrb {
+                                    icon: OrchidIcons.volume;
+                                    side: 26px * Theme.ui-scale;
+                                    on-dark: true;
+                                    slashed: root.volume-percent <= 0.5;
+                                    accessible-name: root.volume-percent <= 0.5 ? "Unmute" : "Mute";
+                                    clicked => { root.toggle-speaker(); }
+                                }
+                                DragSlider {
+                                    minimum: 0;
+                                    maximum: 100;
+                                    value <=> root.volume-percent;
+                                    fill: #3cb0f0;
+                                    groove: #ffffff33;
+                                    border: #ffffff22;
+                                    thumb: #f7fbff;
+                                    groove-thickness: 3px * Theme.ui-scale;
+                                    thumb-diameter: 10px * Theme.ui-scale;
+                                    preferred-width: 108px * Theme.ui-scale;
+                                    min-width: 88px * Theme.ui-scale;
+                                    preferred-height: 22px * Theme.ui-scale;
+                                    horizontal-stretch: 0;
+                                    changed(v) => {
+                                        root.volume-dragging = true;
+                                        if v > 0.5 { root.volume-recall = v; }
+                                        root.request-volume(v);
+                                    }
+                                    released(v) => {
+                                        root.volume-dragging = false;
+                                        if v > 0.5 { root.volume-recall = v; }
+                                        root.request-volume(v);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Main-window transport — beta4 layout on dark teal glass: full-width seek bar,
+        // title left / time right, centered Shuffle-Prev-Play-Stop-Next-Loop, volume far right.
+        // Mini player and full screen keep the WMPL shelf above; do not reuse it here.
+        if !root.full-screen-active: Rectangle {
+            vertical-stretch: 0;
+            background: @linear-gradient(180deg, Theme.toolbar-bg 0%, Theme.sidebar-bg 100%);
+            border-width: 1px;
+            border-color: Theme.panel-border;
+            Rectangle {
+                y: 0px;
+                height: 1px;
+                width: 100%;
+                background: #ffffff2a;
+            }
+            VerticalBox {
+                padding-left: 14px * Theme.ui-scale;
+                padding-right: 14px * Theme.ui-scale;
+                padding-top: 6px * Theme.ui-scale;
+                padding-bottom: 4px * Theme.ui-scale;
+                spacing: 2px * Theme.ui-scale;
+                DragSlider {
+                    minimum: 0;
+                    maximum: 1000;
+                    value <=> root.seek-position;
+                    fill: Theme.accent;
+                    groove: Theme.input-bg;
+                    border: Theme.panel-border;
+                    thumb: Theme.button-face;
+                    groove-thickness: 5px * Theme.ui-scale;
+                    thumb-diameter: 11px * Theme.ui-scale;
+                    preferred-height: 18px * Theme.ui-scale;
+                    changed(v) => { root.seek-dragging = true; root.request-seek(v); }
+                    released(v) => { root.seek-dragging = false; root.request-seek(v); }
+                }
+                HorizontalBox {
+                    padding: 0px;
+                    spacing: 12px * Theme.ui-scale;
+                    alignment: stretch;
+                    Text {
+                        text: root.track-status-label;
+                        color: Theme.text-primary;
+                        font-size: 12px * Theme.ui-scale;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                    }
+                    Text {
+                        text: root.transport-time-label;
+                        color: Theme.text-primary;
+                        font-size: 12px * Theme.ui-scale;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                        horizontal-stretch: 0;
+                        min-width: 96px * Theme.ui-scale;
+                    }
+                }
+                Rectangle {
+                    height: 48px * Theme.ui-scale;
+                    // Centered transport cluster.
+                    HorizontalBox {
+                        width: 100%;
+                        height: 100%;
+                        padding: 0px;
+                        spacing: 10px * Theme.ui-scale;
+                        alignment: center;
+                        DockCell {
+                            RectButton {
+                                label: root.shuffle-enabled ? "Shuffle: On" : "Shuffle: Off";
+                                show-label: true;
+                                accent: root.shuffle-enabled;
+                                height: Theme.button-height * Theme.ui-scale;
+                                clicked => { root.request-shuffle(); }
+                            }
+                        }
+                        DockCell {
+                            TransportOrb {
+                                icon: OrchidIcons.prev;
+                                side: 30px * Theme.ui-scale;
+                                shell: true;
+                                accessible-name: "Previous track";
+                                clicked => { root.request-prev-track(); }
+                            }
+                        }
+                        DockCell {
+                            TransportOrb {
+                                icon: root.transport-playing ? OrchidIcons.pause : OrchidIcons.play;
+                                side: 42px * Theme.ui-scale;
+                                shell: true;
+                                accent: true;
+                                optical-x: root.transport-playing ? 0px : 1px * Theme.ui-scale;
+                                accessible-name: root.transport-playing ? "Pause" : "Play";
+                                clicked => { root.request-play-pause(); }
+                            }
+                        }
+                        DockCell {
+                            TransportOrb {
+                                icon: OrchidIcons.stop;
+                                side: 28px * Theme.ui-scale;
+                                shell: true;
+                                square: true;
+                                accessible-name: "Stop";
+                                clicked => { root.request-stop(); }
+                            }
+                        }
+                        DockCell {
+                            TransportOrb {
+                                icon: OrchidIcons.next;
+                                side: 30px * Theme.ui-scale;
+                                shell: true;
+                                accessible-name: "Next track";
+                                clicked => { root.request-next-track(); }
+                            }
+                        }
+                        DockCell {
+                            RectButton {
+                                label: root.loop-mode-label;
+                                show-label: true;
+                                accent: root.loop-mode-label != "Loop: Off";
+                                height: Theme.button-height * Theme.ui-scale;
+                                clicked => { root.request-loop(); }
+                            }
+                        }
+                    }
+                    // Volume pinned to the far right, drawn over the same row.
+                    HorizontalBox {
+                        width: 100%;
+                        height: 100%;
+                        padding: 0px;
+                        spacing: 8px * Theme.ui-scale;
+                        alignment: end;
+                        DockCell {
+                            Text {
+                                text: "Volume";
+                                color: Theme.text-muted;
+                                font-size: 11px * Theme.ui-scale;
+                                vertical-alignment: center;
+                            }
+                        }
+                        DockCell {
+                            DragSlider {
+                                minimum: 0;
+                                maximum: 100;
+                                value <=> root.volume-percent;
+                                fill: Theme.eq-amber;
+                                groove: Theme.input-bg;
+                                border: Theme.steel-border;
+                                thumb: Theme.button-face;
+                                preferred-width: 110px * Theme.ui-scale;
+                                min-width: 96px * Theme.ui-scale;
+                                preferred-height: 20px * Theme.ui-scale;
+                                horizontal-stretch: 0;
+                                changed(v) => {
+                                    root.volume-dragging = true;
+                                    if v > 0.5 { root.volume-recall = v; }
+                                    root.request-volume(v);
+                                }
+                                released(v) => {
+                                    root.volume-dragging = false;
+                                    if v > 0.5 { root.volume-recall = v; }
+                                    root.request-volume(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !root.full-screen-active: Rectangle {
+            height: 22px * Theme.ui-scale;
+            background: Theme.notice-bg;
+            border-width: 1px;
+            border-color: Theme.panel-border;
+            Text {
+                x: 12px;
+                text: root.footer-status;
+                color: Theme.text-muted;
+                font-size: 11px * Theme.ui-scale;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+    }
+
+    if root.settings-visible: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.overlay-scrim;
+        VerticalBox {
+            alignment: center;
+            HorizontalBox {
+                alignment: center;
+                Rectangle {
+                    width: 720px * Theme.ui-scale;
+                    height: 620px * Theme.ui-scale;
+                    background: Theme.dialog-bg;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Theme.panel-border;
+                    clip: true;
+                    VerticalBox {
+                        height: 100%;
+                        padding: 12px * Theme.ui-scale;
+                        spacing: 8px;
+                        Text {
+                            text: "7ZLAF Studio — Settings";
+                            color: Theme.text-title;
+                            font-size: 16px * Theme.ui-scale;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: root.settings-path == "" ? "Settings path: (default)" : ("Settings path: " + root.settings-path);
+                            color: Theme.text-muted;
+                            font-size: 11px * Theme.ui-scale;
+                            wrap: word-wrap;
+                        }
+                        HorizontalBox {
+                            vertical-stretch: 1;
+                            spacing: 8px;
+                            Rectangle {
+                                width: 168px * Theme.ui-scale;
+                                background: Theme.sidebar-bg;
+                                border-radius: 4px;
+                                border-width: 1px;
+                                border-color: Theme.panel-border;
+                                VerticalBox {
+                                    padding: 6px;
+                                    spacing: 2px;
+                                    SettingsCategoryBtn { label: "Appearance"; selected: root.settings-category-index == 0; picked => { root.pick-settings-category(0); } }
+                                    SettingsCategoryBtn { label: "Playback"; selected: root.settings-category-index == 1; picked => { root.pick-settings-category(1); } }
+                                    SettingsCategoryBtn { label: "CD ripper"; selected: root.settings-category-index == 2; picked => { root.pick-settings-category(2); } }
+                                    SettingsCategoryBtn { label: "Conversion"; selected: root.settings-category-index == 3; picked => { root.pick-settings-category(3); } }
+                                    SettingsCategoryBtn { label: "Batch"; selected: root.settings-category-index == 4; picked => { root.pick-settings-category(4); } }
+                                    SettingsCategoryBtn { label: "Metadata"; selected: root.settings-category-index == 5; picked => { root.pick-settings-category(5); } }
+                                    SettingsCategoryBtn { label: "Diagnostics"; selected: root.settings-category-index == 6; picked => { root.pick-settings-category(6); } }
+                                    SettingsCategoryBtn { label: "System info"; selected: root.settings-category-index == 7; picked => { root.pick-settings-category(7); } }
+                                }
+                            }
+                            ScrollView {
+                                horizontal-stretch: 1;
+                                vertical-stretch: 1;
+                                min-height: 160px * Theme.ui-scale;
+                                VerticalBox {
+                                    padding: 8px;
+                                    spacing: 8px * Theme.ui-scale;
+                                    alignment: start;
+
+                                    if root.settings-category-index == 0: VerticalBox {
+                                        spacing: 8px;
+                                        Text { text: "Color theme"; color: Theme.text-primary; font-weight: 600; }
+                                        ComboBox {
+                                            model: ["Dark", "Light"];
+                                            current-index: root.color-theme-index;
+                                            selected(value) => {
+                                                if value == "Light" { root.apply-color-theme("light"); } else { root.apply-color-theme("dark"); }
+                                                root.settings-changed();
+                                            }
+                                        }
+                                        Text { text: "UI Scale (logical px × factor; Auto follows OS scale-factor)"; color: Theme.text-primary; wrap: word-wrap; font-size: 12px * Theme.ui-scale; }
+                                        ComboBox {
+                                            model: ["Auto", "100%", "125%", "150%", "175%", "200%"];
+                                            current-index: root.ui-scale-index;
+                                            selected(value) => {
+                                                if value == "Auto" { root.apply-ui-scale-percent(0); }
+                                                else if value == "100%" { root.apply-ui-scale-percent(100); }
+                                                else if value == "125%" { root.apply-ui-scale-percent(125); }
+                                                else if value == "150%" { root.apply-ui-scale-percent(150); }
+                                                else if value == "175%" { root.apply-ui-scale-percent(175); }
+                                                else if value == "200%" { root.apply-ui-scale-percent(200); }
+                                                root.settings-changed();
+                                            }
+                                        }
+                                        CheckBox { text: "Windows Mica window frame"; checked <=> root.mica-enabled; enabled: root.mica-supported; toggled => { root.settings-changed(); } }
+                                        CheckBox { text: "Transparent window (Aero alpha)"; checked <=> root.glass-enabled; toggled => { root.settings-changed(); } }
+                                        Text { text: "Glass opacity: " + root.glass-opacity-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                        DragSlider { minimum: 60; maximum: 100; value: root.glass-opacity-percent; changed(v) => { root.glass-opacity-percent = v; root.settings-changed(); } }
+                                        CheckBox { text: "Windows 7-inspired light shafts"; checked <=> root.shafts-enabled; toggled => { root.settings-changed(); } }
+                                        Text { text: "Shaft strength: " + root.shaft-strength-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                        DragSlider { minimum: 0; maximum: 100; value: root.shaft-strength-percent; changed(v) => { root.shaft-strength-percent = v; root.settings-changed(); } }
+                                        Text { text: "Background blur: " + root.glass-blur + " px"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                        DragSlider { minimum: 0; maximum: 30; value: root.glass-blur; changed(v) => { root.glass-blur = v; root.settings-changed(); } }
+                                        Text { text: "Edge refraction: " + root.glass-edges-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                        DragSlider { minimum: 0; maximum: 100; value: root.glass-edges-percent; changed(v) => { root.glass-edges-percent = v; root.settings-changed(); } }
+                                        if root.show-linux-setup: VerticalBox {
+                                            spacing: 6px;
+                                            CheckBox { text: "Install user desktop launcher and MIME associations"; checked <=> root.xdg-opt-in; }
+                                            Text {
+                                                text: root.xdg-installed ? "Launcher installed (verified Exec target)." : "Launcher not installed yet.";
+                                                color: Theme.text-muted; font-size: 12px * Theme.ui-scale; wrap: word-wrap;
+                                            }
+                                            Button { text: "Apply desktop integration"; clicked => { root.request-install-xdg(root.xdg-opt-in); } }
+                                        }
+                                    }
+
+                                    if root.settings-category-index == 1: VerticalBox {
+                                        spacing: 6px;
+                                        Text { text: "Playback output and CD playback options (wired from C++ bridge)."; color: Theme.text-muted; wrap: word-wrap; font-size: 12px * Theme.ui-scale; }
+                                        CheckBox { text: "Exclusive WASAPI / direct ALSA output"; toggled => { root.settings-changed(); } }
+                                        CheckBox { text: "Enable 10-band equalizer on shared output"; toggled => { root.settings-changed(); } }
+                                    }
+
+                                    if root.settings-category-index == 2: VerticalBox {
+                                        spacing: 6px;
+                                        CheckBox { text: "Automatically look up CD metadata and cover art online"; toggled => { root.settings-changed(); } }
+                                        CheckBox { text: "C2 error pointers for ripping"; toggled => { root.settings-changed(); } }
+                                        CheckBox { text: "Embed cover art in ripped .7ZLAF"; toggled => { root.settings-changed(); } }
+                                    }
+
+                                    if root.settings-category-index == 3: VerticalBox {
+                                        spacing: 6px;
+                                        Text {
+                                            text: "Encoder backend (single-track, batch conversion and .7ZLAF CD ripping):";
+                                            color: Theme.text-primary;
+                                            font-weight: 600;
+                                            wrap: word-wrap;
+                                        }
+                                        ComboBox {
+                                            model: root.encoder-backend-labels;
+                                            current-index: root.encoder-backend-index;
+                                            selected(value) => { root.encoder-backend-selected(value); }
+                                        }
+                                        Text {
+                                            text: root.encoder-backend-note;
+                                            color: Theme.text-muted;
+                                            font-size: 12px * Theme.ui-scale;
+                                            wrap: word-wrap;
+                                        }
+                                        CheckBox { text: "Write sidecar cover art during conversion"; toggled => { root.settings-changed(); } }
+                                    }
+
+                                    if root.settings-category-index == 4: VerticalBox {
+                                        spacing: 6px;
+                                        CheckBox { text: "Override tags from folder names"; toggled => { root.settings-changed(); } }
+                                        CheckBox { text: "Online lookup for missing artwork"; toggled => { root.settings-changed(); } }
+                                    }
+
+                                    if root.settings-category-index == 5: VerticalBox {
+                                        spacing: 6px;
+                                        CheckBox { text: "Apply tag fields when saving metadata copy"; toggled => { root.settings-changed(); } }
+                                        CheckBox { text: "Apply artwork when saving metadata copy"; toggled => { root.settings-changed(); } }
+                                    }
+
+                                    if root.settings-category-index == 6: VerticalBox {
+                                        spacing: 6px;
+                                        Text { text: "Session diagnostics (C++ populates log views)."; color: Theme.text-muted; wrap: word-wrap; font-size: 12px * Theme.ui-scale; }
+                                        CheckBox { text: "Verbose logging"; toggled => { root.settings-changed(); } }
+                                        CheckBox { text: "Auto-export diagnostics on exit"; toggled => { root.settings-changed(); } }
+                                        HorizontalBox {
+                                            spacing: 8px;
+                                            Button { text: "Clear diagnostics log"; }
+                                            Button { text: "Export now"; }
+                                        }
+                                    }
+
+                                    if root.settings-category-index == 7: VerticalBox {
+                                        spacing: 6px;
+                                        Text {
+                                            text: "Detect system, CPU, RAM, GPU and audio devices locally with bundled MIT lfreist/hwinfo and native OS APIs. No elevation. A detected GPU is inventory, not proof of GPU-accelerated playback.";
+                                            color: Theme.text-muted; wrap: word-wrap; font-size: 12px * Theme.ui-scale;
+                                        }
+                                        HorizontalBox {
+                                            spacing: 8px;
+                                            vertical-stretch: 0;
+                                            Button { text: "Detect / refresh system info"; clicked => { root.request-refresh-system-info(); } }
+                                            Button { text: "Copy report"; clicked => { root.request-copy-system-info(); } }
+                                        }
+                                        Text {
+                                            text: root.system-info-status;
+                                            color: Theme.text-muted;
+                                            wrap: word-wrap;
+                                            font-size: 12px * Theme.ui-scale;
+                                        }
+                                        sys-report := Rectangle {
+                                            width: 100%;
+                                            height: 280px * Theme.ui-scale;
+                                            background: Theme.list-bg;
+                                            border-width: 1px;
+                                            border-color: Theme.list-border;
+                                            border-radius: 4px;
+                                            clip: true;
+                                            ScrollView {
+                                                width: 100%;
+                                                height: 100%;
+                                                VerticalBox {
+                                                    width: max(120px, sys-report.width - 20px);
+                                                    padding: 8px;
+                                                    alignment: start;
+                                                    Text {
+                                                        text: root.system-info-text == "" ? "Not queried. Select Detect to run a local hardware inventory." : root.system-info-text;
+                                                        color: Theme.text-primary;
+                                                        font-size: 12px * Theme.ui-scale;
+                                                        wrap: word-wrap;
+                                                        width: parent.width;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            text: root.settings-status-line;
+                            color: Theme.accent;
+                            font-size: 11px * Theme.ui-scale;
+                            wrap: word-wrap;
+                        }
+                        HorizontalBox {
+                            spacing: 8px;
+                            alignment: start;
+                            Button { text: "About 7ZLAF Studio"; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.open-about(); } }
+                            Button { text: root.changelog-action-label; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.open-changelog(); } }
+                            Button { text: "Reset all settings..."; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.request-reset-settings(); } }
+                            Rectangle { horizontal-stretch: 1; }
+                            Button {
+                                text: "Close";
+                                height: Theme.dialog-button-height * Theme.ui-scale;
+                                vertical-stretch: 0;
+                                clicked => {
+                                    root.request-settings-save();
+                                    root.close-settings();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.first-run-visible: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.overlay-scrim;
+        VerticalBox {
+            alignment: center;
+            HorizontalBox {
+                alignment: center;
+                ModalCard {
+                    title: "Welcome to 7ZLAF Studio";
+                    Text {
+                        text: "Choose defaults, then optionally install a user desktop launcher. The full change log is available offline.";
+                        color: Theme.text-muted;
+                        font-size: 13px * Theme.ui-scale;
+                        wrap: word-wrap;
+                    }
+                    if root.show-linux-setup: CheckBox {
+                        text: "Install user desktop launcher and MIME associations";
+                        checked <=> root.xdg-opt-in;
+                    }
+                    HorizontalBox {
+                        spacing: 8px;
+                        alignment: end;
+                        Button {
+                            text: root.changelog-action-label;
+                            clicked => { root.open-changelog(); }
+                        }
+                        Button {
+                            text: "Skip";
+                            clicked => { root.first-run-visible = false; root.first-run-completed(false); }
+                        }
+                        Button {
+                            text: "Save & Launch";
+                            clicked => { root.first-run-visible = false; root.first-run-completed(true); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.about-visible: about-dialog := CenteredDialog {
+        title: "About 7ZLAF Studio";
+        HorizontalBox {
+            spacing: 12px;
+            alignment: start;
+            vertical-stretch: 0;
+            width: about-dialog.body-width;
+            Image {
+                source: BrandAssets.app-logo;
+                width: 64px * Theme.ui-scale;
+                height: 64px * Theme.ui-scale;
+                image-fit: contain;
+                accessible-label: "7ZLAF Studio logo";
+            }
+            Text {
+                text: "7ZLAF Studio " + root.version-label + " — native C++23 (Slint)";
+                color: Theme.text-primary;
+                font-weight: 600;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 80px;
+            background: Theme.input-bg;
+            border-width: 1px;
+            border-color: Theme.steel-border;
+            border-radius: 4px;
+            clip: true;
+            ScrollView {
+                width: 100%;
+                height: 100%;
+                VerticalBox {
+                    width: max(80px, about-dialog.body-width - 28px);
+                    padding: 8px * Theme.ui-scale;
+                    spacing: 8px * Theme.ui-scale;
+                    alignment: start;
+                    Text {
+                        text: root.settings-status-line;
+                        color: Theme.text-muted;
+                        font-size: 12px * Theme.ui-scale;
+                        wrap: word-wrap;
+                        width: parent.width;
+                    }
+                    Text { text: "Release history"; color: Theme.accent; font-weight: 600; width: parent.width; }
+                    Text {
+                        text: root.about-history-text;
+                        color: Theme.text-primary;
+                        font-size: 12px * Theme.ui-scale;
+                        wrap: word-wrap;
+                        width: parent.width;
+                    }
+                    Text { text: "AI Disclosure"; color: Theme.accent; font-weight: 600; width: parent.width; }
+                    Text {
+                        text: root.about-ai-text;
+                        color: Theme.text-primary;
+                        font-size: 12px * Theme.ui-scale;
+                        wrap: word-wrap;
+                        width: parent.width;
+                    }
+                    Text { text: "Licences"; color: Theme.accent; font-weight: 600; width: parent.width; }
+                    Text {
+                        text: root.about-license-text;
+                        color: Theme.text-primary;
+                        font-size: 12px * Theme.ui-scale;
+                        wrap: word-wrap;
+                        width: parent.width;
+                    }
+                }
+            }
+        }
+        HorizontalBox {
+            spacing: 10px;
+            alignment: start;
+            vertical-stretch: 0;
+            // Explicit size overrides AboutSlint's preferred 100% width/height, which
+            // otherwise expands to the whole window and covers the dialog controls.
+            AboutSlint {
+                width: 220px * Theme.ui-scale;
+                height: 78px * Theme.ui-scale;
+                horizontal-stretch: 0;
+                vertical-stretch: 0;
+            }
+            VerticalBox {
+                alignment: center;
+                spacing: 4px;
+                horizontal-stretch: 1;
+                vertical-stretch: 0;
+                Text {
+                    text: "Built with Slint Royalty-Free Desktop 2.0 — 7ZLAF Studio is MIT licensed.";
+                    color: Theme.text-muted;
+                    font-size: 12px * Theme.ui-scale;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        HorizontalBox {
+            spacing: 8px;
+            alignment: start;
+            vertical-stretch: 0;
+            Button { text: root.changelog-action-label; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.open-changelog(); } }
+            Button { text: "View full licence texts"; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.open-licenses(); } }
+            Rectangle { horizontal-stretch: 1; vertical-stretch: 0; }
+            Button {
+                text: root.about-close-label;
+                height: Theme.dialog-button-height * Theme.ui-scale;
+                vertical-stretch: 0;
+                clicked => { root.close-about(); }
+            }
+        }
+    }
+
+    if root.changelog-visible: changelog-dialog := CenteredDialog {
+        title: "7ZLAF Studio — Full change log";
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 80px;
+            background: Theme.input-bg;
+            border-width: 1px;
+            border-color: Theme.steel-border;
+            border-radius: 4px;
+            clip: true;
+            ScrollView {
+                width: 100%;
+                height: 100%;
+                VerticalBox {
+                    width: max(80px, changelog-dialog.body-width - 28px);
+                    padding: 10px * Theme.ui-scale;
+                    spacing: 8px * Theme.ui-scale;
+                    alignment: start;
+                    Text {
+                        text: root.changelog-source == ""
+                            ? "In-app release notes. The offline HTML page was not found next to the application."
+                            : ("Offline page: " + root.changelog-source);
+                        color: Theme.text-muted;
+                        font-size: 11px * Theme.ui-scale;
+                        wrap: word-wrap;
+                        width: parent.width;
+                    }
+                    Text {
+                        text: root.changelog-text;
+                        color: Theme.text-primary;
+                        font-size: 12px * Theme.ui-scale;
+                        wrap: word-wrap;
+                        width: parent.width;
+                    }
+                }
+            }
+        }
+        HorizontalBox {
+            spacing: 8px;
+            alignment: start;
+            vertical-stretch: 0;
+            Button { text: "Open HTML change log"; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.request-open-changelog-file(); } }
+            Rectangle { horizontal-stretch: 1; vertical-stretch: 0; }
+            Button {
+                text: root.changelog-close-label;
+                height: Theme.dialog-button-height * Theme.ui-scale;
+                vertical-stretch: 0;
+                clicked => { root.close-changelog(); }
+            }
+        }
+    }
+
+    if root.licenses-visible: license-dialog := CenteredDialog {
+        title: "7ZLAF Studio — Full licence texts";
+        ComboBox {
+            model: root.license-doc-labels;
+            current-index <=> root.license-doc-index;
+            vertical-stretch: 0;
+            selected(value) => { root.request-license-doc(value); }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 80px;
+            clip: true;
+            ScrollView {
+                width: 100%;
+                height: 100%;
+                VerticalBox {
+                    width: max(80px, license-dialog.body-width - 28px);
+                    alignment: start;
+                    Text {
+                        text: root.license-doc-text;
+                        color: Theme.text-primary;
+                        font-size: 12px * Theme.ui-scale;
+                        wrap: word-wrap;
+                        width: parent.width;
+                    }
+                }
+            }
+        }
+        HorizontalBox {
+            alignment: end;
+            vertical-stretch: 0;
+            Button {
+                text: root.licenses-close-label;
+                height: Theme.dialog-button-height * Theme.ui-scale;
+                vertical-stretch: 0;
+                clicked => { root.close-licenses(); }
+            }
+        }
+    }
+}

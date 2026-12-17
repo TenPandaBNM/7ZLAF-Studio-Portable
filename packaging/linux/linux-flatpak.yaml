@@ -2,10 +2,15 @@ app-id: com.github.TenPandaBNM.ZLAFStudio
 runtime: org.freedesktop.Platform
 runtime-version: '24.08'
 sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
 command: zlaf-studio
 build-options:
   strip: false
   no-debuginfo: true
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/zlaf-studio/cargo
 cleanup:
   - /include
   - /lib/cmake
@@ -59,10 +64,15 @@ modules:
     # Pre-stage xz v5.8.5 via Flatpak sources so CMake builds offline without --share=network.
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
-      - -DZLAF_STUDIO_UI=upp
+      - -DZLAF_STUDIO_UI=slint
       - -DZLAF_USE_SYSTEM_LZMA=OFF
       - -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+      - -DFETCHCONTENT_SOURCE_DIR_SLINT=/run/build/zlaf-studio/external/slint
       - -DZLAF_BUILD_TESTS=OFF
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/zlaf-studio/cargo
     post-install:
       - |
         src_root="."
@@ -82,7 +92,7 @@ modules:
         install -Dm644 "$src_root/assets/7zlaf-studio-icon-512.png" /app/share/icons/hicolor/512x512/mimetypes/com.github.TenPandaBNM.ZLAFStudio.png
         [ -f "$lic_dest/LICENSE.txt" ] || install -Dm644 "$src_root/LICENSE" "$lic_dest/LICENSE.txt"
         [ -f "$lic_dest/NOTICE.txt" ] || install -Dm644 "$src_root/NOTICE" "$lic_dest/NOTICE.txt"
-        for lic in liblzma-COPYING.0BSD.txt UltimatePP-BSD-2-Clause.txt SVGRepo-Orchid-MIT.txt lfreist-hwinfo-MIT.txt; do
+        for lic in liblzma-COPYING.0BSD.txt Slint-Royalty-Free-2.0.txt SVGRepo-Orchid-MIT.txt lfreist-hwinfo-MIT.txt; do
           [ -f "$lic_dest/$lic" ] || install -Dm644 "$src_root/third_party/licenses/$lic" "$lic_dest/$lic"
         done
         [ -f "$lic_dest/PCI-IDS-LICENSE.txt" ] || install -Dm644 "$src_root/third_party/hwinfo/PCI-IDS-LICENSE.txt" "$lic_dest/PCI-IDS-LICENSE.txt"
@@ -96,7 +106,7 @@ modules:
         test -f /app/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.metainfo.xml
         test -f /app/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml
         test -f /app/share/icons/hicolor/512x512/apps/com.github.TenPandaBNM.ZLAFStudio.png
-        for lic in LICENSE.txt NOTICE.txt liblzma-COPYING.0BSD.txt UltimatePP-BSD-2-Clause.txt SVGRepo-Orchid-MIT.txt lfreist-hwinfo-MIT.txt PCI-IDS-LICENSE.txt pci.ids-source.txt; do
+        for lic in LICENSE.txt NOTICE.txt liblzma-COPYING.0BSD.txt Slint-Royalty-Free-2.0.txt SVGRepo-Orchid-MIT.txt lfreist-hwinfo-MIT.txt PCI-IDS-LICENSE.txt pci.ids-source.txt; do
           test -f "$lic_dest/$lic"
         done
     sources:
@@ -118,3 +128,7 @@ modules:
         tag: v5.8.5
         commit: 4ff438ec456af147cd881dc2e168c7d555ef5b51
         dest: external/xz
+      - type: git
+        url: https://github.com/slint-ui/slint.git
+        branch: release/1
+        dest: external/slint

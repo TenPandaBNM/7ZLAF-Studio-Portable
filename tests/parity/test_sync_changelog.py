@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import sys
 import unittest
 
@@ -7,8 +8,10 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from sync_changelog import (
+    CHANGELOG_JSON,
     commit_dates_equivalent,
     extract_history,
+    load_changelog_history,
     normalize_commit_date,
     render_page,
 )
@@ -26,15 +29,36 @@ class ChangelogGenerationTests(unittest.TestCase):
         self.assertTrue(commit_dates_equivalent("2026-12-01T01:22:49+00:00", "2026-12-01T01:22:49Z"))
         self.assertTrue(commit_dates_equivalent("2026-12-01T02:22:49+01:00", "2026-12-01T01:22:49Z"))
         self.assertFalse(commit_dates_equivalent("2026-12-01T01:22:49Z", "2026-12-01T01:22:50Z"))
-    def test_extracts_data_without_executing_application(self):
-        entry = {"version": "v1", "title": "First", "benchmark": "Original", "changes": ("One change",)}
-        source = f'raise RuntimeError("Do not execute")\nclass Player:\n    CHANGELOG_DATA = ({entry!r},)\n'
-        self.assertEqual(extract_history(source), (entry,))
+
+    def test_extracts_json_history_without_executing_application(self):
+        entry = {"version": "v1", "date": "", "title": "First", "benchmark": "Original", "changes": ["One change"]}
+        source = json.dumps([entry])
+        history = extract_history(source)
+        self.assertEqual(history[0]["version"], "v1")
+        self.assertEqual(history[0]["changes"], ("One change",))
+        self.assertEqual(history[0]["highlights"], ("One change",))
 
     def test_rejects_missing_empty_or_invalid_notes(self):
-        for source in ("pass", "CHANGELOG_DATA = ()", 'CHANGELOG_DATA = ({"version": "v1"},)', 'CHANGELOG_DATA = load_notes()'):
-            with self.subTest(source=source), self.assertRaises((ValueError, TypeError)):
+        for source in (
+            "pass",
+            "[]",
+            '[{"version": "v1"}]',
+            '{"windows": [], "linux": []}',
+            "CHANGELOG_DATA = ()",
+        ):
+            with self.subTest(source=source), self.assertRaises((ValueError, TypeError, json.JSONDecodeError)):
                 extract_history(source)
+
+    def test_bundled_changelog_history_json_loads(self):
+        self.assertTrue(CHANGELOG_JSON.is_file(), f"missing {CHANGELOG_JSON}")
+        windows, linux = load_changelog_history()
+        self.assertGreaterEqual(len(windows), 1)
+        self.assertGreaterEqual(len(linux), 1)
+        self.assertEqual(windows[0]["version"], "v5.37")
+        for entry in windows:
+            self.assertIn("date", entry)
+            self.assertTrue(entry["changes"])
+            self.assertEqual(entry["changes"], entry["highlights"])
 
     def test_page_preserves_all_notes_and_escapes_rich_text(self):
         history = ({"version": "v1", "title": "Title <tag>", "benchmark": "Size & speed", "changes": ("First", "<script>not executable</script>")},)
@@ -63,11 +87,12 @@ class ChangelogGenerationTests(unittest.TestCase):
         self.assertIn("0.0.6.0 beta 6", page)
         self.assertIn("0.0.6.0 beta 7", page)
         self.assertIn("0.0.6.0-rc1", page)
-        self.assertIn("0.0.6.1-beta5", page)
+        self.assertIn("0.0.6.1-beta6", page)
         self.assertIn("0.0.6.1-beta4", page)
         self.assertIn("0.0.6.1-beta3", page)
         self.assertIn("0.0.6.1-beta2-cpp", page)
         self.assertIn("0.0.6.1-beta1-cpp", page)
+        self.assertLess(page.index("0.0.6.1-beta6"), page.index("0.0.6.1-beta5"))
         self.assertLess(page.index("0.0.6.1-beta5"), page.index("0.0.6.1-beta4"))
         self.assertLess(page.index("0.0.6.1-beta4"), page.index("0.0.6.1-beta3"))
         self.assertLess(page.index("0.0.6.1-beta3"), page.index("0.0.6.1-beta2-cpp"))

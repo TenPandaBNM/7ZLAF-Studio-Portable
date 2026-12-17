@@ -15,6 +15,12 @@ $exe = Join-Path $AppDir '7ZLAF-Studio.exe'
 $coreDll = Join-Path $AppDir '7zlaf_core.dll'
 $qtWidgets = Join-Path $AppDir 'Qt6Widgets.dll'
 $isQtBuild = Test-Path -LiteralPath $qtWidgets -PathType Leaf
+$slintDlls = @(Get-ChildItem -LiteralPath $AppDir -Filter 'slint*.dll' -File -ErrorAction SilentlyContinue)
+$slintLicCand = Join-Path $AppDir 'licenses\Slint-Royalty-Free-2.0.txt'
+$isSlintBuild = ($slintDlls.Count -gt 0) -or (Test-Path -LiteralPath $slintLicCand -PathType Leaf)
+if ($isQtBuild -and $isSlintBuild) {
+	throw "Ambiguous Studio payload in $AppDir: both Qt6Widgets.dll and Slint markers present. Rebuild a single UI before packaging."
+}
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
 	throw "Native C++23 Studio application build not found: $exe. Run 'python scripts\build.py --test' first."
 }
@@ -32,7 +38,7 @@ $licenseSrc = Join-Path $repoRoot 'LICENSE'
 $noticeSrc = Join-Path $repoRoot 'NOTICE'
 $tpLicDir = Join-Path $repoRoot 'third_party\licenses'
 $lzmaLicSrc = Join-Path $tpLicDir 'liblzma-COPYING.0BSD.txt'
-$uppLicSrc = Join-Path $tpLicDir 'UltimatePP-BSD-2-Clause.txt'
+$slintLicSrc = Join-Path $tpLicDir 'Slint-Royalty-Free-2.0.txt'
 $lgplLicSrc = Join-Path $tpLicDir 'LGPL-3.0.txt'
 $gplLicSrc = Join-Path $tpLicDir 'GPL-3.0.txt'
 $qtNoticeSrc = Join-Path $tpLicDir 'Qt6-LGPL-NOTICE.txt'
@@ -64,7 +70,11 @@ $requiredBaseLics = @($changelogSrc, $defaultArtSrc, $licenseSrc, $noticeSrc, $l
 if ($isQtBuild) {
 	$requiredBaseLics += @($lgplLicSrc, $gplLicSrc, $qtNoticeSrc)
 } else {
-	$requiredBaseLics += @($uppLicSrc)
+	# Default ship UI is Slint RF; require AboutSlint notice for non-Qt MSI stages.
+	$requiredBaseLics += @($slintLicSrc)
+	if (-not $isSlintBuild) {
+		Write-Warning "No Slint DLL/license markers detected in $AppDir; packaging will still require Slint-Royalty-Free-2.0.txt (default ship UI)."
+	}
 }
 foreach ($req in $requiredBaseLics) {
 	if (-not (Test-Path -LiteralPath $req -PathType Leaf)) {
@@ -145,6 +155,11 @@ if ($isQtBuild) {
 	if (Test-Path -LiteralPath $offscreenCand -PathType Leaf) {
 		Remove-Item -LiteralPath $offscreenCand -Force
 	}
+} elseif ($isSlintBuild) {
+	# Allow Slint runtime DLLs (slint*.dll and any other TARGET_RUNTIME_DLLS beside VC++ CRT).
+	Get-ChildItem -LiteralPath $AppDir -Filter 'slint*.dll' -File -ErrorAction SilentlyContinue | ForEach-Object {
+		Copy-Item -LiteralPath $_.FullName -Destination $stageDir
+	}
 }
 
 Copy-Item -LiteralPath $changelogSrc -Destination (Join-Path $stageDir 'full-changelog.html')
@@ -210,11 +225,11 @@ if ($isQtBuild) {
 		Copy-Item -LiteralPath $exact.FullName -Destination (Join-Path $licOut $exact.Name)
 	}
 } else {
-	Copy-Item -LiteralPath $uppLicSrc -Destination (Join-Path $licOut 'UltimatePP-BSD-2-Clause.txt')
+	Copy-Item -LiteralPath $slintLicSrc -Destination (Join-Path $licOut 'Slint-Royalty-Free-2.0.txt')
 }
 
 if (-not $OutputPath) {
-	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.1-beta5-x64.msi'
+	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.1-beta6-x64.msi'
 }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)
 New-Item -ItemType Directory -Path (Split-Path -Parent $OutputPath) -Force | Out-Null

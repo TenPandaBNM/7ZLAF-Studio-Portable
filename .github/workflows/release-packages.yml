@@ -26,7 +26,7 @@ permissions:
 
 jobs:
   windows-msi:
-    name: Build & Audit Windows x64 MSI (Ultimate++)
+    name: Build & Audit Windows x64 MSI (Slint)
     runs-on: windows-latest
     permissions:
       contents: read
@@ -39,6 +39,9 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install Rust toolchain (Slint FetchContent)
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Set up .NET 8 & WiX Toolset v5.0.2
         run: |
           dotnet tool install --global wix --version 5.0.2
@@ -50,8 +53,8 @@ jobs:
         with:
           arch: x64
 
-      - name: Build pure C11/C++23 Ultimate++ Studio, CLI & run CTest
-        run: python scripts/build.py --ui upp --test
+      - name: Build pure C11/C++23 Slint Studio, CLI & run CTest
+        run: python scripts/build.py --ui slint --test
 
       - name: Build & verify MSI-only Windows x64 installer
         run: |
@@ -79,7 +82,7 @@ jobs:
           if-no-files-found: error
 
   linux-packages:
-    name: Build Linux x86_64 AppImage & Flatpak (Ultimate++)
+    name: Build Linux x86_64 AppImage & Flatpak (Slint)
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -100,7 +103,11 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: packaging/linux/dist
 
-      - name: Install native C11/C++23, GTK3/Wayland/X11, AppImage & Flatpak dependencies
+      - name: Install Rust toolchain (Slint FetchContent)
+        if: ${{ inputs.reuse_artifact_run_id == '' }}
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install native C11/C++23, Slint/X11, AppImage & Flatpak dependencies
         if: ${{ inputs.reuse_artifact_run_id == '' }}
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
@@ -114,20 +121,19 @@ jobs:
             ninja-build \
             pkg-config \
             python3 \
-            libgtk-3-dev \
-            libgdk-pixbuf-2.0-dev \
-            libfreetype-dev \
             libfontconfig1-dev \
-            libpng-dev \
-            zlib1g-dev \
+            libfreetype-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-render0-dev \
+            libxcb1-dev \
             libx11-dev \
-            libxinerama-dev \
-            libxrender-dev \
-            libxft-dev \
-            libxext-dev \
             libasound2-dev \
             libcurl4-openssl-dev \
             liblzma-dev \
+            libgdk-pixbuf2.0-dev \
             flatpak \
             flatpak-builder \
             desktop-file-utils \
@@ -135,9 +141,9 @@ jobs:
             curl \
             xvfb
 
-      - name: Build native C11/C++23 Unified Ultimate++ Linux binaries & run CTest
+      - name: Build native C11/C++23 Slint Linux binaries & run CTest
         if: ${{ inputs.reuse_artifact_run_id == '' }}
-        run: xvfb-run -a python3 scripts/build.py --ui upp --test
+        run: xvfb-run -a python3 scripts/build.py --ui slint --test
 
       - name: Build & Audit Linux x86_64 AppImage
         if: ${{ inputs.reuse_artifact_run_id == '' }}
@@ -285,23 +291,23 @@ jobs:
           sha256sum "$MSI_FILE" "$APPIMAGE_FILE" "$FLATPAK_FILE" "$APK_FILE" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-          TITLE="7ZLAF Studio 0.0.6.1-beta5 | Beta 5 — Unified C++23 Ultimate++ Desktop UI, Security Audit & Android 0.0.0.5-a"
+          TITLE="7ZLAF Studio 0.0.6.1-beta6 | Beta 6 — Slint Parity Finish"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES_FILE" <<EOF
-          ## 7ZLAF Studio \`0.0.6.1-beta5\` — Beta 5 (Unified Ultimate++ Desktop UI & Hardware Hardening)
+          ## 7ZLAF Studio \`0.0.6.1-beta6\` — Beta 6 (Slint Parity Finish)
 
-          **Beta 5** of the native **C11/C++23** rewrite line (\`0.0.6.1-beta5\`, MSI \`ProductVersion\` \`0.6.13\`), unifying **Windows x64** and **Linux x86_64** onto a single pure-C++ **Ultimate++ \`v2026.1\` (\`BSD-2-Clause\`)** desktop frontend with **SVG Repo Orchid (\`MIT\`)** vector icons over decoupled \`zlaf_studio_logic\`, published alongside **7ZLAF Player for Android** (\`0.0.0.5-a\`).
+          **Beta 6** of the native **C11/C++23** rewrite line (\`0.0.6.1-beta6\`, MSI \`ProductVersion\` \`0.6.14\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`. Ultimate++ remains retired. Android Player stays at \`0.0.0.5-a\` (unchanged).
 
           ### Highlights
-          - **Unified Cross-Platform Ultimate++ \`v2026.1\` (\`BSD-2-Clause\`) Desktop UI:** Retires the ~41 MB Qt 6 \`LGPL-3.0\` DLL/plugin runtime across Windows (\`~4.2 MB\` self-contained executable + \`7zlaf_core.dll\` MSI) and Linux (\`AppImage\` & lightweight \`org.freedesktop.Platform//24.08\` \`Flatpak\` via GTK3 \`wayland,x11\`), with theme-tinted vector SVG icons from **SVG Repo** (\`Orchid Line Interface Icons\`, \`MIT\`), uninterrupted focus-safe text/dropdown editing, Win32 SMTC + taskbar controls, DWM Mica + Frutiger Aero glass, and \`gdk-pixbuf\` / WIC \`.7ZART\` artwork decoding.
-          - **Codec & ABI Security Hardening (\`lib7zlaf\`):** Bounded LZMA2 dictionary and output caps (\`xz\` \`v5.8.5\`), strict \`.7ZART\` v3 SOF & PNG header validation, Linux ALSA \`S24_LE\` LSB staging, UTF-8 codepoint metadata similarity, Windows reserved device-stem rejection, and MSI unplugged-drive \`CostFinalize\` resilience + MSVC 14.44+ runtime check (**Microsoft Visual C++ 2015–2022 Redistributable x64** prerequisite).
-          - **Android \`0.0.0.5-a\` Universal Hardware-Aware Playback:** Hardware-scaled progressive \`.7ZLAF\` decode across 4-core to 8+-core devices, disk-streamed Hi-Res PCM playback eliminating \`128 MiB\` heap OOMs and pause/resume jump bugs, unified Android Settings/About/Changelog/Licences menu, and Android 8+ to 16+ Dark/Light design schemes with live preview cards (verified on HiBy M500, Kindle Fire HD 8, and Galaxy S26 Ultra).
+          - **Slint parity finish:** Studio UI parity with Qt/rc1 pages (player, queue, Settings, About, changelog), transport/queue wired to studio logic, and CD/conversion/metadata controls connected to existing \`lib7zlaf\` APIs.
+          - **Synchronized identity:** Application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version strings share \`0.0.6.1-beta6\` (MSI \`ProductVersion\` \`0.6.14\`).
+          - **Ship UI unchanged:** Slint Royalty-Free Desktop 2.0 remains the sole default Studio frontend on Windows MSI and Linux AppImage/Flatpak, with mandatory AboutSlint attribution and SVG Repo Orchid (\`MIT\`) vector icons.
 
           ### Package Checksums (SHA-256)
           | Package | Platform | SHA-256 |
           |---|---|---|
           | \`${MSI_FILE}\` | Windows 10/11 x64 (MSI only) | \`${MSI_SHA}\` |
-          | \`${APPIMAGE_FILE}\` | Linux x86_64 (AppImage, GTK3 Wayland/X11) | \`${APPIMAGE_SHA}\` |
+          | \`${APPIMAGE_FILE}\` | Linux x86_64 (AppImage, Slint) | \`${APPIMAGE_SHA}\` |
           | \`${FLATPAK_FILE}\` | Linux x86_64 (Flatpak \`org.freedesktop.Platform//24.08\`) | \`${FLATPAK_SHA}\` |
           | \`${APK_FILE}\` | Android 8.0+ (\`minSdk 26\`) | \`${APK_SHA}\` |
           EOF

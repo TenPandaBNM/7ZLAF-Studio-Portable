@@ -570,6 +570,24 @@ std::string apply_win32_window_chrome(
 #endif
 }
 
+void apply_win32_app_icon(void *raw_hwnd) {
+#ifdef _WIN32
+    HWND hwnd = static_cast<HWND>(raw_hwnd);
+    if (!hwnd || !IsWindow(hwnd)) {
+        return;
+    }
+    // Resource 101 ICON from apps/studio/win32/zlaf_studio.rc (LoadIcon shares; do not DestroyIcon).
+    HICON icon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101));
+    if (!icon) {
+        return;
+    }
+    SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
+    SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
+#else
+    (void)raw_hwnd;
+#endif
+}
+
 std::vector<MonitorWorkArea> enumerate_win32_monitors() {
     std::vector<MonitorWorkArea> out;
 #ifdef _WIN32
@@ -803,6 +821,23 @@ std::string pick_folder_win32(
     return {};
 }
 
+/* JPEG has no alpha. WIC's 32bppRGBA converter can leave every alpha byte at 0, and
+ * Slint draws straight-zero alpha as fully invisible. Promote that case to opaque. */
+static void promote_wiped_alpha(RgbaImageBuffer &image) {
+    if (image.pixels.size() < 4) return;
+    uint8_t max_a = 0;
+    bool color = false;
+    for (size_t i = 0; i + 3 < image.pixels.size(); i += 4) {
+        max_a = std::max(max_a, image.pixels[i + 3]);
+        color = color || image.pixels[i] != 0 || image.pixels[i + 1] != 0 || image.pixels[i + 2] != 0;
+    }
+    if (max_a == 0 && color) {
+        for (size_t i = 3; i < image.pixels.size(); i += 4) {
+            image.pixels[i] = 255;
+        }
+    }
+}
+
 bool decode_image_bytes_rgba(std::span<const uint8_t> bytes, RgbaImageBuffer &out) {
     if (bytes.empty()) return false;
 
@@ -859,9 +894,11 @@ bool decode_image_bytes_rgba(std::span<const uint8_t> bytes, RgbaImageBuffer &ou
 
     Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
     if (FAILED(factory->CreateFormatConverter(&converter)) || !converter) return false;
+    /* 32bppBGRA sets alpha to 255 for sources without an alpha channel (JPEG).
+     * 32bppRGBA does not, which made album covers fully transparent in Slint. */
     if (FAILED(converter->Initialize(
             frame.Get(),
-            GUID_WICPixelFormat32bppRGBA,
+            GUID_WICPixelFormat32bppBGRA,
             WICBitmapDitherTypeNone,
             nullptr,
             0.0,
@@ -871,9 +908,16 @@ bool decode_image_bytes_rgba(std::span<const uint8_t> bytes, RgbaImageBuffer &ou
     }
 
     const uint32_t stride = w * 4u;
-    std::vector<uint8_t> pixels(static_cast<size_t>(stride) * h);
-    if (FAILED(converter->CopyPixels(nullptr, stride, static_cast<UINT>(pixels.size()), pixels.data()))) {
+    std::vector<uint8_t> bgra(static_cast<size_t>(stride) * h);
+    if (FAILED(converter->CopyPixels(nullptr, stride, static_cast<UINT>(bgra.size()), bgra.data()))) {
         return false;
+    }
+    std::vector<uint8_t> pixels(bgra.size());
+    for (size_t i = 0; i + 3 < bgra.size(); i += 4) {
+        pixels[i + 0] = bgra[i + 2];
+        pixels[i + 1] = bgra[i + 1];
+        pixels[i + 2] = bgra[i + 0];
+        pixels[i + 3] = bgra[i + 3];
     }
 
     static std::atomic<uint64_t> g_next_cache_id{1};
@@ -882,6 +926,7 @@ bool decode_image_bytes_rgba(std::span<const uint8_t> bytes, RgbaImageBuffer &ou
     out.stride = stride;
     out.pixels = std::move(pixels);
     out.cache_id = g_next_cache_id.fetch_add(1, std::memory_order_relaxed);
+    promote_wiped_alpha(out);
     return true;
 #elif defined(ZLAF_HAS_GDK_PIXBUF)
     GdkPixbufLoader *loader = gdk_pixbuf_loader_new();
@@ -945,6 +990,7 @@ bool decode_image_bytes_rgba(std::span<const uint8_t> bytes, RgbaImageBuffer &ou
     out.stride = stride;
     out.pixels = std::move(pixels);
     out.cache_id = g_next_cache_id.fetch_add(1, std::memory_order_relaxed);
+    promote_wiped_alpha(out);
     return true;
 #else
     (void)img_span;

@@ -10,7 +10,7 @@ while [ "$i" -lt "$n" ]; do
         --qt-preview)
             ;;
         --classic)
-            echo "This native C++23 Ultimate++ build does not support the retired Python/Tk classic UI." >&2
+            echo "This native C++23 Slint build does not support the retired Python/Tk classic UI." >&2
             exit 2
             ;;
         --self-test|--first-run-setup|--no-glass|--software-render|--dump-screenshots|--demo-track)

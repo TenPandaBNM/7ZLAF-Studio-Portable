@@ -5,8 +5,8 @@ option(ZLAF_BUILD_CLI "Build standalone 7zlaf-cli native executable" ON)
 option(ZLAF_BUILD_GUI "Build standalone C++23 7ZLAF-Studio desktop GUI" ON)
 option(ZLAF_BUILD_TESTS "Build native C++23 CTest verification suite" ON)
 option(ZLAF_USE_SYSTEM_LZMA "Prefer system-installed liblzma before FetchContent" OFF)
-set(ZLAF_STUDIO_UI "auto" CACHE STRING "Desktop Studio UI frontend: auto, upp, qt, or win32")
-set_property(CACHE ZLAF_STUDIO_UI PROPERTY STRINGS auto upp qt win32)
+set(ZLAF_STUDIO_UI "auto" CACHE STRING "Desktop Studio UI frontend: auto, slint, qt, or win32")
+set_property(CACHE ZLAF_STUDIO_UI PROPERTY STRINGS auto slint qt win32)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -183,6 +183,8 @@ if(ZLAF_BUILD_CLI)
     else()
         target_compile_options(7zlaf-cli PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
     endif()
+    # Phase 5.3: playback harness aliases the CLI (--headless-playback-test / --sink null).
+    add_custom_target(7zlaf-playback-harness DEPENDS 7zlaf-cli)
 endif()
 
 # Toolkit-free C++23 Studio domain logic & OS platform bridges (built whenever GUI or Tests are enabled)
@@ -195,6 +197,7 @@ if((ZLAF_BUILD_GUI OR ZLAF_BUILD_TESTS) AND NOT ANDROID)
         apps/studio/logic/studio_encoder_log.cpp
         apps/studio/logic/aero_backdrop_renderer.cpp
         apps/studio/logic/studio_player.cpp
+        apps/studio/logic/studio_cd_rip.cpp
     )
     target_include_directories(zlaf_studio_logic PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -241,10 +244,13 @@ if((ZLAF_BUILD_GUI OR ZLAF_BUILD_TESTS) AND NOT ANDROID)
             pkg_check_modules(ZLAF_GDK_PIXBUF QUIET gdk-pixbuf-2.0)
         endif()
         if(ZLAF_GDK_PIXBUF_FOUND)
+            message(STATUS "Linux studio artwork decode: gdk-pixbuf-2.0")
             target_include_directories(zlaf_studio_platform SYSTEM PRIVATE ${ZLAF_GDK_PIXBUF_INCLUDE_DIRS})
             target_compile_definitions(zlaf_studio_platform PRIVATE ZLAF_HAS_GDK_PIXBUF=1)
             target_link_libraries(zlaf_studio_platform PUBLIC ${ZLAF_GDK_PIXBUF_LIBRARIES})
             target_link_directories(zlaf_studio_platform PUBLIC ${ZLAF_GDK_PIXBUF_LIBRARY_DIRS})
+        else()
+            message(WARNING "gdk-pixbuf-2.0 not found; Linux cover-art decode (and --self-test) will fail. Install libgdk-pixbuf2.0-dev.")
         endif()
         target_compile_options(zlaf_studio_platform PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
     endif()
@@ -253,24 +259,38 @@ endif()
 if(ZLAF_BUILD_GUI AND NOT ANDROID)
     string(TOLOWER "${ZLAF_STUDIO_UI}" ZLAF_EFF_STUDIO_UI)
     if(ZLAF_EFF_STUDIO_UI STREQUAL "auto")
-        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/upp/uppsrc/CtrlLib/CtrlLib.upp" AND
-           EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/studio/upp/zlaf_upp_main.cpp")
-            set(ZLAF_EFF_STUDIO_UI "upp")
-        else()
-            find_package(Qt6 COMPONENTS Widgets QUIET)
-            if(Qt6Widgets_FOUND)
-                set(ZLAF_EFF_STUDIO_UI "qt")
-            elseif(WIN32)
-                set(ZLAF_EFF_STUDIO_UI "win32")
+        # Prefer Slint (ADR-002) when package or FetchContent prerequisites are available.
+        set(_zlaf_slint_ready FALSE)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/studio/slint/zlaf_slint_main.cpp" AND
+           EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/studio/slint/studio_shell.slint")
+            find_package(Slint QUIET)
+            if(Slint_FOUND)
+                set(_zlaf_slint_ready TRUE)
             else()
-                message(FATAL_ERROR "Neither vendored Ultimate++ nor Qt6Widgets was found.")
+                find_program(_zlaf_auto_rustc rustc)
+                find_program(_zlaf_auto_cargo cargo)
+                if(_zlaf_auto_rustc AND _zlaf_auto_cargo)
+                    set(_zlaf_slint_ready TRUE)
+                endif()
             endif()
         endif()
+        if(_zlaf_slint_ready)
+            set(ZLAF_EFF_STUDIO_UI "slint")
+        else()
+            message(FATAL_ERROR
+                "ZLAF_STUDIO_UI=auto requires Slint (installed package via find_package(Slint), or rustc+cargo "
+                "for FetchContent). Install Rust from https://rustup.rs/ or set CMAKE_PREFIX_PATH to a Slint "
+                "install. Optional dual-track: -DZLAF_STUDIO_UI=qt or win32.")
+        endif()
+    endif()
+    if(ZLAF_EFF_STUDIO_UI STREQUAL "upp")
+        message(FATAL_ERROR
+            "ZLAF_STUDIO_UI=upp has been removed. Ultimate++ is retired; use slint (default) or qt/win32.")
     endif()
     message(STATUS "Selected 7ZLAF Studio UI frontend: ${ZLAF_EFF_STUDIO_UI} (from ZLAF_STUDIO_UI=${ZLAF_STUDIO_UI})")
 
-    if(ZLAF_EFF_STUDIO_UI STREQUAL "upp")
-        include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/UppGui.cmake")
+    if(ZLAF_EFF_STUDIO_UI STREQUAL "slint")
+        include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/SlintGui.cmake")
     elseif(ZLAF_EFF_STUDIO_UI STREQUAL "qt")
         find_package(Qt6 COMPONENTS Widgets REQUIRED)
         message(STATUS "Building Studio against Qt ${Qt6_VERSION}")
@@ -400,8 +420,16 @@ if(ZLAF_BUILD_TESTS)
 
     if(TARGET 7ZLAF-Studio AND NOT ZLAF_EFF_STUDIO_UI STREQUAL "win32")
         add_test(NAME test_7zlaf_studio_gui COMMAND 7ZLAF-Studio --self-test)
+        # Changelog / license assets live under the source tree; CTest's default
+        # cwd is the build dir, so pin WORKING_DIRECTORY for asset discovery.
+        set_tests_properties(test_7zlaf_studio_gui PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        )
     elseif(TARGET 7zlaf-studio)
         add_test(NAME test_7zlaf_studio_gui COMMAND 7zlaf-studio --self-test)
+        set_tests_properties(test_7zlaf_studio_gui PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        )
     endif()
 endif()
 
@@ -471,13 +499,17 @@ elseif(UNIX AND NOT APPLE AND NOT ANDROID)
     )
     install(FILES
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/liblzma-COPYING.0BSD.txt"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/UltimatePP-BSD-2-Clause.txt"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/lfreist-hwinfo-MIT.txt"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/SVGRepo-Orchid-MIT.txt"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/hwinfo/PCI-IDS-LICENSE.txt"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/com.github.TenPandaBNM.ZLAFStudio"
     )
-    if(ZLAF_EFF_STUDIO_UI STREQUAL "qt")
+    if(ZLAF_EFF_STUDIO_UI STREQUAL "slint")
+        install(FILES
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/Slint-Royalty-Free-2.0.txt"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/com.github.TenPandaBNM.ZLAFStudio"
+        )
+    elseif(ZLAF_EFF_STUDIO_UI STREQUAL "qt")
         install(FILES
             "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/LGPL-3.0.txt"
             "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/GPL-3.0.txt"
