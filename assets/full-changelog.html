@@ -2,6 +2,12 @@
 <h1>7ZLAF Studio - Full change log</h1>
 <h2>Release candidate and Experimental Qt preview test builds</h2>
 <p>Release candidate and historical preview notes describe each build at that stage; hardware acceptance items remain noted explicitly.</p>
+<h3>0.0.6.1-beta8</h3><ul>
+<li>Workspace album-art backdrop: removes the root-level whole-window 96 px ambient wash so the top title bar, secondary tab strip, left navigation sidebar, and bottom transport dock stay clean of album-art bleed, and renders a 512 px soft-focus cover-art backdrop (stride-safe 3-pass separable box blur with alpha-weighted transparent-pixel fill and neutral zero-alpha fallback) plus a palette-reactive scrim gradient inside the inner workspace behind frosted cards while keeping recessed data and input wells legible.</li>
+<li>Appearance blur controls &amp; retheme independence: adds a Blurred album art background toggle (appearance/blurred_album_art_background, default on) above Simulated background blur (glass/blur, 0-24 px, 80 ms live-state debounced), with forced track-change backdrop cache invalidation and unconditional dynamic cover-art colour retheming.</li>
+<li>Cleanup utilities &amp; Discogs disclosures: ships the elevated 7ZLAF-Studio-Uninstall.exe Windows MSI cleanup utility and 7ZLAF-Studio-Uninstall.sh Linux AppImage/Flatpak cleanup script alongside Discogs API attribution and non-affiliation disclosures.</li>
+<li>Synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta8 (MSI ProductVersion 0.6.16).</li>
+</ul>
 <h3>0.0.6.1-beta7</h3><ul>
 <li>Linux file pickers: Add audio files, Add folder, and every Browse... / save button now open zenity, kdialog, or yad/qarma choosers on a worker thread with case-insensitive extension filters (previously no-ops on Linux).</li>
 <li>Window transparency: Transparent window (Aero alpha) and Window opacity (40-100%) apply live to the Studio and Mini player windows, Windows Mica is requested through DWM, composited Linux sessions get a translucent surface, and Simulated edge refraction drives the glass card borders.</li>
@@ -104,7 +110,7 @@
 <li>Added native Wayland review packages and an AppImage, window transparency, the About dialog, and appearance fixes.</li>
 <li>These builds were experimental and did not connect the preview media controls.</li>
 </ul>
-<p>Master build source: 2f355a5fbf9a87e453ed4693728177a0d6ff6899<br>Commit date: 2026-12-17T01:39:26Z</p>
+<p>Master build source: 12645ccf3b9104061c0f67845dcc5941249acc3f<br>Commit date: 2026-12-17T21:11:14Z</p>
 <p>Release notes and benchmarks reproduced from master. These describe the production player, not features connected in the experimental Qt preview.</p>
 <h2>Windows and Linux release history</h2>
 <h3>v5.37 - Bit-Perfect S16_LE 44.1kHz Audio CD Playback Unified Into Main File Player UI</h3>

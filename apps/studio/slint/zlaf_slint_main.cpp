@@ -4,6 +4,7 @@
 #include "logic/studio_cd_rip.hpp"
 #include "logic/studio_diagnostics.hpp"
 #include "logic/studio_encoder_log.hpp"
+#include "logic/studio_image_blur.hpp"
 #include "logic/studio_json.hpp"
 #include "logic/studio_track_readout.hpp"
 #include "platform/linux_platform_bridge.hpp"
@@ -574,10 +575,40 @@ struct NowPlayingArtwork {
     bool allow_online = false;
     bool suppress_theme = false;
     ArtTint tint;
+    zlaf::studio::RgbaImageBuffer art_rgba;
+    int backdrop_blur_px = -1;
+    bool backdrop_enabled = true;
     zlaf::studio::UiDispatcher *dispatcher = nullptr;
     std::shared_ptr<OnlineCoverCache> online = std::make_shared<OnlineCoverCache>();
     std::shared_ptr<std::atomic<bool>> session_alive = std::make_shared<std::atomic<bool>>(true);
     std::function<void()> on_ready;
+
+    void refresh_main_backdrop(
+        zlaf::slint_ui::StudioShell &ui,
+        bool enabled,
+        int blur_px,
+        bool force = false
+    ) {
+        const int clamped_blur = std::clamp(blur_px, 0, 24);
+        if (!force && !art_rgba.pixels.empty() &&
+            enabled == backdrop_enabled && clamped_blur == backdrop_blur_px) {
+            return;
+        }
+        backdrop_enabled = enabled;
+        backdrop_blur_px = clamped_blur;
+        if (enabled && !art_rgba.pixels.empty()) {
+            const slint::Image blurred =
+                image_from_rgba(zlaf::studio::soft_blur_backdrop(art_rgba, clamped_blur));
+            if (blurred.size().width > 0 && blurred.size().height > 0) {
+                ui.set_main_art_backdrop(blurred);
+                ui.set_main_has_art_backdrop(true);
+                ui.invoke_sync_art_backdrop_visible();
+                return;
+            }
+        }
+        ui.set_main_has_art_backdrop(false);
+        ui.invoke_sync_art_backdrop_visible();
+    }
 
     void ensure_fallback() {
         if (fallback_ready) {
@@ -669,8 +700,12 @@ struct NowPlayingArtwork {
         if (!player.has_loaded_track()) {
             if (cache_key != "#none") {
                 cache_key = "#none";
+                art_rgba = {};
+                backdrop_blur_px = -1;
                 publish(ui, fallback);
                 ui.set_now_playing_has_ambient(false);
+                ui.set_main_has_art_backdrop(false);
+                ui.invoke_sync_art_backdrop_visible();
                 clear_tint(ui);
             }
             return;
@@ -750,6 +785,9 @@ struct NowPlayingArtwork {
             } else {
                 clear_tint(ui);
             }
+            art_rgba = std::move(decoded_rgba);
+            backdrop_blur_px = -1;
+            refresh_main_backdrop(ui, ui.get_album_art_background(), ui.get_glass_blur(), true);
             if (cover_fetch == CoverFetch::Hit) {
                 ui.set_activity_text(slint::SharedString("Cover art loaded from online lookup."));
             }
@@ -763,8 +801,12 @@ struct NowPlayingArtwork {
                     "Album artwork could not be decoded; using the default artwork."
                 ));
             }
+            art_rgba = {};
+            backdrop_blur_px = -1;
             publish(ui, fallback);
             ui.set_now_playing_has_ambient(false);
+            ui.set_main_has_art_backdrop(false);
+            ui.invoke_sync_art_backdrop_visible();
             clear_tint(ui);
         }
     }
@@ -2248,9 +2290,9 @@ int self_test_beta7(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
         std::fprintf(stderr, "SELF-TEST FAILED: %s\n", msg);
         return 1;
     };
-    if (std::string_view(zlaf::studio::kStudioVersion) != "0.0.6.1-beta7" ||
-        std::string_view(zlaf_version_string()) != "0.0.6.1-beta7") {
-        return fail("version identity is not 0.0.6.1-beta7");
+    if (std::string_view(zlaf::studio::kStudioVersion) != "0.0.6.1-beta8" ||
+        std::string_view(zlaf_version_string()) != "0.0.6.1-beta8") {
+        return fail("version identity is not 0.0.6.1-beta8");
     }
 
     const auto settings_path = dir / "beta7_settings.json";
@@ -2262,6 +2304,8 @@ int self_test_beta7(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
         a.glass_intensity_percent = 200;
         a.edge_refraction_percent = 33;
         a.aero_glass = false;
+        a.album_art_background = false;
+        a.background_blur_px = 19;
         model.set_appearance(a);
         model.set_diagnostics({true, true});
     }
@@ -2269,8 +2313,16 @@ int self_test_beta7(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
         zlaf::slint_bridge::ShellModel reloaded(settings_path, false);
         const auto a = reloaded.appearance();
         if (!a.transparent_window || a.window_opacity_percent != 40 || a.glass_intensity_percent != 95 ||
-            a.edge_refraction_percent != 33 || a.aero_glass) {
-            return fail("Appearance transparency settings did not round-trip with [40, 100] clamping");
+            a.edge_refraction_percent != 33 || a.aero_glass || a.album_art_background ||
+            a.background_blur_px != 19 ||
+            reloaded.store.get_bool("appearance/blurred_album_art_background", true)) {
+            return fail("Appearance transparency/blur settings did not round-trip");
+        }
+        reloaded.set_appearance(zlaf::slint_bridge::AppearanceSettings{});
+        zlaf::slint_bridge::ShellModel after_reset(settings_path, false);
+        const auto def_a = after_reset.appearance();
+        if (!def_a.album_art_background || def_a.background_blur_px != 8) {
+            return fail("Reset-all did not restore album_art_background=true and background_blur_px=8");
         }
         const auto d = reloaded.diagnostics();
         if (!d.verbose || !d.auto_export || !reloaded.store.get_bool("placeholders/verbose_logging_var", false)) {
@@ -2497,7 +2549,7 @@ int run_slint_self_test() {
         return scan;
     };
     const ReleaseScan changelog_scan = scan_releases(ui->get_changelog_notes());
-    if (changelog_scan.rows < 50 || changelog_scan.first_heading != "0.0.6.1-beta7" ||
+    if (changelog_scan.rows < 50 || changelog_scan.first_heading != "0.0.6.1-beta8" ||
         changelog_scan.sections < 2 || !changelog_scan.has_rc1 || !changelog_scan.has_slint_parity ||
         !changelog_scan.has_classic_benchmark || changelog_scan.duplicated_title) {
         std::fprintf(stderr, "SELF-TEST FAILED: full change log releases were not loaded (rows=%zu first='%s')\n",
@@ -2519,7 +2571,7 @@ int run_slint_self_test() {
         return 1;
     }
     const ReleaseScan about_scan = scan_releases(ui->get_about_history());
-    if (about_scan.rows < 8 || about_scan.first_heading != "0.0.6.1-beta7" || !about_scan.has_rc1 ||
+    if (about_scan.rows < 8 || about_scan.first_heading != "0.0.6.1-beta8" || !about_scan.has_rc1 ||
         about_scan.stale_upp) {
         std::fprintf(stderr, "SELF-TEST FAILED: About release history (rows=%zu first='%s')\n",
                      about_scan.rows, about_scan.first_heading.c_str());
@@ -3055,6 +3107,102 @@ int run_slint_self_test() {
         std::fprintf(stderr, "SELF-TEST FAILED: base theme did not clear the art tint\n");
         return 1;
     }
+    {
+        /* Beta 8 workspace blurred album-art backdrop: 512px fidelity, blur_px==0 fast path,
+         * track-change forced cache invalidation, and dynamic colour retheme independence. */
+        zlaf::studio::RgbaImageBuffer amber;
+        amber.width = 800;
+        amber.height = 600;
+        amber.stride = amber.width * 4u;
+        amber.pixels.resize(static_cast<size_t>(amber.stride) * amber.height);
+        for (uint32_t y = 0; y < amber.height; ++y) {
+            uint8_t *row = amber.pixels.data() + static_cast<size_t>(y) * amber.stride;
+            for (uint32_t x = 0; x < amber.width; ++x) {
+                row[x * 4u + 0] = static_cast<uint8_t>(210 + (x % 36));
+                row[x * 4u + 1] = static_cast<uint8_t>(128 + (y % 40));
+                row[x * 4u + 2] = 36;
+                row[x * 4u + 3] = 255;
+            }
+        }
+        const ArtTint amber_tint = sample_art_tint(amber);
+        if (!amber_tint.valid) {
+            std::fprintf(stderr, "SELF-TEST FAILED: synthetic 800x600 amber cover tint invalid\n");
+            return 1;
+        }
+        paint_art_tint(*ui, amber_tint, true);
+
+        NowPlayingArtwork art_check;
+        art_check.tint = amber_tint;
+        art_check.art_rgba = amber;
+        ui->set_album_art_background(true);
+        ui->set_glass_blur(8);
+        art_check.refresh_main_backdrop(*ui, true, 8, true);
+        if (!ui->get_main_has_art_backdrop() || !ui->get_art_backdrop_visible() ||
+            ui->get_main_art_backdrop().size().width != 512 ||
+            ui->get_main_art_backdrop().size().height != 384 ||
+            !ui->get_dynamic_palette_on()) {
+            std::fprintf(
+                stderr,
+                "SELF-TEST FAILED: 800x600 backdrop publish expected 512x384 + dynamic tint (got %ux%u)\n",
+                ui->get_main_art_backdrop().size().width,
+                ui->get_main_art_backdrop().size().height
+            );
+            return 1;
+        }
+
+        /* blur_px == 0 fast path */
+        ui->set_glass_blur(0);
+        art_check.refresh_main_backdrop(*ui, true, 0);
+        if (!ui->get_main_has_art_backdrop() || !ui->get_art_backdrop_visible() ||
+            ui->get_main_art_backdrop().size().width != 512 ||
+            ui->get_main_art_backdrop().size().height != 384) {
+            std::fprintf(stderr, "SELF-TEST FAILED: blur_px == 0 fast path failed\n");
+            return 1;
+        }
+
+        /* Toggle album_art_background off: backdrop hides while dynamic colour tint stays active */
+        ui->set_album_art_background(false);
+        art_check.refresh_main_backdrop(*ui, false, 0);
+        if (ui->get_main_has_art_backdrop() || ui->get_art_backdrop_visible() ||
+            !ui->get_dynamic_palette_on()) {
+            std::fprintf(
+                stderr,
+                "SELF-TEST FAILED: disabling album_art_background must hide backdrop while preserving dynamic tint\n"
+            );
+            return 1;
+        }
+
+        /* Track-to-track transition with identical settings (true, 8) + forced cache invalidation */
+        zlaf::studio::RgbaImageBuffer cyan_portrait;
+        cyan_portrait.width = 600;
+        cyan_portrait.height = 800;
+        cyan_portrait.stride = cyan_portrait.width * 4u;
+        cyan_portrait.pixels.resize(static_cast<size_t>(cyan_portrait.stride) * cyan_portrait.height);
+        for (size_t i = 0; i + 3 < cyan_portrait.pixels.size(); i += 4) {
+            cyan_portrait.pixels[i + 0] = 32;
+            cyan_portrait.pixels[i + 1] = 176;
+            cyan_portrait.pixels[i + 2] = 224;
+            cyan_portrait.pixels[i + 3] = 255;
+        }
+        ui->set_album_art_background(true);
+        ui->set_glass_blur(8);
+        art_check.refresh_main_backdrop(*ui, true, 8);
+        art_check.art_rgba = std::move(cyan_portrait);
+        art_check.backdrop_blur_px = -1;
+        art_check.refresh_main_backdrop(*ui, true, 8, true);
+        if (!ui->get_main_has_art_backdrop() ||
+            ui->get_main_art_backdrop().size().width != 384 ||
+            ui->get_main_art_backdrop().size().height != 512) {
+            std::fprintf(stderr, "SELF-TEST FAILED: forced track-change backdrop invalidation failed\n");
+            return 1;
+        }
+
+        ui->set_main_has_art_backdrop(false);
+        ui->set_album_art_background(true);
+        ui->set_glass_blur(8);
+        ui->invoke_sync_art_backdrop_visible();
+        ui->invoke_apply_color_theme(slint::SharedString("dark"));
+    }
     ui->set_now_playing_artwork(cover);
     ui->set_now_playing_has_artwork(true);
     if (!ui->get_now_playing_has_artwork() || ui->get_now_playing_artwork().size().width != 2) {
@@ -3338,6 +3486,7 @@ zlaf::slint_bridge::AppearanceSettings appearance_from_ui(const zlaf::slint_ui::
     a.window_opacity_percent = ui.get_glass_opacity_percent();
     a.light_shafts = ui.get_shafts_enabled();
     a.shaft_intensity_percent = ui.get_shaft_strength_percent();
+    a.album_art_background = ui.get_album_art_background();
     a.background_blur_px = ui.get_glass_blur();
     a.edge_refraction_percent = ui.get_glass_edges_percent();
     a.aero_glass = ui.get_aero_glass_enabled();
@@ -3352,10 +3501,12 @@ void appearance_to_ui(zlaf::slint_ui::StudioShell &ui, const zlaf::slint_bridge:
     ui.set_glass_opacity_percent(a.window_opacity_percent);
     ui.set_shafts_enabled(a.light_shafts);
     ui.set_shaft_strength_percent(a.shaft_intensity_percent);
+    ui.set_album_art_background(a.album_art_background);
     ui.set_glass_blur(a.background_blur_px);
     ui.set_glass_edges_percent(a.edge_refraction_percent);
     ui.set_aero_glass_enabled(a.aero_glass);
     ui.set_aero_glass_intensity(a.glass_intensity_percent);
+    ui.invoke_sync_art_backdrop_visible();
 }
 
 /**
@@ -4048,8 +4199,12 @@ void sync_mini_player(
 }
 
 int run_interactive(int /*argc*/, char ** /*argv*/) {
-    const auto settings_path = zlaf::studio::SettingsStore::resolve_default_settings_path();
-    zlaf::slint_bridge::ShellModel model(settings_path, true);
+    const char *override_settings = std::getenv("ZLAF_SCREENSHOT_SETTINGS");
+    const bool isolated_settings = (override_settings != nullptr && override_settings[0] != '\0');
+    const auto settings_path = isolated_settings
+                                   ? zlaf::studio::u8_to_path(override_settings)
+                                   : zlaf::studio::SettingsStore::resolve_default_settings_path();
+    zlaf::slint_bridge::ShellModel model(settings_path, !isolated_settings);
     model.status = "Ready — add audio files, then double-click a queued track to play.";
 
     zlaf::slint_bridge::SlintUiDispatcher dispatcher;
@@ -4169,12 +4324,30 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         }
     };
     apply_appearance_hook = apply_appearance_now;
+    slint::Timer blur_debounce_timer;
     auto persist_appearance = [&]() {
         const auto before = model.appearance();
         auto now = appearance_from_ui(*ui);
         model.set_appearance(now);
         appearance_to_ui(*ui, now);
         apply_appearance_now();
+        if (before.album_art_background != now.album_art_background) {
+            blur_debounce_timer.stop();
+            now_playing_art.refresh_main_backdrop(*ui, now.album_art_background, now.background_blur_px);
+        } else if (before.background_blur_px != now.background_blur_px) {
+            blur_debounce_timer.start(
+                slint::TimerMode::SingleShot,
+                std::chrono::milliseconds(80),
+                [&]() {
+                    const auto live = model.appearance();
+                    now_playing_art.refresh_main_backdrop(
+                        *ui,
+                        live.album_art_background,
+                        live.background_blur_px
+                    );
+                }
+            );
+        }
         if (before.aero_glass != now.aero_glass || before.transparent_window != now.transparent_window) {
             diagnostics.log_verbose(
                 "appearance",
@@ -4409,6 +4582,10 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         apply_appearance_now();
         ui->invoke_apply_color_theme(slint::SharedString("dark"));
         ui->invoke_apply_ui_scale_percent(0);
+        blur_debounce_timer.stop();
+        const auto defaults = model.appearance();
+        now_playing_art.refresh_main_backdrop(*ui, defaults.album_art_background, defaults.background_blur_px);
+        now_playing_art.reapply_theme(*ui);
         ui->set_status_text(slint::SharedString("Settings reset to defaults"));
     });
     ui->on_request_refresh_system_info([&]() {
@@ -5917,6 +6094,38 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     apply_appearance_now();
     // Optional first-paint navigation for screenshot / demos (WSLg cannot inject clicks).
     if (const char *shot = std::getenv("ZLAF_SCREENSHOT_PAGE")) {
+        if (const char *track_env = std::getenv("ZLAF_SCREENSHOT_TRACK");
+            track_env != nullptr && track_env[0] != '\0') {
+            std::vector<std::string> tracks;
+            std::string raw(track_env);
+            size_t pos = 0;
+            while (pos < raw.size()) {
+                const size_t sep = raw.find(';', pos);
+                const std::string one = zlaf::studio::trim_ascii(
+                    raw.substr(pos, sep == std::string::npos ? std::string::npos : sep - pos)
+                );
+                if (!one.empty()) {
+                    tracks.push_back(one);
+                }
+                if (sep == std::string::npos) break;
+                pos = sep + 1;
+            }
+            if (!tracks.empty() && queue.add_files(tracks) > 0) {
+                push_queue_to_ui(*ui, queue);
+                player.queue_changed();
+                player.set_volume_percent(0);
+                ui->set_volume_percent(0.0f);
+                ui->set_selected_track(0);
+                player.play_index(0);
+                if (const char *adv = std::getenv("ZLAF_SCREENSHOT_ADVANCE_NEXT");
+                    adv != nullptr && std::strcmp(adv, "1") == 0 && queue.items.size() >= 2) {
+                    slint::Timer::single_shot(std::chrono::milliseconds(650), [&]() {
+                        ui->set_selected_track(1);
+                        player.play_index(1);
+                    });
+                }
+            }
+        }
         const std::string page(shot);
         if (page == "settings") {
             ui->invoke_open_settings();
@@ -5965,6 +6174,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         }
     }
     slint::run_event_loop();
+    blur_debounce_timer.stop();
     ui_alive->store(false);
     if (now_playing_art.session_alive) now_playing_art.session_alive->store(false);
     if (model.diagnostics().auto_export) {

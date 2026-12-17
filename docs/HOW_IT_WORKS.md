@@ -41,7 +41,7 @@ The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studi
   - `tests/parity/`: `native_core.py` `ctypes` binding + `test_native_c_major.py` (frozen `fixtures/legacy_v0/`), `test_audit_artifacts.py`, `test_sync_changelog.py`, and `test_installer.py`.
   - `tests/playback_harness/`: Native `7zlaf-cli --headless-playback-test` null/default sink verification.
 - **`packaging/` — Platform Installers**
-  - `packaging/windows/`: WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`) outputting `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta7-x64.msi` (numeric MSI `ProductVersion` `0.6.15`).
+  - `packaging/windows/`: WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`) outputting `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta8-x64.msi` (numeric MSI `ProductVersion` `0.6.16`).
   - `packaging/linux/`: Native-Wayland Flatpak (compiled offline inside `org.kde.Sdk//6.11` with pre-staged `xz` `v5.8.5`) & AppImage scripts (`build_linux_flatpak.sh`, `build_linux_appimage.sh`, `linux-flatpak.yaml`).
 - **`android/` — Android Player (`0.0.0.5-a`, Kotlin + Jetpack Compose)**
   - Self-contained Gradle project with standard `android/gradle/libs.versions.toml`, pure-Kotlin `.7ZLAF` v1–v5 & `7ZART` decoders, pure-Kotlin `UncompressedAudioReader` (WAV/AIFF/CAF), and Android OS `MediaExtractor`/`MediaCodec` standard audio decoding (`0BSD` `org.tukaani:xz` + `Apache-2.0` AndroidX/Media3/Kotlin; zero FFmpegKit or copyleft native libraries).
@@ -126,9 +126,9 @@ Worker budgets query in-process `lfreist/hwinfo` logical CPUs (with OS fallback)
 
 ---
 
-## 7. Licensing Profile of the Native C++23 Build (`0.0.6.1-beta7`)
+## 7. Licensing Profile of the Native C++23 Build (`0.0.6.1-beta8`)
 
-| Component | License | Linkage in `7ZLAF-Studio` (`0.0.6.1-beta7`) |
+| Component | License | Linkage in `7ZLAF-Studio` (`0.0.6.1-beta8`) |
 |---|---|---|
 | `lib7zlaf` + `zlaf_studio_logic` + `zlaf_studio_platform` | `MIT` (first-party `LICENSE`; caveats in `NOTICE`) | In-process C11/C++23 (`7zlaf_core.dll` / `7zlaf_static`) |
 | Slint `1.x` (C++ API) | Royalty-Free Desktop 2.0 (AboutSlint required; app stays MIT) | Default ship Studio UI (`-DZLAF_STUDIO_UI=slint` / `auto`; may ship `slint*.dll` on Windows) |
@@ -153,8 +153,8 @@ python scripts/build.py --test
 # Cross-language C++23 <-> Python bit-exact parity & FFmpeg container tagger verification
 .\.windows-build-venv\Scripts\python.exe -m unittest discover -s tests/parity -p "test_*.py" -v
 
-# Package Windows x64 MSI (7ZLAF-Studio-0.0.6.1-beta7-x64.msi, numeric ProductVersion 0.6.15)
+# Package Windows x64 MSI (7ZLAF-Studio-0.0.6.1-beta8-x64.msi, numeric ProductVersion 0.6.16)
 cd packaging\windows
 .\build_msi.ps1
-.\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.1-beta7-x64.msi
+.\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.1-beta8-x64.msi
 ```

@@ -71,6 +71,21 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.6.1-beta8" date="2026-12-17" type="development">
+      <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1-beta8</url>
+      <description>
+        <p>
+          Beta 8 inner-workspace blurred album-art background and cleanup
+          utilities: soft-focus 512 px workspace cover-art backdrop with a
+          palette-bound scrim behind frosted cards while keeping outer shell
+          chrome clean, Blurred album art background toggle and 0-24 px
+          Simulated background blur slider with independent dynamic colour
+          retheming, Windows and Linux uninstall cleanup utilities, Discogs API
+          attribution disclosures, and synchronized desktop identity
+          (MSI ProductVersion 0.6.16).
+        </p>
+      </description>
+    </release>
     <release version="0.0.6.1-beta7" date="2026-12-17" type="development">
       <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1-beta7</url>
       <description>

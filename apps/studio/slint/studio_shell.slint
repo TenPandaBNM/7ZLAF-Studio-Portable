@@ -196,7 +196,7 @@ component TopTab inherits Rectangle {
 component PanelCard inherits Rectangle {
     in property <string> title;
     in property <length> body-spacing: 6px * Theme.ui-scale;
-    background: Theme.panel-bg.with-alpha(Theme.panel-alpha);
+    background: Theme.panel-bg.with-alpha(Theme.art-backdrop-visible ? min(Theme.panel-alpha, 0.76) : Theme.panel-alpha);
     border-radius: 4px;
     border-width: 1px;
     border-color: Theme.panel-border.mix(Theme.glass-highlight, 1.0 - Theme.edge-strength * 0.7);
@@ -873,7 +873,7 @@ export component StudioShell inherits Window {
     background: Theme.glass-chrome ? transparent : Theme.window-bg;
     default-font-size: 13px * Theme.ui-scale;
 
-    in-out property <string> version-label: "0.0.6.1-beta7";
+    in-out property <string> version-label: "0.0.6.1-beta8";
     in-out property <string> status-text: "Ready";
     in-out property <string> header-subtitle: "Parallel encoding, metadata/artwork lookup and CD WAV/7ZLAF ripping";
     in-out property <string> footer-status: "Windows taskbar thumbnail media controls connected.";
@@ -968,6 +968,10 @@ export component StudioShell inherits Window {
     in-out property <int> glass-opacity-percent: 94;
     in-out property <bool> shafts-enabled: true;
     in-out property <int> shaft-strength-percent: 55;
+    in-out property <bool> album-art-background: true;
+    in-out property <image> main-art-backdrop;
+    in-out property <bool> main-has-art-backdrop: false;
+    out property <bool> art-backdrop-visible: Theme.art-backdrop-visible;
     in-out property <int> glass-blur: 8;
     in-out property <int> glass-edges-percent: 60;
 
@@ -1159,6 +1163,14 @@ export component StudioShell inherits Window {
     callback color-theme-changed(string);
     callback request-install-xdg(bool);
     callback first-run-completed(bool);
+
+    public function sync-art-backdrop-visible() {
+        Theme.art-backdrop-visible = root.album-art-background && root.main-has-art-backdrop;
+    }
+
+    init => { root.sync-art-backdrop-visible(); }
+    changed album-art-background => { root.sync-art-backdrop-visible(); }
+    changed main-has-art-backdrop => { root.sync-art-backdrop-visible(); }
 
     public function go-to-page(index: int) {
         if index >= 0 && index < root.page-count {
@@ -1353,21 +1365,6 @@ export component StudioShell inherits Window {
         opacity: root.surface-opacity;
         background: Theme.window-bg.with-alpha(Theme.chrome-alpha);
 
-        if root.now-playing-has-ambient && !root.full-screen-active: Image {
-            x: -parent.width * 0.06;
-            y: -parent.height * 0.06;
-            width: parent.width * 1.12;
-            height: parent.height * 1.12;
-            source: root.now-playing-ambient;
-            image-fit: cover;
-            opacity: Theme.glass-chrome ? 0.35 : 1.0;
-        }
-        if root.now-playing-has-ambient && !root.full-screen-active: Rectangle {
-            width: 100%;
-            height: 100%;
-            background: Theme.art-scrim;
-        }
-
     VerticalBox {
         width: 100%;
         height: 100%;
@@ -1510,10 +1507,24 @@ export component StudioShell inherits Window {
                 vertical-stretch: 1;
                 clip: true;
 
+                if Theme.art-backdrop-visible: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.main-art-backdrop;
+                    image-fit: cover;
+                    opacity: (Theme.dark ? 0.62 : 0.42) * (Theme.glass-chrome ? 0.6 : 1.0);
+                }
+
+                if Theme.art-backdrop-visible: Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    background: @linear-gradient(180deg, Theme.backdrop-scrim-top, Theme.backdrop-scrim-bottom);
+                }
+
                 AeroBackdrop {
                     enabled: root.shafts-enabled;
                     strength: root.shaft-strength-percent * 0.01;
-                    watermark: root.current-page == 0 && !root.now-playing-has-ambient;
+                    watermark: root.current-page == 0 && !Theme.art-backdrop-visible;
                 }
 
                 if root.current-page == 0: Rectangle {
@@ -2952,8 +2963,34 @@ export component StudioShell inherits Window {
                                         CheckBox { text: "Windows 7-inspired light shafts"; checked <=> root.shafts-enabled; toggled => { root.settings-changed(); } }
                                         Text { text: "Light shaft intensity: " + root.shaft-strength-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
                                         DragSlider { minimum: 0; maximum: 100; value: root.shaft-strength-percent; changed(v) => { root.shaft-strength-percent = v; root.settings-changed(); } }
-                                        Text { text: "Simulated background blur: " + root.glass-blur + " px"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
-                                        DragSlider { minimum: 0; maximum: 24; value: root.glass-blur; changed(v) => { root.glass-blur = v; root.settings-changed(); } }
+                                        CheckBox {
+                                            text: "Blurred album art background";
+                                            checked <=> root.album-art-background;
+                                            toggled => {
+                                                root.sync-art-backdrop-visible();
+                                                root.settings-changed();
+                                            }
+                                        }
+                                        Text {
+                                            text: "Show current track artwork in soft focus behind workspace pages while keeping dynamic colour theming.";
+                                            color: Theme.text-muted;
+                                            font-size: 11px * Theme.ui-scale;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: "Simulated background blur: " + root.glass-blur + " px";
+                                            color: Theme.text-muted;
+                                            opacity: root.album-art-background ? 1.0 : 0.55;
+                                            font-size: 12px * Theme.ui-scale;
+                                        }
+                                        DragSlider {
+                                            minimum: 0;
+                                            maximum: 24;
+                                            value: root.glass-blur;
+                                            enabled: root.album-art-background;
+                                            opacity: root.album-art-background ? 1.0 : 0.55;
+                                            changed(v) => { root.glass-blur = v; root.settings-changed(); }
+                                        }
                                         Text { text: "Simulated edge refraction: " + root.glass-edges-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
                                         DragSlider { minimum: 0; maximum: 100; value: root.glass-edges-percent; changed(v) => { root.glass-edges-percent = v; root.settings-changed(); } }
                                         if root.show-linux-setup: VerticalBox {

@@ -119,6 +119,9 @@ export global Theme {
     // True while album art is recoloring chrome. Transport dock colors stay put.
     in-out property <bool> art-tinted: false;
     in-out property <color> art-scrim: #061018c0;
+    in-out property <bool> art-backdrop-visible: false;
+    out property <color> backdrop-scrim-top: Theme.content-bg.with-alpha(Theme.dark ? 0.38 : 0.55);
+    out property <color> backdrop-scrim-bottom: Theme.content-bg.with-alpha(Theme.dark ? 0.50 : 0.68);
 
     // Extra logical UI scale on top of Slint/OS scale-factor (1.0 = 100% / Auto).
     in-out property <float> ui-scale: 1.0;

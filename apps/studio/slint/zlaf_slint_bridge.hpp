@@ -78,6 +78,7 @@ struct AppearanceSettings {
     int window_opacity_percent = 94;   /* glass/opacity, [40, 100] */
     bool light_shafts = true;          /* glass/shafts */
     int shaft_intensity_percent = 55;  /* glass/shaft_strength, [0, 100] */
+    bool album_art_background = true;  /* appearance/blurred_album_art_background */
     int background_blur_px = 8;        /* glass/blur, [0, 24] */
     int edge_refraction_percent = 60;  /* glass/edges, [0, 100] */
     bool aero_glass = true;            /* appearance/aero_glass */
