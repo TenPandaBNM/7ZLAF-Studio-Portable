@@ -802,6 +802,25 @@ void test_phase3_hwinfo_benchmark_and_tls_guards() {
     /* NEW-M2: Backslash authority confusion (https://musicbrainz.org\@evil.example/...) MUST fail closed */
     CHECK(zlaf_https_get("https://musicbrainz.org\\@evil.example/ws/2/", 3000, &body, &body_len, &http_st, herr, sizeof(herr)) == ZLAF_ERR_INVALID_ARG,
           "reject backslash-authority URL host confusion");
+    /* Authorized GET (Discogs token header): credential only to a pinned host, never injectable */
+    {
+        const char *auth = "Discogs token=secretTOKEN123";
+        CHECK(zlaf_https_get_authorized("https://api.discogs.com/database/search?q=x", nullptr, auth, 3000,
+                                        &body, &body_len, &http_st, herr, sizeof(herr)) == ZLAF_ERR_INVALID_ARG,
+              "authorized GET requires a pinned host");
+        CHECK(zlaf_https_get_authorized("https://evil.example/database/search", "api.discogs.com", auth, 3000,
+                                        &body, &body_len, &http_st, herr, sizeof(herr)) == ZLAF_ERR_INVALID_ARG,
+              "authorized GET refuses a URL off the pinned host");
+        CHECK(std::strstr(herr, "secretTOKEN123") == nullptr, "authorized GET error text never echoes the credential");
+        CHECK(zlaf_https_get_authorized("http://api.discogs.com/releases/1", "api.discogs.com", auth, 3000,
+                                        &body, &body_len, &http_st, herr, sizeof(herr)) == ZLAF_ERR_INVALID_ARG,
+              "authorized GET rejects cleartext http://");
+        CHECK(zlaf_https_get_authorized("https://api.discogs.com/releases/1", "api.discogs.com",
+                                        "Discogs token=abc\r\nX-Injected: 1", 3000,
+                                        &body, &body_len, &http_st, herr, sizeof(herr)) == ZLAF_ERR_INVALID_ARG,
+              "authorized GET rejects CR/LF header injection");
+        CHECK(body == nullptr && body_len == 0, "authorized GET leaves no buffer on rejection");
+    }
     /* NEW-L2: zlaf_cd_compute_musicbrainz_discid must reject INT32_MAX + 150 signed overflow */
     {
         int32_t ov_lbas[100];

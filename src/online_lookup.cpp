@@ -407,10 +407,38 @@ int https_get_bytes(
     const char *pinned_host,
     const char *user_agent,
     bool apply_mb_caa_rate_limit,
+    const char *authorization,
     std::vector<uint8_t> &out_body,
     uint32_t &out_http_status,
     std::string &err_out
 );
+
+int https_get_bytes(
+    const char *https_url,
+    const char *accept_header,
+    uint32_t timeout_ms,
+    size_t max_bytes,
+    const char *pinned_host,
+    const char *user_agent,
+    bool apply_mb_caa_rate_limit,
+    std::vector<uint8_t> &out_body,
+    uint32_t &out_http_status,
+    std::string &err_out
+) {
+    return https_get_bytes(
+        https_url,
+        accept_header,
+        timeout_ms,
+        max_bytes,
+        pinned_host,
+        user_agent,
+        apply_mb_caa_rate_limit,
+        nullptr,
+        out_body,
+        out_http_status,
+        err_out
+    );
+}
 
 /* Compatibility overload for CTDB / callers that omit UA + MB rate-limit flags. */
 int https_get_bytes(
@@ -445,6 +473,7 @@ int https_get_bytes(
     const char *pinned_host,
     const char *user_agent,
     bool apply_mb_caa_rate_limit,
+    const char *authorization,
     std::vector<uint8_t> &out_body,
     uint32_t &out_http_status,
     std::string &err_out
@@ -456,6 +485,21 @@ int https_get_bytes(
     if (https_url == nullptr) {
         err_out = "Invalid HTTPS request arguments.";
         return ZLAF_ERR_INVALID_ARG;
+    }
+    const bool has_auth = authorization != nullptr && authorization[0] != '\0';
+    if (has_auth) {
+        // A credential is only ever sent to one pinned host, with redirects disabled below.
+        if (pinned_host == nullptr || pinned_host[0] == '\0') {
+            err_out = "Authorized HTTPS requests require a pinned host.";
+            return ZLAF_ERR_INVALID_ARG;
+        }
+        for (const char *p = authorization; *p != '\0'; ++p) {
+            const auto ch = static_cast<unsigned char>(*p);
+            if (ch < 0x20u || ch == 0x7fu) {
+                err_out = "Authorization value contains control characters.";
+                return ZLAF_ERR_INVALID_ARG;
+            }
+        }
     }
     if (!starts_with_https_scheme(https_url)) {
         err_out = "Refusing non-HTTPS URL (strict TLS certificate verification is mandatory).";
@@ -543,11 +587,16 @@ int https_get_bytes(
         return ZLAF_ERR_IO;
     }
 
-    DWORD redir_policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    DWORD redir_policy = has_auth
+        ? WINHTTP_OPTION_REDIRECT_POLICY_NEVER
+        : WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
     WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redir_policy, sizeof(redir_policy));
 
-    const std::string hdr_utf8 =
+    std::string hdr_utf8 =
         std::string("User-Agent: ") + ua + "\r\nAccept: " + eff_accept + "\r\n";
+    if (has_auth) {
+        hdr_utf8 += std::string("Authorization: ") + authorization + "\r\n";
+    }
     const std::wstring hdr_wide = utf8_to_wide(hdr_utf8.c_str());
 
     BOOL ok = WinHttpSendRequest(
@@ -694,14 +743,29 @@ int https_get_bytes(
     if (capi.slist_append && capi.slist_free_all) {
         const std::string accept_line = std::string("Accept: ") + eff_accept;
         hdr_list = capi.slist_append(hdr_list, accept_line.c_str());
+        if (hdr_list && has_auth) {
+            const std::string auth_line = std::string("Authorization: ") + authorization;
+            void *appended = capi.slist_append(hdr_list, auth_line.c_str());
+            if (appended) {
+                hdr_list = appended;
+            } else {
+                capi.slist_free_all(hdr_list);
+                hdr_list = nullptr;
+            }
+        }
         if (hdr_list) {
             capi.easy_setopt(curl, 10023 /* CURLOPT_HTTPHEADER */, hdr_list);
         }
     }
+    if (has_auth && !hdr_list) {
+        capi.easy_cleanup(curl);
+        err_out = "libcurl header list unavailable; refusing to send an authorized request without its credential.";
+        return ZLAF_ERR_IO;
+    }
 
     capi.easy_setopt(curl, 10002 /* CURLOPT_URL */, https_url);
     capi.easy_setopt(curl, 10018 /* CURLOPT_USERAGENT */, ua);
-    capi.easy_setopt(curl, 52    /* CURLOPT_FOLLOWLOCATION */, 1L);
+    capi.easy_setopt(curl, 52    /* CURLOPT_FOLLOWLOCATION */, has_auth ? 0L : 1L);
     capi.easy_setopt(curl, 68    /* CURLOPT_MAXREDIRS */, 5L);
     capi.easy_setopt(curl, 64    /* CURLOPT_SSL_VERIFYPEER */, 1L);
     capi.easy_setopt(curl, 81    /* CURLOPT_SSL_VERIFYHOST */, 2L);
@@ -758,6 +822,7 @@ int https_get_bytes(
     (void)eff_accept;
     (void)cap_bytes;
     (void)ua;
+    (void)has_auth;
     err_out = "HTTPS client is unavailable on this OS target.";
     return ZLAF_ERR_UNSUPPORTED;
 #endif
@@ -1362,6 +1427,58 @@ ZLAF_API int zlaf_https_get_mb_caa(
         timeout_ms,
         16u * 1024u * 1024u,
         nullptr,
+        body,
+        status,
+        err_msg
+    );
+    if (out_http_status) {
+        *out_http_status = status;
+    }
+    if (rc != ZLAF_OK) {
+        set_err(err_out, err_cap, err_msg);
+        return rc;
+    }
+    const int alloc_rc = zlaf::https_body_to_malloc(body, out_body, out_len);
+    if (alloc_rc != ZLAF_OK) {
+        set_err(err_out, err_cap, "Out of memory allocating HTTPS response buffer.");
+        return alloc_rc;
+    }
+    return ZLAF_OK;
+}
+
+ZLAF_API int zlaf_https_get_authorized(
+    const char *https_url,
+    const char *pinned_host,
+    const char *authorization,
+    uint32_t timeout_ms,
+    uint8_t **out_body,
+    size_t *out_len,
+    uint32_t *out_http_status,
+    char *err_out,
+    size_t err_cap
+) {
+    if (out_body) *out_body = nullptr;
+    if (out_len) *out_len = 0;
+    if (out_http_status) *out_http_status = 0;
+
+    if (https_url == nullptr || out_body == nullptr || out_len == nullptr ||
+        pinned_host == nullptr || pinned_host[0] == '\0') {
+        set_err(err_out, err_cap, "Invalid HTTPS request arguments.");
+        return ZLAF_ERR_INVALID_ARG;
+    }
+
+    std::vector<uint8_t> body;
+    uint32_t status = 0;
+    std::string err_msg;
+    const int rc = zlaf::https_get_bytes(
+        https_url,
+        "application/json, */*",
+        timeout_ms,
+        16u * 1024u * 1024u,
+        pinned_host,
+        nullptr,
+        false,
+        authorization,
         body,
         status,
         err_msg
