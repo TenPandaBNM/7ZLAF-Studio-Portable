@@ -5,8 +5,8 @@ Starting in `0.0.6.1-beta2-cpp` and enhanced in `0.0.6.1-beta7` (see [ADR-001](a
 - `CMakeLists.txt`, `cmake/SlintGui.cmake`, `include/`, `src/`, `apps/` — `lib7zlaf`, `zlaf_studio_logic` / `zlaf_studio_platform`, Slint (default) / optional Qt frontends, and `7zlaf-cli`
 - `assets/` — Icons (`7zlaf-studio.ico`, `7zlaf-studio-icon.png`, `7zlaf-studio-icon-512.png`), `default-album-art.png`, and `full-changelog.html`
 - `third_party/` — Vendored `lfreist/hwinfo` and license notices (including `Slint-Royalty-Free-2.0.txt`)
-- `packaging/windows/` — WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`)
-- `packaging/linux/` — Native-Wayland Flatpak & AppImage packaging (`build_linux_flatpak.sh`, `build_linux_appimage.sh`, `linux-flatpak.yaml`)
+- `packaging/windows/` — WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`) and the `uninstall/` cleanup utility (`7ZLAF-Studio-Uninstall.exe`)
+- `packaging/linux/` — Native-Wayland Flatpak & AppImage packaging (`build_linux_flatpak.sh`, `build_linux_appimage.sh`, `linux-flatpak.yaml`) and the `uninstall/` cleanup utility (`7ZLAF-Studio-Uninstall.sh`)
 - `scripts/build.py` — Unified CMake + Ninja + `hwinfo` (`--ui auto|slint|qt|win32`) builder and CTest runner
 
 Since `0.0.6.1-beta5`, Windows MSI, Linux Flatpak, and Linux AppImage installers package **only** the Slint Studio interface (Royalty-Free Desktop 2.0; no Qt DLLs in the Slint MSI). The legacy Tk/X11 UI, the separate `Qt Preview` shortcut, and Ultimate++ are retired. On Linux, `Add audio files`, `Add folder` and every `Browse...` button use `zenity`, `kdialog`, `yad` or `qarma`; install one of them (most desktops ship one) or type paths into the fields.
@@ -52,6 +52,18 @@ The interactive wizard walks through `WelcomeDlg` → `InstallDirDlg` → `Outpu
 
 See [packaging/windows/WINDOWS_BUILD.md](../packaging/windows/WINDOWS_BUILD.md).
 
+### Downgrading or clearing a broken install (`7ZLAF-Studio-Uninstall.exe`)
+
+Every 7ZLAF Studio MSI shares one `UpgradeCode`, so Windows Installer blocks installing an **older** MSI while a newer one is registered (*"A newer version of 7ZLAF Studio is already installed."*, `WIX_DOWNGRADE_DETECTED`). A failed or partial uninstall can leave that registration behind even when the app is gone. **Before downgrading, or when an install is blocked by leftovers, run `7ZLAF-Studio-Uninstall.exe` to fully clear 7ZLAF Studio**, then install the MSI you want.
+
+- Every Windows build ships it twice: as a release asset next to the MSI (`7ZLAF-Studio-Uninstall.exe`), and inside the MSI next to `7ZLAF-Studio.exe` in the install folder.
+- Run it as administrator (it requests UAC elevation). Use `--dry-run` to preview, `--yes` for unattended runs, `--purge` to also delete leftover files and saved installer preferences, and `--all-users` to clean other accounts' registrations.
+- It uninstalls all registered 7ZLAF Studio MSIs, then removes leftover Windows Installer registration for those products and the MSI `UpgradeCode`. It touches only 7ZLAF Studio entries, identified by `UpgradeCode`, or by product name plus the publisher `TenPandaBNM`.
+- Log: `%TEMP%\7zlaf-uninstall.log`. Exit code `0` = clean, `1` = failure, `3010` = clean after a restart.
+- It is a cleanup utility, not an installer: Windows releases remain **MSI-only** (no Burn `Setup.exe`).
+
+Details are in [WINDOWS_BUILD.md](../packaging/windows/WINDOWS_BUILD.md#cleanup-utility-7zlaf-studio-uninstallexe).
+
 ---
 
 ## Linux Build, Flatpak & AppImage (`0.0.6.1-beta7`)
@@ -66,3 +78,26 @@ To compile the native C11/C++23 + Slint Linux binaries (`build/7zlaf-studio` and
 Slint Studio builds target Wayland/X11 via the Slint/winit stack. On a **fresh Linux install** (when `settings.json` has no prior keys and `setup/initial_setup_completed` is unset), first-run setup still configures the default rip/conversion output folder, color theme, V6 encoder mode, CD auto-load and online HTTPS TOC lookup, and optional user `~/.local/share` `.desktop` + `.7ZLAF` MIME integration. Existing installations with saved `QSettings` or `settings.json` keys migrate without overwriting preferences.
 
 The `packaging/linux/build_linux_flatpak.sh` (targeting `org.freedesktop.Platform` `25.08` with the Rust SDK extension, Rust >= 1.95 for Slint; release builds use pre-staged `xz` `v5.8.5` and Slint `release/1`) and `packaging/linux/build_linux_appimage.sh` scripts package the native C11/C++23 `build/7zlaf-studio` and `build/7zlaf-cli` binaries along with the project `LICENSE.txt` (MIT), `NOTICE.txt` caveats, and third-party license notices (`Slint-Royalty-Free-2.0.txt`, `SVGRepo-Orchid-MIT.txt`, `liblzma-COPYING.0BSD.txt`, `lfreist-hwinfo-MIT.txt`, `PCI-IDS-LICENSE.txt`, and `pci.ids-source.txt`) into `packaging/linux/dist/7ZLAF-Studio-0.0.6.1-beta7-x86_64.flatpak` and `packaging/linux/dist/7ZLAF-Studio-0.0.6.1-beta7-x86_64.AppImage`. Retired `legacy/linux_portable/` and `legacy/archives/` binary trees have been removed from the branch; see [docs/licensing/LICENSE_REVIEW.md](licensing/LICENSE_REVIEW.md).
+
+### Uninstalling or clearing leftovers (`7ZLAF-Studio-Uninstall.sh`)
+
+`7ZLAF-Studio-Uninstall.sh` is the Linux counterpart of `7ZLAF-Studio-Uninstall.exe`. It removes 7ZLAF Studio from your account whether it came from the Flatpak, an AppImage, or both, and clears the menu entries and file associations that outlive a deleted AppImage.
+
+- Every Linux build ships it twice: as a release asset next to the AppImage and Flatpak (`7ZLAF-Studio-Uninstall.sh`), and inside the AppImage (`./7ZLAF-Studio-*.AppImage --uninstall [options]`). The Flatpak sandbox cannot uninstall itself, so Flatpak users run the release asset.
+- Run it as your normal user: `bash 7ZLAF-Studio-Uninstall.sh`. It lists what it found and asks before changing anything. Use `--dry-run` to preview, `--yes` for unattended runs, `--remove-appimages` and/or `--remove-settings` to also delete those, and `--purge` for both.
+- Log: `${TMPDIR:-/tmp}/7zlaf-uninstall.log`. Exit code `0` = clean, `1` = failure, `2` = bad arguments or no terminal to confirm on (use `--yes`).
+
+| Package | Removed by default | Removed only with `--purge` (or the specific flag) |
+|---|---|---|
+| Flatpak | `com.github.TenPandaBNM.ZLAFStudio` and its `.Locale`/`.Debug` extensions from the user and system installations, plus the `zlafstudio-origin` remote a bundle install creates | `~/.var/app/com.github.TenPandaBNM.ZLAFStudio` (`--remove-settings`) |
+| AppImage | Menu entries written by first-run setup, AppImageLauncher, Gear Lever or by hand (`~/.local/share/applications`, `~/Desktop`, `~/.config/autostart`, `/usr/local/share/applications`); the `.7ZLAF` MIME package; 7ZLAF Studio icons; 7ZLAF Studio lines in `mimeapps.list` | AppImages those menu entries start (anywhere under your home), `*7zlaf*.AppImage` in `~/Applications`, `~/AppImages`, `~/.local/bin`, `~/bin`, `/opt` and `/usr/local/bin`, and symlinks to them (`--remove-appimages`) |
+| Both | — | `~/.config/7zlaf` (`settings.json`), legacy `~/.config/7ZLAF Studio`, and `7zlaf`/`7ZLAF Studio`/`7zlaf-studio`/app-ID folders under `~/.local/share`, `~/.cache` and `~/.local/state` (`--remove-settings`) |
+
+Safety rules:
+
+- Flatpak refs must be exactly `com.github.TenPandaBNM.ZLAFStudio` or one of its `com.github.TenPandaBNM.ZLAFStudio.*` extensions. Shared runtimes such as `org.freedesktop.Platform` are kept; run `flatpak uninstall --unused` yourself if you want them gone. An origin remote is deleted only when no other app was installed from it.
+- A menu entry is removed only when it is identified as 7ZLAF Studio: its `Name`, `StartupWMClass` or `Icon` matches, or it launches a `*7zlaf*.AppImage`. A file that merely has "7zlaf" in its name is kept.
+- An AppImage is deleted only if it carries the AppImage ELF signature and lives under your home, `/opt` or `/usr/local`. Edited `mimeapps.list` files are backed up to `${TMPDIR:-/tmp}/7zlaf-uninstall-backup.*` first. Music and other output files are never touched.
+- The system Flatpak installation and files under `/opt` and `/usr/local` need root. Flatpak asks for your password, or you can run the tool with `sudo`, which still cleans the account that invoked `sudo`.
+
+Removing an AppImage's menu entry also removes the tool's record of where that AppImage lives. To delete a registered AppImage outside the folders listed above (for example `~/Downloads`), use `--purge` in the same run, or delete the file yourself; the tool prints its path under "Kept".

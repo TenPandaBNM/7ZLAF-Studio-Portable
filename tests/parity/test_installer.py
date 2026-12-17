@@ -27,6 +27,60 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
         self.assertIn('Type="Edit"', ui_wxs)
         self.assertNotIn('Event="SetTargetPath" Value="[OUTPUTDIRPROPERTY]"', ui_wxs)
 
+    def test_windows_uninstall_utility_is_elevated_wix_synced_and_shipped(self):
+        tool = self.REPO / "packaging" / "windows" / "uninstall"
+        manifest = self._require_file(tool / "zlaf_uninstall.manifest").read_text(encoding="utf-8")
+        tool_cmake = self._require_file(tool / "CMakeLists.txt").read_text(encoding="utf-8")
+        tool_cpp = self._require_file(tool / "zlaf_uninstall.cpp").read_text(encoding="utf-8")
+        root_cmake = self._require_file(self.REPO / "CMakeLists.txt").read_text(encoding="utf-8")
+        build_msi = self._require_file(self.REPO / "packaging" / "windows" / "build_msi.ps1").read_text(encoding="utf-8")
+        release = self._require_file(self.REPO / ".github" / "workflows" / "release-packages.yml").read_text(encoding="utf-8")
+
+        self.assertIn('level="requireAdministrator"', manifest)
+        self.assertIn("/MANIFESTUAC:NO", tool_cmake)
+        self.assertIn("add_subdirectory(packaging/windows/uninstall)", root_cmake)
+        # Codes are generated from the WiX sources, never duplicated in the tool.
+        self.assertIn("build_msi.wxs", tool_cmake)
+        self.assertIn("build_bundle.wxs", tool_cmake)
+        self.assertIn("<Package[^>]*UpgradeCode=", tool_cmake)
+        self.assertNotIn("6C9F0F19", tool_cpp)
+        self.assertNotIn("A7E4C2B1", tool_cpp)
+        self.assertIn("7zlaf-uninstall.log", tool_cpp)
+
+        self.assertIn("7ZLAF-Studio-Uninstall.exe", build_msi)
+        self.assertIn("7ZLAF-Studio-Uninstall.exe", release)
+        self.assertNotIn("Setup.exe", release)
+
+    def test_linux_uninstall_utility_is_flatpak_synced_and_shipped(self):
+        linux = self.REPO / "packaging" / "linux"
+        tool = self._require_file(linux / "uninstall" / "7ZLAF-Studio-Uninstall.sh").read_text(encoding="utf-8")
+        self._require_file(linux / "uninstall" / "test_uninstall.sh")
+        flatpak_yaml = self._require_file(linux / "linux-flatpak.yaml").read_text(encoding="utf-8")
+        build_appimage = self._require_file(linux / "build_linux_appimage.sh").read_text(encoding="utf-8")
+        apprun = self._require_file(linux / "appimage" / "AppRun").read_text(encoding="utf-8")
+        release = self._require_file(self.REPO / ".github" / "workflows" / "release-packages.yml").read_text(encoding="utf-8")
+        ci = self._require_file(self.REPO / ".github" / "workflows" / "ci-build-self-test.yml").read_text(encoding="utf-8")
+
+        app_id = re.search(r"^app-id:\s*(\S+)", flatpak_yaml, re.MULTILINE).group(1)
+        self.assertIn(f'readonly APP_ID="{app_id}"', tool)
+        version = re.search(r'readonly TOOL_VERSION="([^"]+)"', tool).group(1)
+        self.assertIn(f"7ZLAF-Studio-{version}-x86_64.AppImage", build_appimage)
+        for flag in ("--dry-run", "--yes", "--purge", "--remove-appimages", "--remove-settings"):
+            self.assertIn(flag, tool)
+        self.assertIn("7zlaf-uninstall.log", tool)
+        self.assertNotIn("\r\n", tool)
+
+        self.assertIn("uninstall/7ZLAF-Studio-Uninstall.sh", build_appimage)
+        self.assertIn("usr/bin/7zlaf-studio-uninstall", build_appimage)
+        self.assertIn("--uninstall", apprun)
+        self.assertIn("usr/bin/7zlaf-studio-uninstall", apprun)
+
+        self.assertIn("packaging/linux/dist/7ZLAF-Studio-Uninstall.sh", release)
+        self.assertIn("LINUX_UNINSTALL_FILE", release)
+        self.assertIn("test_uninstall.sh", release)
+        self.assertIn("test_uninstall.sh", ci)
+        self.assertNotIn("Setup.exe", release)
+
     def test_flatpak_manifest_builds_offline_with_pinned_xz_v585(self):
         flatpak_yaml = self._require_file(self.REPO / "packaging" / "linux" / "linux-flatpak.yaml").read_text(encoding="utf-8")
         flatpak_sh = self._require_file(self.REPO / "packaging" / "linux" / "build_linux_flatpak.sh").read_text(encoding="utf-8")

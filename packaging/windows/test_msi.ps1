@@ -182,6 +182,9 @@ $appExes = @($files | Where-Object { $_ -match '(^|\|)7ZLAF-Studio\.exe$' })
 Check ($appExes.Count -eq 1) "Expected single 7ZLAF-Studio.exe in MSI, found $($appExes.Count)"
 $cliExes = @($files | Where-Object { $_ -match '(^|\|)7zlaf-cli\.exe$' })
 Check ($cliExes.Count -eq 1) "Expected single 7zlaf-cli.exe in MSI (no duplicate from AppFiles), found $($cliExes.Count)"
+$uninstallExes = @($files | Where-Object { $_ -match '(^|\|)7ZLAF-Studio-Uninstall\.exe$' })
+Check ($uninstallExes.Count -eq 1) "Expected single 7ZLAF-Studio-Uninstall.exe cleanup utility in MSI, found $($uninstallExes.Count)"
+Check ([bool](-not ($files -match '(^|\|)[^|]*Setup\.exe$'))) 'Unexpected Burn Setup.exe inside the MSI payload'
 Check ([bool](-not ($files -match '(^|\|)7ZLAF Qt Preview\.exe$'))) 'Unexpected legacy 7ZLAF Qt Preview.exe in Windows installer'
 Check ([bool](-not ($files -match '(^|\|)(_tkinter\.pyd|tcl86t\.dll|tk86t\.dll|python3.*\.dll|Qt6VirtualKeyboard\.dll|dxcompiler\.dll|dxil\.dll)$'))) 'Unexpected Python, Tcl/Tk, GPL QtVirtualKeyboard, or DirectX shader compiler runtime bundled in native C++23 MSI'
 Check ([bool](-not ($files -match '(^|\|)qoffscreen\.dll$'))) 'Unexpected platforms\qoffscreen.dll in MSI payload (CI-only plugin)'

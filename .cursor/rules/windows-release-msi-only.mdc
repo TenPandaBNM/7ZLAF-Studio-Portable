@@ -11,8 +11,9 @@ When doing Windows release, packaging, `build_setup.ps1`, or uploading release a
 - **Do NOT** build, upload, recommend, or attach WiX Burn **Setup.exe** / `build_setup.ps1` bootstrapper artifacts to GitHub releases or packaging uploads.
 - Exception: only if the user **explicitly** asks for Setup.exe / Burn in **that** message.
 - Prefer documenting the **Microsoft Visual C++ 2015–2022 Redistributable (x64)** as a prerequisite for MSI users rather than chaining `VC_redist.x64.exe` via Burn.
+- `7ZLAF-Studio-Uninstall.exe` is the elevated **cleanup utility**, not an installer: it is required in every Windows build (inside the MSI and as a release asset beside it). Keep shipping it.
 
 ```text
-✅ GOOD: upload 7ZLAF-Studio-0.0.6.1-beta7-x64.msi (+ SHA256SUMS without Setup.exe)
+✅ GOOD: upload 7ZLAF-Studio-0.0.6.1-beta7-x64.msi + 7ZLAF-Studio-Uninstall.exe (+ SHA256SUMS without Setup.exe)
 ❌ BAD:  upload 7ZLAF-Studio-*-x64-Setup.exe or call it the recommended end-user installer
 ```
