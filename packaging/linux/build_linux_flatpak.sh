@@ -49,7 +49,7 @@ FLATPAK_BUILD="$BUILD_ROOT/flatpak-build"
 STATE_DIR="$BUILD_ROOT/flatpak-state"
 mkdir -p "$BUILD_ROOT"
 cd "$ROOT"
-FB_ARGS=(--force-clean --default-branch="$BRANCH" --state-dir="$STATE_DIR" --repo="$REPO")
+FB_ARGS=(--force-clean --default-branch="$BRANCH" --state-dir="$STATE_DIR" --repo="$REPO" --share=network)
 if [[ "${ZLAF_FLATPAK_USER:-0}" == "1" ]]; then
   FB_ARGS+=(--user)
 fi

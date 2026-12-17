@@ -61,18 +61,19 @@ modules:
 
   - name: zlaf-studio
     buildsystem: cmake-ninja
-    # Pre-stage xz v5.8.5 via Flatpak sources so CMake builds offline without --share=network.
+    # Pre-stage xz + Slint; allow network so Slint's nested Corrosion FetchContent can populate.
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
       - -DZLAF_STUDIO_UI=slint
       - -DZLAF_USE_SYSTEM_LZMA=OFF
-      - -DFETCHCONTENT_FULLY_DISCONNECTED=ON
       - -DFETCHCONTENT_SOURCE_DIR_SLINT=/run/build/zlaf-studio/external/slint
       - -DZLAF_BUILD_TESTS=OFF
     build-options:
       append-path: /usr/lib/sdk/rust-stable/bin
       env:
         CARGO_HOME: /run/build/zlaf-studio/cargo
+        # Ensure cargo/git fetches for Corrosion & Slint crates work inside the SDK.
+        CARGO_NET_OFFLINE: "false"
     post-install:
       - |
         src_root="."
