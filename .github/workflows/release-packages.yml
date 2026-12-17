@@ -207,6 +207,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle*
+            android/**/gradle-wrapper.properties
+            android/gradle/libs.versions.toml
+            android/gradle.properties
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -215,9 +221,17 @@ jobs:
 
       - name: Run Android unit tests & assemble named APK
         working-directory: android
+        shell: bash
         run: |
           chmod +x ./gradlew
-          ./gradlew testDebugUnitTest copyNamedDebugApk --no-daemon
+          for attempt in 1 2; do
+            if ./gradlew testDebugUnitTest copyNamedDebugApk --no-daemon; then
+              exit 0
+            fi
+            echo "Android Gradle build failed (attempt ${attempt}); retrying after backoff..."
+            sleep $((attempt * 20))
+          done
+          exit 1
 
       - name: Audit Android APK for zero copyleft/FFmpeg taint
         run: |
