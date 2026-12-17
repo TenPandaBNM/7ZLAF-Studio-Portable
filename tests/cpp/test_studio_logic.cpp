@@ -771,10 +771,10 @@ bool test_soft_blur_backdrop() {
         REQUIRE_TRUE(red_at(b8, x) <= red_at(b8, x + 1), "blur_px == 8 interior gradient not monotonic");
         REQUIRE_TRUE(red_at(b24, x) <= red_at(b24, x + 1), "blur_px == 24 interior gradient not monotonic");
     }
-    REQUIRE_TRUE(red_at(b8, 248) > 40 && red_at(b8, 264) < 220,
+    REQUIRE_TRUE(red_at(b8, 254) > 40 && red_at(b8, 257) < 220,
                  "blur_px == 8 did not smooth across centre boundary");
     /* blur_px == 24 spreads further from x=256 than blur_px == 8 */
-    REQUIRE_TRUE(red_at(b24, 224) > red_at(b8, 224) && red_at(b24, 288) < red_at(b8, 288),
+    REQUIRE_TRUE(red_at(b24, 244) > red_at(b8, 244) && red_at(b24, 268) < red_at(b8, 268),
                  "blur_px == 24 should produce a wider soft-focus spread than blur_px == 8");
 
     return true;

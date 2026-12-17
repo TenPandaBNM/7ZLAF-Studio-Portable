@@ -227,12 +227,17 @@ RgbaImageBuffer soft_blur_backdrop(const RgbaImageBuffer &src, int blur_px) {
     }
 
     const int clamped_blur = std::clamp(blur_px, 0, 24);
-    const int radius = std::max(
-        0,
-        static_cast<int>(
-            std::lround(static_cast<double>(clamped_blur) * static_cast<double>(std::max(dw, dh)) / 360.0)
-        )
-    );
+    /* Scale radius to 512 px space so default blur_px=8 gives gentle soft focus (r=2,
+     * sigma ~2.5 px at 512 px / ~5-8 screen px after cover-crop, matching beta4 Togeari
+     * QGraphicsBlurEffect(8)) while blur_px=24 reaches deep frosted blur (r=7). */
+    const int radius = (clamped_blur == 0)
+        ? 0
+        : std::max(
+              1,
+              static_cast<int>(
+                  std::lround(static_cast<double>(clamped_blur) * static_cast<double>(std::max(dw, dh)) / 1800.0)
+              )
+          );
     if (radius > 0) {
         separable_box_blur_3pass(dst.pixels, dw, dh, radius);
     }
