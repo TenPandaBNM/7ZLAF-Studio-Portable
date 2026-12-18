@@ -29,45 +29,63 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
 
     def test_windows_uninstall_utility_is_elevated_wix_synced_and_shipped(self):
         tool = self.REPO / "packaging" / "windows" / "uninstall"
-        manifest = self._require_file(tool / "zlaf_uninstall.manifest").read_text(encoding="utf-8")
-        tool_cmake = self._require_file(tool / "CMakeLists.txt").read_text(encoding="utf-8")
-        tool_cpp = self._require_file(tool / "zlaf_uninstall.cpp").read_text(encoding="utf-8")
+        ps1 = self._require_file(tool / "7ZLAF-Studio-Uninstall.ps1").read_text(encoding="utf-8")
+        self._require_file(tool / "test_uninstall.ps1")
+        for removed in (
+            "CMakeLists.txt",
+            "zlaf_uninstall.cpp",
+            "zlaf_uninstall.manifest",
+            "zlaf_uninstall.rc.in",
+            "zlaf_uninstall_codes.hpp.in",
+            "zlaf_uninstall_guid.hpp",
+            "test_uninstall_guid.cpp",
+        ):
+            self.assertFalse((tool / removed).exists(), f"Legacy C++ uninstaller file still exists: {removed}")
+
         root_cmake = self._require_file(self.REPO / "CMakeLists.txt").read_text(encoding="utf-8")
         build_msi = self._require_file(self.REPO / "packaging" / "windows" / "build_msi.ps1").read_text(encoding="utf-8")
         build_msi_wxs = self._require_file(self.REPO / "packaging" / "windows" / "build_msi.wxs").read_text(encoding="utf-8")
+        build_bundle_wxs = self._require_file(self.REPO / "packaging" / "windows" / "build_bundle.wxs").read_text(encoding="utf-8")
         test_msi = self._require_file(self.REPO / "packaging" / "windows" / "test_msi.ps1").read_text(encoding="utf-8")
         release = self._require_file(self.REPO / ".github" / "workflows" / "release-packages.yml").read_text(encoding="utf-8")
+        ci = self._require_file(self.REPO / ".github" / "workflows" / "ci-build-self-test.yml").read_text(encoding="utf-8")
 
-        self.assertIn('level="requireAdministrator"', manifest)
-        self.assertIn("/MANIFESTUAC:NO", tool_cmake)
-        self.assertIn("add_subdirectory(packaging/windows/uninstall)", root_cmake)
-        # Codes are generated from the WiX sources, never duplicated in the tool.
-        self.assertIn("build_msi.wxs", tool_cmake)
-        self.assertIn("build_bundle.wxs", tool_cmake)
-        self.assertIn("<Package[^>]*UpgradeCode=", tool_cmake)
-        self.assertNotIn("6C9F0F19", tool_cpp)
-        self.assertNotIn("A7E4C2B1", tool_cpp)
-        self.assertIn("7zlaf-uninstall.log", tool_cpp)
+        self.assertNotIn("packaging/windows/uninstall", root_cmake)
+        msi_uc = re.search(r'<Package[^>]*UpgradeCode="([^"]+)"', build_msi_wxs).group(1)
+        bundle_uc = re.search(r'<Bundle[^>]*UpgradeCode="([^"]+)"', build_bundle_wxs).group(1)
+        self.assertIn(msi_uc, ps1)
+        self.assertIn(bundle_uc, ps1)
+        self.assertIn("7zlaf-uninstall.log", ps1)
+        for flag in ("-DryRun", "-Yes", "-Purge", "-AllUsers", "-Version", "-Help", "-Verb RunAs", "msiexec.exe"):
+            self.assertIn(flag, ps1)
 
-        # Defender-safe hardening: no forced process termination, %TEMP% self-relaunch, or hidden CreateProcess flags.
+        # Plain-text PowerShell hygiene: no obfuscation, dynamic execution, or P/Invoke.
         for forbidden_api in (
+            "Invoke-Expression",
+            "EncodedCommand",
+            "Add-Type",
+            "DllImport",
             "TerminateProcess",
             "PROCESS_TERMINATE",
             "relaunch_from_temp",
             "MOVEFILE_DELAY_UNTIL_REBOOT",
             "CREATE_NO_WINDOW",
         ):
-            self.assertNotIn(forbidden_api, tool_cpp)
+            self.assertNotIn(forbidden_api, ps1)
 
         # Shipped beside the MSI as a standalone release asset and excluded from the MSI payload / File table.
-        self.assertIn("7ZLAF-Studio-Uninstall.exe", build_msi)
+        self.assertIn("7ZLAF-Studio-Uninstall.ps1", build_msi)
         self.assertIn("@('7ZLAF-Studio.exe', '7zlaf_core.dll', '7zlaf-cli.exe')", build_msi)
-        self.assertIn("Copy-Item -LiteralPath $uninstallExe -Destination $uninstallAsset", build_msi)
-        self.assertIn('<Exclude Files="$(var.AppDir)\\7ZLAF-Studio-Uninstall.exe" />', build_msi_wxs)
-        self.assertIn("7ZLAF-Studio-Uninstall\\.exe", test_msi)
-        self.assertIn("-not ($files -match '(^|\\|)7ZLAF-Studio-Uninstall\\.exe$')", test_msi)
-        self.assertIn("7ZLAF-Studio-Uninstall.exe", release)
+        self.assertIn("Copy-Item -LiteralPath $uninstallScriptSrc -Destination $uninstallAsset", build_msi)
+        self.assertIn('<Exclude Files="$(var.AppDir)\\7ZLAF-Studio-Uninstall.ps1" />', build_msi_wxs)
+        self.assertIn("7ZLAF-Studio-Uninstall\\.(exe|ps1)", test_msi)
+        self.assertIn("-not ($files -match '(^|\\|)7ZLAF-Studio-Uninstall\\.(exe|ps1)$')", test_msi)
+        self.assertIn("7ZLAF-Studio-Uninstall.ps1", release)
+        self.assertNotIn("7ZLAF-Studio-Uninstall.exe", release)
         self.assertNotIn("Setup.exe", release)
+        self.assertIn("test_uninstall.ps1", ci)
+        self.assertIn("7ZLAF-Studio-Uninstall.ps1", ci)
+        self.assertNotIn("7ZLAF-Studio-Uninstall.exe", ci)
 
     def test_linux_uninstall_utility_is_flatpak_synced_and_shipped(self):
         linux = self.REPO / "packaging" / "linux"

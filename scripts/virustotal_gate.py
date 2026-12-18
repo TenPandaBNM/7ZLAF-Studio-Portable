@@ -53,7 +53,7 @@ TRANSIENT_HTTP_STATUSES = frozenset({500, 502, 503, 504})
 
 REQUIRED_ASSET_PATTERNS: tuple[str, ...] = (
     "7ZLAF-Studio-*-x64.msi",
-    "7ZLAF-Studio-Uninstall.exe",
+    "7ZLAF-Studio-Uninstall.ps1",
     "*.AppImage",
     "7ZLAF-Studio-Uninstall.sh",
 )

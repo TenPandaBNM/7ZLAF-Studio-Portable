@@ -13,8 +13,8 @@ $AppDir = [System.IO.Path]::GetFullPath($AppDir)
 
 $exe = Join-Path $AppDir '7ZLAF-Studio.exe'
 $coreDll = Join-Path $AppDir '7zlaf_core.dll'
-$uninstallExeName = '7ZLAF-Studio-Uninstall.exe'
-$uninstallExe = Join-Path $AppDir $uninstallExeName
+$uninstallScriptName = '7ZLAF-Studio-Uninstall.ps1'
+$uninstallScriptSrc = Join-Path $root ('uninstall\' + $uninstallScriptName)
 $qtWidgets = Join-Path $AppDir 'Qt6Widgets.dll'
 $isQtBuild = Test-Path -LiteralPath $qtWidgets -PathType Leaf
 $slintDlls = @(Get-ChildItem -LiteralPath $AppDir -Filter 'slint*.dll' -File -ErrorAction SilentlyContinue)
@@ -29,8 +29,8 @@ if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
 if (-not (Test-Path -LiteralPath $coreDll -PathType Leaf)) {
 	throw "Native C11/C++23 core DLL missing: $coreDll. Rebuild via 'python scripts\build.py --test'."
 }
-if (-not (Test-Path -LiteralPath $uninstallExe -PathType Leaf)) {
-	throw "Cleanup utility missing: $uninstallExe. Rebuild via 'python scripts\build.py --test' (CMake target 7ZLAF-Studio-Uninstall)."
+if (-not (Test-Path -LiteralPath $uninstallScriptSrc -PathType Leaf)) {
+	throw "Cleanup utility script missing: $uninstallScriptSrc."
 }
 $qwindowsApp = Join-Path $AppDir 'platforms\qwindows.dll'
 if ($isQtBuild -and -not (Test-Path -LiteralPath $qwindowsApp -PathType Leaf)) {
@@ -130,7 +130,7 @@ if (Test-Path -LiteralPath $stageDir) {
 }
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
-# 7ZLAF-Studio-Uninstall.exe is intentionally excluded from msi-stage / cab1.cab and shipped standalone beside the MSI.
+# 7ZLAF-Studio-Uninstall.ps1 is intentionally excluded from msi-stage / cab1.cab and shipped standalone beside the MSI.
 foreach ($binName in @('7ZLAF-Studio.exe', '7zlaf_core.dll', '7zlaf-cli.exe')) {
 	$cand = Join-Path $AppDir $binName
 	if (Test-Path -LiteralPath $cand -PathType Leaf) {
@@ -255,9 +255,14 @@ if ($buildExitCode -ne 0) {
 	throw 'WiX failed to build the MSI installer. Restore the matching WixToolset.UI.wixext extension if needed.'
 }
 
-# Release asset beside the MSI: run it elevated to clear leftover installs before a downgrade.
-$uninstallAsset = Join-Path (Split-Path -Parent $OutputPath) $uninstallExeName
-Copy-Item -LiteralPath $uninstallExe -Destination $uninstallAsset -Force
+# Release asset beside the MSI: run it to clear leftover installs before a downgrade.
+$distDir = Split-Path -Parent $OutputPath
+$staleUninstallExe = Join-Path $distDir '7ZLAF-Studio-Uninstall.exe'
+if (Test-Path -LiteralPath $staleUninstallExe -PathType Leaf) {
+	Remove-Item -LiteralPath $staleUninstallExe -Force
+}
+$uninstallAsset = Join-Path $distDir $uninstallScriptName
+Copy-Item -LiteralPath $uninstallScriptSrc -Destination $uninstallAsset -Force
 
 Write-Output "Built: $OutputPath"
 Write-Output "Cleanup utility: $uninstallAsset"

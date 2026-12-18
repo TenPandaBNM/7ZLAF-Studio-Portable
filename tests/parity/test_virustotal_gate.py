@@ -190,7 +190,7 @@ def _create_core_dist(dist_dir: Path, contents: dict[str, bytes] | None = None) 
     dist_dir.mkdir(parents=True, exist_ok=True)
     defaults = {
         "7ZLAF-Studio-0.0.6.1-x64.msi": b"msi-payload-0061",
-        "7ZLAF-Studio-Uninstall.exe": b"uninstall-exe-payload",
+        "7ZLAF-Studio-Uninstall.ps1": b"# uninstall ps1 payload\n",
         "7ZLAF-Studio-0.0.6.1-x86_64.AppImage": b"appimage-payload",
         "7ZLAF-Studio-Uninstall.sh": b"#!/bin/sh\necho uninstall\n",
     }
@@ -388,7 +388,7 @@ class VirusTotalGateTests(unittest.TestCase):
                 dist,
                 {
                     "7ZLAF-Studio-0.0.6.1-x64.msi": b"small-msi",
-                    "7ZLAF-Studio-Uninstall.exe": b"small-uninst",
+                    "7ZLAF-Studio-Uninstall.ps1": b"small-uninst",
                     "7ZLAF-Studio-0.0.6.1-x86_64.AppImage": b"small-appimage",
                     "7ZLAF-Studio-Uninstall.sh": b"small-sh",
                     "7ZLAF-Studio-0.0.6.1-x86_64.flatpak": big_bytes,
@@ -719,7 +719,7 @@ class VirusTotalGateTests(unittest.TestCase):
             dist = Path(tmp) / "dist"
             assets = _create_core_dist(dist)
             msi_sha = assets["7ZLAF-Studio-0.0.6.1-x64.msi"][1]
-            exe_sha = assets["7ZLAF-Studio-Uninstall.exe"][1]
+            ps1_sha = assets["7ZLAF-Studio-Uninstall.ps1"][1]
             appimage_sha = assets["7ZLAF-Studio-0.0.6.1-x86_64.AppImage"][1]
             summary = Path(tmp) / "GITHUB_STEP_SUMMARY.md"
             summary.write_text("# Prior Step\n\nExisting output.\n\n", encoding="utf-8")
@@ -740,7 +740,7 @@ class VirusTotalGateTests(unittest.TestCase):
                             }
                         },
                     )
-                if sha == exe_sha:
+                if sha == ps1_sha:
                     # 0 + 1 + 71 = 72 engines -> 0/72
                     return FakeResponse(
                         200,
@@ -873,7 +873,7 @@ class VirusTotalGateTests(unittest.TestCase):
             # (b) Missing any single core asset -> fails closed with 0 HTTP calls.
             core_names = [
                 "7ZLAF-Studio-0.0.6.1-x64.msi",
-                "7ZLAF-Studio-Uninstall.exe",
+                "7ZLAF-Studio-Uninstall.ps1",
                 "7ZLAF-Studio-0.0.6.1-x86_64.AppImage",
                 "7ZLAF-Studio-Uninstall.sh",
             ]
@@ -1020,8 +1020,14 @@ class VirusTotalGateTests(unittest.TestCase):
         self.assertIn("GITHUB_STEP_SUMMARY", fork_job)
         self.assertIn("VT_API_KEY", fork_job)
 
-        # 5. publish-release job invariants
+        # 5. windows-msi & publish-release job invariants (Option A: PS1 uninstaller)
+        win_job = _extract_job_section(jobs_block, "windows-msi")
+        self.assertIn("7ZLAF-Studio-Uninstall.ps1", win_job)
+        self.assertNotIn("7ZLAF-Studio-Uninstall.exe", win_job)
+
         pub_job = _extract_job_section(jobs_block, "publish-release")
+        self.assertIn("7ZLAF-Studio-Uninstall.ps1", pub_job)
+        self.assertNotIn("7ZLAF-Studio-Uninstall.exe", pub_job)
         self.assertRegex(pub_job, r"needs:\s*\[.*virustotal-scan.*\]")
         self.assertIn("needs.virustotal-scan.result == 'success'", pub_job)
         self.assertIn("github.ref_type == 'tag' || inputs.release_tag != ''", pub_job)

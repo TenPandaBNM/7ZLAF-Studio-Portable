@@ -66,6 +66,8 @@ jobs:
 
       - name: Build & verify MSI-only Windows x64 installer
         run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\uninstall\test_uninstall.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\build_msi.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\test_msi.ps1
@@ -76,8 +78,11 @@ jobs:
         run: |
           $msi = Get-Item packaging\windows\dist\7ZLAF-Studio-*-x64.msi | Select-Object -First 1
           if (-not $msi) { throw "Windows MSI not found in packaging\windows\dist" }
-          $uninstall = Get-Item packaging\windows\dist\7ZLAF-Studio-Uninstall.exe -ErrorAction SilentlyContinue
-          if (-not $uninstall) { throw "7ZLAF-Studio-Uninstall.exe not found in packaging\windows\dist" }
+          if (Get-ChildItem -LiteralPath packaging\windows\dist -Filter '*.exe' -ErrorAction SilentlyContinue) {
+            throw "Unexpected .exe artifact found in packaging\windows\dist"
+          }
+          $uninstall = Get-Item packaging\windows\dist\7ZLAF-Studio-Uninstall.ps1 -ErrorAction SilentlyContinue
+          if (-not $uninstall) { throw "7ZLAF-Studio-Uninstall.ps1 not found in packaging\windows\dist" }
           $lines = foreach ($f in @($msi, $uninstall)) {
             "$((Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($f.Name)"
           }
@@ -90,7 +95,7 @@ jobs:
           name: windows-x64-msi-package
           path: |
             packaging/windows/dist/7ZLAF-Studio-*-x64.msi
-            packaging/windows/dist/7ZLAF-Studio-Uninstall.exe
+            packaging/windows/dist/7ZLAF-Studio-Uninstall.ps1
             packaging/windows/dist/SHA256SUMS-windows.txt
           if-no-files-found: error
 
@@ -413,7 +418,7 @@ jobs:
           cd release-dist
           first_match() { compgen -G "$1" | head -n 1 || true; }
           MSI_FILE="$(first_match '7ZLAF-Studio-*-x64.msi')"
-          UNINSTALL_FILE="$(first_match '7ZLAF-Studio-Uninstall.exe')"
+          UNINSTALL_FILE="$(first_match '7ZLAF-Studio-Uninstall.ps1')"
           APPIMAGE_FILE="$(first_match '*.AppImage')"
           FLATPAK_FILE="$(first_match '*.flatpak')"
           LINUX_UNINSTALL_FILE="$(first_match '7ZLAF-Studio-Uninstall.sh')"
@@ -425,7 +430,7 @@ jobs:
 
           ASSETS=("$MSI_FILE" "$UNINSTALL_FILE" "$APPIMAGE_FILE")
           ROWS="| \`${MSI_FILE}\` | Windows 10/11 x64 (MSI only) | \`$(sha256sum "$MSI_FILE" | awk '{print $1}')\` |"
-          ROWS+=$'\n'"| \`${UNINSTALL_FILE}\` | Windows 10/11 x64 cleanup utility (run as administrator; not an installer) | \`$(sha256sum "$UNINSTALL_FILE" | awk '{print $1}')\` |"
+          ROWS+=$'\n'"| \`${UNINSTALL_FILE}\` | Windows 10/11 x64 cleanup utility (PowerShell script; not an installer) | \`$(sha256sum "$UNINSTALL_FILE" | awk '{print $1}')\` |"
           ROWS+=$'\n'"| \`${APPIMAGE_FILE}\` | Linux x86_64 (AppImage, Slint) | \`$(sha256sum "$APPIMAGE_FILE" | awk '{print $1}')\` |"
           GAPS=""
           if [[ -n "$FLATPAK_FILE" ]]; then
@@ -463,7 +468,7 @@ jobs:
 
           ### Install notes
           - **Windows:** install the MSI (per-user). Requires the Microsoft Visual C++ 2015–2022 Redistributable (x64).
-          - **Windows downgrade / "A newer version of 7ZLAF Studio is already installed":** run \`7ZLAF-Studio-Uninstall.exe\` as administrator first. It removes every installed 7ZLAF Studio MSI and leftover Windows Installer registration so any version installs cleanly (log: \`%TEMP%\\7zlaf-uninstall.log\`).
+          - **Windows downgrade / "A newer version of 7ZLAF Studio is already installed":** run \`powershell -NoProfile -ExecutionPolicy Bypass -File .\\7ZLAF-Studio-Uninstall.ps1\` first (prompts for elevation if needed). It removes every installed 7ZLAF Studio MSI and leftover Windows Installer registration so any version installs cleanly (log: \`%TEMP%\\7zlaf-uninstall.log\`).
           - **Linux:** \`chmod +x\` the AppImage and run it, or \`flatpak install --user <bundle>.flatpak\`.
           - **Linux uninstall / clean reinstall:** run \`bash 7ZLAF-Studio-Uninstall.sh\` (or \`./<AppImage> --uninstall\`). It uninstalls the 7ZLAF Studio Flatpak and removes its menu entries, file associations and icons; add \`--purge\` to also delete AppImage files and saved settings, or \`--dry-run\` to preview (log: \`/tmp/7zlaf-uninstall.log\`).
 

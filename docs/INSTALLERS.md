@@ -5,7 +5,7 @@ Starting in `0.0.6.1-beta2-cpp` and finalized in `0.0.6.1` (see [ADR-001](adr/AD
 - `CMakeLists.txt`, `cmake/SlintGui.cmake`, `include/`, `src/`, `apps/` — `lib7zlaf`, `zlaf_studio_logic` / `zlaf_studio_platform`, Slint (default) / optional Qt frontends, and `7zlaf-cli`
 - `assets/` — Icons (`7zlaf-studio.ico`, `7zlaf-studio-icon.png`, `7zlaf-studio-icon-512.png`), `default-album-art.png`, and `full-changelog.html`
 - `third_party/` — Vendored `lfreist/hwinfo` and license notices (including `Slint-Royalty-Free-2.0.txt`)
-- `packaging/windows/` — WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`) and the `uninstall/` cleanup utility (`7ZLAF-Studio-Uninstall.exe`)
+- `packaging/windows/` — WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`) and the `uninstall/` plain-text PowerShell cleanup script (`7ZLAF-Studio-Uninstall.ps1`)
 - `packaging/linux/` — Native-Wayland Flatpak & AppImage packaging (`build_linux_flatpak.sh`, `build_linux_appimage.sh`, `linux-flatpak.yaml`) and the `uninstall/` cleanup utility (`7ZLAF-Studio-Uninstall.sh`)
 - `scripts/build.py` — Unified CMake + Ninja + `hwinfo` (`--ui auto|slint|qt|win32`) builder and CTest runner
 
@@ -52,18 +52,18 @@ The interactive wizard walks through `WelcomeDlg` → `InstallDirDlg` → `Outpu
 
 See [packaging/windows/WINDOWS_BUILD.md](../packaging/windows/WINDOWS_BUILD.md).
 
-### Downgrading or clearing a broken install (`7ZLAF-Studio-Uninstall.exe`)
+### Downgrading or clearing a broken install (`7ZLAF-Studio-Uninstall.ps1`)
 
-Every 7ZLAF Studio MSI shares one `UpgradeCode`, so Windows Installer blocks installing an **older** MSI while a newer one is registered (*"A newer version of 7ZLAF Studio is already installed."*, `WIX_DOWNGRADE_DETECTED`). A failed or partial uninstall can leave that registration behind even when the app is gone. **Before downgrading, or when an install is blocked by leftovers, run `7ZLAF-Studio-Uninstall.exe` to fully clear 7ZLAF Studio**, then install the MSI you want.
+Every 7ZLAF Studio MSI shares one `UpgradeCode`, so Windows Installer blocks installing an **older** MSI while a newer one is registered (*"A newer version of 7ZLAF Studio is already installed."*, `WIX_DOWNGRADE_DETECTED`). A failed or partial uninstall can leave that registration behind even when the app is gone. **Before downgrading, or when an install is blocked by leftovers, run `7ZLAF-Studio-Uninstall.ps1` to fully clear 7ZLAF Studio**, then install the MSI you want.
 
-- Every Windows build ships it solely as a standalone optional release asset next to the MSI (`7ZLAF-Studio-Uninstall.exe`) — it is **not** bundled inside the MSI CAB or installed into `%LOCALAPPDATA%\Programs\7ZLAF Studio`.
-- It builds with the dynamic `/MD` CRT (sharing the MSI's Microsoft Visual C++ 2015–2022 Redistributable (x64) 14.44+ prerequisite) and closes running `7ZLAF-Studio.exe` / `7zlaf-cli.exe` processes gracefully via `WM_CLOSE` + user prompt (no forced `TerminateProcess`, no `%TEMP%` self-relaunch).
-- Run it as administrator (it requests UAC elevation). Use `--dry-run` to preview, `--yes` for unattended runs, `--purge` to also delete leftover files and saved installer preferences, and `--all-users` to clean other accounts' registrations.
-- It uninstalls all registered 7ZLAF Studio MSIs, then removes leftover Windows Installer registration for those products and the MSI `UpgradeCode`. It touches only 7ZLAF Studio entries, identified by `UpgradeCode`, or by product name plus the publisher `TenPandaBNM`.
+- Every Windows build ships it solely as a standalone plain-text PowerShell 5.1+ release asset next to the MSI (`7ZLAF-Studio-Uninstall.ps1`) — it is **not** bundled inside the MSI CAB or installed into `%LOCALAPPDATA%\Programs\7ZLAF Studio`.
+- It requires no compiled binary or Visual C++ runtime, contains zero obfuscation, `Invoke-Expression`, `EncodedCommand`, `Add-Type`/P/Invoke, or direct `%WINDIR%\Installer` file deletion, and closes running `7ZLAF-Studio` / `7zlaf-cli` processes gracefully via `CloseMainWindow()` + prompt.
+- Run it with `powershell -NoProfile -ExecutionPolicy Bypass -File .\7ZLAF-Studio-Uninstall.ps1` (non-`-DryRun` runs cleanly self-elevate via UAC). Use `-DryRun` for a read-only preview without UAC, `-Yes` for unattended runs, `-Purge` to also delete leftover files and saved installer preferences, and `-AllUsers` to clean other accounts' registrations (`--dry-run`, `--yes`, `--purge`, `--all-users` aliases are also accepted).
+- It uninstalls all registered 7ZLAF Studio MSIs via `msiexec.exe /x`, then removes leftover Windows Installer registration for those products and the MSI `UpgradeCode`. It touches only 7ZLAF Studio entries, identified by `UpgradeCode`, or by product name plus the publisher `TenPandaBNM`.
 - Log: `%TEMP%\7zlaf-uninstall.log`. Exit code `0` = clean, `1` = failure, `3010` = clean after a restart.
 - It is a cleanup utility, not an installer: Windows releases remain **MSI-only** (never Burn `Setup.exe`).
 
-Details are in [WINDOWS_BUILD.md](../packaging/windows/WINDOWS_BUILD.md#cleanup-utility-7zlaf-studio-uninstallexe).
+Details are in [WINDOWS_BUILD.md](../packaging/windows/WINDOWS_BUILD.md#cleanup-utility-7zlaf-studio-uninstallps1).
 
 ---
 
@@ -82,7 +82,7 @@ The `packaging/linux/build_linux_flatpak.sh` (targeting `org.freedesktop.Platfor
 
 ### Uninstalling or clearing leftovers (`7ZLAF-Studio-Uninstall.sh`)
 
-`7ZLAF-Studio-Uninstall.sh` is the Linux counterpart of `7ZLAF-Studio-Uninstall.exe`. It removes 7ZLAF Studio from your account whether it came from the Flatpak, an AppImage, or both, and clears the menu entries and file associations that outlive a deleted AppImage.
+`7ZLAF-Studio-Uninstall.sh` is the Linux counterpart of `7ZLAF-Studio-Uninstall.ps1`. It removes 7ZLAF Studio from your account whether it came from the Flatpak, an AppImage, or both, and clears the menu entries and file associations that outlive a deleted AppImage.
 
 - Every Linux build ships it twice: as a release asset next to the AppImage and Flatpak (`7ZLAF-Studio-Uninstall.sh`), and inside the AppImage (`./7ZLAF-Studio-*.AppImage --uninstall [options]`). The Flatpak sandbox cannot uninstall itself, so Flatpak users run the release asset.
 - Run it as your normal user: `bash 7ZLAF-Studio-Uninstall.sh`. In a terminal, it automatically opens a built-in keyboard menu (no extra packages needed) showing what was found with single-key shortcuts (`1`–`3` to toggle AppImages, saved settings, or dry-run test mode, `A` for all, `R` to reset, `L` to preview the exact file list, `U`/Enter to uninstall, `Q`/Esc to cancel). Use `--no-ui` (or `--yes` / `--dry-run`) for plain CLI/scripted use, `--remove-appimages` and/or `--remove-settings` to also delete those, and `--purge` for both.
