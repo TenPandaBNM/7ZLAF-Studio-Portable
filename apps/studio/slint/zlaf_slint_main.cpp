@@ -1534,7 +1534,10 @@ std::string collect_hardware_report() {
     return report;
 }
 
-std::string build_system_info_report(std::string_view glass_status = {}) {
+std::string build_system_info_report(
+    std::string_view glass_status = {},
+    const std::filesystem::path &active_settings_path = {}
+) {
     std::ostringstream oss;
     oss << "7ZLAF Studio " << zlaf::studio::kStudioVersion << "\n";
     oss << "UI: Slint Royalty-Free Desktop 2.0 (AboutSlint)\n";
@@ -1560,9 +1563,10 @@ std::string build_system_info_report(std::string_view glass_status = {}) {
     oss << "Install directory: " << zlaf::slint_bridge::path_display(
         zlaf::studio::platform::get_win32_executable_dir()
     ) << "\n";
-    oss << "Settings: " << zlaf::slint_bridge::path_display(
-        zlaf::studio::SettingsStore::resolve_default_settings_path()
-    ) << "\n";
+    const auto effective_settings = active_settings_path.empty()
+        ? zlaf::studio::SettingsStore::resolve_default_settings_path()
+        : active_settings_path;
+    oss << "Settings: " << zlaf::slint_bridge::path_display(effective_settings) << "\n";
     const auto changelog_path = find_changelog_html();
     oss << "Change log: " << (
         changelog_path.empty() ? std::string("(bundled page not found)")
@@ -4725,7 +4729,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
 #endif
     }
     populate_about_texts(*ui);
-    ui->set_system_info_text(slint::SharedString(build_system_info_report()));
+    ui->set_system_info_text(slint::SharedString(build_system_info_report({}, model.settings_path)));
     ui->set_system_info_status(slint::SharedString(
         "Detection finished. Source and any provider failures are listed in the report."
     ));
@@ -5347,7 +5351,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     });
     ui->on_request_refresh_system_info([&]() {
         ui->set_system_info_status(slint::SharedString("Detecting hardware..."));
-        const auto report = build_system_info_report(last_glass_status);
+        const auto report = build_system_info_report(last_glass_status, model.settings_path);
         ui->set_system_info_text(slint::SharedString(report));
         ui->set_system_info_status(slint::SharedString(
             "Detection finished. Source and any provider failures are listed in the report."
@@ -7224,17 +7228,35 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             ));
         }
         const std::string page(shot);
-        if (page == "settings") {
+        auto open_settings_tab = [&](int category_idx) {
             ui->invoke_open_settings();
-        } else if (page == "settings-playback" || page == "playback") {
-            ui->invoke_open_settings();
-            ui->set_settings_category_index(1);
+            ui->set_settings_category_index(category_idx);
             ui->invoke_settings_changed();
+        };
+        if (page == "settings" || page == "settings-appearance") {
+            open_settings_tab(0);
+        } else if (page == "settings-playback" || page == "playback") {
+            open_settings_tab(1);
             if (const char *ver = std::getenv("ZLAF_SCREENSHOT_VERIFY"); ver != nullptr && std::strcmp(ver, "1") == 0) {
                 slint::Timer::single_shot(std::chrono::milliseconds(450), [&ui]() {
                     ui->invoke_request_verify_bitperfect();
                 });
             }
+        } else if (page == "settings-cd" || page == "settings-cd-ripper") {
+            open_settings_tab(2);
+        } else if (page == "settings-conversion") {
+            open_settings_tab(3);
+        } else if (page == "settings-batch" || page == "settings-batch-converter") {
+            open_settings_tab(4);
+        } else if (page == "settings-metadata") {
+            open_settings_tab(5);
+        } else if (page == "diagnostics" || page == "settings-diagnostics") {
+            open_settings_tab(6);
+        } else if (page == "settings-system" || page == "settings-system-info") {
+            open_settings_tab(7);
+            slint::Timer::single_shot(std::chrono::milliseconds(350), [&ui]() {
+                ui->invoke_request_refresh_system_info();
+            });
         } else if (page == "about") {
             ui->invoke_open_settings();
             ui->invoke_open_about();
@@ -7268,21 +7290,67 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             ui->invoke_go_to_page(4);
         } else if (page == "metadata" || page == "5") {
             ui->invoke_go_to_page(5);
-        } else if (page == "diagnostics") {
-            ui->invoke_open_settings();
-            ui->set_settings_category_index(6);
-            ui->invoke_settings_changed();
         } else if (page == "add-files") {
             ui->invoke_request_add_files();
         } else if (page == "add-folder") {
             ui->invoke_request_add_folder();
+        }
+        const bool want_maximize = []() {
+            const char *m = std::getenv("ZLAF_SCREENSHOT_MAXIMIZE");
+            return m != nullptr && std::strcmp(m, "1") == 0;
+        }();
+        if (page != "mini" && page != "full") {
+            if (const char *sz = std::getenv("ZLAF_SCREENSHOT_SIZE"); sz != nullptr && sz[0] != '\0') {
+                unsigned int w = 0;
+                unsigned int h = 0;
+                if (std::sscanf(sz, "%ux%u", &w, &h) == 2 && w >= 320 && h >= 240) {
+                    ui->window().set_size(slint::PhysicalSize({w, h}));
+                    if (want_maximize) {
+                        ui->window().set_maximized(true);
+                    }
+                    slint::Timer::single_shot(std::chrono::milliseconds(120), [&ui, &apply_appearance_now, w, h, want_maximize]() {
+                        ui->window().set_size(slint::PhysicalSize({w, h}));
+                        if (want_maximize) {
+                            ui->window().set_maximized(true);
+#ifdef _WIN32
+                            if (HWND hw = ui->window().win32_hwnd()) {
+                                ShowWindow(hw, SW_MAXIMIZE);
+                            }
+#endif
+                        }
+                        apply_appearance_now();
+                    });
+                }
+            } else if (want_maximize) {
+                unsigned int max_w = 2560;
+                unsigned int max_h = 1440;
+#ifdef _WIN32
+                RECT wa{};
+                if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0) && wa.right > wa.left && wa.bottom > wa.top) {
+                    max_w = static_cast<unsigned int>(wa.right - wa.left);
+                    max_h = static_cast<unsigned int>(wa.bottom - wa.top);
+                }
+#endif
+                ui->window().set_size(slint::PhysicalSize({max_w, max_h}));
+                ui->window().set_maximized(true);
+                slint::Timer::single_shot(std::chrono::milliseconds(120), [&ui, &apply_appearance_now, max_w, max_h]() {
+                    ui->window().set_size(slint::PhysicalSize({max_w, max_h}));
+                    ui->window().set_maximized(true);
+#ifdef _WIN32
+                    if (HWND hw = ui->window().win32_hwnd()) {
+                        ShowWindow(hw, SW_MAXIMIZE);
+                    }
+#endif
+                    apply_appearance_now();
+                });
+            }
         }
         // Renders the window to a BMP and exits; desktop grabs miss GPU-composited
         // or occluded windows.
         if (const char *out = std::getenv("ZLAF_SCREENSHOT_OUT"); out != nullptr && out[0] != '\0') {
             const std::filesystem::path out_path(out);
             const bool want_mini_shot = (page == "mini");
-            slint::Timer::single_shot(std::chrono::milliseconds(1500), [&ui, &mini_window, want_mini_shot, out_path]() {
+            slint::Timer::single_shot(std::chrono::milliseconds(1800), [&ui, &mini_window, want_mini_shot, out_path]() {
                 const bool take_mini = want_mini_shot && mini_window && (*mini_window)->window().is_visible();
                 if (const auto shot = take_mini ? (*mini_window)->window().take_snapshot() : ui->window().take_snapshot()) {
                     write_snapshot_bmp(*shot, out_path);
