@@ -682,8 +682,9 @@ class VirusTotalGateTests(unittest.TestCase):
                     self.assertEqual(rc, expected_rc, f"{label}: stdout={out}\nstderr={err}")
                     self.assertTrue(summary.is_file())
 
-            # (b) Phase 2 poll timeout fails closed while still writing summary.
+            # (b) Phase 2 poll timeout fails closed while still writing summary with N/A score.
             summary_to = Path(tmp) / "summary-timeout.md"
+            summary_out_to = Path(tmp) / "nested-to" / "vt-summary.md"
 
             def never_completes_handler(rec: RecordedRequest) -> FakeResponse:
                 if rec.method == "GET" and rec.url.startswith("https://www.virustotal.com/api/v3/files/"):
@@ -698,39 +699,77 @@ class VirusTotalGateTests(unittest.TestCase):
             clock = FakeClock()
             transport = FakeVirusTotalTransport(clock=clock, handler=never_completes_handler)
             rc, _out, _err = _run_gate(
-                ["--dist-dir", str(dist), "--poll-timeout-seconds", "30"],
+                ["--dist-dir", str(dist), "--poll-timeout-seconds", "30", "--summary-out", str(summary_out_to)],
                 env={"VT_API_KEY": FAKE_API_KEY, "GITHUB_STEP_SUMMARY": str(summary_to)},
                 transport=transport,
                 clock=clock,
             )
             self.assertEqual(rc, 1)
             self.assertTrue(summary_to.is_file())
+            self.assertTrue(summary_out_to.is_file())
             summary_text = summary_to.read_text(encoding="utf-8")
+            summary_out_text = summary_out_to.read_text(encoding="utf-8")
             self.assertIn("https://www.virustotal.com/gui/file/", summary_text)
+            self.assertIn("N/A", summary_text)
+            self.assertIn("N/A", summary_out_text)
+            self.assertNotIn(FAKE_API_KEY, summary_out_text)
 
-    def test_8_summary_markdown_appended_on_failure_and_zero_secret_leakage(self):
+    def test_8_detection_scores_summary_out_and_zero_secret_leakage(self):
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp) / "dist"
             assets = _create_core_dist(dist)
             msi_sha = assets["7ZLAF-Studio-0.0.6.1-x64.msi"][1]
+            exe_sha = assets["7ZLAF-Studio-Uninstall.exe"][1]
+            appimage_sha = assets["7ZLAF-Studio-0.0.6.1-x86_64.AppImage"][1]
             summary = Path(tmp) / "GITHUB_STEP_SUMMARY.md"
             summary.write_text("# Prior Step\n\nExisting output.\n\n", encoding="utf-8")
+            summary_out = Path(tmp) / "nested" / "artifacts" / "virustotal-summary.md"
 
             def handler(rec: RecordedRequest) -> FakeResponse:
                 sha = rec.url.rsplit("/", 1)[-1]
                 if sha == msi_sha:
+                    # 1 + 2 + 67 = 70 engines -> 1/70
                     return FakeResponse(
                         200,
                         {
                             "data": {
                                 "attributes": {
-                                    "last_analysis_stats": {"malicious": 1, "suspicious": 2},
+                                    "last_analysis_stats": {"malicious": 1, "suspicious": 2, "undetected": 67},
                                     "last_analysis_results": {"Microsoft": {"category": "malicious"}},
                                 }
                             }
                         },
                     )
-                stats, results = _clean_verdict(suspicious=1)
+                if sha == exe_sha:
+                    # 0 + 1 + 71 = 72 engines -> 0/72
+                    return FakeResponse(
+                        200,
+                        {
+                            "data": {
+                                "attributes": {
+                                    "last_analysis_stats": {"malicious": 0, "suspicious": 1, "undetected": 71},
+                                    "last_analysis_results": {"Microsoft": {"category": "undetected"}},
+                                }
+                            }
+                        },
+                    )
+                if sha == appimage_sha:
+                    # Partial stats with only malicious=0 -> stats_sum=0, fallback to len(results)=2 -> 0/2
+                    return FakeResponse(
+                        200,
+                        {
+                            "data": {
+                                "attributes": {
+                                    "last_analysis_stats": {"malicious": 0},
+                                    "last_analysis_results": {
+                                        "Microsoft": {"category": "undetected"},
+                                        "OtherEngine": {"category": "undetected"},
+                                    },
+                                }
+                            }
+                        },
+                    )
+                stats, results = _clean_verdict(suspicious=0)
                 return FakeResponse(
                     200,
                     {"data": {"attributes": {"last_analysis_stats": stats, "last_analysis_results": results}}},
@@ -739,21 +778,60 @@ class VirusTotalGateTests(unittest.TestCase):
             clock = FakeClock()
             transport = FakeVirusTotalTransport(clock=clock, handler=handler)
             rc, out, err = _run_gate(
-                ["--dist-dir", str(dist)],
+                ["--dist-dir", str(dist), "--summary-out", str(summary_out)],
                 env={"VT_API_KEY": FAKE_API_KEY, "GITHUB_STEP_SUMMARY": str(summary)},
                 transport=transport,
                 clock=clock,
             )
             self.assertEqual(rc, 1)
+            self.assertTrue(summary_out.is_file(), "--summary-out must create parent directories and write file on failure")
             summary_text = summary.read_text(encoding="utf-8")
+            summary_out_text = summary_out.read_text(encoding="utf-8")
+
             self.assertIn("# Prior Step", summary_text)
-            for col in ("Asset", "SHA-256", "Malicious", "Suspicious", "Microsoft Verdict", "Status", "VirusTotal Report"):
-                self.assertIn(col, summary_text)
-            for _name, (_p, sha) in assets.items():
-                self.assertIn(f"https://www.virustotal.com/gui/file/{sha}", summary_text)
+            self.assertNotIn("# Prior Step", summary_out_text)
+
+            for doc in (summary_text, summary_out_text):
+                for col in (
+                    "Asset",
+                    "SHA-256",
+                    "Detection Score",
+                    "Suspicious",
+                    "Microsoft Verdict",
+                    "Status",
+                    "VirusTotal Report",
+                ):
+                    self.assertIn(col, doc)
+                for expected_score in ("1/70", "0/72", "0/2"):
+                    self.assertIn(expected_score, doc)
+                for _name, (_p, sha) in assets.items():
+                    self.assertIn(f"https://www.virustotal.com/gui/file/{sha}", doc)
+
             self.assertNotIn(FAKE_API_KEY, out)
             self.assertNotIn(FAKE_API_KEY, err)
             self.assertNotIn(FAKE_API_KEY, summary_text)
+            self.assertNotIn(FAKE_API_KEY, summary_out_text)
+
+            # Also verify --summary-out writes N/A and leaks zero secrets on HTTP 401 error.
+            err_summary_out = Path(tmp) / "err-dir" / "sub" / "vt-err.md"
+            c_err = FakeClock()
+            t_err = FakeVirusTotalTransport(
+                clock=c_err,
+                handler=lambda rec: (_ for _ in ()).throw(
+                    make_http_error(rec.url, 401, {"error": {"code": "AuthenticationError", "message": "denied"}})
+                ),
+            )
+            rc_err, out_err, err_err = _run_gate(
+                ["--dist-dir", str(dist), "--summary-out", str(err_summary_out)],
+                env={"VT_API_KEY": FAKE_API_KEY},
+                transport=t_err,
+                clock=c_err,
+            )
+            self.assertEqual(rc_err, 1)
+            self.assertTrue(err_summary_out.is_file())
+            err_summary_text = err_summary_out.read_text(encoding="utf-8")
+            self.assertIn("N/A", err_summary_text)
+            self.assertNotIn(FAKE_API_KEY, out_err + err_err + err_summary_text)
 
     def test_9_dist_discovery_core_optional_duplicates_and_sha256sums_ignored(self):
         stats, results = _clean_verdict()
@@ -844,6 +922,150 @@ class VirusTotalGateTests(unittest.TestCase):
                     )
                     self.assertEqual(rc_d, 1)
                     self.assertEqual(t.requests, [])
+
+    def test_10_release_packages_workflow_invariants_and_codeql_hygiene(self):
+        workflow_path = REPO_ROOT / ".github" / "workflows" / "release-packages.yml"
+        self.assertTrue(workflow_path.is_file(), f"Missing workflow file: {workflow_path}")
+        raw = workflow_path.read_text(encoding="utf-8")
+        lines = raw.splitlines()
+
+        def _extract_top_section(key: str) -> str:
+            start = None
+            for idx, line in enumerate(lines):
+                if re.match(rf"^{re.escape(key)}:\s*(#.*)?$", line):
+                    start = idx
+                    break
+            if start is None:
+                self.fail(f"Missing top-level '{key}:' section in release-packages.yml")
+            end = len(lines)
+            for idx in range(start + 1, len(lines)):
+                if re.match(r"^[A-Za-z0-9_-]+:\s*", lines[idx]):
+                    end = idx
+                    break
+            return "\n".join(lines[start:end])
+
+        def _extract_job_section(jobs_text: str, job_id: str) -> str:
+            job_lines = jobs_text.splitlines()
+            start = None
+            for idx, line in enumerate(job_lines):
+                if re.match(rf"^  {re.escape(job_id)}:\s*(#.*)?$", line):
+                    start = idx
+                    break
+            if start is None:
+                self.fail(f"Missing job '{job_id}' under jobs: in release-packages.yml")
+            end = len(job_lines)
+            for idx in range(start + 1, len(job_lines)):
+                if re.match(r"^  [A-Za-z0-9_-]+:\s*(#.*)?$", job_lines[idx]):
+                    end = idx
+                    break
+            return "\n".join(job_lines[start:end])
+
+        # 1. Triggers: push (branches: ['**'], tags: ['v*']), pull_request, workflow_dispatch
+        on_block = _extract_top_section("on")
+        self.assertRegex(on_block, r"(?m)^\s+push:\s*$")
+        self.assertRegex(
+            on_block,
+            r"(?ms)branches:\s*(?:\[\s*['\"]?\*\*['\"]?\s*\]|\r?\n\s+-\s+['\"]?\*\*['\"]?)",
+        )
+        self.assertRegex(
+            on_block,
+            r"(?ms)tags:\s*(?:\[\s*['\"]?v\*['\"]?\s*\]|\r?\n\s+-\s+['\"]?v\*['\"]?)",
+        )
+        self.assertRegex(on_block, r"(?m)^\s+pull_request:\s*(#.*)?$")
+        self.assertRegex(on_block, r"(?m)^\s+workflow_dispatch:\s*(#.*)?$")
+
+        # 2. Workflow-level concurrency isolates workflow_dispatch and never cancels workflow_dispatch or tag runs
+        conc_block = _extract_top_section("concurrency")
+        self.assertIn("group:", conc_block)
+        self.assertIn("github.workflow", conc_block)
+        self.assertIn("github.event_name == 'workflow_dispatch'", conc_block)
+        self.assertIn("format('dispatch-{0}', github.run_id)", conc_block)
+        self.assertIn("github.ref", conc_block)
+        self.assertIn("cancel-in-progress:", conc_block)
+        self.assertIn("github.event_name != 'workflow_dispatch'", conc_block)
+        self.assertIn("github.ref_type != 'tag'", conc_block)
+
+        jobs_block = _extract_top_section("jobs")
+
+        # 3. virustotal-scan job invariants
+        vt_job = _extract_job_section(jobs_block, "virustotal-scan")
+        self.assertRegex(vt_job, r"needs:\s*\[.*windows-msi.*linux-packages.*android-apk.*\]")
+        self.assertIn("!cancelled()", vt_job)
+        self.assertIn("needs.windows-msi.result == 'success'", vt_job)
+        self.assertIn("needs.linux-packages.result == 'success'", vt_job)
+        self.assertIn("github.event_name != 'pull_request'", vt_job)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", vt_job)
+        self.assertRegex(
+            vt_job,
+            r"(?m)^\s+permissions:\s*(?:\{\s*contents:\s*read\s*\}|\r?\n\s+contents:\s*read)\s*$",
+        )
+        self.assertIn("VT_API_KEY: ${{ secrets.VT_API_KEY }}", vt_job)
+        self.assertIn("scripts/virustotal_gate.py", vt_job)
+        self.assertIn("--dist-dir release-dist", vt_job)
+        self.assertIn("--summary-out release-dist/virustotal-summary.md", vt_job)
+        self.assertIn("actions/upload-artifact@v5", vt_job)
+        self.assertIn("name: virustotal-summary", vt_job)
+        self.assertIn("release-dist/virustotal-summary.md", vt_job)
+        self.assertIn("${{ !cancelled() }}", vt_job)
+
+        # 4. virustotal-fork-notice job invariants
+        fork_job = _extract_job_section(jobs_block, "virustotal-fork-notice")
+        self.assertIn("!cancelled()", fork_job)
+        self.assertIn("github.event_name == 'pull_request'", fork_job)
+        self.assertIn("github.event.pull_request.head.repo.full_name != github.repository", fork_job)
+        self.assertRegex(
+            fork_job,
+            r"(?m)^\s+permissions:\s*(?:\{\s*contents:\s*read\s*\}|\r?\n\s+contents:\s*read)\s*$",
+        )
+        self.assertIn("GITHUB_STEP_SUMMARY", fork_job)
+        self.assertIn("VT_API_KEY", fork_job)
+
+        # 5. publish-release job invariants
+        pub_job = _extract_job_section(jobs_block, "publish-release")
+        self.assertRegex(pub_job, r"needs:\s*\[.*virustotal-scan.*\]")
+        self.assertIn("needs.virustotal-scan.result == 'success'", pub_job)
+        self.assertIn("github.ref_type == 'tag' || inputs.release_tag != ''", pub_job)
+        self.assertIn("name: virustotal-summary", pub_job)
+        self.assertIn("virustotal-summary.md", pub_job)
+        self.assertIn("NOTES_FILE", pub_job)
+        # Ensure virustotal-summary.md is never added to ASSETS or SHA256SUMS.txt
+        for line in pub_job.splitlines():
+            if "ASSETS+=" in line or "ASSETS=(" in line or "sha256sum" in line:
+                self.assertNotIn("virustotal-summary", line)
+
+        # 6. CodeQL actions check: no ${{ ... }} inside any run: script body
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            m = re.match(r"^(\s*)(?:-\s+)?run:\s*(.*)$", line)
+            if not m:
+                i += 1
+                continue
+            run_indent = len(m.group(1))
+            rest = m.group(2).strip()
+            if rest and not rest.startswith(("|", ">")):
+                self.assertNotIn(
+                    "${{",
+                    rest,
+                    f"CodeQL expression injection risk on single-line run at line {i + 1}: {line}",
+                )
+                i += 1
+                continue
+            i += 1
+            while i < len(lines):
+                body_line = lines[i]
+                if body_line.strip() == "":
+                    i += 1
+                    continue
+                body_indent = len(body_line) - len(body_line.lstrip(" "))
+                if body_indent <= run_indent:
+                    break
+                self.assertNotIn(
+                    "${{",
+                    body_line,
+                    f"CodeQL expression injection risk inside run block at line {i + 1}: {body_line}",
+                )
+                i += 1
 
 
 if __name__ == "__main__":

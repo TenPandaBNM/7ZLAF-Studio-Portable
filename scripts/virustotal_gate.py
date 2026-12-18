@@ -76,10 +76,17 @@ class AssetVerdict:
     asset_name: str
     sha256: str
     malicious: int | None
+    total_engines: int | None
     suspicious: int | None
     microsoft_verdict: str
     status: str
     passed: bool
+
+    @property
+    def detection_score(self) -> str:
+        if self.malicious is None or self.total_engines is None or self.total_engines <= 0:
+            return "N/A"
+        return f"{self.malicious}/{self.total_engines}"
 
     @property
     def gui_url(self) -> str:
@@ -256,6 +263,7 @@ def evaluate_verdict(
 
     malicious_val: int | None = None
     suspicious_val: int | None = None
+    total_engines: int | None = None
     if isinstance(stats, dict):
         raw_malicious = stats.get("malicious")
         if type(raw_malicious) is int:
@@ -263,6 +271,11 @@ def evaluate_verdict(
         raw_suspicious = stats.get("suspicious")
         if type(raw_suspicious) is int:
             suspicious_val = raw_suspicious
+        stats_sum = sum(v for v in stats.values() if type(v) is int and v >= 0)
+        if stats_sum > 0:
+            total_engines = stats_sum
+        elif isinstance(results, dict) and len(results) > 0:
+            total_engines = len(results)
 
     microsoft_verdict = "missing"
     if isinstance(results, dict):
@@ -285,6 +298,7 @@ def evaluate_verdict(
         asset_name=asset_name,
         sha256=sha256,
         malicious=malicious_val,
+        total_engines=total_engines,
         suspicious=suspicious_val,
         microsoft_verdict=microsoft_verdict,
         status="PASS" if passed else "FAIL",
@@ -538,16 +552,15 @@ def _format_summary_markdown(
     error_message: str | None = None,
 ) -> str:
     lines = [
-        "### VirusTotal Malware Gate",
+        "### VirusTotal Scan Scores",
         "",
-        "| Asset | SHA-256 | Malicious | Suspicious | Microsoft Verdict | Status | VirusTotal Report |",
+        "| Asset | SHA-256 | Detection Score | Suspicious | Microsoft Verdict | Status | VirusTotal Report |",
         "|---|---|---|---|---|---|---|",
     ]
     for item in verdicts:
-        mal_str = str(item.malicious) if item.malicious is not None else "n/a"
         susp_str = str(item.suspicious) if item.suspicious is not None else "n/a"
         lines.append(
-            f"| `{item.asset_name}` | `{item.sha256}` | {mal_str} | {susp_str} | "
+            f"| `{item.asset_name}` | `{item.sha256}` | {item.detection_score} | {susp_str} | "
             f"`{item.microsoft_verdict}` | **{item.status}** | [Report]({item.gui_url}) |"
         )
     if error_message:
@@ -565,6 +578,13 @@ def _append_step_summary(summary_path: str | None, markdown: str) -> None:
         handle.write(markdown)
 
 
+def _write_summary_file(summary_out_path: Path | None, markdown: str) -> None:
+    if summary_out_path is None:
+        return
+    summary_out_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_out_path.write_text(markdown, encoding="utf-8")
+
+
 def run_virustotal_gate(
     dist_dir: Path,
     api_key: str,
@@ -575,6 +595,7 @@ def run_virustotal_gate(
     min_interval_seconds: float = DEFAULT_MIN_INTERVAL_SECONDS,
     poll_timeout_seconds: float = DEFAULT_POLL_TIMEOUT_SECONDS,
     step_summary_path: str | None = None,
+    summary_out_path: Path | None = None,
 ) -> tuple[bool, list[AssetVerdict]]:
     """Execute the two-phase VirusTotal CI gate and always append summary."""
     verdicts_by_name: dict[str, AssetVerdict] = {}
@@ -616,12 +637,13 @@ def run_virustotal_gate(
                     asset_name=asset.name,
                     sha256=sha256,
                     malicious=None,
+                    total_engines=None,
                     suspicious=None,
                     microsoft_verdict="error",
                     status="ERROR",
                     passed=False,
                 )
-                raise exc
+                raise
 
         # Phase 2: Round-robin poll all pending analyses until completed or overall timeout.
         if pending:
@@ -646,6 +668,7 @@ def run_virustotal_gate(
                             asset_name=item.asset_path.name,
                             sha256=item.sha256,
                             malicious=None,
+                            total_engines=None,
                             suspicious=None,
                             microsoft_verdict="error",
                             status="ERROR",
@@ -675,6 +698,7 @@ def run_virustotal_gate(
                     asset_name=item.asset_path.name,
                     sha256=item.sha256,
                     malicious=None,
+                    total_engines=None,
                     suspicious=None,
                     microsoft_verdict="timeout",
                     status="TIMEOUT",
@@ -695,6 +719,7 @@ def run_virustotal_gate(
         ordered_verdicts = [verdicts_by_name[name] for name in ordered_names if name in verdicts_by_name]
         summary_md = _format_summary_markdown(ordered_verdicts, error_message=fatal_error)
         _append_step_summary(step_summary_path, summary_md)
+        _write_summary_file(summary_out_path, summary_md)
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -718,6 +743,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_MIN_INTERVAL_SECONDS,
         help="Minimum spacing between VirusTotal API requests in seconds (minimum & default: 16.0).",
+    )
+    parser.add_argument(
+        "--summary-out",
+        type=Path,
+        default=None,
+        help="Optional file path to write the Markdown VirusTotal scan scores summary.",
     )
     return parser
 
@@ -751,6 +782,7 @@ def main(
             min_interval_seconds=args.min_interval_seconds,
             poll_timeout_seconds=args.poll_timeout_seconds,
             step_summary_path=step_summary,
+            summary_out_path=args.summary_out,
         )
     except VirusTotalGateError as exc:
         sys.stderr.write(f"Error: {exc}\n")

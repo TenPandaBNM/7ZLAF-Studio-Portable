@@ -2,8 +2,11 @@ name: Build Windows, Linux & Android Release Packages
 
 on:
   push:
+    branches:
+      - '**'
     tags:
       - 'v*'
+  pull_request:
   workflow_dispatch:
     inputs:
       release_tag:
@@ -23,6 +26,11 @@ on:
 permissions:
   contents: read
   actions: read
+
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && github.ref_type != 'tag' }}
 
 jobs:
   windows-msi:
@@ -284,7 +292,7 @@ jobs:
       ${{ !cancelled()
         && needs.windows-msi.result == 'success'
         && needs.linux-packages.result == 'success'
-        && (github.ref_type == 'tag' || inputs.release_tag != '') }}
+        && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -315,7 +323,33 @@ jobs:
       - name: Scan all release assets with VirusTotal API v3
         env:
           VT_API_KEY: ${{ secrets.VT_API_KEY }}
-        run: python3 scripts/virustotal_gate.py --dist-dir release-dist
+        run: python3 scripts/virustotal_gate.py --dist-dir release-dist --summary-out release-dist/virustotal-summary.md
+
+      - name: Upload VirusTotal summary report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v5
+        with:
+          name: virustotal-summary
+          path: release-dist/virustotal-summary.md
+          if-no-files-found: warn
+
+  virustotal-fork-notice:
+    name: VirusTotal Gate Notice (External Fork PR)
+    if: >-
+      ${{ !cancelled()
+        && github.event_name == 'pull_request'
+        && github.event.pull_request.head.repo.full_name != github.repository }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Write external fork PR notice to step summary
+        run: |
+          {
+            echo "### VirusTotal Malware Gate"
+            echo ""
+            echo "VirusTotal scanning was skipped for this external fork pull request because GitHub Actions withholds \`secrets.VT_API_KEY\` from fork pull request workflows."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   publish-release:
     name: Publish GitHub Release (MSI, AppImage, Flatpak & APK)
@@ -349,6 +383,14 @@ jobs:
         with:
           name: android-apk-package
           path: release-dist
+
+      - name: Download VirusTotal scan summary
+        if: ${{ needs.virustotal-scan.result == 'success' }}
+        uses: actions/download-artifact@v5
+        with:
+          name: virustotal-summary
+          path: release-dist
+          continue-on-error: true
 
       - name: Create or Update GitHub Release
         env:
@@ -431,6 +473,11 @@ jobs:
           |---|---|---|
           ${ROWS}
           EOF
+
+          if [[ -f virustotal-summary.md ]]; then
+            printf '\n' >> "$NOTES_FILE"
+            cat virustotal-summary.md >> "$NOTES_FILE"
+          fi
 
           if [[ "$TAG" == *-* ]]; then
             IS_PRERELEASE="true"
