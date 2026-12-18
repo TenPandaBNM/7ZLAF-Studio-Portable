@@ -132,9 +132,9 @@ fi
 find "$APPDIR" -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
 rm -f "$OUTPUT"
 
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" \
-  --mksquashfs-opt -mkfs-time \
-  --mksquashfs-opt "${SOURCE_DATE_EPOCH}" \
+# appimagetool 1.9.1 injects `-mkfs-time 0`, and mksquashfs aborts if SOURCE_DATE_EPOCH
+# is also present in its environment alongside CLI timestamp flags.
+env -u SOURCE_DATE_EPOCH ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" \
   --mksquashfs-opt -all-time \
   --mksquashfs-opt "${SOURCE_DATE_EPOCH}" \
   --mksquashfs-opt -processors \
