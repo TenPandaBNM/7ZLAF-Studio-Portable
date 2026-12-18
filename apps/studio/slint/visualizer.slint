@@ -1,0 +1,95 @@
+// Shared 15-band spectrum + stereo RMS visualizer.
+// Supports standard (Music player), stage (Full Screen), and compact (MiniPlayerWindow) layouts
+// with explicit colour properties so separate Slint Window instances stay in sync.
+
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component SpectrumVisualiser inherits Rectangle {
+    in property <[int]> bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    in property <float> rms-l: 0.0;
+    in property <float> rms-r: 0.0;
+    in property <string> audible-label: "";
+    in property <bool> show-audible: false;
+    in property <bool> stage: false;
+    in property <bool> compact: false;
+    in property <color> bar-top: #91bde0;
+    in property <color> bar-bottom: #6ea0c8;
+    in property <color> rms-l-color: #6ec8a0;
+    in property <color> rms-r-color: #6ea0c8;
+    in property <color> well-border: Theme.spectrum-border;
+    in property <color> meter-groove: #122433;
+
+    preferred-height: (root.compact ? 44px : (root.stage ? 76px : 108px)) * Theme.ui-scale;
+    min-height: (root.compact ? 40px : (root.stage ? 68px : 96px)) * Theme.ui-scale;
+    background: root.compact ? #071019a6 : (root.stage ? #071019b8 : Theme.visualizer-bg);
+    border-radius: (root.compact || root.stage) ? (8px * Theme.ui-scale) : 4px;
+    border-width: 1px;
+    border-color: root.well-border;
+    clip: true;
+
+    VerticalBox {
+        padding: (root.compact ? 4px : (root.stage ? 6px : 8px)) * Theme.ui-scale;
+        spacing: (root.compact ? 3px : (root.stage ? 4px : 6px)) * Theme.ui-scale;
+        if root.show-audible && !root.compact: Text {
+            text: root.audible-label;
+            color: root.stage ? #d5e4ee : Theme.text-muted;
+            font-size: (root.stage ? 10px : 11px) * Theme.ui-scale;
+            overflow: elide;
+            vertical-stretch: 0;
+        }
+        HorizontalBox {
+            spacing: (root.compact ? 2px : 3px) * Theme.ui-scale;
+            padding-left: (root.compact ? 2px : 4px) * Theme.ui-scale;
+            padding-right: (root.compact ? 2px : 4px) * Theme.ui-scale;
+            padding-top: 0px;
+            padding-bottom: 0px;
+            alignment: stretch;
+            vertical-stretch: 1;
+            for level[index] in root.bands: Rectangle {
+                horizontal-stretch: 1;
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height * (level.clamp(0, 100) / 100);
+                    y: parent.height - self.height;
+                    border-radius: 1px;
+                    background: @linear-gradient(180deg, root.bar-top 0%, root.bar-bottom 100%);
+                }
+            }
+        }
+        HorizontalBox {
+            padding: 0px;
+            spacing: (root.compact ? 6px : 8px) * Theme.ui-scale;
+            height: (root.compact ? 4px : (root.stage ? 6px : 10px)) * Theme.ui-scale;
+            vertical-stretch: 0;
+            Rectangle {
+                horizontal-stretch: 1;
+                background: root.meter-groove;
+                border-radius: 2px;
+                clip: true;
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * root.rms-l.clamp(0.0, 1.0);
+                    height: parent.height;
+                    background: root.rms-l-color;
+                    border-radius: 2px;
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                background: root.meter-groove;
+                border-radius: 2px;
+                clip: true;
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width * root.rms-r.clamp(0.0, 1.0);
+                    height: parent.height;
+                    background: root.rms-r-color;
+                    border-radius: 2px;
+                }
+            }
+        }
+    }
+}

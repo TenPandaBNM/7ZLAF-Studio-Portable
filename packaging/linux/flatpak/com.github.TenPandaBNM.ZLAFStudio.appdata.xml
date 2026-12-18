@@ -71,6 +71,26 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.6.1-beta9" date="2026-12-18" type="development">
+      <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1-beta9</url>
+      <description>
+        <p>
+          Beta 9 bit-perfect WASAPI/ALSA output routing, Full Screen blurred
+          album-art backdrop, dual-hue visualizer re-colouring, and Mini Player
+          enhancements: clamps and retries WASAPI Exclusive DMA periods (&lt;= 40 ms),
+          adds Audio output device selector, Refresh audio devices, Verify
+          bit-perfect capability, live output status, and EQ/volume DSP-bypass
+          indicators in Settings &gt; Playback and Player with legacy
+          audio/exclusive migration and AudioDevicePoller wiring, connects Full
+          Screen to the shared 512 px soft_blur_backdrop() pipeline while
+          preserving foreground cover art and dynamic tinting when background
+          blur is off, adds 24-bin dual-hue SpectrumVisualiser re-colouring and
+          Full Screen / Mini Player visualizer overlays, adds Mini Player
+          auto-hide play controls and an always-on wrapped dynamic top vignette,
+          and synchronizes desktop identity (MSI ProductVersion 0.6.17).
+        </p>
+      </description>
+    </release>
     <release version="0.0.6.1-beta8" date="2026-12-17" type="development">
       <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1-beta8</url>
       <description>

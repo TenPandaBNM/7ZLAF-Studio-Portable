@@ -5,6 +5,7 @@ import { AboutSlint, Button, CheckBox, ComboBox, HorizontalBox, VerticalBox, Lin
 import { BrandAssets, OrchidIcons } from "icons.slint";
 import { DragSlider, QueueTrackRow } from "touch_controls.slint";
 import { TransportOrb } from "transport_chrome.slint";
+import { SpectrumVisualiser } from "visualizer.slint";
 import { Theme } from "theme.slint";
 // Same compilation unit as MiniPlayerWindow so Theme stays one Slint library.
 // Do not also list mini_player.slint in slint_target_sources.
@@ -300,6 +301,7 @@ component AeroBackdrop inherits Rectangle {
 // VerticalBox carries default padding; zero it so ten bands fit a narrow column.
 component EqBand inherits VerticalBox {
     in property <string> caption;
+    in property <bool> enabled: true;
     in-out property <float> gain;
     callback changed(float);
     padding: 0px;
@@ -311,6 +313,7 @@ component EqBand inherits VerticalBox {
         minimum: -12;
         maximum: 12;
         value <=> root.gain;
+        enabled: root.enabled;
         fill: Theme.eq-amber;
         groove: Theme.input-bg;
         border: Theme.steel-border;
@@ -469,72 +472,6 @@ component QueueGridRow inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.select-clicked(); }
         double-clicked => { root.activate-double-clicked(); }
-    }
-}
-
-component SpectrumVisualiser inherits Rectangle {
-    in property <[int]> bands;
-    in property <float> rms-l;
-    in property <float> rms-r;
-    in property <string> audible-label;
-    in property <bool> show-audible: false;
-
-    preferred-height: 108px * Theme.ui-scale;
-    min-height: 96px * Theme.ui-scale;
-    background: Theme.visualizer-bg;
-    border-radius: 4px;
-    border-width: 1px;
-    border-color: Theme.spectrum-border;
-
-    VerticalBox {
-        padding: 8px;
-        spacing: 6px;
-        if root.show-audible: Text {
-            text: root.audible-label;
-            color: Theme.text-muted;
-            font-size: 11px * Theme.ui-scale;
-        }
-        HorizontalBox {
-            spacing: 3px;
-            padding-left: 4px;
-            padding-right: 4px;
-            alignment: stretch;
-            for level[index] in root.bands: Rectangle {
-                horizontal-stretch: 1;
-                Rectangle {
-                    width: parent.width;
-                    height: parent.height * (level.clamp(0, 100) / 100);
-                    y: parent.height - self.height;
-                    background: Theme.spectrum-bar;
-                }
-            }
-        }
-        HorizontalBox {
-            spacing: 8px;
-            height: 10px;
-            Rectangle {
-                horizontal-stretch: 1;
-                background: #122433;
-                border-radius: 2px;
-                Rectangle {
-                    width: parent.width * root.rms-l.clamp(0, 1);
-                    height: parent.height;
-                    background: #6ec8a0;
-                    border-radius: 2px;
-                }
-            }
-            Rectangle {
-                horizontal-stretch: 1;
-                background: #122433;
-                border-radius: 2px;
-                Rectangle {
-                    width: parent.width * root.rms-r.clamp(0, 1);
-                    height: parent.height;
-                    background: #6ea0c8;
-                    border-radius: 2px;
-                }
-            }
-        }
     }
 }
 
@@ -873,7 +810,7 @@ export component StudioShell inherits Window {
     background: Theme.glass-chrome ? transparent : Theme.window-bg;
     default-font-size: 13px * Theme.ui-scale;
 
-    in-out property <string> version-label: "0.0.6.1-beta8";
+    in-out property <string> version-label: "0.0.6.1-beta9";
     in-out property <string> status-text: "Ready";
     in-out property <string> header-subtitle: "Parallel encoding, metadata/artwork lookup and CD WAV/7ZLAF ripping";
     in-out property <string> footer-status: "Windows taskbar thumbnail media controls connected.";
@@ -947,6 +884,15 @@ export component StudioShell inherits Window {
         : "Output: verified lossless .7ZLAF with track metadata and optional artwork. Existing files are never overwritten.";
     // === CD RIP WORKSTREAM (beta6) END ===
     in-out property <string> output-status-label: "Default output device — configure in Settings > Playback.";
+    in-out property <[string]> audio-output-labels: ["System Default (Shared)"];
+    in-out property <int> audio-output-index: 0;
+    in-out property <bool> audio-output-busy: false;
+    in-out property <string> audio-output-notice: "";
+    in-out property <bool> dsp-bypassed: false;
+    in-out property <bool> eq-enabled: true;
+    callback audio-output-selected(string);
+    callback request-refresh-audio-outputs();
+    callback request-verify-bitperfect();
     in-out property <string> activity-text: "Ready. Add audio files, then double-click a queued track to play.";
     in-out property <string> queue-summary-label: "0 queued tracks";
     in-out property <bool> xdg-installed: false;
@@ -975,6 +921,15 @@ export component StudioShell inherits Window {
     out property <bool> art-backdrop-visible: Theme.art-backdrop-visible;
     in-out property <int> glass-blur: 8;
     in-out property <int> glass-edges-percent: 60;
+    in-out property <bool> visualizer-art-colors: true;
+    in-out property <bool> overlay-visualizer-enabled: false;
+    in-out property <bool> mini-auto-hide-controls: false;
+    in-out property <color> viz-bar-top: #91bde0;
+    in-out property <color> viz-bar-bottom: #6ea0c8;
+    in-out property <color> viz-rms-l-color: #6ec8a0;
+    in-out property <color> viz-rms-r-color: #6ea0c8;
+    in-out property <color> viz-well-border: Theme.spectrum-border;
+    in-out property <color> viz-meter-groove: #122433;
 
     in-out property <bool> manual-search-visible: false;
     in-out property <string> manual-search-query: "";
@@ -1050,6 +1005,7 @@ export component StudioShell inherits Window {
     in-out property <string> now-playing-detail: "Select a queued track to play.";
     in-out property <image> now-playing-artwork;
     in-out property <bool> now-playing-has-artwork: false;
+    in-out property <bool> now-playing-has-track-art: false;
     in-out property <[string]> encoder-backend-labels: [
         "V6 - Standard (8 Threads mode)",
         "V6 - Potato (1 Thread Mode)",
@@ -1637,6 +1593,12 @@ export component StudioShell inherits Window {
                                     rms-r: root.waveform-rms-r;
                                     audible-label: root.audible-position-label;
                                     show-audible: root.transport-playing;
+                                    bar-top: root.viz-bar-top;
+                                    bar-bottom: root.viz-bar-bottom;
+                                    rms-l-color: root.viz-rms-l-color;
+                                    rms-r-color: root.viz-rms-r-color;
+                                    well-border: root.viz-well-border;
+                                    meter-groove: root.viz-meter-groove;
                                     horizontal-stretch: 1;
                                 }
                             }
@@ -1740,6 +1702,8 @@ export component StudioShell inherits Window {
                                     Button {
                                         text: "Flat";
                                         height: Theme.button-height * Theme.ui-scale;
+                                        enabled: root.eq-enabled && !root.dsp-bypassed;
+                                        opacity: (root.eq-enabled && !root.dsp-bypassed) ? 1.0 : 0.50;
                                         clicked => {
                                             root.eq-band-0 = 0.0; root.eq-band-1 = 0.0; root.eq-band-2 = 0.0; root.eq-band-3 = 0.0; root.eq-band-4 = 0.0;
                                             root.eq-band-5 = 0.0; root.eq-band-6 = 0.0; root.eq-band-7 = 0.0; root.eq-band-8 = 0.0; root.eq-band-9 = 0.0;
@@ -1748,7 +1712,11 @@ export component StudioShell inherits Window {
                                     }
                                 }
                                 Text {
-                                    text: "Shared output only; bypassed in bit-perfect and CD bypass modes.";
+                                    text: root.dsp-bypassed
+                                        ? "Bypassed: bit-perfect hardware output active (unity 1:1 PCM)."
+                                        : (!root.eq-enabled
+                                            ? "10-band equalizer disabled in Settings > Playback."
+                                            : "Shared output only; bypassed in bit-perfect and CD bypass modes.");
                                     color: Theme.text-muted;
                                     font-size: 11px * Theme.ui-scale;
                                     wrap: word-wrap;
@@ -1758,16 +1726,17 @@ export component StudioShell inherits Window {
                                     spacing: 1px * Theme.ui-scale;
                                     alignment: stretch;
                                     height: 80px * Theme.ui-scale;
-                                    EqBand { caption: "31"; gain <=> root.eq-band-0; changed(v) => { root.request-eq-band(0, v); } }
-                                    EqBand { caption: "62"; gain <=> root.eq-band-1; changed(v) => { root.request-eq-band(1, v); } }
-                                    EqBand { caption: "125"; gain <=> root.eq-band-2; changed(v) => { root.request-eq-band(2, v); } }
-                                    EqBand { caption: "250"; gain <=> root.eq-band-3; changed(v) => { root.request-eq-band(3, v); } }
-                                    EqBand { caption: "500"; gain <=> root.eq-band-4; changed(v) => { root.request-eq-band(4, v); } }
-                                    EqBand { caption: "1k"; gain <=> root.eq-band-5; changed(v) => { root.request-eq-band(5, v); } }
-                                    EqBand { caption: "2k"; gain <=> root.eq-band-6; changed(v) => { root.request-eq-band(6, v); } }
-                                    EqBand { caption: "4k"; gain <=> root.eq-band-7; changed(v) => { root.request-eq-band(7, v); } }
-                                    EqBand { caption: "8k"; gain <=> root.eq-band-8; changed(v) => { root.request-eq-band(8, v); } }
-                                    EqBand { caption: "16k"; gain <=> root.eq-band-9; changed(v) => { root.request-eq-band(9, v); } }
+                                    opacity: (root.eq-enabled && !root.dsp-bypassed) ? 1.0 : 0.50;
+                                    EqBand { caption: "31"; enabled: root.eq-enabled && !root.dsp-bypassed; gain <=> root.eq-band-0; changed(v) => { root.request-eq-band(0, v); } }
+                                    EqBand { caption: "62"; enabled: root.eq-enabled && !root.dsp-bypassed; gain <=> root.eq-band-1; changed(v) => { root.request-eq-band(1, v); } }
+                                    EqBand { caption: "125"; enabled: root.eq-enabled && !root.dsp-bypassed; gain <=> root.eq-band-2; changed(v) => { root.request-eq-band(2, v); } }
+                                    EqBand { caption: "250"; enabled: root.eq-enabled && !root.dsp-bypassed; gain <=> root.eq-band-3; changed(v) => { root.request-eq-band(3, v); } }
+                                    EqBand { caption: "500"; enabled: root.eq-enabled && !root.dsp-bypassed; gain <=> root.eq-band-4; changed(v) => { root.request-eq-band(4, v); } }
+                                    EqBand { caption: "1k"; enabled: root.eq-enabled && !root.dsp-bypassed; gain <=> root.eq-band-5; changed(v) => { root.request-eq-band(5, v); } }
+                                    EqBand { caption: "2k"; enabled: root.eq-enabled && !root.dsp-bypassed; gain <=> root.eq-band-6; changed(v) => { root.request-eq-band(6, v); } }
+                                    EqBand { caption: "4k"; enabled: root.eq-enabled && !root.dsp-bypassed; gain <=> root.eq-band-7; changed(v) => { root.request-eq-band(7, v); } }
+                                    EqBand { caption: "8k"; enabled: root.eq-enabled && !root.dsp-bypassed; gain <=> root.eq-band-8; changed(v) => { root.request-eq-band(8, v); } }
+                                    EqBand { caption: "16k"; enabled: root.eq-enabled && !root.dsp-bypassed; gain <=> root.eq-band-9; changed(v) => { root.request-eq-band(9, v); } }
                                 }
                             }
                             PanelCard {
@@ -2485,13 +2454,14 @@ export component StudioShell inherits Window {
             clip: true;
             background: #071019;
             property <length> stage-art: min(self.width, self.height) * 0.36;
+            property <bool> fs-ambient-visible: root.album-art-background && root.now-playing-has-ambient;
 
-            if !root.now-playing-has-ambient: AeroBackdrop {
+            if !fs-ambient-visible: AeroBackdrop {
                 enabled: root.shafts-enabled;
                 strength: root.shaft-strength-percent * 0.01;
                 watermark: false;
             }
-            if root.now-playing-has-ambient: Image {
+            if fs-ambient-visible: Image {
                 source: root.now-playing-ambient;
                 width: parent.width * 1.14;
                 height: parent.height * 1.14;
@@ -2499,7 +2469,7 @@ export component StudioShell inherits Window {
                 y: (parent.height - self.height) / 2;
                 image-fit: cover;
             }
-            if root.now-playing-has-ambient: Rectangle {
+            if fs-ambient-visible: Rectangle {
                 width: 100%;
                 height: 100%;
                 background: #06101866;
@@ -2510,19 +2480,19 @@ export component StudioShell inherits Window {
                 background: @radial-gradient(circle, #00000000 38%, #000000aa 100%);
             }
 
-            if root.now-playing-has-ambient: Rectangle {
+            if root.now-playing-has-track-art: Rectangle {
                 width: parent.stage-art + 20px;
                 height: parent.stage-art + 22px;
                 x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2 - 16px * Theme.ui-scale;
+                y: (parent.height - self.height) / 2 - (root.overlay-visualizer-enabled ? 40px : 16px) * Theme.ui-scale;
                 background: #00000055;
                 border-radius: 3px;
             }
-            if root.now-playing-has-ambient: Rectangle {
+            if root.now-playing-has-track-art: Rectangle {
                 width: parent.stage-art;
                 height: parent.stage-art;
                 x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2 - 28px * Theme.ui-scale;
+                y: (parent.height - self.height) / 2 - (root.overlay-visualizer-enabled ? 52px : 28px) * Theme.ui-scale;
                 clip: true;
                 border-width: 1px;
                 border-color: #ffffff44;
@@ -2533,12 +2503,12 @@ export component StudioShell inherits Window {
                     image-fit: cover;
                 }
             }
-            if !root.now-playing-has-ambient: Image {
+            if !root.now-playing-has-track-art: Image {
                 source: BrandAssets.app-logo;
                 width: min(parent.width, parent.height) * 0.18;
                 height: self.width;
                 x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2 - 28px * Theme.ui-scale;
+                y: (parent.height - self.height) / 2 - (root.overlay-visualizer-enabled ? 52px : 28px) * Theme.ui-scale;
                 opacity: 0.5;
                 image-fit: contain;
             }
@@ -2548,7 +2518,7 @@ export component StudioShell inherits Window {
                 y: 28px * Theme.ui-scale;
                 spacing: 12px * Theme.ui-scale;
                 alignment: start;
-                if root.now-playing-has-ambient: Rectangle {
+                if root.now-playing-has-track-art: Rectangle {
                     width: 64px * Theme.ui-scale;
                     height: self.width;
                     clip: true;
@@ -2603,6 +2573,25 @@ export component StudioShell inherits Window {
                     clicked => { root.request-full-screen(); }
                     mouse-cursor: pointer;
                 }
+            }
+
+            if root.overlay-visualizer-enabled: SpectrumVisualiser {
+                stage: true;
+                x: max(28px * Theme.ui-scale, (parent.width - self.width) / 2);
+                width: min(760px * Theme.ui-scale, parent.width - 56px * Theme.ui-scale);
+                height: self.preferred-height;
+                y: parent.height - 96px * Theme.ui-scale - self.height - 12px * Theme.ui-scale;
+                bands: root.spectrum-bands;
+                rms-l: root.waveform-rms-l;
+                rms-r: root.waveform-rms-r;
+                audible-label: root.audible-position-label;
+                show-audible: root.transport-playing;
+                bar-top: root.viz-bar-top;
+                bar-bottom: root.viz-bar-bottom;
+                rms-l-color: root.viz-rms-l-color;
+                rms-r-color: root.viz-rms-r-color;
+                well-border: root.viz-well-border;
+                meter-groove: root.viz-meter-groove;
             }
 
             Rectangle {
@@ -2707,6 +2696,8 @@ export component StudioShell inherits Window {
                                     minimum: 0;
                                     maximum: 100;
                                     value <=> root.volume-percent;
+                                    enabled: !root.dsp-bypassed;
+                                    opacity: root.dsp-bypassed ? 0.5 : 1.0;
                                     fill: #3cb0f0;
                                     groove: #ffffff33;
                                     border: #ffffff22;
@@ -2871,6 +2862,7 @@ export component StudioShell inherits Window {
                             Text {
                                 text: "Volume";
                                 color: Theme.text-muted;
+                                opacity: root.dsp-bypassed ? 0.55 : 1.0;
                                 font-size: 11px * Theme.ui-scale;
                                 vertical-alignment: center;
                             }
@@ -2880,6 +2872,8 @@ export component StudioShell inherits Window {
                                 minimum: 0;
                                 maximum: 100;
                                 value <=> root.volume-percent;
+                                enabled: !root.dsp-bypassed;
+                                opacity: root.dsp-bypassed ? 0.5 : 1.0;
                                 fill: Theme.eq-amber;
                                 groove: Theme.input-bg;
                                 border: Theme.steel-border;
@@ -3035,7 +3029,7 @@ export component StudioShell inherits Window {
                                             }
                                         }
                                         Text {
-                                            text: "Show current track artwork in soft focus behind workspace pages while keeping dynamic colour theming.";
+                                            text: "Show current track artwork in soft focus behind workspace pages and full-screen view while keeping dynamic colour theming.";
                                             color: Theme.text-muted;
                                             font-size: 11px * Theme.ui-scale;
                                             wrap: word-wrap;
@@ -3056,6 +3050,21 @@ export component StudioShell inherits Window {
                                         }
                                         Text { text: "Simulated edge refraction: " + root.glass-edges-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
                                         DragSlider { minimum: 0; maximum: 100; value: root.glass-edges-percent; changed(v) => { root.glass-edges-percent = v; root.settings-changed(); } }
+                                        CheckBox {
+                                            text: "Use album art colours for visualizer";
+                                            checked <=> root.visualizer-art-colors;
+                                            toggled => { root.settings-changed(); }
+                                        }
+                                        CheckBox {
+                                            text: "Show visualizer in full-screen and mini player";
+                                            checked <=> root.overlay-visualizer-enabled;
+                                            toggled => { root.settings-changed(); }
+                                        }
+                                        CheckBox {
+                                            text: "Auto-hide play controls on mini player";
+                                            checked <=> root.mini-auto-hide-controls;
+                                            toggled => { root.settings-changed(); }
+                                        }
                                         if root.show-linux-setup: VerticalBox {
                                             spacing: 6px;
                                             CheckBox { text: "Install user desktop launcher and MIME associations"; checked <=> root.xdg-opt-in; }
@@ -3064,6 +3073,48 @@ export component StudioShell inherits Window {
                                                 color: Theme.text-muted; font-size: 12px * Theme.ui-scale; wrap: word-wrap;
                                             }
                                             Button { text: "Apply desktop integration"; clicked => { root.request-install-xdg(root.xdg-opt-in); } }
+                                        }
+                                    }
+
+                                    if root.settings-category-index == 1: VerticalBox {
+                                        padding: 0px;
+                                        spacing: 6px * Theme.ui-scale;
+                                        Text { text: "Audio output device"; color: Theme.text-primary; font-weight: 600; }
+                                        ComboBox {
+                                            model: root.audio-output-labels;
+                                            current-index <=> root.audio-output-index;
+                                            enabled: !root.audio-output-busy;
+                                            horizontal-stretch: 1;
+                                            selected(value) => { root.audio-output-selected(value); }
+                                        }
+                                        HorizontalBox {
+                                            padding: 0px;
+                                            spacing: 8px * Theme.ui-scale;
+                                            alignment: start;
+                                            Button {
+                                                text: "Refresh audio devices";
+                                                height: Theme.button-height * Theme.ui-scale;
+                                                enabled: !root.audio-output-busy;
+                                                clicked => { root.request-refresh-audio-outputs(); }
+                                            }
+                                            Button {
+                                                text: "Verify bit-perfect capability";
+                                                height: Theme.button-height * Theme.ui-scale;
+                                                enabled: !root.audio-output-busy;
+                                                clicked => { root.request-verify-bitperfect(); }
+                                            }
+                                        }
+                                        Text {
+                                            text: root.output-status-label;
+                                            color: Theme.accent;
+                                            font-size: 12px * Theme.ui-scale;
+                                            wrap: word-wrap;
+                                        }
+                                        if root.audio-output-notice != "": Text {
+                                            text: root.audio-output-notice;
+                                            color: Theme.text-muted;
+                                            font-size: 11px * Theme.ui-scale;
+                                            wrap: word-wrap;
                                         }
                                     }
 

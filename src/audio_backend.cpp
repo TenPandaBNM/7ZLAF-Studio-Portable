@@ -131,6 +131,12 @@ static const GUID kSubtypeIeeeFloat = {
 #ifndef AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
   #define AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY 0x08000000
 #endif
+#ifndef AUDCLNT_E_INVALID_DEVICE_PERIOD
+  #define AUDCLNT_E_INVALID_DEVICE_PERIOD static_cast<HRESULT>(0x88890020)
+#endif
+#ifndef AUDCLNT_E_BUFFER_SIZE_ERROR
+  #define AUDCLNT_E_BUFFER_SIZE_ERROR static_cast<HRESULT>(0x88890016)
+#endif
 
 std::string wide_to_utf8(const wchar_t *wstr) {
     if (wstr == nullptr || wstr[0] == L'\0') {
@@ -358,6 +364,12 @@ std::string format_wasapi_hresult(HRESULT hr) {
     }
     if (hr == AUDCLNT_E_DEVICE_INVALIDATED) {
         return std::string("Audio endpoint was disconnected or reconfigured (") + hex + ")";
+    }
+    if (hr == AUDCLNT_E_INVALID_DEVICE_PERIOD) {
+        return std::string("DAC rejected requested WASAPI Exclusive DMA period (") + hex + ")";
+    }
+    if (hr == AUDCLNT_E_BUFFER_SIZE_ERROR) {
+        return std::string("DAC rejected requested WASAPI Exclusive buffer size (") + hex + ")";
     }
     return std::string("WASAPI error ") + hex;
 }
@@ -1294,37 +1306,93 @@ ZLAF_API int zlaf_audio_stream_open(
         const REFERENCE_TIME req_dur = static_cast<REFERENCE_TIME>(stream->buffer_ms) * 10000;
         if (stream->exclusive) {
             event_handle = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            if (!event_handle) {
+                fail_init("Failed to create WASAPI Exclusive event handle.");
+                return;
+            }
             REFERENCE_TIME def_period = 0, min_period = 0;
-            client->GetDevicePeriod(&def_period, &min_period);
-            REFERENCE_TIME excl_dur = std::max(req_dur, def_period > 0 ? def_period : 200000);
+            if (FAILED(client->GetDevicePeriod(&def_period, &min_period))) {
+                def_period = 0;
+                min_period = 0;
+            }
+            const REFERENCE_TIME floor_period = (def_period > 0) ? def_period : ((min_period > 0) ? min_period : 100000);
+            constexpr REFERENCE_TIME kMaxExclPeriod = 400000; // 40 ms cap for WaveRT/USB-DAC hardware DMA limits
+            const REFERENCE_TIME cap_period = std::max<REFERENCE_TIME>(kMaxExclPeriod, floor_period);
+            const REFERENCE_TIME excl_dur = std::clamp<REFERENCE_TIME>(req_dur, floor_period, cap_period);
 
-            hr_w = client->Initialize(
-                AUDCLNT_SHAREMODE_EXCLUSIVE,
-                AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                excl_dur,
-                excl_dur,
-                reinterpret_cast<const WAVEFORMATEX*>(&stream->win_wf),
-                nullptr
-            );
-            if (hr_w == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
-                UINT32 aligned_frames = 0;
-                if (SUCCEEDED(client->GetBufferSize(&aligned_frames)) && aligned_frames > 0) {
-                    client->Release();
-                    client = nullptr;
-                    if (SUCCEEDED(endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client))) && client != nullptr) {
-                        excl_dur = static_cast<REFERENCE_TIME>((10000000.0 * static_cast<double>(aligned_frames) / static_cast<double>(stream->stream_rate)) + 0.5);
-                        hr_w = client->Initialize(
+            auto try_init_wasapi_exclusive = [&](REFERENCE_TIME dur) -> HRESULT {
+                if (!client) {
+                    return E_POINTER;
+                }
+                HRESULT hr = client->Initialize(
+                    AUDCLNT_SHAREMODE_EXCLUSIVE,
+                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                    dur,
+                    dur,
+                    reinterpret_cast<const WAVEFORMATEX*>(&stream->win_wf),
+                    nullptr
+                );
+                if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
+                    UINT32 aligned_frames = 0;
+                    if (SUCCEEDED(client->GetBufferSize(&aligned_frames)) && aligned_frames > 0) {
+                        if (client) {
+                            client->Release();
+                            client = nullptr;
+                        }
+                        const HRESULT act_hr = endpoint->Activate(
+                            __uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client));
+                        if (FAILED(act_hr) || !client) {
+                            return FAILED(act_hr) ? act_hr : E_FAIL;
+                        }
+                        const REFERENCE_TIME aligned_dur = static_cast<REFERENCE_TIME>(
+                            (10000000.0 * static_cast<double>(aligned_frames) / static_cast<double>(stream->stream_rate)) + 0.5);
+                        hr = client->Initialize(
                             AUDCLNT_SHAREMODE_EXCLUSIVE,
                             AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                            excl_dur,
-                            excl_dur,
+                            aligned_dur,
+                            aligned_dur,
                             reinterpret_cast<const WAVEFORMATEX*>(&stream->win_wf),
                             nullptr
                         );
                     }
                 }
+                return hr;
+            };
+
+            auto is_period_or_size_err = [](HRESULT hr) noexcept -> bool {
+                return hr == AUDCLNT_E_INVALID_DEVICE_PERIOD ||
+                       hr == E_INVALIDARG ||
+                       hr == AUDCLNT_E_BUFFER_SIZE_ERROR;
+            };
+
+            hr_w = try_init_wasapi_exclusive(excl_dur);
+            if (is_period_or_size_err(hr_w) && excl_dur != floor_period) {
+                if (client) {
+                    client->Release();
+                    client = nullptr;
+                }
+                const HRESULT act_hr = endpoint->Activate(
+                    __uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client));
+                if (FAILED(act_hr) || !client) {
+                    hr_w = FAILED(act_hr) ? act_hr : E_FAIL;
+                } else {
+                    hr_w = try_init_wasapi_exclusive(floor_period);
+                }
             }
-            if (FAILED(hr_w)) {
+            if (is_period_or_size_err(hr_w) && min_period > 0 && min_period != floor_period) {
+                if (client) {
+                    client->Release();
+                    client = nullptr;
+                }
+                const HRESULT act_hr = endpoint->Activate(
+                    __uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client));
+                if (FAILED(act_hr) || !client) {
+                    hr_w = FAILED(act_hr) ? act_hr : E_FAIL;
+                } else {
+                    hr_w = try_init_wasapi_exclusive(min_period);
+                }
+            }
+            if (FAILED(hr_w) || !client) {
                 fail_init(format_wasapi_hresult(hr_w) + " (refusing silent fallback to Shared mixer).");
                 return;
             }
@@ -1546,7 +1614,7 @@ ZLAF_API int zlaf_audio_stream_open(
         if (!is_direct_alsa_hw_id(req_hw)) {
             set_err(
                 err_out, err_cap,
-                "Direct ALSA bit-perfect mode requires an explicit hw:CARD=...,DEV=... hardware target (refusing shared/plug fallback)."
+                "Direct ALSA bit-perfect mode requires an explicit hw:CARD=...,DEV=... hardware target — select one under Settings > Playback -> Audio output device (refusing shared/plug fallback)."
             );
             return ZLAF_ERR_UNSUPPORTED;
         }

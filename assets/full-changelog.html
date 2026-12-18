@@ -2,6 +2,13 @@
 <h1>7ZLAF Studio - Full change log</h1>
 <h2>Release candidate and Experimental Qt preview test builds</h2>
 <p>Release candidate and historical preview notes describe each build at that stage; hardware acceptance items remain noted explicitly.</p>
+<h3>0.0.6.1-beta9</h3><ul>
+<li>Bit-perfect playback &amp; Settings &gt; Playback output routing: clamps and retries WASAPI Exclusive event-driven DMA periods (&lt;= 40 ms down to device default/minimum periods) with null-guarded re-activation, adds the Audio output device selector, Refresh audio devices, Verify bit-perfect capability, live output status, and EQ/volume DSP-bypass UI in Settings &gt; Playback and the Player view, maps and migrates legacy exclusive/EQ toggles to audio/exclusive and audio/eq_enabled, and wires AudioDevicePoller and ~100 ms playback telemetry while preserving strict zero-fallback routing.</li>
+<li>Full Screen background blur &amp; foreground cover preservation: connects appearance/blurred_album_art_background and glass/blur (0-24 px, 80 ms debounced) to the Full Screen stage via the unified 512 px soft_blur_backdrop() pipeline (retiring the legacy 96 px blur path), while preserving unconditional cover-art dynamic tinting and center-stage foreground cover art when background blur is turned off.</li>
+<li>Album-art visualizer re-colouring &amp; Full Screen / Mini Player display: adds appearance/visualizer_art_colors (default on) to tint the shared SpectrumVisualiser bars, L/R RMS meters, groove, and frame from the cover-art 24-bin dual-hue HSL histogram (with classic Studio Aero fallback) and appearance/fullscreen_mini_visualizer (default off) to display the live 60 FPS audible-synced visualizer in Full Screen and Mini Player.</li>
+<li>Mini Player auto-hide controls &amp; dynamic top vignette: adds appearance/mini_player_auto_hide_controls (default off) to fade and park the bottom transport dock when idle (2.2 s tap reveal, pinned during seek/volume drags), and wraps long Mini Player titles/artists inside an always-on 5-stop top vignette sized dynamically to rendered text height and fill ratio.</li>
+<li>Synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta9 (MSI ProductVersion 0.6.17).</li>
+</ul>
 <h3>0.0.6.1-beta8</h3><ul>
 <li>Workspace album-art backdrop: removes the root-level whole-window 96 px ambient wash so the top title bar, secondary tab strip, left navigation sidebar, and bottom transport dock stay clean of album-art bleed, and renders a 512 px soft-focus cover-art backdrop (stride-safe 3-pass separable box blur with alpha-weighted transparent-pixel fill and neutral zero-alpha fallback) plus a palette-reactive scrim gradient inside the inner workspace behind frosted cards while keeping recessed data and input wells legible.</li>
 <li>Appearance blur controls &amp; retheme independence: adds a Blurred album art background toggle (appearance/blurred_album_art_background, default on) above Simulated background blur (glass/blur, 0-24 px, 80 ms live-state debounced), with forced track-change backdrop cache invalidation and unconditional dynamic cover-art colour retheming.</li>
@@ -111,7 +118,7 @@
 <li>Added native Wayland review packages and an AppImage, window transparency, the About dialog, and appearance fixes.</li>
 <li>These builds were experimental and did not connect the preview media controls.</li>
 </ul>
-<p>Master build source: 12645ccf3b9104061c0f67845dcc5941249acc3f<br>Commit date: 2026-12-17T21:11:14Z</p>
+<p>Master build source: 5d13f7e314780fef65279b5a1e143eca7f05899d<br>Commit date: 2026-12-17T23:47:14Z</p>
 <p>Release notes and benchmarks reproduced from master. These describe the production player, not features connected in the experimental Qt preview.</p>
 <h2>Windows and Linux release history</h2>
 <h3>v5.37 - Bit-Perfect S16_LE 44.1kHz Audio CD Playback Unified Into Main File Player UI</h3>
