@@ -34,6 +34,8 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
         tool_cpp = self._require_file(tool / "zlaf_uninstall.cpp").read_text(encoding="utf-8")
         root_cmake = self._require_file(self.REPO / "CMakeLists.txt").read_text(encoding="utf-8")
         build_msi = self._require_file(self.REPO / "packaging" / "windows" / "build_msi.ps1").read_text(encoding="utf-8")
+        build_msi_wxs = self._require_file(self.REPO / "packaging" / "windows" / "build_msi.wxs").read_text(encoding="utf-8")
+        test_msi = self._require_file(self.REPO / "packaging" / "windows" / "test_msi.ps1").read_text(encoding="utf-8")
         release = self._require_file(self.REPO / ".github" / "workflows" / "release-packages.yml").read_text(encoding="utf-8")
 
         self.assertIn('level="requireAdministrator"', manifest)
@@ -47,7 +49,23 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
         self.assertNotIn("A7E4C2B1", tool_cpp)
         self.assertIn("7zlaf-uninstall.log", tool_cpp)
 
+        # Defender-safe hardening: no forced process termination, %TEMP% self-relaunch, or hidden CreateProcess flags.
+        for forbidden_api in (
+            "TerminateProcess",
+            "PROCESS_TERMINATE",
+            "relaunch_from_temp",
+            "MOVEFILE_DELAY_UNTIL_REBOOT",
+            "CREATE_NO_WINDOW",
+        ):
+            self.assertNotIn(forbidden_api, tool_cpp)
+
+        # Shipped beside the MSI as a standalone release asset and excluded from the MSI payload / File table.
         self.assertIn("7ZLAF-Studio-Uninstall.exe", build_msi)
+        self.assertIn("@('7ZLAF-Studio.exe', '7zlaf_core.dll', '7zlaf-cli.exe')", build_msi)
+        self.assertIn("Copy-Item -LiteralPath $uninstallExe -Destination $uninstallAsset", build_msi)
+        self.assertIn('<Exclude Files="$(var.AppDir)\\7ZLAF-Studio-Uninstall.exe" />', build_msi_wxs)
+        self.assertIn("7ZLAF-Studio-Uninstall\\.exe", test_msi)
+        self.assertIn("-not ($files -match '(^|\\|)7ZLAF-Studio-Uninstall\\.exe$')", test_msi)
         self.assertIn("7ZLAF-Studio-Uninstall.exe", release)
         self.assertNotIn("Setup.exe", release)
 

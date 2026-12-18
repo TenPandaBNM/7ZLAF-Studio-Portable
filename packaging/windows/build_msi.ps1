@@ -130,7 +130,8 @@ if (Test-Path -LiteralPath $stageDir) {
 }
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
-foreach ($binName in @('7ZLAF-Studio.exe', '7zlaf_core.dll', '7zlaf-cli.exe', $uninstallExeName)) {
+# 7ZLAF-Studio-Uninstall.exe is intentionally excluded from msi-stage / cab1.cab and shipped standalone beside the MSI.
+foreach ($binName in @('7ZLAF-Studio.exe', '7zlaf_core.dll', '7zlaf-cli.exe')) {
 	$cand = Join-Path $AppDir $binName
 	if (Test-Path -LiteralPath $cand -PathType Leaf) {
 		Copy-Item -LiteralPath $cand -Destination $stageDir

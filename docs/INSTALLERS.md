@@ -56,11 +56,12 @@ See [packaging/windows/WINDOWS_BUILD.md](../packaging/windows/WINDOWS_BUILD.md).
 
 Every 7ZLAF Studio MSI shares one `UpgradeCode`, so Windows Installer blocks installing an **older** MSI while a newer one is registered (*"A newer version of 7ZLAF Studio is already installed."*, `WIX_DOWNGRADE_DETECTED`). A failed or partial uninstall can leave that registration behind even when the app is gone. **Before downgrading, or when an install is blocked by leftovers, run `7ZLAF-Studio-Uninstall.exe` to fully clear 7ZLAF Studio**, then install the MSI you want.
 
-- Every Windows build ships it twice: as a release asset next to the MSI (`7ZLAF-Studio-Uninstall.exe`), and inside the MSI next to `7ZLAF-Studio.exe` in the install folder.
+- Every Windows build ships it solely as a standalone optional release asset next to the MSI (`7ZLAF-Studio-Uninstall.exe`) — it is **not** bundled inside the MSI CAB or installed into `%LOCALAPPDATA%\Programs\7ZLAF Studio`.
+- It builds with the dynamic `/MD` CRT (sharing the MSI's Microsoft Visual C++ 2015–2022 Redistributable (x64) 14.44+ prerequisite) and closes running `7ZLAF-Studio.exe` / `7zlaf-cli.exe` processes gracefully via `WM_CLOSE` + user prompt (no forced `TerminateProcess`, no `%TEMP%` self-relaunch).
 - Run it as administrator (it requests UAC elevation). Use `--dry-run` to preview, `--yes` for unattended runs, `--purge` to also delete leftover files and saved installer preferences, and `--all-users` to clean other accounts' registrations.
 - It uninstalls all registered 7ZLAF Studio MSIs, then removes leftover Windows Installer registration for those products and the MSI `UpgradeCode`. It touches only 7ZLAF Studio entries, identified by `UpgradeCode`, or by product name plus the publisher `TenPandaBNM`.
 - Log: `%TEMP%\7zlaf-uninstall.log`. Exit code `0` = clean, `1` = failure, `3010` = clean after a restart.
-- It is a cleanup utility, not an installer: Windows releases remain **MSI-only** (no Burn `Setup.exe`).
+- It is a cleanup utility, not an installer: Windows releases remain **MSI-only** (never Burn `Setup.exe`).
 
 Details are in [WINDOWS_BUILD.md](../packaging/windows/WINDOWS_BUILD.md#cleanup-utility-7zlaf-studio-uninstallexe).
 
