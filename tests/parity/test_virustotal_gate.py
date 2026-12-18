@@ -972,6 +972,9 @@ class VirusTotalGateTests(unittest.TestCase):
             r"(?ms)tags:\s*(?:\[\s*['\"]?v\*['\"]?\s*\]|\r?\n\s+-\s+['\"]?v\*['\"]?)",
         )
         self.assertRegex(on_block, r"(?m)^\s+pull_request:\s*(#.*)?$")
+        self.assertRegex(on_block, r"(?m)^\s+paths-ignore:\s*$")
+        self.assertIn("**.md", on_block)
+        self.assertIn("docs/**", on_block)
         self.assertRegex(on_block, r"(?m)^\s+workflow_dispatch:\s*(#.*)?$")
 
         # 2. Workflow-level concurrency isolates workflow_dispatch and never cancels workflow_dispatch or tag runs
@@ -1024,6 +1027,12 @@ class VirusTotalGateTests(unittest.TestCase):
         win_job = _extract_job_section(jobs_block, "windows-msi")
         self.assertIn("7ZLAF-Studio-Uninstall.ps1", win_job)
         self.assertNotIn("7ZLAF-Studio-Uninstall.exe", win_job)
+
+        linux_job = _extract_job_section(jobs_block, "linux-packages")
+        self.assertIn("fetch-depth: 0", linux_job)
+        self.assertIn("SOURCE_DATE_EPOCH", linux_job)
+        self.assertIn("SHA_FIRST", linux_job)
+        self.assertIn("SHA_SECOND", linux_job)
 
         pub_job = _extract_job_section(jobs_block, "publish-release")
         self.assertIn("7ZLAF-Studio-Uninstall.ps1", pub_job)
@@ -1117,6 +1126,84 @@ class VirusTotalGateTests(unittest.TestCase):
                 )
 
         self.assertGreaterEqual(java_versions_found, 2, "Expected JDK setups in codeql.yml and release-packages.yml")
+
+    def test_12_hash_first_lookup_flagging_engine_details_and_appimage_reproducibility(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp) / "dist"
+            assets = _create_core_dist(dist)
+            appimage_sha = assets["7ZLAF-Studio-0.0.6.1-x86_64.AppImage"][1]
+            summary = Path(tmp) / "GITHUB_STEP_SUMMARY.md"
+            summary_out = Path(tmp) / "vt-summary.md"
+
+            def handler(rec: RecordedRequest) -> FakeResponse:
+                if rec.method == "POST":
+                    self.fail("Must evaluate existing HTTP 200 VT report without re-uploading")
+                sha = rec.url.rsplit("/", 1)[-1]
+                if sha == appimage_sha:
+                    return FakeResponse(
+                        200,
+                        {
+                            "data": {
+                                "attributes": {
+                                    "last_analysis_stats": {
+                                        "malicious": 1,
+                                        "suspicious": 0,
+                                        "undetected": 72,
+                                    },
+                                    "last_analysis_results": {
+                                        "Microsoft": {
+                                            "category": "malicious",
+                                            "result": "Trojan:Linux/DemoHeuristic!MTB",
+                                            "engine_update": "20261218",
+                                        },
+                                        "OtherEngine": {
+                                            "category": "undetected",
+                                            "result": None,
+                                            "engine_update": "20261218",
+                                        },
+                                    },
+                                }
+                            }
+                        },
+                    )
+                stats, results = _clean_verdict()
+                return FakeResponse(
+                    200,
+                    {"data": {"attributes": {"last_analysis_stats": stats, "last_analysis_results": results}}},
+                )
+
+            clock = FakeClock()
+            transport = FakeVirusTotalTransport(clock=clock, handler=handler)
+            rc, out, err = _run_gate(
+                ["--dist-dir", str(dist), "--summary-out", str(summary_out)],
+                env={"VT_API_KEY": FAKE_API_KEY, "GITHUB_STEP_SUMMARY": str(summary)},
+                transport=transport,
+                clock=clock,
+            )
+            self.assertEqual(rc, 1)
+            self.assertEqual(len(transport.requests), 4)
+            self.assertFalse(any(r.method == "POST" for r in transport.requests))
+
+            summary_text = summary.read_text(encoding="utf-8")
+            summary_out_text = summary_out.read_text(encoding="utf-8")
+            for text in (out, err, summary_text, summary_out_text):
+                self.assertIn(appimage_sha, text)
+                self.assertIn(f"https://www.virustotal.com/gui/file/{appimage_sha}", text)
+                self.assertIn("Microsoft", text)
+                self.assertIn("malicious", text)
+                self.assertIn("Trojan:Linux/DemoHeuristic!MTB", text)
+                self.assertIn("20261218", text)
+                self.assertNotIn(FAKE_API_KEY, text)
+
+        script_bytes = (REPO_ROOT / "packaging" / "linux" / "build_linux_appimage.sh").read_bytes()
+        self.assertNotIn(b"\r\n", script_bytes, "build_linux_appimage.sh must keep Unix LF endings")
+        script_text = script_bytes.decode("utf-8")
+        self.assertIn("SOURCE_DATE_EPOCH", script_text)
+        self.assertIn("touch -h -d", script_text)
+        self.assertIn("--mksquashfs-opt -mkfs-time", script_text)
+        self.assertIn("--mksquashfs-opt -all-time", script_text)
+        self.assertIn("--mksquashfs-opt -processors", script_text)
+        self.assertIn("--mksquashfs-opt 1", script_text)
 
 
 if __name__ == "__main__":

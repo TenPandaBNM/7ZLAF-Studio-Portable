@@ -7,6 +7,21 @@ BUILD_DIR_NATIVE="${ZLAF_BUILD_DIR:-$REPO_ROOT/build}"
 OUTPUT="${ZLAF_APPIMAGE_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.6.1-x86_64.AppImage}"
 APPIMAGETOOL="${APPIMAGETOOL:-appimagetool}"
 
+if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
+  SOURCE_DATE_EPOCH="$(git -C "$REPO_ROOT" log -1 --format=%ct -- \
+    CMakeLists.txt cmake include src apps third_party \
+    assets/7zlaf-studio-icon-512.png assets/full-changelog.html assets/default-album-art.png \
+    LICENSE NOTICE scripts/build.py packaging/linux 2>/dev/null || true)"
+fi
+if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
+  SOURCE_DATE_EPOCH="$(git -C "$REPO_ROOT" log -1 --format=%ct 2>/dev/null || date -u +%s)"
+fi
+if [[ ! "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]]; then
+  echo "Invalid non-numeric SOURCE_DATE_EPOCH: $SOURCE_DATE_EPOCH" >&2
+  exit 1
+fi
+export SOURCE_DATE_EPOCH TZ=UTC LC_ALL=C
+
 if [[ "$(uname -m)" != x86_64 ]]; then
   echo "This AppImage build requires x86_64 Linux." >&2
   exit 1
@@ -114,5 +129,15 @@ if command -v appstreamcli >/dev/null 2>&1; then
   appstreamcli validate --no-net "$APPDIR/usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.metainfo.xml"
 fi
 
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" "$APPDIR" "$OUTPUT"
-printf 'Built: %s\n' "$OUTPUT"
+find "$APPDIR" -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
+rm -f "$OUTPUT"
+
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" \
+  --mksquashfs-opt -mkfs-time \
+  --mksquashfs-opt "${SOURCE_DATE_EPOCH}" \
+  --mksquashfs-opt -all-time \
+  --mksquashfs-opt "${SOURCE_DATE_EPOCH}" \
+  --mksquashfs-opt -processors \
+  --mksquashfs-opt 1 \
+  "$APPDIR" "$OUTPUT"
+printf 'Built: %s (SOURCE_DATE_EPOCH=%s)\n' "$OUTPUT" "$SOURCE_DATE_EPOCH"

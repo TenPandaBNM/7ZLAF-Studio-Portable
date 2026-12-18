@@ -6,7 +6,13 @@ on:
       - '**'
     tags:
       - 'v*'
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
   workflow_dispatch:
     inputs:
       release_tag:
@@ -41,6 +47,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v6
@@ -111,6 +119,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Reuse built Linux packages from earlier run
         if: ${{ inputs.reuse_artifact_run_id != '' }}
@@ -159,6 +169,22 @@ jobs:
             curl \
             xvfb
 
+      - name: Pin deterministic Linux SOURCE_DATE_EPOCH
+        if: ${{ inputs.reuse_artifact_run_id == '' }}
+        run: |
+          set -euo pipefail
+          EPOCH="$(git log -1 --format=%ct -- \
+            CMakeLists.txt cmake include src apps third_party \
+            assets/7zlaf-studio-icon-512.png assets/full-changelog.html assets/default-album-art.png \
+            LICENSE NOTICE scripts/build.py packaging/linux || true)"
+          if [[ -z "$EPOCH" ]]; then
+            EPOCH="$(git log -1 --format=%ct)"
+          fi
+          echo "SOURCE_DATE_EPOCH=${EPOCH}" >> "$GITHUB_ENV"
+          echo "TZ=UTC" >> "$GITHUB_ENV"
+          echo "LC_ALL=C" >> "$GITHUB_ENV"
+          echo "Pinned Linux SOURCE_DATE_EPOCH=${EPOCH}"
+
       - name: Build native C11/C++23 Slint Linux binaries & run CTest
         if: ${{ inputs.reuse_artifact_run_id == '' }}
         run: xvfb-run -a python3 scripts/build.py --ui slint --test
@@ -175,11 +201,23 @@ jobs:
           echo "${APPIMAGETOOL_SHA256}  ${APPIMAGETOOL_BIN}" | sha256sum -c -
           chmod +x "$APPIMAGETOOL_BIN"
 
+          REPRO_CHECK_APPIMAGE="$RUNNER_TEMP/repro-check-1.AppImage"
+          ZLAF_AUDIT_STAGE=0 ZLAF_APPIMAGE_OUTPUT="$REPRO_CHECK_APPIMAGE" APPIMAGETOOL="$APPIMAGETOOL_BIN" \
+            bash packaging/linux/build_linux_appimage.sh
+          sleep 2
           ZLAF_AUDIT_STAGE=1 ZLAF_AUDIT_OUT_DIR="$RUNNER_TEMP/linux-audit" APPIMAGETOOL="$APPIMAGETOOL_BIN" \
             bash packaging/linux/build_linux_appimage.sh
 
           APPIMAGE_PATH="$(ls -1 packaging/linux/dist/*.AppImage | head -n 1)"
           test -f "$APPIMAGE_PATH"
+          SHA_FIRST="$(sha256sum "$REPRO_CHECK_APPIMAGE" | awk '{print $1}')"
+          SHA_SECOND="$(sha256sum "$APPIMAGE_PATH" | awk '{print $1}')"
+          rm -f "$REPRO_CHECK_APPIMAGE"
+          echo "AppImage reproducibility check: build1=${SHA_FIRST} build2=${SHA_SECOND}"
+          if [[ "$SHA_FIRST" != "$SHA_SECOND" ]]; then
+            echo "ERROR: AppImage build is non-deterministic (${SHA_FIRST} != ${SHA_SECOND})" >&2
+            exit 1
+          fi
           chmod +x "$APPIMAGE_PATH"
           xvfb-run -a env APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE_PATH" --self-test
           APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE_PATH" --uninstall --version
@@ -241,6 +279,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 25
         uses: actions/setup-java@v6
@@ -308,6 +348,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Download built Windows MSI package
         uses: actions/download-artifact@v8

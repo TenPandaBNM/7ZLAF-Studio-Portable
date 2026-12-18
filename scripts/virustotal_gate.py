@@ -72,6 +72,14 @@ class VirusTotalGateError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class FlaggingEngine:
+    engine_name: str
+    category: str
+    result: str
+    engine_update: str
+
+
+@dataclass(frozen=True)
 class AssetVerdict:
     asset_name: str
     sha256: str
@@ -81,6 +89,7 @@ class AssetVerdict:
     microsoft_verdict: str
     status: str
     passed: bool
+    detections: tuple[FlaggingEngine, ...] = ()
 
     @property
     def detection_score(self) -> str:
@@ -278,12 +287,43 @@ def evaluate_verdict(
             total_engines = len(results)
 
     microsoft_verdict = "missing"
+    detections: list[FlaggingEngine] = []
     if isinstance(results, dict):
         ms_entry = results.get("Microsoft")
         if isinstance(ms_entry, dict):
             raw_cat = ms_entry.get("category")
             if isinstance(raw_cat, str) and raw_cat.strip():
                 microsoft_verdict = _sanitize_ascii_text(raw_cat.strip(), max_len=64)
+        for engine_key, entry in results.items():
+            if not isinstance(entry, dict):
+                continue
+            raw_cat = entry.get("category")
+            cat_str = _sanitize_ascii_text(raw_cat or "unknown", max_len=64) or "unknown"
+            if cat_str in ("malicious", "suspicious") or (
+                engine_key == "Microsoft" and cat_str != "undetected"
+            ):
+                engine_name = _sanitize_ascii_text(engine_key, max_len=64) or "Unknown"
+                raw_res = entry.get("result")
+                result_str = (
+                    _sanitize_ascii_text(raw_res, max_len=160)
+                    if isinstance(raw_res, str) and raw_res.strip()
+                    else "none"
+                )
+                raw_upd = entry.get("engine_update")
+                update_str = (
+                    _sanitize_ascii_text(raw_upd, max_len=32)
+                    if isinstance(raw_upd, str) and raw_upd.strip()
+                    else "unknown"
+                )
+                detections.append(
+                    FlaggingEngine(
+                        engine_name=engine_name,
+                        category=cat_str,
+                        result=result_str,
+                        engine_update=update_str,
+                    )
+                )
+    detections.sort(key=lambda item: (item.engine_name.lower(), item.category))
 
     passed = (
         isinstance(stats, dict)
@@ -303,6 +343,7 @@ def evaluate_verdict(
         microsoft_verdict=microsoft_verdict,
         status="PASS" if passed else "FAIL",
         passed=passed,
+        detections=tuple(detections),
     )
 
 
@@ -540,7 +581,6 @@ def _extract_file_report_results(
         and bool(results)
         and isinstance(stats, dict)
         and bool(stats)
-        and "Microsoft" in results
     ):
         return results, stats
     return None
@@ -563,6 +603,22 @@ def _format_summary_markdown(
             f"| `{item.asset_name}` | `{item.sha256}` | {item.detection_score} | {susp_str} | "
             f"`{item.microsoft_verdict}` | **{item.status}** | [Report]({item.gui_url}) |"
         )
+    flagged_or_failed = [item for item in verdicts if item.detections or not item.passed]
+    if flagged_or_failed:
+        lines.extend(["", "#### Flagging Engine Details", ""])
+        for item in flagged_or_failed:
+            lines.append(f"- `{item.asset_name}` (`{item.sha256}`) — {item.gui_url}")
+            if item.detections:
+                for det in item.detections:
+                    lines.append(
+                        f"  - `{det.engine_name}`: category=`{det.category}`, "
+                        f"result=`{det.result}`, engine_update=`{det.engine_update}`"
+                    )
+            else:
+                lines.append(
+                    f"  - Gate failure status=`{item.status}`, "
+                    f"microsoft_verdict=`{item.microsoft_verdict}` (no malicious/suspicious engine entries reported)"
+                )
     if error_message:
         lines.extend(["", f"**Gate Error:** {_sanitize_ascii_text(error_message, max_len=300)}"])
     lines.append("")
@@ -790,6 +846,17 @@ def main(
 
     sys.stdout.write(_format_summary_markdown(verdicts))
     if not passed:
+        for item in verdicts:
+            if not item.passed:
+                sys.stderr.write(
+                    f"FAIL {item.asset_name} sha256={item.sha256} score={item.detection_score} "
+                    f"microsoft={item.microsoft_verdict} url={item.gui_url}\n"
+                )
+                for det in item.detections:
+                    sys.stderr.write(
+                        f"  engine={det.engine_name} category={det.category} "
+                        f"result={det.result} engine_update={det.engine_update}\n"
+                    )
         sys.stderr.write("Error: VirusTotal malware gate failed for one or more release assets.\n")
         return 1
     return 0
