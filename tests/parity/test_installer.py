@@ -147,7 +147,8 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
         self.assertIn("v5.37", text)
         html = full.read_text(encoding="utf-8")
         self.assertIn("7ZLAF Studio - Full change log", html)
-        self.assertIn("0.0.6.1-beta9", html)
+        self.assertIn("<h3>0.0.6.1</h3>", html)
+        self.assertNotIn("0.0.6.1-beta" "9", html)
         self.assertIn("0.0.6.1-beta8", html)
         self.assertIn("0.0.6.1-beta7", html)
 

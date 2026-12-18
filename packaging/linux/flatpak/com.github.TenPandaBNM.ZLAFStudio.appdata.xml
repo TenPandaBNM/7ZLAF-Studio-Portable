@@ -71,11 +71,11 @@
     </screenshot>
   </screenshots>
   <releases>
-    <release version="0.0.6.1-beta9" date="2026-12-18" type="development">
-      <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1-beta9</url>
+    <release version="0.0.6.1" date="2026-12-18" type="stable">
+      <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1</url>
       <description>
         <p>
-          Beta 9 bit-perfect WASAPI/ALSA output routing, Full Screen blurred
+          0.0.6.1 bit-perfect WASAPI/ALSA output routing, Full Screen blurred
           album-art backdrop, dual-hue visualizer re-colouring, and Mini Player
           enhancements: clamps and retries WASAPI Exclusive DMA periods (&lt;= 40 ms),
           adds Audio output device selector, Refresh audio devices, Verify
@@ -87,7 +87,7 @@
           blur is off, adds 24-bin dual-hue SpectrumVisualiser re-colouring and
           Full Screen / Mini Player visualizer overlays, adds Mini Player
           auto-hide play controls and an always-on wrapped dynamic top vignette,
-          and synchronizes desktop identity (MSI ProductVersion 0.6.17).
+          and synchronizes desktop identity (MSI ProductVersion 0.6.18).
         </p>
       </description>
     </release>

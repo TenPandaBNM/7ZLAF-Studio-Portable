@@ -47,10 +47,10 @@
 
 namespace {
 
-constexpr wchar_t kAppVersion[] = L"0.0.6.1-beta9";
+constexpr wchar_t kAppVersion[] = L"0.0.6.1";
 
 constexpr const wchar_t *kAboutDisclosure =
-    L"7ZLAF Studio — Native C11/C++23 Edition (0.0.6.1-beta9)\r\n"
+    L"7ZLAF Studio — Native C11/C++23 Edition (0.0.6.1)\r\n"
     L"Zero-Python, Zero-Mutagen, Zero-NumPy native build linking lib7zlaf (0BSD liblzma) "
     L"and in-process lfreist/hwinfo (MIT).\r\n\r\n"
     L"AI Assistance Disclosure:\r\n"

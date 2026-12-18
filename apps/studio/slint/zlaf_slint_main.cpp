@@ -2352,9 +2352,9 @@ int self_test_beta7(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
         std::fprintf(stderr, "SELF-TEST FAILED: %s\n", msg);
         return 1;
     };
-    if (std::string_view(zlaf::studio::kStudioVersion) != "0.0.6.1-beta9" ||
-        std::string_view(zlaf_version_string()) != "0.0.6.1-beta9") {
-        return fail("version identity is not 0.0.6.1-beta9");
+    if (std::string_view(zlaf::studio::kStudioVersion) != "0.0.6.1" ||
+        std::string_view(zlaf_version_string()) != "0.0.6.1") {
+        return fail("version identity is not 0.0.6.1");
     }
 
     const auto settings_path = dir / "beta7_settings.json";
@@ -2541,9 +2541,9 @@ int self_test_beta7(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
     return 0;
 }
 
-int self_test_beta9(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &dir) {
+int self_test_0_0_6_1(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &dir) {
     auto fail = [](const char *msg) {
-        std::fprintf(stderr, "SELF-TEST FAILED (beta9): %s\n", msg);
+        std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.1): %s\n", msg);
         return 1;
     };
 
@@ -2554,7 +2554,7 @@ int self_test_beta9(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
         return fail("settings_toggle_store_key mapping mismatch");
     }
     {
-        const auto mig_a = dir / "beta9_mig_a.json";
+        const auto mig_a = dir / "v0_0_6_1_mig_a.json";
         {
             zlaf::studio::SettingsStore s(mig_a, false);
             s.set_bool("placeholders/exclusive_var", true);
@@ -2572,7 +2572,7 @@ int self_test_beta9(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
                 return fail("migrated audio settings did not persist to disk");
             }
         }
-        const auto mig_b = dir / "beta9_mig_b.json";
+        const auto mig_b = dir / "v0_0_6_1_mig_b.json";
         {
             zlaf::studio::SettingsStore s(mig_b, false);
             s.set_bool("audio/exclusive", false);
@@ -2675,12 +2675,12 @@ int self_test_beta9(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
 
     /* 2. Appearance persistence, Full Screen 0/8/24px blur & foreground cover preservation */
     {
-        const auto app_path = dir / "beta9_appearance.json";
+        const auto app_path = dir / "v0_0_6_1_appearance.json";
         {
             zlaf::slint_bridge::ShellModel m(app_path, false);
             const auto def_a = m.appearance();
             if (!def_a.visualizer_art_colors || def_a.overlay_visualizer || def_a.mini_auto_hide_controls) {
-                return fail("Beta 9 AppearanceSettings defaults mismatch");
+                return fail("0.0.6.1 AppearanceSettings defaults mismatch");
             }
             auto a = def_a;
             a.visualizer_art_colors = false;
@@ -2690,20 +2690,20 @@ int self_test_beta9(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
             appearance_to_ui(ui, a);
             const auto round = appearance_from_ui(ui);
             if (round.visualizer_art_colors || !round.overlay_visualizer || !round.mini_auto_hide_controls) {
-                return fail("Beta 9 appearance UI round-trip failed");
+                return fail("0.0.6.1 appearance UI round-trip failed");
             }
         }
         {
             zlaf::slint_bridge::ShellModel m2(app_path, false);
             const auto reloaded = m2.appearance();
             if (reloaded.visualizer_art_colors || !reloaded.overlay_visualizer || !reloaded.mini_auto_hide_controls) {
-                return fail("Beta 9 appearance settings did not persist");
+                return fail("0.0.6.1 appearance settings did not persist");
             }
             m2.set_appearance(zlaf::slint_bridge::AppearanceSettings{});
             appearance_to_ui(ui, m2.appearance());
             if (!ui.get_visualizer_art_colors() || ui.get_overlay_visualizer_enabled() ||
                 ui.get_mini_auto_hide_controls()) {
-                return fail("Beta 9 appearance reset-all failed");
+                return fail("0.0.6.1 appearance reset-all failed");
             }
         }
 
@@ -2847,7 +2847,7 @@ int self_test_beta9(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
         const float h_long = mini->get_dynamic_vignette_height();
         const float max_vignette = mini->get_portrait_height() * 0.64f + 0.5f;
         if (h_short < 89.5f || h_long <= 90.0f || h_long <= h_short + 5.0f || h_long > max_vignette) {
-            std::fprintf(stderr, "SELF-TEST FAILED (beta9): vignette h_short=%.1f h_long=%.1f max=%.1f\n",
+            std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.1): vignette h_short=%.1f h_long=%.1f max=%.1f\n",
                          h_short, h_long, max_vignette);
             return 1;
         }
@@ -2967,7 +2967,7 @@ int run_slint_self_test() {
         return scan;
     };
     const ReleaseScan changelog_scan = scan_releases(ui->get_changelog_notes());
-    if (changelog_scan.rows < 50 || changelog_scan.first_heading != "0.0.6.1-beta9" ||
+    if (changelog_scan.rows < 50 || changelog_scan.first_heading != "0.0.6.1" ||
         changelog_scan.sections < 2 || !changelog_scan.has_rc1 || !changelog_scan.has_slint_parity ||
         !changelog_scan.has_classic_benchmark || changelog_scan.duplicated_title) {
         std::fprintf(stderr, "SELF-TEST FAILED: full change log releases were not loaded (rows=%zu first='%s')\n",
@@ -2989,7 +2989,7 @@ int run_slint_self_test() {
         return 1;
     }
     const ReleaseScan about_scan = scan_releases(ui->get_about_history());
-    if (about_scan.rows < 8 || about_scan.first_heading != "0.0.6.1-beta9" || !about_scan.has_rc1 ||
+    if (about_scan.rows < 8 || about_scan.first_heading != "0.0.6.1" || !about_scan.has_rc1 ||
         about_scan.stale_upp) {
         std::fprintf(stderr, "SELF-TEST FAILED: About release history (rows=%zu first='%s')\n",
                      about_scan.rows, about_scan.first_heading.c_str());
@@ -3769,7 +3769,7 @@ int run_slint_self_test() {
     if (self_test_beta7(*ui, tmp.path) != 0) {
         return 1;
     }
-    if (self_test_beta9(*ui, tmp.path) != 0) {
+    if (self_test_0_0_6_1(*ui, tmp.path) != 0) {
         return 1;
     }
 
@@ -3787,7 +3787,7 @@ int run_slint_self_test() {
         "6-page Qt/rc1 shell + Settings/About/Changelog overlays; "
         "beta7: appearance/diagnostics round-trip, session log, picker filters, manual search origin; "
         "beta8: workspace soft-focus album-art blur, scrollable 11-track CD ripper table, default auto CD lookup & DiscMonitor; "
-        "beta9: bit-perfect output routing/migration/DSP-bypass, unified Full Screen 512px blur, dual-hue visualizer & Mini Player auto-hide/vignette).\n");
+        "0.0.6.1: bit-perfect output routing/migration/DSP-bypass, unified Full Screen 512px blur, dual-hue visualizer & Mini Player auto-hide/vignette).\n");
     return 0;
 }
 

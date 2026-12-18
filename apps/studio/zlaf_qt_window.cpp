@@ -280,7 +280,7 @@ PreviewWindow::PreviewWindow(QSettings *custom_settings, QWidget *parent)
     sidebar_layout->setSpacing(0);
     sidebar_layout->addWidget(navigation_);
     auto *note = new QLabel(QStringLiteral(
-        "C++23 beta build\nPlayback, direct CD, CTDB verify/repair, conversion, metadata copy and diagnostics are connected."
+        "Native C11/C++23 build\nPlayback, direct CD, CTDB verify/repair, conversion, metadata copy and diagnostics are connected."
     ));
     note->setObjectName(QStringLiteral("previewNote"));
     note->setWordWrap(true);
@@ -1591,7 +1591,7 @@ AppearanceDialog *PreviewWindow::create_about_dialog_instance() {
     heading->addWidget(logo);
 
     auto *details = new QLabel(
-        QStringLiteral("7ZLAF Studio\nNative C++23 beta build (Qt interface)\nVersion: %1")
+        QStringLiteral("7ZLAF Studio\nNative C11/C++23 build (Qt interface)\nVersion: %1")
             .arg(QString::fromLatin1(kPreviewVersion)),
         dialog
     );

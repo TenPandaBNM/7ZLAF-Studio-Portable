@@ -76,6 +76,7 @@ jobs:
             tests.parity.test_verify_cli \
             tests.parity.test_audit_artifacts \
             tests.parity.test_native_c_major \
+            tests.parity.test_virustotal_gate \
             tests.playback_harness.test_playback \
             tests.playback_harness.test_playback_app \
             -v
@@ -123,6 +124,7 @@ jobs:
             tests.parity.test_verify_cli `
             tests.parity.test_audit_artifacts `
             tests.parity.test_native_c_major `
+            tests.parity.test_virustotal_gate `
             tests.playback_harness.test_playback `
             tests.playback_harness.test_playback_app `
             -v

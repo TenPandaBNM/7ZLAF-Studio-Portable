@@ -810,11 +810,11 @@ export component StudioShell inherits Window {
     background: Theme.glass-chrome ? transparent : Theme.window-bg;
     default-font-size: 13px * Theme.ui-scale;
 
-    in-out property <string> version-label: "0.0.6.1-beta9";
+    in-out property <string> version-label: "0.0.6.1";
     in-out property <string> status-text: "Ready";
     in-out property <string> header-subtitle: "Parallel encoding, metadata/artwork lookup and CD WAV/7ZLAF ripping";
     in-out property <string> footer-status: "Windows taskbar thumbnail media controls connected.";
-    in-out property <string> sidebar-note: "C++23 beta build\nPlayback, direct CD, CTDB verify/repair, conversion, metadata copy and diagnostics are connected.";
+    in-out property <string> sidebar-note: "Native C11/C++23 build\nPlayback, direct CD, CTDB verify/repair, conversion, metadata copy and diagnostics are connected.";
     in-out property <string> settings-path: "";
     in-out property <int> current-page: 0;
     out property <int> page-count: 6;
@@ -3355,7 +3355,7 @@ export component StudioShell inherits Window {
                     wrap: word-wrap;
                 }
                 Text {
-                    text: "Native C++23 beta build (Slint interface)";
+                    text: "Native C11/C++23 build (Slint interface)";
                     color: Theme.text-primary;
                     font-size: 12px * Theme.ui-scale;
                     wrap: word-wrap;
