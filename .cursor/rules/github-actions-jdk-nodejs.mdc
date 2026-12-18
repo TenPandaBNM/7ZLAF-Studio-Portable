@@ -1,0 +1,25 @@
+---
+description: GitHub Actions workflows must use the latest stable JDK (Temurin 25+) and Node.js 24+ native actions (never deprecated Node 20 actions)
+alwaysApply: true
+---
+
+# GitHub Actions: Latest Stable JDK & Node.js Policy
+
+When creating or updating workflows under `.github/workflows/`:
+
+- **MUST** use action major versions that run natively on the latest stable Node.js runtime supported by GitHub Actions runners (**Node.js 24+**, never deprecated `node20` actions):
+  - `actions/checkout@v7`
+  - `actions/setup-python@v6`
+  - `actions/setup-java@v6`
+  - `actions/setup-node@v6` (`node-version: "24"` or newer stable LTS supported by GitHub runners) when provisioning Node.js
+  - `actions/upload-artifact@v7` and `actions/download-artifact@v8` (keep default `archive: true` for multi-file/glob uploads)
+  - `TheMrMilchmann/setup-msvc-dev@v4` (**never** `ilammy/msvc-dev-cmd@v1`)
+  - `android-actions/setup-android@v4`, `github/codeql-action/*@v4`, `astral-sh/setup-uv@v7`
+- **MUST** use the latest active stable **JDK** supported across GitHub-hosted runners, `actions/setup-java`, GitHub CodeQL (`java-kotlin`), and the Android Gradle wrapper — currently **Eclipse Temurin JDK 25** (`distribution: temurin`, `java-version: "25"`).
+- Keep `android/app/build.gradle.kts` `compileOptions` / `jvmToolchain(17)` aligned with `minSdk = 26` unless Android `minSdk` or desugaring policy changes.
+- Advance workflow action tags and JDK/Node.js versions whenever GitHub-hosted runners and CodeQL add support for newer stable releases.
+
+```text
+GOOD: actions/checkout@v7, actions/setup-python@v6, actions/setup-java@v6 (java-version: "25"), actions/upload-artifact@v7, actions/download-artifact@v8, TheMrMilchmann/setup-msvc-dev@v4
+BAD:  actions/checkout@v5, actions/setup-python@v5, actions/setup-java@v5 (java-version: "21"), actions/upload-artifact@v5, actions/download-artifact@v5, ilammy/msvc-dev-cmd@v1
+```

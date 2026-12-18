@@ -1003,7 +1003,7 @@ class VirusTotalGateTests(unittest.TestCase):
         self.assertIn("scripts/virustotal_gate.py", vt_job)
         self.assertIn("--dist-dir release-dist", vt_job)
         self.assertIn("--summary-out release-dist/virustotal-summary.md", vt_job)
-        self.assertIn("actions/upload-artifact@v5", vt_job)
+        self.assertRegex(vt_job, r"actions/upload-artifact@v(?:[7-9]|\d{2,})\b")
         self.assertIn("name: virustotal-summary", vt_job)
         self.assertIn("release-dist/virustotal-summary.md", vt_job)
         self.assertIn("${{ !cancelled() }}", vt_job)
@@ -1072,6 +1072,51 @@ class VirusTotalGateTests(unittest.TestCase):
                     f"CodeQL expression injection risk inside run block at line {i + 1}: {body_line}",
                 )
                 i += 1
+
+    def test_11_workflows_use_node24_actions_and_latest_supported_jdk(self):
+        workflows_dir = REPO_ROOT / ".github" / "workflows"
+        workflow_files = sorted(workflows_dir.glob("*.yml"))
+        self.assertGreaterEqual(len(workflow_files), 3)
+
+        forbidden_node20_patterns = [
+            (r"\bilammy/msvc-dev-cmd\b", "Use TheMrMilchmann/setup-msvc-dev@v4+ instead of ilammy/msvc-dev-cmd"),
+            (r"\bactions/checkout@v[1-4]\b", "actions/checkout must be v5+ (v7+ preferred for Node 24)"),
+            (r"\bactions/upload-artifact@v[1-5]\b", "actions/upload-artifact must be v6+ (v7+ preferred for Node 24)"),
+            (r"\bactions/download-artifact@v[1-6]\b", "actions/download-artifact must be v7+ (v8+ preferred for Node 24)"),
+            (r"\bactions/setup-python@v[1-5]\b", "actions/setup-python must be v6+ for Node 24"),
+            (r"\bactions/setup-java@v[1-5]\b", "actions/setup-java must be v6+ for Node 24"),
+            (r"\bactions/setup-node@v[1-4]\b", "actions/setup-node must be v5+ (v6+ preferred for Node 24)"),
+            (r"\bandroid-actions/setup-android@v[1-3]\b", "android-actions/setup-android must be v4+ for Node 24"),
+            (r"\bgithub/codeql-action/[a-z-]+@v[1-3]\b", "github/codeql-action must be v4+ for Node 24"),
+        ]
+
+        java_versions_found = 0
+        for wf_path in workflow_files:
+            content = wf_path.read_text(encoding="utf-8")
+            for pattern, message in forbidden_node20_patterns:
+                self.assertIsNone(
+                    re.search(pattern, content),
+                    f"{wf_path.name}: {message}",
+                )
+
+            for match in re.finditer(r"^\s*java-version:\s*['\"]?(\d+)(?:\.\d+)*['\"]?", content, re.MULTILINE):
+                java_versions_found += 1
+                major = int(match.group(1))
+                self.assertGreaterEqual(
+                    major,
+                    25,
+                    f"{wf_path.name}: java-version {match.group(1)!r} must be >= 25 (latest GH/CodeQL supported LTS)",
+                )
+
+            for match in re.finditer(r"^\s*node-version:\s*['\"]?(\d+)(?:\.\d+)*['\"]?", content, re.MULTILINE):
+                major = int(match.group(1))
+                self.assertGreaterEqual(
+                    major,
+                    24,
+                    f"{wf_path.name}: node-version {match.group(1)!r} must be >= 24",
+                )
+
+        self.assertGreaterEqual(java_versions_found, 2, "Expected JDK setups in codeql.yml and release-packages.yml")
 
 
 if __name__ == "__main__":
