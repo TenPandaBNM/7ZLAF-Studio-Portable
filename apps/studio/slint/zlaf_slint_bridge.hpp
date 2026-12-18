@@ -83,6 +83,9 @@ struct AppearanceSettings {
     int edge_refraction_percent = 60;  /* glass/edges, [0, 100] */
     bool aero_glass = true;            /* appearance/aero_glass */
     int glass_intensity_percent = 62;  /* appearance/aero_glass_intensity, [20, 95] */
+    bool visualizer_art_colors = true;     /* appearance/visualizer_art_colors */
+    bool overlay_visualizer = false;       /* appearance/fullscreen_mini_visualizer */
+    bool mini_auto_hide_controls = false;  /* appearance/mini_player_auto_hide_controls */
 
     void clamp() noexcept;
 };

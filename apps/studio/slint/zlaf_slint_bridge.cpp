@@ -217,6 +217,12 @@ AppearanceSettings ShellModel::appearance() const {
     a.edge_refraction_percent = store.get_int("glass/edges", a.edge_refraction_percent);
     a.aero_glass = store.get_bool("appearance/aero_glass", a.aero_glass);
     a.glass_intensity_percent = store.get_int("appearance/aero_glass_intensity", a.glass_intensity_percent);
+    a.visualizer_art_colors =
+        store.get_bool("appearance/visualizer_art_colors", a.visualizer_art_colors);
+    a.overlay_visualizer =
+        store.get_bool("appearance/fullscreen_mini_visualizer", a.overlay_visualizer);
+    a.mini_auto_hide_controls =
+        store.get_bool("appearance/mini_player_auto_hide_controls", a.mini_auto_hide_controls);
     a.clamp();
     return a;
 }
@@ -233,6 +239,9 @@ void ShellModel::set_appearance(AppearanceSettings a) {
     store.set_int("glass/edges", a.edge_refraction_percent);
     store.set_bool("appearance/aero_glass", a.aero_glass);
     store.set_int("appearance/aero_glass_intensity", a.glass_intensity_percent);
+    store.set_bool("appearance/visualizer_art_colors", a.visualizer_art_colors);
+    store.set_bool("appearance/fullscreen_mini_visualizer", a.overlay_visualizer);
+    store.set_bool("appearance/mini_player_auto_hide_controls", a.mini_auto_hide_controls);
     store.save();
 }
 

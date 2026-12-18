@@ -9,7 +9,7 @@ if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); 
   exit 1
 fi
 
-readonly TOOL_VERSION="0.0.6.1-beta8"
+readonly TOOL_VERSION="0.0.6.1-beta9"
 readonly APP_ID="com.github.TenPandaBNM.ZLAFStudio"
 readonly APP_ID_RE="${APP_ID//./\\.}"
 readonly ORIGIN_PREFIX="${APP_ID##*.}"

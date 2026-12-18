@@ -128,7 +128,7 @@ EOF
   : >"$FAKE/flatpak-calls"
 
   local apps="$H/.local/share/applications"
-  DL_APPIMAGE="$H/Downloads/7ZLAF-Studio-0.0.6.1-beta8-x86_64.AppImage"
+  DL_APPIMAGE="$H/Downloads/7ZLAF-Studio-0.0.6.1-beta9-x86_64.AppImage"
   AIL_APPIMAGE="$H/Applications/7ZLAF-Studio-0.0.6.1-beta6-x86_64_abc123.AppImage"
   OPT_APPIMAGE="$SYS/opt/7zlaf/7ZLAF-Studio.AppImage"
   fake_appimage "$DL_APPIMAGE"
@@ -258,7 +258,7 @@ check "dry run changes nothing" test "$before" == "$(snapshot)"
 check "dry run makes no mutating flatpak calls" bash -c "! grep -Eq '^(uninstall|remote-delete)' '$FAKE/flatpak-calls'"
 check "dry run lists the Flatpak" grep -q "Flatpak       app/$APP_ID/x86_64/stable (user installation)" <<<"$OUT"
 check "dry run lists the AppImageLauncher entry" grep -q "appimagekit_abc123-7ZLAF_Studio.desktop" <<<"$OUT"
-check "dry run lists AppImages" grep -q "AppImage      ~/Downloads/7ZLAF-Studio-0.0.6.1-beta8-x86_64.AppImage" <<<"$OUT"
+check "dry run lists AppImages" grep -q "AppImage      ~/Downloads/7ZLAF-Studio-0.0.6.1-beta9-x86_64.AppImage" <<<"$OUT"
 check "dry run writes the log" contains "$ROOT/tmp/7zlaf-uninstall.log" "[dry-run] would run: flatpak uninstall --user app/$APP_ID/x86_64/stable"
 
 # ---- unattended run without --yes refuses ------------------------------------------------
@@ -338,7 +338,7 @@ before=$(snapshot)
 run_tui "123u"
 check "TUI toggle 1+2+3 (dry-run purge) exits 0" test "$RC" -eq 0
 check "TUI dry-run changes nothing" test "$before" == "$(snapshot)"
-check "TUI dry-run previews AppImages" output_has "AppImage      ~/Downloads/7ZLAF-Studio-0.0.6.1-beta8-x86_64.AppImage"
+check "TUI dry-run previews AppImages" output_has "AppImage      ~/Downloads/7ZLAF-Studio-0.0.6.1-beta9-x86_64.AppImage"
 check "TUI dry-run completes cleanly" output_has "Dry run complete; nothing was changed."
 
 setup

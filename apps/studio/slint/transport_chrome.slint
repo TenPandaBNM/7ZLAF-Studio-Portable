@@ -17,7 +17,9 @@ export component TransportOrb inherits Rectangle {
     in property <bool> slashed: false;
     in property <string> badge: "";
     in property <length> optical-x: 0px;
+    in property <bool> enabled: true;
     in property <string> accessible-name: "";
+    out property <bool> has-hover <=> ta.has-hover;
     callback clicked;
 
     private property <bool> lit: root.accent || root.engaged;
@@ -35,30 +37,32 @@ export component TransportOrb inherits Rectangle {
         ? Theme.refraction-border.mix(Theme.glass-highlight, 1.0 - Theme.edge-strength * 0.6)
         : (root.on-dark ? #ffffff66 : #ffffffcc);
     background: root.shell ? transparent : Theme.chrome-rim;
+    opacity: root.enabled ? 1.0 : 0.45;
     accessible-role: button;
     accessible-label: root.accessible-name;
 
     ta := TouchArea {
+        enabled: root.enabled;
         clicked => { root.clicked(); }
-        mouse-cursor: pointer;
+        mouse-cursor: root.enabled ? pointer : default;
     }
 
     private property <brush> face-brush: root.shell
         ? (root.lit
-            ? (ta.pressed ? Theme.play-orb-pressed : (ta.has-hover ? Theme.play-orb-hover : Theme.orb-gloss-primary))
-            : (ta.pressed ? Theme.button-gloss-pressed : (ta.has-hover ? Theme.button-gloss-hover : Theme.orb-gloss-secondary)))
+            ? (root.enabled && ta.pressed ? Theme.play-orb-pressed : (root.enabled && ta.has-hover ? Theme.play-orb-hover : Theme.orb-gloss-primary))
+            : (root.enabled && ta.pressed ? Theme.button-gloss-pressed : (root.enabled && ta.has-hover ? Theme.button-gloss-hover : Theme.orb-gloss-secondary)))
         : (root.lit
-            ? (ta.pressed ? Theme.play-orb-pressed : (ta.has-hover ? Theme.play-orb-hover : Theme.play-orb))
+            ? (root.enabled && ta.pressed ? Theme.play-orb-pressed : (root.enabled && ta.has-hover ? Theme.play-orb-hover : Theme.play-orb))
             : root.on-dark
-                ? (ta.pressed ? Theme.chrome-face-dark-pressed : (ta.has-hover ? Theme.chrome-face-dark-hover : Theme.chrome-face-dark))
-                : (ta.pressed ? Theme.chrome-face-pressed : (ta.has-hover ? Theme.chrome-face-hover : Theme.chrome-face)));
+                ? (root.enabled && ta.pressed ? Theme.chrome-face-dark-pressed : (root.enabled && ta.has-hover ? Theme.chrome-face-dark-hover : Theme.chrome-face-dark))
+                : (root.enabled && ta.pressed ? Theme.chrome-face-pressed : (root.enabled && ta.has-hover ? Theme.chrome-face-hover : Theme.chrome-face)));
 
     if root.shell: Rectangle {
         width: 100%;
         height: 100%;
         border-radius: root.square ? (5px * Theme.ui-scale) : (root.side / 2);
         border-width: 1px;
-        border-color: ta.has-hover ? Theme.button-border-focus : Theme.refraction-border.mix(Theme.glass-highlight, 1.0 - Theme.edge-strength * 0.6);
+        border-color: (root.enabled && ta.has-hover) ? Theme.button-border-focus : Theme.refraction-border.mix(Theme.glass-highlight, 1.0 - Theme.edge-strength * 0.6);
         background: root.face-brush;
     }
 
@@ -94,7 +98,7 @@ export component TransportOrb inherits Rectangle {
         width: root.accent ? root.side * 0.34 : root.side * 0.40;
         height: self.width;
         x: (parent.width - self.width) / 2 + root.optical-x;
-        y: (parent.height - self.height) / 2 + (ta.pressed ? 1px : 0px);
+        y: (parent.height - self.height) / 2 + (root.enabled && ta.pressed ? 1px : 0px);
         colorize: root.glyph-ink;
     }
 

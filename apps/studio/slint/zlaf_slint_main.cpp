@@ -218,122 +218,6 @@ slint::Image image_from_rgba(const zlaf::studio::RgbaImageBuffer &src) {
     return slint::Image(buffer);
 }
 
-// Full-screen ambient plate. Slint Image has no Gaussian blur, so this is a CPU
-// stand-in: box-downsample to <=96px (already soft), two separable box-blur
-// passes at radius 6, then a slight darken. Stretching that bitmap over the
-// stage is the album-art wash. Not a copy of any WMPL asset.
-slint::Image make_ambient_blur(const zlaf::studio::RgbaImageBuffer &src) {
-    if (src.empty() || src.width == 0 || src.height == 0 || src.stride < src.width * 4u) {
-        return {};
-    }
-    const size_t need = static_cast<size_t>(src.stride) * static_cast<size_t>(src.height);
-    if (src.pixels.size() < need) {
-        return {};
-    }
-    constexpr uint32_t kMax = 96;
-    const uint32_t longest = std::max(src.width, src.height);
-    uint32_t dw = src.width;
-    uint32_t dh = src.height;
-    if (longest > kMax) {
-        dw = std::max<uint32_t>(1u, (src.width * kMax) / longest);
-        dh = std::max<uint32_t>(1u, (src.height * kMax) / longest);
-    }
-    std::vector<uint8_t> small(static_cast<size_t>(dw) * static_cast<size_t>(dh) * 4u);
-    for (uint32_t y = 0; y < dh; ++y) {
-        const uint32_t y0 = (y * src.height) / dh;
-        const uint32_t y1 = std::min(src.height, std::max(y0 + 1u, ((y + 1u) * src.height) / dh));
-        for (uint32_t x = 0; x < dw; ++x) {
-            const uint32_t x0 = (x * src.width) / dw;
-            const uint32_t x1 = std::min(src.width, std::max(x0 + 1u, ((x + 1u) * src.width) / dw));
-            uint32_t r = 0, g = 0, b = 0, a = 0, n = 0;
-            for (uint32_t sy = y0; sy < y1; ++sy) {
-                const uint8_t *row = src.pixels.data() + static_cast<size_t>(sy) * src.stride;
-                for (uint32_t sx = x0; sx < x1; ++sx) {
-                    const uint8_t *px = row + static_cast<size_t>(sx) * 4u;
-                    r += px[0];
-                    g += px[1];
-                    b += px[2];
-                    a += px[3];
-                    ++n;
-                }
-            }
-            if (n == 0) {
-                n = 1;
-            }
-            uint8_t *dst = small.data() + (static_cast<size_t>(y) * dw + x) * 4u;
-            dst[0] = static_cast<uint8_t>(r / n);
-            dst[1] = static_cast<uint8_t>(g / n);
-            dst[2] = static_cast<uint8_t>(b / n);
-            dst[3] = static_cast<uint8_t>(a / n);
-        }
-    }
-    auto box_blur = [&](int radius) {
-        std::vector<uint8_t> tmp(small.size());
-        for (uint32_t y = 0; y < dh; ++y) {
-            for (uint32_t x = 0; x < dw; ++x) {
-                uint32_t r = 0, g = 0, b = 0, a = 0, n = 0;
-                const int x_begin = static_cast<int>(x) - radius;
-                const int x_end = static_cast<int>(x) + radius;
-                for (int sx = x_begin; sx <= x_end; ++sx) {
-                    const int cx = std::clamp(sx, 0, static_cast<int>(dw) - 1);
-                    const uint8_t *px = small.data() + (static_cast<size_t>(y) * dw + static_cast<uint32_t>(cx)) * 4u;
-                    r += px[0];
-                    g += px[1];
-                    b += px[2];
-                    a += px[3];
-                    ++n;
-                }
-                uint8_t *dst = tmp.data() + (static_cast<size_t>(y) * dw + x) * 4u;
-                dst[0] = static_cast<uint8_t>(r / n);
-                dst[1] = static_cast<uint8_t>(g / n);
-                dst[2] = static_cast<uint8_t>(b / n);
-                dst[3] = static_cast<uint8_t>(a / n);
-            }
-        }
-        for (uint32_t y = 0; y < dh; ++y) {
-            for (uint32_t x = 0; x < dw; ++x) {
-                uint32_t r = 0, g = 0, b = 0, a = 0, n = 0;
-                const int y_begin = static_cast<int>(y) - radius;
-                const int y_end = static_cast<int>(y) + radius;
-                for (int sy = y_begin; sy <= y_end; ++sy) {
-                    const int cy = std::clamp(sy, 0, static_cast<int>(dh) - 1);
-                    const uint8_t *px = tmp.data() + (static_cast<size_t>(cy) * dw + x) * 4u;
-                    r += px[0];
-                    g += px[1];
-                    b += px[2];
-                    a += px[3];
-                    ++n;
-                }
-                uint8_t *dst = small.data() + (static_cast<size_t>(y) * dw + x) * 4u;
-                dst[0] = static_cast<uint8_t>(r / n);
-                dst[1] = static_cast<uint8_t>(g / n);
-                dst[2] = static_cast<uint8_t>(b / n);
-                dst[3] = static_cast<uint8_t>(a / n);
-            }
-        }
-    };
-    box_blur(6);
-    box_blur(6);
-
-    slint::SharedPixelBuffer<slint::Rgba8Pixel> buffer(dw, dh);
-    slint::Rgba8Pixel *dst = buffer.begin();
-    const size_t pixels = static_cast<size_t>(dw) * static_cast<size_t>(dh);
-    for (size_t i = 0; i < pixels; ++i) {
-        const uint8_t *px = small.data() + i * 4u;
-        const uint8_t alpha = px[3];
-        uint8_t r = static_cast<uint8_t>((static_cast<unsigned>(px[0]) * 200u) / 255u);
-        uint8_t g = static_cast<uint8_t>((static_cast<unsigned>(px[1]) * 200u) / 255u);
-        uint8_t b = static_cast<uint8_t>((static_cast<unsigned>(px[2]) * 210u) / 255u);
-        if (alpha != 255) {
-            r = static_cast<uint8_t>((static_cast<unsigned>(r) * alpha + 127u) / 255u);
-            g = static_cast<uint8_t>((static_cast<unsigned>(g) * alpha + 127u) / 255u);
-            b = static_cast<uint8_t>((static_cast<unsigned>(b) * alpha + 127u) / 255u);
-        }
-        dst[i] = slint::Rgba8Pixel{r, g, b, alpha};
-    }
-    return slint::Image(buffer);
-}
-
 bool decode_cover_image(std::span<const uint8_t> bytes, slint::Image &out) {
     zlaf::studio::RgbaImageBuffer rgba;
     if (!zlaf::studio::platform::decode_image_bytes_rgba(bytes, rgba)) {
@@ -431,6 +315,9 @@ struct ArtTint {
     bool valid = false;
     float hue = 0.f;
     float sat = 0.f;
+    bool has_secondary = false;
+    float secondary_hue = 0.f;
+    float secondary_sat = 0.f;
 };
 
 uint8_t hue_channel(float p, float q, float t) {
@@ -518,7 +405,63 @@ ArtTint sample_art_tint(const zlaf::studio::RgbaImageBuffer &src) {
     tint.valid = true;
     tint.hue = hue_acc[best] / hist[best];
     tint.sat = std::clamp(sat_acc[best] / hist[best], 0.28f, 0.7f);
+    int sec = -1;
+    for (int i = 0; i < 24; ++i) {
+        const int diff = std::abs(i - best);
+        const int circ_dist = std::min(diff, 24 - diff);
+        if (circ_dist < 3) continue;
+        if (hist[i] >= hist[best] * 0.12f && (sec < 0 || hist[i] > hist[sec])) {
+            sec = i;
+        }
+    }
+    if (sec >= 0 && hist[sec] > 0.f) {
+        tint.has_secondary = true;
+        tint.secondary_hue = hue_acc[sec] / hist[sec];
+        tint.secondary_sat = std::clamp(sat_acc[sec] / hist[sec], 0.28f, 0.78f);
+    }
     return tint;
+}
+
+void apply_visualizer_palette(
+    zlaf::slint_ui::StudioShell &ui,
+    zlaf::slint_ui::MiniPlayerWindow *mini,
+    const ArtTint &tint,
+    bool use_art_colors
+) {
+    slint::Color bar_top = slint::Color::from_argb_encoded(0xFF91BDE0);
+    slint::Color bar_bottom = slint::Color::from_argb_encoded(0xFF6EA0C8);
+    slint::Color rms_l = slint::Color::from_argb_encoded(0xFF6EC8A0);
+    slint::Color rms_r = slint::Color::from_argb_encoded(0xFF6EA0C8);
+    slint::Color well_border = slint::Color::from_argb_encoded(0xFF2D526B);
+    slint::Color meter_groove = slint::Color::from_argb_encoded(0xFF122433);
+    if (use_art_colors && tint.valid) {
+        const float h1 = tint.hue;
+        const float s1 = std::clamp(tint.sat, 0.35f, 0.85f);
+        const float h2 = tint.has_secondary ? tint.secondary_hue : std::fmod(h1 + 0.14f, 1.0f);
+        const float s2 = tint.has_secondary
+            ? std::clamp(tint.secondary_sat, 0.38f, 0.88f)
+            : std::clamp(s1 + 0.08f, 0.38f, 0.86f);
+        bar_top = hsl_color(h1, std::min(0.88f, s1 + 0.18f), 0.72f, 255);
+        bar_bottom = hsl_color(h1, std::clamp(s1, 0.38f, 0.80f), 0.46f, 255);
+        rms_l = hsl_color(h1, std::min(0.88f, s1 + 0.16f), 0.64f, 255);
+        rms_r = hsl_color(h2, std::min(0.90f, s2 + 0.16f), 0.64f, 255);
+        well_border = hsl_color(h1, std::clamp(s1 * 0.65f, 0.24f, 0.60f), 0.34f, 255);
+        meter_groove = hsl_color(h1, std::clamp(s1 * 0.55f, 0.18f, 0.50f), 0.14f, 255);
+    }
+    ui.set_viz_bar_top(bar_top);
+    ui.set_viz_bar_bottom(bar_bottom);
+    ui.set_viz_rms_l_color(rms_l);
+    ui.set_viz_rms_r_color(rms_r);
+    ui.set_viz_well_border(well_border);
+    ui.set_viz_meter_groove(meter_groove);
+    if (mini != nullptr) {
+        mini->set_viz_bar_top(bar_top);
+        mini->set_viz_bar_bottom(bar_bottom);
+        mini->set_viz_rms_l_color(rms_l);
+        mini->set_viz_rms_r_color(rms_r);
+        mini->set_viz_well_border(well_border);
+        mini->set_viz_meter_groove(meter_groove);
+    }
 }
 
 void paint_art_tint(zlaf::slint_ui::StudioShell &ui, const ArtTint &tint, bool dark) {
@@ -582,6 +525,7 @@ struct NowPlayingArtwork {
     std::shared_ptr<OnlineCoverCache> online = std::make_shared<OnlineCoverCache>();
     std::shared_ptr<std::atomic<bool>> session_alive = std::make_shared<std::atomic<bool>>(true);
     std::function<void()> on_ready;
+    std::function<void()> on_palette_changed;
 
     void refresh_main_backdrop(
         zlaf::slint_ui::StudioShell &ui,
@@ -602,11 +546,14 @@ struct NowPlayingArtwork {
             if (blurred.size().width > 0 && blurred.size().height > 0) {
                 ui.set_main_art_backdrop(blurred);
                 ui.set_main_has_art_backdrop(true);
+                ui.set_now_playing_ambient(blurred);
+                ui.set_now_playing_has_ambient(true);
                 ui.invoke_sync_art_backdrop_visible();
                 return;
             }
         }
         ui.set_main_has_art_backdrop(false);
+        ui.set_now_playing_has_ambient(false);
         ui.invoke_sync_art_backdrop_visible();
     }
 
@@ -619,13 +566,17 @@ struct NowPlayingArtwork {
     }
 
     void clear_tint(zlaf::slint_ui::StudioShell &ui) {
-        if (!tint.valid) return;
-        tint.valid = false;
-        suppress_theme = true;
-        const auto current = ui.get_color_theme();
-        const std::string name = current.data() ? std::string(current.data()) : std::string("dark");
-        ui.invoke_apply_color_theme(slint::SharedString(name));
-        suppress_theme = false;
+        const bool had_tint = tint.valid;
+        tint = ArtTint{};
+        if (had_tint) {
+            suppress_theme = true;
+            const auto current = ui.get_color_theme();
+            const std::string name = current.data() ? std::string(current.data()) : std::string("dark");
+            ui.invoke_apply_color_theme(slint::SharedString(name));
+            suppress_theme = false;
+        }
+        apply_visualizer_palette(ui, nullptr, tint, ui.get_visualizer_art_colors());
+        if (on_palette_changed) on_palette_changed();
     }
 
     void reapply_theme(zlaf::slint_ui::StudioShell &ui) const {
@@ -703,6 +654,7 @@ struct NowPlayingArtwork {
                 art_rgba = {};
                 backdrop_blur_px = -1;
                 publish(ui, fallback);
+                ui.set_now_playing_has_track_art(false);
                 ui.set_now_playing_has_ambient(false);
                 ui.set_main_has_art_backdrop(false);
                 ui.invoke_sync_art_backdrop_visible();
@@ -771,17 +723,13 @@ struct NowPlayingArtwork {
         cache_key = key;
         if (ok) {
             publish(ui, decoded);
-            const slint::Image ambient = make_ambient_blur(decoded_rgba);
-            if (ambient.size().width > 0 && ambient.size().height > 0) {
-                ui.set_now_playing_ambient(ambient);
-                ui.set_now_playing_has_ambient(true);
-            } else {
-                ui.set_now_playing_has_ambient(false);
-            }
+            ui.set_now_playing_has_track_art(true);
             const ArtTint next = sample_art_tint(decoded_rgba);
             if (next.valid) {
                 tint = next;
                 paint_art_tint(ui, tint, ui.get_theme_is_dark());
+                apply_visualizer_palette(ui, nullptr, tint, ui.get_visualizer_art_colors());
+                if (on_palette_changed) on_palette_changed();
             } else {
                 clear_tint(ui);
             }
@@ -804,6 +752,7 @@ struct NowPlayingArtwork {
             art_rgba = {};
             backdrop_blur_px = -1;
             publish(ui, fallback);
+            ui.set_now_playing_has_track_art(false);
             ui.set_now_playing_has_ambient(false);
             ui.set_main_has_art_backdrop(false);
             ui.invoke_sync_art_backdrop_visible();
@@ -2284,15 +2233,128 @@ std::vector<zlaf::slint_ui::SettingToggle> settings_toggles_for(
     int category_index
 );
 void apply_tag_override(std::map<std::string, std::string> &tags, std::string_view key, const std::string &value);
+std::string settings_toggle_store_key(std::string_view key);
+void migrate_legacy_audio_settings(zlaf::studio::SettingsStore &store);
+zlaf::slint_bridge::AppearanceSettings appearance_from_ui(const zlaf::slint_ui::StudioShell &ui);
+void appearance_to_ui(zlaf::slint_ui::StudioShell &ui, const zlaf::slint_bridge::AppearanceSettings &a);
+void sync_mini_player(
+    zlaf::slint_ui::MiniPlayerWindow &mini,
+    const zlaf::slint_ui::StudioShell &ui,
+    bool include_artwork,
+    bool include_spectrum = false
+);
+
+constexpr const char *audio_device_store_key() noexcept {
+#ifdef _WIN32
+    return "audio/windows_device";
+#else
+    return "audio/linux_device";
+#endif
+}
+
+constexpr const char *audio_output_notice_text() noexcept {
+#ifdef _WIN32
+    return "Shared output honors the selected endpoint and allows Windows mixer conversion to the endpoint's format. "
+           "It is not bit-perfect. Bit-perfect requires an explicit exclusive WASAPI endpoint at the source format; "
+           "volume, EQ and fades are bypassed. No fallback to a different device is used.";
+#else
+    return "System Default (Shared) uses desktop PipeWire/PulseAudio; other selections use the named audio endpoint. "
+           "Shared output is not bit-perfect. Bit-perfect requires explicit direct ALSA hw access at the source rate; "
+           "volume, EQ, fades and resampling are bypassed. No shared or different-device fallback is used.";
+#endif
+}
+
+std::string format_audio_endpoint_label(const zlaf::studio::AudioEndpointChoice &d) {
+    std::string lbl = d.host_api.empty() ? d.name : (d.name + " (" + d.host_api + ")");
+    if (d.supports_exclusive) {
+        lbl += " [bit-perfect]";
+    }
+    return lbl;
+}
+
+int build_audio_output_list(
+    const std::vector<zlaf::studio::AudioEndpointChoice> &devs,
+    std::string_view saved_key,
+    std::vector<std::string> &out_labels,
+    std::vector<std::string> &out_keys
+) {
+    out_labels.clear();
+    out_keys.clear();
+    out_labels.emplace_back("System Default (Shared)");
+    out_keys.emplace_back("");
+    for (const auto &d : devs) {
+        if (d.key.empty()) {
+            continue;
+        }
+        out_keys.push_back(d.key);
+        out_labels.push_back(format_audio_endpoint_label(d));
+    }
+    if (saved_key.empty()) {
+        return 0;
+    }
+    for (size_t i = 0; i < out_keys.size(); ++i) {
+        if (out_keys[i] == saved_key) {
+            return static_cast<int>(i);
+        }
+    }
+    out_keys.emplace_back(saved_key);
+    out_labels.emplace_back("Unavailable: " + std::string(saved_key));
+    return static_cast<int>(out_keys.size()) - 1;
+}
+
+std::string compute_routing_warning(
+    const std::vector<zlaf::studio::AudioEndpointChoice> &inventory,
+    std::string_view selected_key,
+    bool exclusive
+) {
+    if (!exclusive) {
+        return {};
+    }
+#ifndef _WIN32
+    if (selected_key.empty() || !selected_key.starts_with("hw:")) {
+        return "Bit-perfect Direct ALSA requires selecting an explicit hw:CARD=...,DEV=... device under Settings > Playback -> Audio output device.";
+    }
+#endif
+    for (const auto &d : inventory) {
+        if (d.key == selected_key && !d.supports_exclusive) {
+            return "Selected endpoint does not support bit-perfect exclusive mode — choose a [bit-perfect] endpoint or uncheck Bit-perfect output.";
+        }
+    }
+    return {};
+}
+
+struct OutputStatusState {
+    std::vector<zlaf::studio::AudioEndpointChoice> inventory;
+    std::vector<std::string> output_keys{"", };
+    std::vector<std::string> output_labels{"System Default (Shared)"};
+    std::string routing_warning;
+    std::string verify_status_override;
+    std::string last_stream_output_status;
+
+    std::string resolve_output_status(const zlaf::studio::PlayerController &player) {
+        const std::string live_status = player.last_output_status();
+        if (live_status != last_stream_output_status) {
+            last_stream_output_status = live_status;
+            verify_status_override.clear();
+        }
+        if (!verify_status_override.empty()) {
+            return verify_status_override;
+        }
+        if (!routing_warning.empty()) {
+            return routing_warning;
+        }
+        return live_status;
+    }
+};
 
 int self_test_beta7(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &dir) {
     auto fail = [](const char *msg) {
         std::fprintf(stderr, "SELF-TEST FAILED: %s\n", msg);
         return 1;
     };
-    if (std::string_view(zlaf::studio::kStudioVersion) != "0.0.6.1-beta8" ||
-        std::string_view(zlaf_version_string()) != "0.0.6.1-beta8") {
-        return fail("version identity is not 0.0.6.1-beta8");
+    if (std::string_view(zlaf::studio::kStudioVersion) != "0.0.6.1-beta9" ||
+        std::string_view(zlaf_version_string()) != "0.0.6.1-beta9") {
+        return fail("version identity is not 0.0.6.1-beta9");
     }
 
     const auto settings_path = dir / "beta7_settings.json";
@@ -2479,6 +2541,321 @@ int self_test_beta7(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
     return 0;
 }
 
+int self_test_beta9(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &dir) {
+    auto fail = [](const char *msg) {
+        std::fprintf(stderr, "SELF-TEST FAILED (beta9): %s\n", msg);
+        return 1;
+    };
+
+    /* 1. Bit-perfect legacy migration, routing, DSP bypass, busy gating & fail-closed probe */
+    if (settings_toggle_store_key("exclusive_var") != "audio/exclusive" ||
+        settings_toggle_store_key("eq_on_var") != "audio/eq_enabled" ||
+        settings_toggle_store_key("cd_use_c2_var") != "cd/use_c2") {
+        return fail("settings_toggle_store_key mapping mismatch");
+    }
+    {
+        const auto mig_a = dir / "beta9_mig_a.json";
+        {
+            zlaf::studio::SettingsStore s(mig_a, false);
+            s.set_bool("placeholders/exclusive_var", true);
+            s.set_bool("placeholders/eq_on_var", false);
+            s.save();
+            migrate_legacy_audio_settings(s);
+            if (!s.get_bool("audio/exclusive", false) || s.get_bool("audio/eq_enabled", true) ||
+                s.contains("placeholders/exclusive_var") || s.contains("placeholders/eq_on_var")) {
+                return fail("legacy audio settings migration failed");
+            }
+        }
+        {
+            zlaf::studio::SettingsStore reloaded(mig_a, false);
+            if (!reloaded.get_bool("audio/exclusive", false) || reloaded.get_bool("audio/eq_enabled", true)) {
+                return fail("migrated audio settings did not persist to disk");
+            }
+        }
+        const auto mig_b = dir / "beta9_mig_b.json";
+        {
+            zlaf::studio::SettingsStore s(mig_b, false);
+            s.set_bool("audio/exclusive", false);
+            s.set_bool("audio/eq_enabled", true);
+            s.set_bool("placeholders/exclusive_var", true);
+            s.set_bool("placeholders/eq_on_var", false);
+            s.save();
+            migrate_legacy_audio_settings(s);
+            if (s.get_bool("audio/exclusive", true) || !s.get_bool("audio/eq_enabled", false)) {
+                return fail("migration overwrote pre-existing audio/exclusive or audio/eq_enabled");
+            }
+        }
+    }
+    {
+        zlaf::studio::InlineUiDispatcher disp;
+        zlaf::studio::AudioQueue q;
+        zlaf::studio::PlayerController p(&q, &disp);
+
+        p.set_output_routing("hw:CARD=Test,DEV=0", "Test DAC (ALSA) [bit-perfect]", true);
+        if (!p.exclusive_enabled() || p.selected_device_key() != "hw:CARD=Test,DEV=0" ||
+            p.last_output_status().find("Configured exclusive bit-perfect ->") == std::string::npos) {
+            return fail("PlayerController::set_output_routing exclusive state mismatch");
+        }
+        ui.set_dsp_bypassed(p.exclusive_enabled());
+        if (!ui.get_dsp_bypassed()) {
+            return fail("ui->dsp_bypassed did not reflect exclusive_enabled()");
+        }
+
+        OutputStatusState out_state;
+        out_state.last_stream_output_status = p.last_output_status();
+        out_state.verify_status_override = "Verified bit-perfect test readout";
+        if (out_state.resolve_output_status(p) != "Verified bit-perfect test readout") {
+            return fail("verify_status_override was not preserved across unchanged stream status");
+        }
+
+        p.set_output_routing("", "System Default (Shared)", false);
+        if (p.exclusive_enabled() || p.last_output_status().rfind("Shared:", 0) != 0) {
+            return fail("switching back to shared output did not update PlayerController status");
+        }
+        if (out_state.resolve_output_status(p) != p.last_output_status()) {
+            return fail("verify_status_override was not superseded when output status changed");
+        }
+        out_state.routing_warning = "Routing warning preserved";
+        if (out_state.resolve_output_status(p) != "Routing warning preserved") {
+            return fail("routing_warning was not preserved when verify_status_override was empty");
+        }
+        ui.set_dsp_bypassed(p.exclusive_enabled());
+        if (ui.get_dsp_bypassed()) {
+            return fail("ui->dsp_bypassed did not clear in shared mode");
+        }
+
+        std::array<int, 10> gains{2, 0, 0, -3, 0, 0, 0, 0, 0, 4};
+        p.set_equalizer(false, gains);
+        if (p.eq_enabled() || p.eq_gains_db()[0] != 2 || p.eq_gains_db()[3] != -3) {
+            return fail("PlayerController::set_equalizer(false, ...) mismatch");
+        }
+        gains[1] = 5;
+        p.set_equalizer(false, gains);
+        if (p.eq_enabled() || p.eq_gains_db()[1] != 5) {
+            return fail("EQ band update while disabled re-enabled EQ");
+        }
+        p.set_cd_playback_options(true, true);
+        if (!p.cd_use_c2() || !p.cd_dsp_bypass()) {
+            return fail("PlayerController::set_cd_playback_options round-trip mismatch");
+        }
+
+        std::atomic<bool> hold{true};
+        std::atomic<bool> entered{false};
+        p.run_job(
+            "VerifyBitPerfect",
+            [&](zlaf::studio::CancellationToken &cancel, const std::function<void(const std::string &)> &, std::string &) {
+                entered.store(true);
+                while (hold.load() && !cancel.is_cancelled()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+            }
+        );
+        for (int i = 0; i < 100 && !entered.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ui.set_audio_output_busy(p.has_job("OutputDevices") || p.has_job("VerifyBitPerfect"));
+        if (!ui.get_audio_output_busy()) {
+            hold.store(false);
+            return fail("audio-output-busy was not true while VerifyBitPerfect was active");
+        }
+        hold.store(false);
+        p.shutdown();
+        ui.set_audio_output_busy(p.has_job("OutputDevices") || p.has_job("VerifyBitPerfect"));
+        if (ui.get_audio_output_busy()) {
+            return fail("audio-output-busy did not clear after VerifyBitPerfect shutdown");
+        }
+
+        char detail[256]{};
+        uint16_t cb = 0, vb = 0;
+        if (zlaf_check_bitperfect_format(nullptr, 0, 2, 2, &cb, &vb, detail, sizeof(detail)) == ZLAF_OK ||
+            zlaf_check_bitperfect_format("nonexistent-hw-id-999", 44100, 2, 2, &cb, &vb, detail, sizeof(detail)) == ZLAF_OK) {
+            return fail("zlaf_check_bitperfect_format did not fail closed on invalid/nonexistent target");
+        }
+    }
+
+    /* 2. Appearance persistence, Full Screen 0/8/24px blur & foreground cover preservation */
+    {
+        const auto app_path = dir / "beta9_appearance.json";
+        {
+            zlaf::slint_bridge::ShellModel m(app_path, false);
+            const auto def_a = m.appearance();
+            if (!def_a.visualizer_art_colors || def_a.overlay_visualizer || def_a.mini_auto_hide_controls) {
+                return fail("Beta 9 AppearanceSettings defaults mismatch");
+            }
+            auto a = def_a;
+            a.visualizer_art_colors = false;
+            a.overlay_visualizer = true;
+            a.mini_auto_hide_controls = true;
+            m.set_appearance(a);
+            appearance_to_ui(ui, a);
+            const auto round = appearance_from_ui(ui);
+            if (round.visualizer_art_colors || !round.overlay_visualizer || !round.mini_auto_hide_controls) {
+                return fail("Beta 9 appearance UI round-trip failed");
+            }
+        }
+        {
+            zlaf::slint_bridge::ShellModel m2(app_path, false);
+            const auto reloaded = m2.appearance();
+            if (reloaded.visualizer_art_colors || !reloaded.overlay_visualizer || !reloaded.mini_auto_hide_controls) {
+                return fail("Beta 9 appearance settings did not persist");
+            }
+            m2.set_appearance(zlaf::slint_bridge::AppearanceSettings{});
+            appearance_to_ui(ui, m2.appearance());
+            if (!ui.get_visualizer_art_colors() || ui.get_overlay_visualizer_enabled() ||
+                ui.get_mini_auto_hide_controls()) {
+                return fail("Beta 9 appearance reset-all failed");
+            }
+        }
+
+        zlaf::studio::RgbaImageBuffer amber;
+        amber.width = 800;
+        amber.height = 600;
+        amber.stride = amber.width * 4u;
+        amber.pixels.resize(static_cast<size_t>(amber.stride) * amber.height);
+        for (uint32_t y = 0; y < amber.height; ++y) {
+            uint8_t *row = amber.pixels.data() + static_cast<size_t>(y) * amber.stride;
+            for (uint32_t x = 0; x < amber.width; ++x) {
+                row[x * 4u + 0] = 225;
+                row[x * 4u + 1] = 140;
+                row[x * 4u + 2] = 36;
+                row[x * 4u + 3] = 255;
+            }
+        }
+        const ArtTint amber_tint = sample_art_tint(amber);
+        paint_art_tint(ui, amber_tint, true);
+        NowPlayingArtwork art;
+        art.tint = amber_tint;
+        art.art_rgba = amber;
+        ui.set_now_playing_has_track_art(true);
+        ui.set_album_art_background(true);
+        for (int bpx : {8, 0, 24}) {
+            ui.set_glass_blur(bpx);
+            art.refresh_main_backdrop(ui, true, bpx, bpx == 8);
+            if (!ui.get_main_has_art_backdrop() || !ui.get_now_playing_has_ambient() ||
+                ui.get_main_art_backdrop().size().width != 512 ||
+                ui.get_main_art_backdrop().size().height != 384 ||
+                ui.get_now_playing_ambient().size().width != 512 ||
+                ui.get_now_playing_ambient().size().height != 384) {
+                return fail("shared 512x384 backdrop/ambient blur failed across 0/8/24 px");
+            }
+        }
+        ui.set_album_art_background(false);
+        art.refresh_main_backdrop(ui, false, 24);
+        if (ui.get_main_has_art_backdrop() || ui.get_now_playing_has_ambient() ||
+            ui.get_art_backdrop_visible() || !ui.get_now_playing_has_track_art() ||
+            !ui.get_dynamic_palette_on()) {
+            return fail("album_art_background=false must preserve now_playing_has_track_art and dynamic_palette_on");
+        }
+        zlaf::studio::RgbaImageBuffer portrait;
+        portrait.width = 600;
+        portrait.height = 800;
+        portrait.stride = portrait.width * 4u;
+        portrait.pixels.resize(static_cast<size_t>(portrait.stride) * portrait.height);
+        for (size_t i = 0; i + 3 < portrait.pixels.size(); i += 4) {
+            portrait.pixels[i + 0] = 32;
+            portrait.pixels[i + 1] = 180;
+            portrait.pixels[i + 2] = 224;
+            portrait.pixels[i + 3] = 255;
+        }
+        ui.set_album_art_background(true);
+        art.art_rgba = std::move(portrait);
+        art.backdrop_blur_px = -1;
+        art.refresh_main_backdrop(ui, true, 8, true);
+        if (ui.get_main_art_backdrop().size().width != 384 || ui.get_main_art_backdrop().size().height != 512 ||
+            ui.get_now_playing_ambient().size().width != 384 || ui.get_now_playing_ambient().size().height != 512) {
+            return fail("forced track-change invalidation did not resize both backdrops to 384x512");
+        }
+        ui.set_now_playing_has_track_art(false);
+        ui.set_main_has_art_backdrop(false);
+        ui.set_now_playing_has_ambient(false);
+        ui.invoke_sync_art_backdrop_visible();
+        ui.invoke_apply_color_theme(slint::SharedString("dark"));
+    }
+
+    /* 3. Visualizer dual-hue art palette vs classic palette */
+    {
+        zlaf::studio::RgbaImageBuffer two_tone;
+        two_tone.width = 64;
+        two_tone.height = 64;
+        two_tone.stride = two_tone.width * 4u;
+        two_tone.pixels.resize(static_cast<size_t>(two_tone.stride) * two_tone.height);
+        for (uint32_t y = 0; y < two_tone.height; ++y) {
+            const bool primary = y < 44;
+            uint8_t *row = two_tone.pixels.data() + static_cast<size_t>(y) * two_tone.stride;
+            for (uint32_t x = 0; x < two_tone.width; ++x) {
+                row[x * 4u + 0] = primary ? 24 : 242;
+                row[x * 4u + 1] = primary ? 112 : 92;
+                row[x * 4u + 2] = primary ? 235 : 34;
+                row[x * 4u + 3] = 255;
+            }
+        }
+        const ArtTint two = sample_art_tint(two_tone);
+        const float hue_delta = std::min(
+            std::fabs(two.hue - two.secondary_hue),
+            1.0f - std::fabs(two.hue - two.secondary_hue)
+        );
+        if (!two.valid || !two.has_secondary || hue_delta < 0.10f) {
+            return fail("two-tone cover did not yield distinct primary and secondary hues");
+        }
+        apply_visualizer_palette(ui, nullptr, two, true);
+        if (ui.get_viz_bar_top().as_argb_encoded() == 0xFF91BDE0u ||
+            ui.get_viz_rms_r_color().as_argb_encoded() == 0xFF6EA0C8u ||
+            ui.get_viz_rms_l_color().as_argb_encoded() == ui.get_viz_rms_r_color().as_argb_encoded()) {
+            return fail("art-coloured visualizer palette matched classic or collapsed secondary hue");
+        }
+        apply_visualizer_palette(ui, nullptr, two, false);
+        if (ui.get_viz_bar_top().as_argb_encoded() != 0xFF91BDE0u ||
+            ui.get_viz_rms_l_color().as_argb_encoded() != 0xFF6EC8A0u ||
+            ui.get_viz_rms_r_color().as_argb_encoded() != 0xFF6EA0C8u) {
+            return fail("classic visualizer palette fallback mismatch");
+        }
+    }
+
+    /* 4. Mini Player auto-hide, compact visualizer & dynamic vignette growth */
+    {
+        auto mini = zlaf::slint_ui::MiniPlayerWindow::create();
+        mini->set_auto_hide_controls(false);
+        if (!mini->get_controls_visible()) {
+            return fail("Mini Player controls should be visible when auto-hide is false");
+        }
+        mini->set_auto_hide_controls(true);
+        if (mini->get_controls_visible()) {
+            return fail("Mini Player controls should hide when auto-hide is true and pointer is outside");
+        }
+        mini->set_touch_reveal_active(true);
+        if (!mini->get_controls_visible()) {
+            return fail("Mini Player touch-reveal-active should reveal controls");
+        }
+        mini->set_touch_reveal_active(false);
+        mini->set_auto_hide_controls(false);
+
+        mini->set_show_visualizer(true);
+        std::vector<int> bands{10, 20, 30, 40, 50, 60, 70, 80, 70, 60, 50, 40, 30, 20, 10};
+        mini->set_spectrum_bands(std::make_shared<slint::VectorModel<int>>(std::move(bands)));
+        if (!mini->get_show_visualizer() || !mini->get_spectrum_bands() ||
+            mini->get_spectrum_bands()->row_count() != 15) {
+            return fail("Mini Player compact visualizer state/bands mismatch");
+        }
+
+        mini->set_now_playing_title(slint::SharedString("Short"));
+        mini->set_now_playing_artist(slint::SharedString(""));
+        const float h_short = mini->get_dynamic_vignette_height();
+        mini->set_now_playing_title(slint::SharedString(
+            "Very Long Symphony Movement Title That Wraps Across Multiple Lines In Mini Player"
+        ));
+        mini->set_now_playing_artist(slint::SharedString("Long Ensemble Artist Name"));
+        const float h_long = mini->get_dynamic_vignette_height();
+        const float max_vignette = mini->get_portrait_height() * 0.64f + 0.5f;
+        if (h_short < 89.5f || h_long <= 90.0f || h_long <= h_short + 5.0f || h_long > max_vignette) {
+            std::fprintf(stderr, "SELF-TEST FAILED (beta9): vignette h_short=%.1f h_long=%.1f max=%.1f\n",
+                         h_short, h_long, max_vignette);
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 int run_slint_self_test() {
     ScopedTempDir tmp;
     const auto settings_path = tmp.path / "self_test_settings.json";
@@ -2590,7 +2967,7 @@ int run_slint_self_test() {
         return scan;
     };
     const ReleaseScan changelog_scan = scan_releases(ui->get_changelog_notes());
-    if (changelog_scan.rows < 50 || changelog_scan.first_heading != "0.0.6.1-beta8" ||
+    if (changelog_scan.rows < 50 || changelog_scan.first_heading != "0.0.6.1-beta9" ||
         changelog_scan.sections < 2 || !changelog_scan.has_rc1 || !changelog_scan.has_slint_parity ||
         !changelog_scan.has_classic_benchmark || changelog_scan.duplicated_title) {
         std::fprintf(stderr, "SELF-TEST FAILED: full change log releases were not loaded (rows=%zu first='%s')\n",
@@ -2612,7 +2989,7 @@ int run_slint_self_test() {
         return 1;
     }
     const ReleaseScan about_scan = scan_releases(ui->get_about_history());
-    if (about_scan.rows < 8 || about_scan.first_heading != "0.0.6.1-beta8" || !about_scan.has_rc1 ||
+    if (about_scan.rows < 8 || about_scan.first_heading != "0.0.6.1-beta9" || !about_scan.has_rc1 ||
         about_scan.stale_upp) {
         std::fprintf(stderr, "SELF-TEST FAILED: About release history (rows=%zu first='%s')\n",
                      about_scan.rows, about_scan.first_heading.c_str());
@@ -3107,7 +3484,7 @@ int run_slint_self_test() {
         std::fprintf(stderr, "SELF-TEST FAILED: RGBA cover image conversion\n");
         return 1;
     }
-    const slint::Image ambient = make_ambient_blur(rgba);
+    const slint::Image ambient = image_from_rgba(zlaf::studio::soft_blur_backdrop(rgba, 8));
     if (ambient.size().width <= 0 || ambient.size().height <= 0) {
         std::fprintf(stderr, "SELF-TEST FAILED: ambient album-art blur\n");
         return 1;
@@ -3392,6 +3769,9 @@ int run_slint_self_test() {
     if (self_test_beta7(*ui, tmp.path) != 0) {
         return 1;
     }
+    if (self_test_beta9(*ui, tmp.path) != 0) {
+        return 1;
+    }
 
     std::printf(
         "7ZLAF-Studio Slint C++23 self-test passed "
@@ -3406,7 +3786,8 @@ int run_slint_self_test() {
         "About screen + Full change log action and licence texts; "
         "6-page Qt/rc1 shell + Settings/About/Changelog overlays; "
         "beta7: appearance/diagnostics round-trip, session log, picker filters, manual search origin; "
-        "beta8: workspace soft-focus album-art blur, scrollable 11-track CD ripper table, default auto CD lookup & DiscMonitor).\n");
+        "beta8: workspace soft-focus album-art blur, scrollable 11-track CD ripper table, default auto CD lookup & DiscMonitor; "
+        "beta9: bit-perfect output routing/migration/DSP-bypass, unified Full Screen 512px blur, dual-hue visualizer & Mini Player auto-hide/vignette).\n");
     return 0;
 }
 
@@ -3476,9 +3857,29 @@ const char *settings_toggle_category(int category_index) {
 
 // Qt stores table toggles as placeholders/<key>; a few have dedicated keys the Slint pages use.
 std::string settings_toggle_store_key(std::string_view key) {
+    if (key == "exclusive_var") return "audio/exclusive";
+    if (key == "eq_on_var") return "audio/eq_enabled";
     if (key == "cd_use_c2_var") return "cd/use_c2";
     if (key.find('/') != std::string_view::npos) return std::string(key);
     return "placeholders/" + std::string(key);
+}
+
+void migrate_legacy_audio_settings(zlaf::studio::SettingsStore &store) {
+    bool changed = false;
+    auto migrate_bool = [&](std::string_view legacy_key, std::string_view target_key) {
+        if (store.contains(legacy_key)) {
+            if (!store.contains(target_key)) {
+                store.set_bool(target_key, store.get_bool(legacy_key, false));
+            }
+            store.remove(legacy_key);
+            changed = true;
+        }
+    };
+    migrate_bool("placeholders/exclusive_var", "audio/exclusive");
+    migrate_bool("placeholders/eq_on_var", "audio/eq_enabled");
+    if (changed) {
+        store.save();
+    }
 }
 
 constexpr const char *kCdAutoLookupKey = "cd/auto_online_metadata";
@@ -3533,6 +3934,9 @@ zlaf::slint_bridge::AppearanceSettings appearance_from_ui(const zlaf::slint_ui::
     a.edge_refraction_percent = ui.get_glass_edges_percent();
     a.aero_glass = ui.get_aero_glass_enabled();
     a.glass_intensity_percent = ui.get_aero_glass_intensity();
+    a.visualizer_art_colors = ui.get_visualizer_art_colors();
+    a.overlay_visualizer = ui.get_overlay_visualizer_enabled();
+    a.mini_auto_hide_controls = ui.get_mini_auto_hide_controls();
     a.clamp();
     return a;
 }
@@ -3548,6 +3952,9 @@ void appearance_to_ui(zlaf::slint_ui::StudioShell &ui, const zlaf::slint_bridge:
     ui.set_glass_edges_percent(a.edge_refraction_percent);
     ui.set_aero_glass_enabled(a.aero_glass);
     ui.set_aero_glass_intensity(a.glass_intensity_percent);
+    ui.set_visualizer_art_colors(a.visualizer_art_colors);
+    ui.set_overlay_visualizer_enabled(a.overlay_visualizer);
+    ui.set_mini_auto_hide_controls(a.mini_auto_hide_controls);
     ui.invoke_sync_art_backdrop_visible();
 }
 
@@ -4199,7 +4606,8 @@ bool save_metadata_edit(
 void sync_mini_player(
     zlaf::slint_ui::MiniPlayerWindow &mini,
     const zlaf::slint_ui::StudioShell &ui,
-    bool include_artwork
+    bool include_artwork,
+    bool include_spectrum
 ) {
     mini.set_now_playing_title(ui.get_now_playing_title());
     if (ss(ui.get_now_playing_title()) == "No track loaded") {
@@ -4227,6 +4635,22 @@ void sync_mini_player(
             mini.invoke_apply_color_theme(ui.get_color_theme());
         }
     }
+    const bool auto_hide = ui.get_mini_auto_hide_controls();
+    if (mini.get_auto_hide_controls() != auto_hide) {
+        mini.set_auto_hide_controls(auto_hide);
+    }
+    const bool show_viz = ui.get_overlay_visualizer_enabled();
+    const bool viz_toggled = mini.get_show_visualizer() != show_viz;
+    if (viz_toggled) {
+        mini.set_show_visualizer(show_viz);
+    }
+    mini.set_viz_bar_top(ui.get_viz_bar_top());
+    mini.set_viz_bar_bottom(ui.get_viz_bar_bottom());
+    mini.set_viz_rms_l_color(ui.get_viz_rms_l_color());
+    mini.set_viz_rms_r_color(ui.get_viz_rms_r_color());
+    mini.set_viz_well_border(ui.get_viz_well_border());
+    mini.set_viz_meter_groove(ui.get_viz_meter_groove());
+
     const bool shell_has_art = ui.get_now_playing_has_artwork();
     const slint::Image shell_art = ui.get_now_playing_artwork();
     const bool art_differs =
@@ -4238,6 +4662,11 @@ void sync_mini_player(
             mini.set_now_playing_artwork(shell_art);
         }
     }
+    if (include_spectrum || include_artwork || art_differs || viz_toggled) {
+        mini.set_spectrum_bands(ui.get_spectrum_bands());
+        mini.set_waveform_rms_l(ui.get_waveform_rms_l());
+        mini.set_waveform_rms_r(ui.get_waveform_rms_r());
+    }
 }
 
 int run_interactive(int /*argc*/, char ** /*argv*/) {
@@ -4247,6 +4676,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                                    ? zlaf::studio::u8_to_path(override_settings)
                                    : zlaf::studio::SettingsStore::resolve_default_settings_path();
     zlaf::slint_bridge::ShellModel model(settings_path, !isolated_settings);
+    migrate_legacy_audio_settings(model.store);
     model.status = "Ready — add audio files, then double-click a queued track to play.";
 
     zlaf::slint_bridge::SlintUiDispatcher dispatcher;
@@ -4259,6 +4689,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     ui->set_status_text(slint::SharedString(model.status));
     ui->set_settings_path(slint::SharedString(zlaf::slint_bridge::path_display(model.settings_path)));
     ui->set_optical_drive_label(slint::SharedString("No optical drive"));
+    ui->set_audio_output_notice(slint::SharedString(audio_output_notice_text()));
     ui->set_show_linux_setup(model.show_linux_setup_controls());
     ui->set_xdg_installed(model.xdg_installed());
 #ifdef _WIN32
@@ -4309,15 +4740,39 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     NowPlayingArtwork now_playing_art;
     now_playing_art.allow_online = true;
     now_playing_art.dispatcher = &dispatcher;
+    OutputStatusState output_state;
+    std::array<int, 10> eq_gains{};
+    for (int i = 0; i < 10; ++i) {
+        eq_gains[static_cast<size_t>(i)] =
+            std::clamp(model.store.get_int("audio/eq_band_" + std::to_string(i), 0), -12, 12);
+    }
+    ui->set_eq_band_0(static_cast<float>(eq_gains[0]));
+    ui->set_eq_band_1(static_cast<float>(eq_gains[1]));
+    ui->set_eq_band_2(static_cast<float>(eq_gains[2]));
+    ui->set_eq_band_3(static_cast<float>(eq_gains[3]));
+    ui->set_eq_band_4(static_cast<float>(eq_gains[4]));
+    ui->set_eq_band_5(static_cast<float>(eq_gains[5]));
+    ui->set_eq_band_6(static_cast<float>(eq_gains[6]));
+    ui->set_eq_band_7(static_cast<float>(eq_gains[7]));
+    ui->set_eq_band_8(static_cast<float>(eq_gains[8]));
+    ui->set_eq_band_9(static_cast<float>(eq_gains[9]));
+
+    std::optional<slint::ComponentHandle<zlaf::slint_ui::MiniPlayerWindow>> mini_window;
+    now_playing_art.on_palette_changed = [&]() {
+        apply_visualizer_palette(
+            *ui,
+            mini_window ? &**mini_window : nullptr,
+            now_playing_art.tint,
+            ui->get_visualizer_art_colors()
+        );
+    };
+    apply_visualizer_palette(*ui, nullptr, now_playing_art.tint, ui->get_visualizer_art_colors());
+
     std::function<void()> apply_appearance_hook;
     bind_color_theme(*ui, model, [&]() {
         if (!now_playing_art.suppress_theme) now_playing_art.reapply_theme(*ui);
         if (apply_appearance_hook) apply_appearance_hook();
     });
-    push_spectrum_to_ui(*ui, viz);
-    push_queue_to_ui(*ui, queue);
-    push_now_playing(*ui, player, now_playing_art);
-    push_transport_readout(*ui, player, false);
 
     const int restored = model.last_page();
     if (restored >= 0 && restored < ui->get_page_count()) {
@@ -4325,27 +4780,103 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     }
 
     auto sync_viz_wanted = [&]() {
-        const bool on_player = ui->get_current_page() == 0;
-        viz.set_visualizer_wanted(on_player);
+        const bool on_player =
+            !ui->get_full_screen_active() && !ui->get_mini_player_active() && ui->get_current_page() == 0;
+        const bool on_fs = ui->get_full_screen_active() && ui->get_overlay_visualizer_enabled();
+        const bool on_mini = ui->get_mini_player_active() && ui->get_overlay_visualizer_enabled();
+        viz.set_visualizer_wanted(on_player || on_fs || on_mini);
     };
     sync_viz_wanted();
 
-    std::optional<slint::ComponentHandle<zlaf::slint_ui::MiniPlayerWindow>> mini_window;
-    auto sync_open_mini = [&](bool include_artwork, bool force) {
+    auto sync_open_mini = [&](bool include_artwork, bool force, bool include_spectrum = false) {
         if (!mini_window) {
             return;
         }
         if (!force && !(*mini_window)->window().is_visible()) {
             return;
         }
-        sync_mini_player(**mini_window, *ui, include_artwork);
+        sync_mini_player(**mini_window, *ui, include_artwork, include_spectrum || force);
+    };
+
+    auto sync_audio_output_busy = [&]() {
+        ui->set_audio_output_busy(player.has_job("OutputDevices") || player.has_job("VerifyBitPerfect"));
+    };
+
+    auto rebuild_audio_output_ui = [&](std::string_view saved_key) {
+        const int idx = build_audio_output_list(
+            output_state.inventory,
+            saved_key,
+            output_state.output_labels,
+            output_state.output_keys
+        );
+        ui->set_audio_output_labels(string_model(output_state.output_labels));
+        ui->set_audio_output_index(idx);
+    };
+
+    auto apply_playback_routing = [&](bool announce_warning = false) {
+        const bool excl = model.store.get_bool(settings_toggle_store_key("exclusive_var"), false);
+        int idx = ui->get_audio_output_index();
+        if (idx < 0 || idx >= static_cast<int>(output_state.output_keys.size())) {
+            idx = 0;
+        }
+        const std::string selected_key = output_state.output_keys[static_cast<size_t>(idx)];
+        const std::string selected_label = output_state.output_labels[static_cast<size_t>(idx)];
+        output_state.routing_warning = compute_routing_warning(output_state.inventory, selected_key, excl);
+        if (announce_warning && !output_state.routing_warning.empty()) {
+            ui->set_status_text(slint::SharedString(output_state.routing_warning));
+        }
+        player.set_output_routing(selected_key, selected_label, excl);
+    };
+
+    auto sync_dsp_and_routing_from_store = [&](bool announce_warning = false) {
+        const bool eq_on = model.store.get_bool(settings_toggle_store_key("eq_on_var"), true);
+        const bool cd_c2 = model.store.get_bool(settings_toggle_store_key("cd_use_c2_var"), false);
+        const bool cd_bp = model.store.get_bool(settings_toggle_store_key("cd_bitperfect_var"), true);
+        ui->set_eq_enabled(eq_on);
+        ui->set_cd_use_c2(cd_c2);
+        player.set_equalizer(eq_on, eq_gains);
+        player.set_cd_playback_options(cd_c2, cd_bp);
+        apply_playback_routing(announce_warning);
     };
 
     auto refresh_transport = [&]() {
         push_transport_readout(*ui, player, ui->get_seek_dragging());
         push_now_playing(*ui, player, now_playing_art);
-        sync_open_mini(true, false);
+        ui->set_output_status_label(slint::SharedString(output_state.resolve_output_status(player)));
+        const bool bypassed =
+            player.exclusive_enabled() ||
+            (player.has_loaded_track() && player.current_item().is_cd_track && player.cd_dsp_bypass());
+        ui->set_dsp_bypassed(bypassed);
+        sync_open_mini(true, false, false);
     };
+
+    rebuild_audio_output_ui(model.store.get_string(audio_device_store_key()));
+    sync_dsp_and_routing_from_store(false);
+    push_spectrum_to_ui(*ui, viz);
+    push_queue_to_ui(*ui, queue);
+    refresh_transport();
+
+    zlaf::studio::AudioDevicePoller audio_poller(&model.store, &dispatcher);
+    audio_poller.set_callbacks(
+        [&](const std::vector<zlaf::studio::AudioEndpointChoice> &devs) {
+            output_state.inventory = devs;
+            const std::string saved_key = model.store.get_string(audio_device_store_key());
+            rebuild_audio_output_ui(saved_key);
+            const bool had_verify = !output_state.verify_status_override.empty();
+            apply_playback_routing(false);
+            if (had_verify && !player.is_playing()) {
+                output_state.last_stream_output_status = player.last_output_status();
+            }
+            sync_audio_output_busy();
+            refresh_transport();
+        },
+        [&](const zlaf::studio::AudioEndpointChoice &added) {
+            const std::string msg = "Audio output connected: " + format_audio_endpoint_label(added);
+            diagnostics.log("audio", msg);
+            ui->set_status_text(slint::SharedString(msg));
+        }
+    );
+    audio_poller.rescan_async();
     now_playing_art.on_ready = [&]() {
         if (!now_playing_art.session_alive->load() || player.is_closing()) return;
         now_playing_art.cache_key.clear();
@@ -4390,6 +4921,22 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 }
             );
         }
+        if (before.visualizer_art_colors != now.visualizer_art_colors) {
+            apply_visualizer_palette(
+                *ui,
+                mini_window ? &**mini_window : nullptr,
+                now_playing_art.tint,
+                now.visualizer_art_colors
+            );
+        }
+        if (before.overlay_visualizer != now.overlay_visualizer) {
+            sync_viz_wanted();
+        }
+        if (before.visualizer_art_colors != now.visualizer_art_colors ||
+            before.overlay_visualizer != now.overlay_visualizer ||
+            before.mini_auto_hide_controls != now.mini_auto_hide_controls) {
+            sync_open_mini(false, false, before.overlay_visualizer != now.overlay_visualizer);
+        }
         if (before.aero_glass != now.aero_glass || before.transparent_window != now.transparent_window) {
             diagnostics.log_verbose(
                 "appearance",
@@ -4425,6 +4972,8 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 }
                 // CD rip workstream: re-enable the form if the worker failed before its UI guard ran.
                 ui->set_cd_rip_busy(false);
+                sync_audio_output_busy();
+                refresh_transport();
             },
         .on_track_loaded =
             [&](const zlaf::studio::QueueItem &, const zlaf::studio::TrackMetadataInfo &) {
@@ -4435,7 +4984,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     ui->on_select_page([&](int index) {
         model.set_last_page(index);
         ui->set_status_text(slint::SharedString("page " + std::to_string(index)));
-        viz.set_visualizer_wanted(index == 0);
+        sync_viz_wanted();
     });
     ui->on_request_open_settings([&]() {
         publish_settings_toggles(*ui, model.store);
@@ -4488,13 +5037,145 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             diagnostics.log("diagnostics", checked ? "Verbose logging enabled" : "Verbose logging disabled");
         } else if (key == "cd_use_c2_var") {
             ui->set_cd_use_c2(checked);
+            sync_dsp_and_routing_from_store(false);
+            refresh_transport();
         } else if (key == "cd_ctdb_var") {
             ui->set_cd_use_ctdb(checked);
         } else if (key == "cd_embed_art_var") {
             ui->set_cd_embed_art(checked);
+        } else if (key == "exclusive_var" || key == "eq_on_var" || key == "cd_bitperfect_var") {
+            if (key == "exclusive_var") {
+                output_state.verify_status_override.clear();
+            }
+            sync_dsp_and_routing_from_store(key == "exclusive_var");
+            refresh_transport();
         }
         diagnostics.log_verbose("settings", key + " = " + (checked ? "on" : "off"));
         publish_settings_toggles(*ui, model.store);
+    });
+    ui->on_audio_output_selected([&](slint::SharedString value) {
+        const std::string val_str = ss(value);
+        const int cur_idx = ui->get_audio_output_index();
+        int selected_idx = -1;
+        if (cur_idx >= 0 && cur_idx < static_cast<int>(output_state.output_labels.size()) &&
+            output_state.output_labels[static_cast<size_t>(cur_idx)] == val_str) {
+            selected_idx = cur_idx;
+        } else {
+            for (size_t i = 0; i < output_state.output_labels.size(); ++i) {
+                if (output_state.output_labels[i] == val_str) {
+                    selected_idx = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        if (selected_idx < 0 || selected_idx >= static_cast<int>(output_state.output_keys.size())) {
+            return;
+        }
+        ui->set_audio_output_index(selected_idx);
+        const std::string chosen_key = output_state.output_keys[static_cast<size_t>(selected_idx)];
+        model.store.set_string(audio_device_store_key(), chosen_key);
+        model.store.save();
+        output_state.verify_status_override.clear();
+        apply_playback_routing(true);
+        refresh_transport();
+    });
+    ui->on_request_refresh_audio_outputs([&]() {
+        if (player.has_job("OutputDevices")) {
+            return;
+        }
+        auto holder = std::make_shared<std::vector<zlaf::studio::AudioEndpointChoice>>();
+        ui->set_audio_output_busy(true);
+        player.run_job(
+            "OutputDevices",
+            [holder](
+                zlaf::studio::CancellationToken &,
+                const std::function<void(const std::string &)> &,
+                std::string &
+            ) {
+                *holder = zlaf::studio::enumerate_audio_endpoints();
+            },
+            [&, holder]() {
+                output_state.inventory = *holder;
+                const std::string saved_key = model.store.get_string(audio_device_store_key());
+                rebuild_audio_output_ui(saved_key);
+                const bool had_verify = !output_state.verify_status_override.empty();
+                apply_playback_routing(false);
+                if (had_verify && !player.is_playing()) {
+                    output_state.last_stream_output_status = player.last_output_status();
+                }
+                sync_audio_output_busy();
+                refresh_transport();
+                const int cnt = static_cast<int>(
+                    std::count_if(holder->begin(), holder->end(), [](const auto &d) { return !d.key.empty(); })
+                );
+                const std::string msg =
+                    "Found " + std::to_string(cnt) + " output devices. Shared playback honors the selection; "
+                    "bit-perfect requires an exclusive hardware endpoint.";
+                ui->set_settings_status_line(slint::SharedString(msg));
+                ui->set_status_text(slint::SharedString(msg));
+            }
+        );
+    });
+    ui->on_request_verify_bitperfect([&]() {
+        if (player.has_job("VerifyBitPerfect")) {
+            return;
+        }
+        int idx = ui->get_audio_output_index();
+        if (idx < 0 || idx >= static_cast<int>(output_state.output_keys.size())) {
+            idx = 0;
+        }
+        const std::string key_copy = output_state.output_keys[static_cast<size_t>(idx)];
+        uint32_t sr = 44100u;
+        uint16_t ch = 2u;
+        uint16_t sw = 2u;
+        if (player.has_loaded_track() && player.current_meta().sample_rate > 0) {
+            const auto &meta = player.current_meta();
+            sr = meta.sample_rate;
+            ch = meta.channels > 0 ? meta.channels : 2u;
+            sw = (meta.sample_width >= 1 && meta.sample_width <= 4) ? meta.sample_width : 2u;
+        }
+        auto detail_str = std::make_shared<std::string>();
+        auto ok_flag = std::make_shared<bool>(false);
+        ui->set_audio_output_busy(true);
+        player.run_job(
+            "VerifyBitPerfect",
+            [key_copy, sr, ch, sw, detail_str, ok_flag](
+                zlaf::studio::CancellationToken &,
+                const std::function<void(const std::string &)> &,
+                std::string &err_out
+            ) {
+                uint16_t cbytes = 0;
+                uint16_t vbits = 0;
+                char detail[512]{};
+                const int rc = zlaf_check_bitperfect_format(
+                    key_copy.empty() ? nullptr : key_copy.c_str(),
+                    sr,
+                    ch,
+                    sw,
+                    &cbytes,
+                    &vbits,
+                    detail,
+                    sizeof(detail)
+                );
+                *ok_flag = (rc == ZLAF_OK);
+                if (detail[0] != '\0') {
+                    *detail_str = detail;
+                } else if (rc != ZLAF_OK) {
+                    err_out = zlaf_status_message(rc);
+                } else {
+                    *detail_str = "Bit-perfect format verified.";
+                }
+            },
+            [&, detail_str, ok_flag]() {
+                output_state.verify_status_override = *detail_str;
+                output_state.last_stream_output_status = player.last_output_status();
+                sync_audio_output_busy();
+                refresh_transport();
+                ui->set_settings_status_line(slint::SharedString(*detail_str));
+                ui->set_status_text(slint::SharedString(*detail_str));
+                diagnostics.log("audio", std::string(*ok_flag ? "Verify bit-perfect OK: " : "Verify bit-perfect: ") + *detail_str);
+            }
+        );
     });
     auto ui_alive = std::make_shared<std::atomic<bool>>(true);
     auto file_dialog_open = std::make_shared<std::atomic<bool>>(false);
@@ -4616,6 +5297,25 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         model.store.set_string("conversion/encoder_backend", ZLAF_BACKEND_V6_STANDARD);
         model.store.set_string("encoder/format_version", zlaf::studio::encoder_generation_ui_label(ZLAF_BACKEND_V6_STANDARD));
         model.store.set_bool(kCdAutoLookupKey, true);
+        model.store.set_bool(settings_toggle_store_key("exclusive_var"), false);
+        model.store.set_string(audio_device_store_key(), "");
+        model.store.set_bool(settings_toggle_store_key("eq_on_var"), true);
+        model.store.set_bool(settings_toggle_store_key("cd_bitperfect_var"), true);
+        model.store.set_bool(settings_toggle_store_key("cd_use_c2_var"), false);
+        eq_gains.fill(0);
+        for (int i = 0; i < 10; ++i) {
+            model.store.set_int("audio/eq_band_" + std::to_string(i), 0);
+        }
+        ui->set_eq_band_0(0.0f);
+        ui->set_eq_band_1(0.0f);
+        ui->set_eq_band_2(0.0f);
+        ui->set_eq_band_3(0.0f);
+        ui->set_eq_band_4(0.0f);
+        ui->set_eq_band_5(0.0f);
+        ui->set_eq_band_6(0.0f);
+        ui->set_eq_band_7(0.0f);
+        ui->set_eq_band_8(0.0f);
+        ui->set_eq_band_9(0.0f);
         model.store.save();
         publish_settings_toggles(*ui, model.store);
         encoder_settings_warning.clear();
@@ -4630,6 +5330,19 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         const auto defaults = model.appearance();
         now_playing_art.refresh_main_backdrop(*ui, defaults.album_art_background, defaults.background_blur_px);
         now_playing_art.reapply_theme(*ui);
+        apply_visualizer_palette(
+            *ui,
+            mini_window ? &**mini_window : nullptr,
+            now_playing_art.tint,
+            defaults.visualizer_art_colors
+        );
+        sync_viz_wanted();
+        output_state.verify_status_override.clear();
+        output_state.routing_warning.clear();
+        rebuild_audio_output_ui("");
+        sync_dsp_and_routing_from_store(false);
+        refresh_transport();
+        sync_open_mini(false, false, true);
         ui->set_status_text(slint::SharedString("Settings reset to defaults"));
     });
     ui->on_request_refresh_system_info([&]() {
@@ -5629,6 +6342,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     auto restore_studio = [&](bool fullscreen) {
         ui->set_mini_player_active(false);
         ui->set_full_screen_active(fullscreen);
+        sync_viz_wanted();
         // Show the studio before hiding the mini player so the event loop
         // never sees zero visible windows and quits mid-playback.
         ui->show();
@@ -5649,6 +6363,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         mini->window().on_close_requested([&]() {
             ui->set_mini_player_active(false);
             ui->set_full_screen_active(false);
+            sync_viz_wanted();
             ui->show();
             ui->set_status_text(slint::SharedString("Full window"));
             return slint::CloseRequestResponse::HideWindow;
@@ -5669,7 +6384,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     };
     ui->on_request_mini_player([&]() {
         ensure_mini_player();
-        sync_open_mini(true, true);
+        sync_open_mini(true, true, true);
         (*mini_window)->show();
 #ifdef _WIN32
         apply_window_app_icon((*mini_window)->window().win32_hwnd());
@@ -5677,11 +6392,13 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         apply_appearance_now();
         if (!(*mini_window)->window().is_visible()) {
             ui->set_mini_player_active(false);
+            sync_viz_wanted();
             ui->set_status_text(slint::SharedString("Mini player could not open"));
             return;
         }
         ui->set_full_screen_active(false);
         ui->set_mini_player_active(true);
+        sync_viz_wanted();
         ui->hide();
         ui->set_status_text(slint::SharedString("Mini player"));
     });
@@ -5692,11 +6409,11 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         }
         const bool fs = !ui->get_full_screen_active();
         ui->set_full_screen_active(fs);
+        sync_viz_wanted();
         ui->set_status_text(slint::SharedString(fs ? "Full screen" : "Windowed"));
     });
 
     zlaf::slint_bridge::TapGuard play_tap_guard;
-    std::array<int, 10> eq_gains{};
     const int init_vol = std::clamp(model.store.get_int("playback/volume_pct", 70), 0, 100);
     ui->set_volume_percent(static_cast<float>(init_vol));
     player.set_volume_percent(init_vol);
@@ -5769,11 +6486,16 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         );
         if (band < 0) {
             eq_gains.fill(0);
+            for (int i = 0; i < 10; ++i) {
+                model.store.set_int("audio/eq_band_" + std::to_string(i), 0);
+            }
         } else if (band >= 0 && band < 10) {
-            eq_gains[static_cast<size_t>(band)] =
-                std::clamp(static_cast<int>(std::lround(gain)), -12, 12);
+            const int g = std::clamp(static_cast<int>(std::lround(gain)), -12, 12);
+            eq_gains[static_cast<size_t>(band)] = g;
+            model.store.set_int("audio/eq_band_" + std::to_string(band), g);
         }
-        player.set_equalizer(true, eq_gains);
+        model.store.save();
+        player.set_equalizer(ui->get_eq_enabled(), eq_gains);
     });
     ui->on_request_select_track([&](int index) {
         zlaf::slint_bridge::input_trace("select-track", std::to_string(index));
@@ -6362,6 +7084,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         }
         if (++telemetry_tick >= 6) {
             telemetry_tick = 0;
+            player.poll_playback_tick();
             if (appearance_retry) {
                 apply_appearance_now();
             }
@@ -6380,7 +7103,8 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 ui->set_diagnostics_log_text(slint::SharedString(diagnostics.text(400)));
             }
         }
-        if (viz.tick()) {
+        const bool viz_changed = viz.tick();
+        if (viz_changed) {
             push_spectrum_to_ui(*ui, viz);
         } else if (ui->get_current_page() == 0) {
             ui->set_audible_position_label(slint::SharedString(
@@ -6400,7 +7124,8 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         if (ui->get_batch_lookup_busy() && !player.has_job("BatchLookup")) {
             ui->set_batch_lookup_busy(false);
         }
-        sync_open_mini(false, false);
+        sync_audio_output_busy();
+        sync_open_mini(false, false, viz_changed);
     });
 
     ui->window().on_close_requested([&]() {
@@ -6501,6 +7226,15 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         const std::string page(shot);
         if (page == "settings") {
             ui->invoke_open_settings();
+        } else if (page == "settings-playback" || page == "playback") {
+            ui->invoke_open_settings();
+            ui->set_settings_category_index(1);
+            ui->invoke_settings_changed();
+            if (const char *ver = std::getenv("ZLAF_SCREENSHOT_VERIFY"); ver != nullptr && std::strcmp(ver, "1") == 0) {
+                slint::Timer::single_shot(std::chrono::milliseconds(450), [&ui]() {
+                    ui->invoke_request_verify_bitperfect();
+                });
+            }
         } else if (page == "about") {
             ui->invoke_open_settings();
             ui->invoke_open_about();
@@ -6510,6 +7244,10 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             ui->invoke_open_changelog();
         } else if (page == "mini") {
             ui->invoke_request_mini_player();
+            if (const char *rev = std::getenv("ZLAF_SCREENSHOT_MINI_REVEAL");
+                rev != nullptr && std::strcmp(rev, "1") == 0 && mini_window) {
+                (*mini_window)->set_touch_reveal_active(true);
+            }
         } else if (page == "full") {
             ui->invoke_request_full_screen();
         } else if (page == "player" || page == "0") {
@@ -6543,8 +7281,10 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         // or occluded windows.
         if (const char *out = std::getenv("ZLAF_SCREENSHOT_OUT"); out != nullptr && out[0] != '\0') {
             const std::filesystem::path out_path(out);
-            slint::Timer::single_shot(std::chrono::milliseconds(1500), [&ui, out_path]() {
-                if (const auto shot = ui->window().take_snapshot()) {
+            const bool want_mini_shot = (page == "mini");
+            slint::Timer::single_shot(std::chrono::milliseconds(1500), [&ui, &mini_window, want_mini_shot, out_path]() {
+                const bool take_mini = want_mini_shot && mini_window && (*mini_window)->window().is_visible();
+                if (const auto shot = take_mini ? (*mini_window)->window().take_snapshot() : ui->window().take_snapshot()) {
                     write_snapshot_bmp(*shot, out_path);
                 }
                 slint::quit_event_loop();
@@ -6568,6 +7308,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         (*mini_window)->hide();
     }
     viz.set_visualizer_wanted(false);
+    audio_poller.stop();
     player.shutdown();
     return 0;
 }

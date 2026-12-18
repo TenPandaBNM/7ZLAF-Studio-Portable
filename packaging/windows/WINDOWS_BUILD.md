@@ -1,8 +1,8 @@
-# Windows Build (`0.0.6.1-beta8` Native C11/C++23 + Slint)
+# Windows Build (`0.0.6.1-beta9` Native C11/C++23 + Slint)
 
 ## Primary Native C++23 Build (`CMakeLists.txt` + `scripts/build.py`)
 
-`0.0.6.1-beta8` compiles `7ZLAF Studio` on Windows to native x64 C11/C++23 binaries using MSVC, CMake >= 3.22, and Ninja. The **sole default ship UI is Slint** under Royalty-Free Desktop 2.0 ([ADR-002](../../docs/adr/ADR-002-slint-desktop-ui.md)). `auto` / `--ui slint` require Rust (`rustc`+`cargo`) or a preinstalled Slint CMake package and fail clearly otherwise. Ultimate++ is retired. Optional dual-track `--ui qt` / `--ui win32` remain available. Windows releases stay **MSI-only** (`*-x64.msi`).
+`0.0.6.1-beta9` compiles `7ZLAF Studio` on Windows to native x64 C11/C++23 binaries using MSVC, CMake >= 3.22, and Ninja. The **sole default ship UI is Slint** under Royalty-Free Desktop 2.0 ([ADR-002](../../docs/adr/ADR-002-slint-desktop-ui.md)). `auto` / `--ui slint` require Rust (`rustc`+`cargo`) or a preinstalled Slint CMake package and fail clearly otherwise. Ultimate++ is retired. Optional dual-track `--ui qt` / `--ui win32` remain available. Windows releases stay **MSI-only** (`*-x64.msi`).
 
 1. From the repository root, run:
    ```powershell
@@ -25,7 +25,7 @@ Keep `7ZLAF-Studio.exe` and `7zlaf_core.dll` together when running portably. Def
 
 ---
 
-## MSI Build and Folders (`0.0.6.1-beta8`, numeric `ProductVersion` `0.6.16`)
+## MSI Build and Folders (`0.0.6.1-beta9`, numeric `ProductVersion` `0.6.17`)
 
 Build `build\7ZLAF-Studio.exe` first with `python scripts\build.py --ui slint --test`. `packaging\windows\build_msi.ps1` stages `packaging\windows\build\msi-stage` with `7ZLAF-Studio.exe`, `7zlaf_core.dll`, `7zlaf-cli.exe`, `7ZLAF-Studio-Uninstall.exe` (required; the script fails without it), assets, and license notices. Slint stages include `slint*.dll` and `Slint-Royalty-Free-2.0.txt`. WiX `MajorUpgrade` removes older `Qt6*.dll` / `platforms\` when upgrading.
 
@@ -33,21 +33,21 @@ With WiX CLI 5.0.2 installed, run from `packaging\windows`:
 ```powershell
 wix extension add WixToolset.UI.wixext/5.0.2
 .\build_msi.ps1
-.\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.1-beta8-x64.msi
+.\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.1-beta9-x64.msi
 # Optional Burn bootstrapper (MSI + VC++ redistributable chain) — only when explicitly requested:
 # .\build_setup.ps1 -AllowExeBundle
 ```
 
 Outputs:
-- `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta8-x64.msi` — **release asset** per-user MSI (`ProductName`: `7ZLAF Studio 0.0.6.1-beta8`, numeric `ProductVersion`: `0.6.16`, `UpgradeCode`: `6C9F0F19-76AF-4B10-8AE5-14654E2CB56C`)
+- `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta9-x64.msi` — **release asset** per-user MSI (`ProductName`: `7ZLAF Studio 0.0.6.1-beta9`, numeric `ProductVersion`: `0.6.17`, `UpgradeCode`: `6C9F0F19-76AF-4B10-8AE5-14654E2CB56C`)
 - `packaging\windows\dist\7ZLAF-Studio-Uninstall.exe` — **release asset** cleanup utility, copied beside the MSI by `build_msi.ps1` (also installed inside the MSI next to `7ZLAF-Studio.exe`)
-- `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta8-x64-Setup.exe` — optional Burn bootstrapper (`UpgradeCode`: `A7E4C2B1-9F38-4D6A-B1E0-2C8F5A91D473`); **not** uploaded to GitHub releases by default
+- `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta9-x64-Setup.exe` — optional Burn bootstrapper (`UpgradeCode`: `A7E4C2B1-9F38-4D6A-B1E0-2C8F5A91D473`); **not** uploaded to GitHub releases by default
 
 ### MSI UpgradeCode policy
 
 The per-user MSI keeps a **single** product `UpgradeCode` (`6C9F0F19-76AF-4B10-8AE5-14654E2CB56C`) for the entire `0.0.6.x` Windows installer line. Do **not** invent a second MSI `UpgradeCode` for beta builds.
 
-- Numeric MSI `ProductVersion` advances within that shared family (`0.6.0` … `0.6.16` for `0.0.6.1-beta8`; `0.0.6.1-beta7` used `0.6.15`, `0.0.6.1-beta6` used `0.6.14`, `0.0.6.1-beta5` used `0.6.13`, `0.0.6.1-beta4` used `0.6.12`, `0.0.6.1-beta3` used `0.6.11`, `0.0.6.1-beta2-cpp` used `0.6.10`). Windows Installer treats a higher `ProductVersion` with the same `UpgradeCode` as an in-place upgrade of older `0.6.x` installs (including earlier beta/RC packages).
+- Numeric MSI `ProductVersion` advances within that shared family (`0.6.0` … `0.6.17` for `0.0.6.1-beta9`; `0.0.6.1-beta8` used `0.6.16`, `0.0.6.1-beta7` used `0.6.15`, `0.0.6.1-beta6` used `0.6.14`, `0.0.6.1-beta5` used `0.6.13`, `0.0.6.1-beta4` used `0.6.12`, `0.0.6.1-beta3` used `0.6.11`, `0.0.6.1-beta2-cpp` used `0.6.10`). Windows Installer treats a higher `ProductVersion` with the same `UpgradeCode` as an in-place upgrade of older `0.6.x` installs (including earlier beta/RC packages).
 - Saved `HKCU\Software\TenPandaBNM\7ZLAFStudio` preferences and the per-user install location are preserved across those upgrades because they stay on one upgrade family.
 - The Burn `Setup.exe` bootstrapper uses a separate bundle `UpgradeCode` (`A7E4C2B1-9F38-4D6A-B1E0-2C8F5A91D473`) only for bootstrapper chaining; it is not a second MSI product identity and must not be copied into `build_msi.wxs`.
 - Introduce a new MSI `UpgradeCode` only if intentionally shipping a parallel, non-upgrading channel (for example a permanently side-by-side product). That is out of scope for the current beta line.
@@ -78,7 +78,7 @@ It is a console tool, **not** an installer or Burn bundle. The Windows release s
 
 The interactive installer includes pages for `INSTALLFOLDER`, `OUTPUTFOLDER`, shortcuts & Windows shell/CLI integration (`InstallOptionsDlg`), initial Studio defaults (`StudioDefaultsDlg`), and an optional `"Launch 7ZLAF Studio"` checkbox on `ExitDialog`. Unattended installation supports all public properties:
 ```powershell
-msiexec /i "7ZLAF-Studio-0.0.6.1-beta8-x64.msi" /qn `
+msiexec /i "7ZLAF-Studio-0.0.6.1-beta9-x64.msi" /qn `
   INSTALLFOLDER="C:\Apps\7ZLAF" `
   OUTPUTFOLDER="D:\Audio Output" `
   STARTMENUSHORTCUT=1 DESKTOPSHORTCUT=0 ASSOCIATE7ZLAF=1 EXPLORERCONTEXTMENU=1 `

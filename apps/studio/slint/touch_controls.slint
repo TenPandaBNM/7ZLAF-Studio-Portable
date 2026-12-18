@@ -30,6 +30,7 @@ export component DragSlider inherits Rectangle {
     callback changed(float);
     callback released(float);
     out property <bool> dragging: false;
+    out property <bool> has-hover <=> ta.has-hover;
 
     min-width: root.vertical ? 28px : 64px;
     min-height: root.vertical ? 64px : (root.bar-height > 0px ? root.bar-height : 28px);
