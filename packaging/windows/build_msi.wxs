@@ -232,6 +232,7 @@
     <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
       <Files Include="$(var.AppDir)\**">
         <Exclude Files="$(var.AppDir)\7zlaf-cli.exe" />
+        <Exclude Files="$(var.AppDir)\7ZLAF-Studio-Uninstall.exe" />
       </Files>
     </ComponentGroup>
   </Fragment>

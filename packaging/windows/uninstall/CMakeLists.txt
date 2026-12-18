@@ -1,5 +1,5 @@
-# 7ZLAF-Studio-Uninstall.exe: elevated cleanup utility shipped inside and beside the
-# per-user MSI. It is not an installer and not a Burn bundle.
+# 7ZLAF-Studio-Uninstall.exe: elevated cleanup utility shipped as a standalone optional
+# release asset beside the per-user MSI. It is not an installer and not a Burn bundle.
 #
 # Builds as part of the root project (add_subdirectory) or standalone:
 #   cmake -S packaging/windows/uninstall -B build-uninstall -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -9,7 +9,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(zlaf_uninstall LANGUAGES CXX)
     set(CMAKE_CXX_STANDARD 23)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
-    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 endif()
 
 if(NOT WIN32)
@@ -72,10 +72,11 @@ add_executable(7ZLAF-Studio-Uninstall
 )
 target_include_directories(7ZLAF-Studio-Uninstall PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(7ZLAF-Studio-Uninstall PRIVATE NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
-target_link_libraries(7ZLAF-Studio-Uninstall PRIVATE msi advapi32 shell32 ole32 uuid)
-# Static CRT (repo default) keeps the tool runnable after the VC++ redistributable is gone.
+target_link_libraries(7ZLAF-Studio-Uninstall PRIVATE msi advapi32 shell32 ole32 uuid user32)
+# Dynamic CRT (/MD) matches 7ZLAF-Studio.exe, 7zlaf_core.dll, and the VC++ 2015-2022 Redistributable x64 prerequisite.
 # Drop to the binary dir root so build_msi.ps1 finds it beside 7ZLAF-Studio.exe.
 set_target_properties(7ZLAF-Studio-Uninstall PROPERTIES
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL"
     RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}>"
 )
 if(MSVC)

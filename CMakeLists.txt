@@ -5,7 +5,7 @@ option(ZLAF_BUILD_CLI "Build standalone 7zlaf-cli native executable" ON)
 option(ZLAF_BUILD_GUI "Build standalone C++23 7ZLAF-Studio desktop GUI" ON)
 option(ZLAF_BUILD_TESTS "Build native C++23 CTest verification suite" ON)
 option(ZLAF_USE_SYSTEM_LZMA "Prefer system-installed liblzma before FetchContent" OFF)
-option(ZLAF_BUILD_UNINSTALLER "Build the elevated Windows cleanup utility 7ZLAF-Studio-Uninstall.exe (shipped in the MSI)" ON)
+option(ZLAF_BUILD_UNINSTALLER "Build the elevated Windows cleanup utility 7ZLAF-Studio-Uninstall.exe (shipped beside the MSI as a standalone release asset)" ON)
 set(ZLAF_STUDIO_UI "auto" CACHE STRING "Desktop Studio UI frontend: auto, slint, qt, or win32")
 set_property(CACHE ZLAF_STUDIO_UI PROPERTY STRINGS auto slint qt win32)
 

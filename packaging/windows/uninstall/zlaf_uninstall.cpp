@@ -136,11 +136,11 @@ class Log {
 public:
     ~Log() { close(); }
 
-    // Each run starts a fresh UTF-8 file; the relocated copy appends to the run that spawned it.
-    void open(const fs::path& path, bool append) {
+    // Each run starts a fresh UTF-8 file.
+    void open(const fs::path& path) {
         path_ = path;
-        file_ = _wfsopen(path.c_str(), append ? L"ab" : L"wb", _SH_DENYNO);
-        if (file_ && !append) std::fwrite("\xEF\xBB\xBF", 1, 3, file_);
+        file_ = _wfsopen(path.c_str(), L"wb", _SH_DENYNO);
+        if (file_) std::fwrite("\xEF\xBB\xBF", 1, 3, file_);
     }
     void close() {
         if (file_) std::fclose(file_);
@@ -497,7 +497,7 @@ std::optional<DWORD> run_and_wait(const fs::path& exe, const std::wstring& args,
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
         g_log.warn(std::format(L"Could not start {}: {}", exe.wstring(), win32_message(GetLastError())));
         return std::nullopt;
     }
@@ -522,10 +522,14 @@ bool stdin_is_console() {
     return GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) != 0;
 }
 
-std::wstring read_console_line() {
+std::optional<std::wstring> read_console_line() {
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    if (!in || in == INVALID_HANDLE_VALUE) return std::nullopt;
     wchar_t buf[128]{};
     DWORD read = 0;
-    ReadConsoleW(GetStdHandle(STD_INPUT_HANDLE), buf, 127, &read, nullptr);
+    SetLastError(ERROR_SUCCESS);
+    if (!ReadConsoleW(in, buf, 127, &read, nullptr)) return std::nullopt;
+    if (read == 0 || GetLastError() == ERROR_OPERATION_ABORTED || buf[0] == L'\x1a') return std::nullopt;
     std::wstring line(buf, read);
     while (!line.empty() && std::iswspace(line.back())) line.pop_back();
     return line;
@@ -533,15 +537,15 @@ std::wstring read_console_line() {
 
 bool ask_yes_no(std::wstring_view question) {
     console_write(std::wstring(question) + L" [y/N] ");
-    const std::wstring answer = read_console_line();
-    return !answer.empty() && (answer[0] == L'y' || answer[0] == L'Y');
+    const auto answer = read_console_line();
+    return answer && !answer->empty() && ((*answer)[0] == L'y' || (*answer)[0] == L'Y');
 }
 
 void pause_if_own_console() {
     DWORD pids[4]{};
     if (GetConsoleProcessList(pids, 4) == 1 && stdin_is_console()) {
         console_write(L"\r\nPress Enter to close this window...");
-        read_console_line();
+        (void)read_console_line();
     }
 }
 
@@ -807,25 +811,74 @@ std::vector<Shortcut> leftover_shortcuts(const std::vector<fs::path>& install_di
 // Removal steps
 // ---------------------------------------------------------------------------------------------
 
-void close_running_apps(const std::vector<RunningApp>& apps) {
-    for (auto& app : apps) {
-        if (g_dry_run) {
-            g_log.detail(std::format(L"[dry-run] would close {} (PID {})", app.name, app.pid));
-            continue;
-        }
-        HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, app.pid);
-        if (!h) {
-            g_log.warn(std::format(L"Could not close {} (PID {}): {}", app.name, app.pid, win32_message(GetLastError())));
-            continue;
-        }
-        if (TerminateProcess(h, 1)) {
-            WaitForSingleObject(h, 5000);
-            g_log.info(std::format(L"  Closed {} (PID {})", app.name, app.pid));
-        } else {
-            g_log.warn(std::format(L"Could not close {} (PID {}): {}", app.name, app.pid, win32_message(GetLastError())));
-        }
-        CloseHandle(h);
+struct CloseEnumState {
+    std::set<DWORD> pids;
+    int posted = 0;
+};
+
+BOOL CALLBACK enum_windows_close_proc(HWND hwnd, LPARAM lparam) {
+    auto* state = reinterpret_cast<CloseEnumState*>(lparam);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != 0 && state->pids.contains(pid)) {
+        if (PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0) ++state->posted;
     }
+    return TRUE;
+}
+
+std::optional<int> close_running_apps(const std::vector<RunningApp>& apps, bool auto_yes) {
+    if (apps.empty()) return std::nullopt;
+    if (g_dry_run) {
+        for (const auto& app : apps) {
+            g_log.detail(std::format(L"[dry-run] would ask {} (PID {}) to close gracefully", app.name, app.pid));
+        }
+        return std::nullopt;
+    }
+
+    CloseEnumState state;
+    for (const auto& app : apps) state.pids.insert(app.pid);
+    EnumWindows(enum_windows_close_proc, reinterpret_cast<LPARAM>(&state));
+    if (state.posted > 0) {
+        g_log.info(L"  Sent close request to running 7ZLAF Studio window(s); waiting for exit...");
+        const ULONGLONG deadline = GetTickCount64() + 3000;
+        while (GetTickCount64() < deadline) {
+            if (find_running_apps().empty()) break;
+            Sleep(100);
+        }
+    }
+
+    auto remaining = find_running_apps();
+    if (state.posted > 0 && remaining.empty()) {
+        g_log.info(L"  Closed running 7ZLAF Studio window(s).");
+        return std::nullopt;
+    }
+
+    while (!remaining.empty()) {
+        if (!stdin_is_console() || auto_yes) {
+            for (const auto& app : remaining) {
+                g_log.error(std::format(L"Cannot continue while {} (PID {}) is running. Close it and run this tool again.", app.name, app.pid));
+            }
+            return kExitFailure;
+        }
+        g_log.warn(L"The following 7ZLAF Studio process(es) are still running:");
+        for (const auto& app : remaining) {
+            g_log.warn(std::format(L"  {} (PID {})", app.name, app.pid));
+        }
+        console_write(L"Close them and press Enter to re-check (or 'q' + Enter to cancel): ");
+        const auto line = read_console_line();
+        if (!line) {
+            g_log.info(L"Cancelled; nothing was changed.");
+            return kExitOk;
+        }
+        std::wstring trimmed = *line;
+        while (!trimmed.empty() && std::iswspace(trimmed.front())) trimmed.erase(trimmed.begin());
+        if (!trimmed.empty() && (trimmed[0] == L'q' || trimmed[0] == L'Q')) {
+            g_log.info(L"Cancelled; nothing was changed.");
+            return kExitOk;
+        }
+        remaining = find_running_apps();
+    }
+    return std::nullopt;
 }
 
 bool is_success_exit(DWORD code) {
@@ -916,8 +969,6 @@ void remove_cached_package(const std::wstring& local_package) {
         g_log.detail(L"[dry-run] would delete cached package " + pkg.wstring());
     } else if (DeleteFileW(pkg.c_str())) {
         g_log.detail(L"deleted cached package " + pkg.wstring());
-    } else if (MoveFileExW(pkg.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT)) {
-        g_log.detail(L"cached package scheduled for deletion at restart: " + pkg.wstring());
     } else {
         --g_tally.files;
         g_log.warn(L"Could not delete cached package " + pkg.wstring() + L": " + win32_message(GetLastError()));
@@ -967,7 +1018,7 @@ void scrub_upgrade_code(const Scope& scope) {
     for (auto& root : installer_roots(scope)) delete_key_tree(root.hive, join_key(root.base, L"UpgradeCodes\\" + uc_packed));
 }
 
-void prune_empty_dirs(const fs::path& root) {
+void prune_empty_dirs(const fs::path& root, const fs::path& skip_under = {}) {
     std::error_code ec;
     if (!fs::is_directory(root, ec)) return;
     std::vector<fs::path> dirs;
@@ -978,6 +1029,7 @@ void prune_empty_dirs(const fs::path& root) {
     std::sort(dirs.begin(), dirs.end(), [](auto& a, auto& b) { return a.native().size() > b.native().size(); });
     dirs.push_back(root);
     for (auto& d : dirs) {
+        if (!skip_under.empty() && is_under(skip_under, d)) continue;
         if (!fs::is_empty(d, ec)) continue;
         ++g_tally.files;
         if (g_dry_run) g_log.detail(L"[dry-run] would remove empty folder " + d.wstring());
@@ -986,38 +1038,84 @@ void prune_empty_dirs(const fs::path& root) {
     }
 }
 
+void purge_dir_except_self(const fs::path& dir, const fs::path& self) {
+    std::error_code ec;
+    const std::wstring self_key = path_key(self);
+    for (auto it = fs::directory_iterator(dir, fs::directory_options::skip_permission_denied, ec);
+         !ec && it != fs::directory_iterator(); it.increment(ec)) {
+        const fs::path entry = it->path();
+        if (path_key(entry) == self_key) continue;
+        if (it->is_directory(ec) && !it->is_symlink(ec) && is_under(self, entry)) {
+            purge_dir_except_self(entry, self);
+            continue;
+        }
+        ++g_tally.files;
+        if (g_dry_run) {
+            g_log.detail(L"[dry-run] would delete " + entry.wstring());
+            continue;
+        }
+        if (it->is_directory(ec) && !it->is_symlink(ec)) {
+            fs::remove_all(entry, ec);
+        } else {
+            fs::remove(entry, ec);
+        }
+        if (ec) {
+            --g_tally.files;
+            g_log.warn(L"Could not delete " + entry.wstring() + L": " + win32_message(static_cast<DWORD>(ec.value())));
+        } else {
+            g_log.detail(L"deleted " + entry.wstring());
+        }
+    }
+}
+
 bool safe_to_purge(const fs::path& dir) {
     const fs::path clean = clean_dir_path(dir.wstring());
     return clean.has_filename() && clean != clean.root_path() && icontains(clean.filename().wstring(), L"7ZLAF");
 }
 
-void clean_install_dir(const fs::path& dir, bool purge) {
+void clean_install_dir(const fs::path& dir, bool purge, const fs::path& self) {
     std::error_code ec;
     if (!fs::exists(dir, ec)) return;
+    const bool self_inside = is_under(self, dir);
     if (purge && safe_to_purge(dir)) {
-        ++g_tally.files;
-        if (g_dry_run) {
-            g_log.detail(L"[dry-run] would delete folder " + dir.wstring());
-            return;
+        if (self_inside) {
+            purge_dir_except_self(dir, self);
+        } else {
+            ++g_tally.files;
+            if (g_dry_run) {
+                g_log.detail(L"[dry-run] would delete folder " + dir.wstring());
+                return;
+            }
+            fs::remove_all(dir, ec);
+            if (!ec) {
+                g_log.info(L"  Deleted " + dir.wstring());
+                return;
+            }
+            --g_tally.files;
+            g_log.warn(L"Could not fully delete " + dir.wstring() + L": " + win32_message(static_cast<DWORD>(ec.value())));
         }
-        fs::remove_all(dir, ec);
-        if (!ec) {
-            g_log.info(L"  Deleted " + dir.wstring());
-            return;
-        }
-        --g_tally.files;
-        g_log.warn(L"Could not fully delete " + dir.wstring() + L": " + win32_message(static_cast<DWORD>(ec.value())));
     } else if (purge) {
         g_log.warn(L"Not deleting " + dir.wstring() + L" recursively because its name does not contain \"7ZLAF\"; removing empty folders only.");
     }
-    prune_empty_dirs(dir);
-    if (fs::exists(dir, ec) && !g_dry_run) {
-        size_t remaining = 0;
-        for (auto it = fs::recursive_directory_iterator(dir, fs::directory_options::skip_permission_denied, ec);
-             !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (!it->is_directory(ec)) ++remaining;
+    prune_empty_dirs(dir, self_inside ? self : fs::path{});
+    if (fs::exists(dir, ec)) {
+        if (!g_dry_run) {
+            const std::wstring self_key = path_key(self);
+            size_t remaining_other = 0;
+            for (auto it = fs::recursive_directory_iterator(dir, fs::directory_options::skip_permission_denied, ec);
+                 !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                if (!it->is_directory(ec) && (!self_inside || path_key(it->path()) != self_key)) ++remaining_other;
+            }
+            if (remaining_other > 0) {
+                g_log.info(std::format(L"  Kept {} leftover file(s) in {}{}", remaining_other, dir.wstring(),
+                                       purge ? L"" : L" (use --purge to delete them)"));
+            }
         }
-        g_log.info(std::format(L"  Kept {} leftover file(s) in {}{}", remaining, dir.wstring(), purge ? L"" : L" (use --purge to delete them)"));
+        if (self_inside) {
+            g_log.info(L"  Kept " + self.wstring() +
+                       L" (and its folder) because it was started from inside the install directory; run it from outside the install folder "
+                       L"(e.g. Downloads) if you want --purge to delete the folder itself.");
+        }
     }
 }
 
@@ -1055,8 +1153,6 @@ struct Options {
     bool all_users = false;
     bool help = false;
     bool version = false;
-    DWORD relocated_from = 0;
-    std::vector<std::wstring> passthrough;
 };
 
 constexpr wchar_t kUsage[] =
@@ -1083,11 +1179,6 @@ std::optional<Options> parse_args(int argc, wchar_t** argv) {
     Options o;
     for (int i = 1; i < argc; ++i) {
         const std::wstring_view a = argv[i];
-        if (a == L"--relocated" && i + 1 < argc) {
-            o.relocated_from = static_cast<DWORD>(std::wcstoul(argv[++i], nullptr, 10));
-            continue;
-        }
-        o.passthrough.emplace_back(a);
         if (a == L"--dry-run") o.dry_run = true;
         else if (a == L"-y" || a == L"--yes" || a == L"/quiet" || a == L"/q") o.yes = true;
         else if (a == L"--purge") o.purge = true;
@@ -1100,36 +1191,6 @@ std::optional<Options> parse_args(int argc, wchar_t** argv) {
         }
     }
     return o;
-}
-
-// MSI removes the install folder, so a copy running from inside it must hand over to %TEMP%.
-bool relaunch_from_temp(const fs::path& self, const Options& opts) {
-    std::error_code ec;
-    const fs::path dir = temp_dir() / std::format(L"7zlaf-uninstall-{}", GetCurrentProcessId());
-    fs::create_directories(dir, ec);
-    const fs::path copy = dir / self.filename();
-    if (!CopyFileW(self.c_str(), copy.c_str(), FALSE)) {
-        g_log.warn(L"Could not copy the tool to " + copy.wstring() + L": " + win32_message(GetLastError()) + L"; continuing in place.");
-        return false;
-    }
-    std::wstring cmd = quote_arg(copy.wstring()) + std::format(L" --relocated {}", GetCurrentProcessId());
-    for (auto& a : opts.passthrough) cmd += L" " + quote_arg(a);
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(copy.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi)) {
-        g_log.warn(L"Could not start " + copy.wstring() + L": " + win32_message(GetLastError()) + L"; continuing in place.");
-        return false;
-    }
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    g_log.info(L"Running from the 7ZLAF Studio install folder; continuing from a temporary copy so the folder can be removed.");
-    return true;
-}
-
-void schedule_self_delete(const fs::path& self) {
-    MoveFileExW(self.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
-    MoveFileExW(self.parent_path().c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1149,7 +1210,7 @@ int run(int argc, wchar_t** argv) {
     g_dry_run = opts.dry_run;
 
     const fs::path self = module_path();
-    g_log.open(temp_dir() / kLogFileName, opts.relocated_from != 0);
+    g_log.open(temp_dir() / kLogFileName);
     g_log.detail(L"==================================================================");
     g_log.detail(std::format(L"7ZLAF-Studio-Uninstall {} ({})", kToolVersion, self.wstring()));
     std::wstring cmdline;
@@ -1174,19 +1235,6 @@ int run(int argc, wchar_t** argv) {
     }
 
     const auto install_dirs = candidate_install_dirs(scope);
-    if (!opts.relocated_from && !opts.dry_run &&
-        std::any_of(install_dirs.begin(), install_dirs.end(), [&](auto& d) { return is_under(self, d); })) {
-        if (relaunch_from_temp(self, opts)) {
-            g_log.close();
-            return kExitOk;
-        }
-    }
-    if (opts.relocated_from) {
-        if (HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, opts.relocated_from)) {
-            WaitForSingleObject(parent, 15000);
-            CloseHandle(parent);
-        }
-    }
     SetCurrentDirectoryW(temp_dir().c_str());
 
     // ---- Discover -------------------------------------------------------------------------
@@ -1223,7 +1271,10 @@ int run(int argc, wchar_t** argv) {
         for (auto& b : bundles) g_log.info(std::format(L"  Setup  {}  {}", b.id, b.name));
     }
     if (upgrade_code_key && products.empty()) g_log.info(L"  Empty UpgradeCode registration " + std::wstring(kMsiUpgradeCode));
-    for (auto& app : running) g_log.info(std::format(L"  Running: {} (PID {}) will be closed", app.name, app.pid));
+    for (auto& app : running) {
+        g_log.info(std::format(L"  Running: {} (PID {}) {}", app.name, app.pid,
+                               opts.dry_run ? L"would be asked to close gracefully" : L"will be asked to close gracefully"));
+    }
     for (auto& d : leftover_dirs) g_log.info(L"  Folder: " + d.wstring());
     for (auto& s : shortcuts) {
         if (!s.lnk.empty()) g_log.info(L"  Shortcut: " + s.lnk.wstring());
@@ -1236,7 +1287,6 @@ int run(int argc, wchar_t** argv) {
         console_write(L"\r\n");
         g_log.info(L"Nothing to clean up. A fresh install or downgrade of 7ZLAF Studio should succeed.");
         g_log.detail(std::format(L"exit code {}", kExitOk));
-        if (opts.relocated_from) schedule_self_delete(self);
         if (!opts.yes) pause_if_own_console();
         return kExitOk;
     }
@@ -1257,7 +1307,11 @@ int run(int argc, wchar_t** argv) {
 
     // ---- Remove ---------------------------------------------------------------------------
     bool reboot = false;
-    close_running_apps(running);
+    if (const auto abort_code = close_running_apps(running, opts.yes)) {
+        g_log.detail(std::format(L"exit code {}", *abort_code));
+        if (!opts.yes) pause_if_own_console();
+        return *abort_code;
+    }
 
     if (!bundles.empty()) g_log.info(opts.dry_run ? L"Setup.exe bundles (dry run):" : L"Removing Setup.exe bundles...");
     for (auto& b : bundles) remove_bundle(scope, b);
@@ -1289,7 +1343,7 @@ int run(int argc, wchar_t** argv) {
 
     const Tally before_files = g_tally;
     remove_shortcuts(shortcuts);
-    for (auto& d : install_dirs) clean_install_dir(d, opts.purge);
+    for (auto& d : install_dirs) clean_install_dir(d, opts.purge, self);
     if (g_tally.files != before_files.files) {
         g_log.info(std::format(L"{} {} leftover file/folder item(s).", opts.dry_run ? L"Would remove" : L"Removed", g_tally.files - before_files.files));
     }
@@ -1326,7 +1380,6 @@ int run(int argc, wchar_t** argv) {
         g_log.info(L"7ZLAF Studio was removed. You can now install any 7ZLAF Studio MSI, including an older version.");
     }
     g_log.detail(std::format(L"exit code {}", exit_code));
-    if (opts.relocated_from) schedule_self_delete(self);
     if (!opts.yes) pause_if_own_console();
     return exit_code;
 }
