@@ -64,7 +64,7 @@ class AuditArtifactsTests(unittest.TestCase):
             pe_stub = _make_minimal_pe64()
             (stage / "7ZLAF-Studio.exe").write_bytes(pe_stub)
             (stage / "7zlaf_core.dll").write_bytes(pe_stub)
-            (stage / "7ZLAF-Studio-Uninstall.exe").write_bytes(pe_stub)
+            (stage / "7zlaf-cli.exe").write_bytes(pe_stub)
             # Missing Slint-Royalty-Free-2.0.txt is flagged
             errs_missing = audit_artifacts.validate_windows_msi_stage_platforms(stage)
             self.assertTrue(any("Slint-Royalty-Free-2.0.txt" in e for e in errs_missing))
@@ -75,7 +75,7 @@ class AuditArtifactsTests(unittest.TestCase):
             self.assertEqual(audit_artifacts.validate_windows_msi_stage_platforms(stage), [])
             rows = {Path(r["file"]).name: r for r in audit_artifacts.scan_windows_msi_stage(stage, stage)}
             self.assertEqual(rows["7ZLAF-Studio.exe"]["status"], "verified-first-party-mit-slint-rf")
-            self.assertEqual(rows["7ZLAF-Studio-Uninstall.exe"]["status"], "verified-first-party-mit-static")
+            self.assertEqual(rows["7zlaf-cli.exe"]["status"], "verified-first-party-0bsd-mit-static")
             self.assertEqual(rows["Slint-Royalty-Free-2.0.txt"]["status"], "bundled-license-or-spdx-notice")
 
     def test_qt6_virtualkeyboard_and_tainted_binaries_flagged_before_prefix_allowlist(self):

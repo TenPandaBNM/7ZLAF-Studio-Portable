@@ -76,6 +76,7 @@ jobs:
             tests.parity.test_verify_cli \
             tests.parity.test_audit_artifacts \
             tests.parity.test_native_c_major \
+            tests.parity.test_virustotal_gate \
             tests.playback_harness.test_playback \
             tests.playback_harness.test_playback_app \
             -v
@@ -103,10 +104,11 @@ jobs:
       - name: Build pure C11/C++23 Slint Studio, CLI & run CTest (--self-test)
         run: python scripts/build.py --ui slint --test
 
-      # Hosted runners are already elevated, so the requireAdministrator manifest does not prompt.
-      - name: Smoke-test 7ZLAF-Studio-Uninstall.exe (dry run)
+      - name: Test & smoke-test 7ZLAF-Studio-Uninstall.ps1 (dry run)
         run: |
-          build\7ZLAF-Studio-Uninstall.exe --dry-run --yes
+          powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\uninstall\test_uninstall.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\uninstall\7ZLAF-Studio-Uninstall.ps1 -DryRun -Yes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content -LiteralPath "$env:TEMP\7zlaf-uninstall.log" -Encoding UTF8
 
@@ -123,6 +125,7 @@ jobs:
             tests.parity.test_verify_cli `
             tests.parity.test_audit_artifacts `
             tests.parity.test_native_c_major `
+            tests.parity.test_virustotal_gate `
             tests.playback_harness.test_playback `
             tests.playback_harness.test_playback_app `
             -v

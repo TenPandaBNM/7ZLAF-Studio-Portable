@@ -1,8 +1,8 @@
-# 7ZLAF Studio (`0.0.6.1-beta7`) — How It Works
+# 7ZLAF Studio (`0.0.6.1`) — How It Works
 
 7ZLAF Studio is a lossless audio compressor, desktop and mobile music player, real-time spectrum visualizer, 10-band equalizer, multi-format metadata/artwork editor, and Audio CD player/ripper built around the custom **`.7ZLAF`** (7-Zip Lossless Audio Format) container.
 
-**Current Desktop Architecture (`0.0.6.1-beta7`):**
+**Current Desktop Architecture (`0.0.6.1`):**
 The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studio` on Linux x86_64) is a **100% native C11/C++23 application** (`apps/studio/`) built over toolkit-free **`zlaf_studio_logic`** + **`zlaf_studio_platform`** and linked in-process against **`lib7zlaf`**. The **sole default ship UI is Slint** under Royalty-Free Desktop 2.0 with `AboutSlint` attribution (app stays MIT; see [ADR-002](adr/ADR-002-slint-desktop-ui.md)). Ultimate++ is retired/removed; optional dual-track remains Qt/`win32` only ([ADR-001](adr/ADR-001-desktop-ui-toolkit.md) historical). Preferences migrate from legacy `QSettings` into atomic `settings.json`.
 
 ---
@@ -18,7 +18,7 @@ The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studi
   - `src/audio_backend.cpp` & `src/audio_ring.cpp`: Lock-free single-producer/single-consumer (SPSC) ring-buffer audio engine driving Windows WASAPI (shared & strict bit-perfect exclusive) and Linux ALSA (`libasound.so.2` direct `hw:CARD=...,DEV=...` bit-perfect & shared), bypassing all software DSP in exclusive and direct CD DSP-bypass modes.
   - `src/spectrum.cpp`: Dependency-free Cooley-Tukey radix-2 + Bluestein chirp-Z FFT spectrum analyzer producing 15 logarithmic stereo-preserving bands (20 Hz – 20 kHz, Hann window, -72 to 0 dBFS).
   - `src/cd_optical.cpp` & `src/ctdb_verify.cpp`: Native Win32 (`IOCTL_CDROM_READ_TOC_EX`, `IOCTL_CDROM_RAW_READ`, `IOCTL_SCSI_PASS_THROUGH_DIRECT` `READ CD` `0xBE`, `IOCTL_STORAGE_LOAD_MEDIA` / `EJECT_MEDIA`) and Linux (`CDROMREADTOCHDR`/`ENTRY`, `CDROMREADAUDIO`, `SG_IO`, `CDROMEJECT`/`CDROMCLOSETRAY`) optical drive engine, Enhanced-CD session clamping, MusicBrainz SHA-1 DiscID calculator, multi-pass C2 pointer byte stitcher, and native CUETools DB (`https://db.cue.tools`; parity via `https://s3.amazonaws.com/p.cuetools.net/<id>`) whole-disc CRC32 verification + `GF(2^16)` Reed-Solomon parity repair.
-  - `src/online_lookup.cpp`: Strict TLS-verified HTTPS client (Windows WinHTTP + Schannel; Linux `libcurl` with `CURLOPT_SSL_VERIFYPEER=1` and `VERIFYHOST=2`, refusing cleartext `http://` fallback) with `User-Agent: 7ZLAF-Studio/0.0.6.1-beta7`.
+  - `src/online_lookup.cpp`: Strict TLS-verified HTTPS client (Windows WinHTTP + Schannel; Linux `libcurl` with `CURLOPT_SSL_VERIFYPEER=1` and `VERIFYHOST=2`, refusing cleartext `http://` fallback) with `User-Agent: 7ZLAF-Studio/0.0.6.1`.
   - `src/system_hwinfo.cpp` & `src/budget.cpp`: In-process `MIT` `lfreist/hwinfo` (2.0.0) + OS DXGI/sysfs hardware inventory and CPU/affinity/RAM-clamped V6 worker budget resolver.
   - `src/encoder_benchmark.cpp`: Deterministic local 1–10 `.7ZLAF` encoder benchmark (60% throughput vs `1.25 MiB/s`, 40% compression ratio vs `1.38x`, zero network uploads).
   - `apps/studio/logic/` (`zlaf_studio_logic`): Zero-UI-header C++23 desktop engine (`PlayerController`, `SettingsStore` with lossless `QSettings` Registry/INI importer, `AudioDevicePoller`, `MetadataHydrator`, `EncoderLogBuffer`, `AeroBackdropRenderer`, `UiDispatcher`, `AtomicSpectrumSnapshot`).
@@ -41,7 +41,7 @@ The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studi
   - `tests/parity/`: `native_core.py` `ctypes` binding + `test_native_c_major.py` (frozen `fixtures/legacy_v0/`), `test_audit_artifacts.py`, `test_sync_changelog.py`, and `test_installer.py`.
   - `tests/playback_harness/`: Native `7zlaf-cli --headless-playback-test` null/default sink verification.
 - **`packaging/` — Platform Installers**
-  - `packaging/windows/`: WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`) outputting `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-beta9-x64.msi` (numeric MSI `ProductVersion` `0.6.17`).
+  - `packaging/windows/`: WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`) outputting `packaging\windows\dist\7ZLAF-Studio-0.0.6.1-x64.msi` (numeric MSI `ProductVersion` `0.6.18`, upgrading `0.6.16` and earlier `0.6.x` installs).
   - `packaging/linux/`: Native-Wayland Flatpak (compiled offline inside `org.kde.Sdk//6.11` with pre-staged `xz` `v5.8.5`) & AppImage scripts (`build_linux_flatpak.sh`, `build_linux_appimage.sh`, `linux-flatpak.yaml`).
 - **`android/` — Android Player (`0.0.0.5-a`, Kotlin + Jetpack Compose)**
   - Self-contained Gradle project with standard `android/gradle/libs.versions.toml`, pure-Kotlin `.7ZLAF` v1–v5 & `7ZART` decoders, pure-Kotlin `UncompressedAudioReader` (WAV/AIFF/CAF), and Android OS `MediaExtractor`/`MediaCodec` standard audio decoding (`0BSD` `org.tukaani:xz` + `Apache-2.0` AndroidX/Media3/Kotlin; zero FFmpegKit or copyleft native libraries).
@@ -126,9 +126,9 @@ Worker budgets query in-process `lfreist/hwinfo` logical CPUs (with OS fallback)
 
 ---
 
-## 7. Licensing Profile of the Native C++23 Build (`0.0.6.1-beta9`)
+## 7. Licensing Profile of the Native C++23 Build (`0.0.6.1`)
 
-| Component | License | Linkage in `7ZLAF-Studio` (`0.0.6.1-beta9`) |
+| Component | License | Linkage in `7ZLAF-Studio` (`0.0.6.1`) |
 |---|---|---|
 | `lib7zlaf` + `zlaf_studio_logic` + `zlaf_studio_platform` | `MIT` (first-party `LICENSE`; caveats in `NOTICE`) | In-process C11/C++23 (`7zlaf_core.dll` / `7zlaf_static`) |
 | Slint `1.x` (C++ API) | Royalty-Free Desktop 2.0 (AboutSlint required; app stays MIT) | Default ship Studio UI (`-DZLAF_STUDIO_UI=slint` / `auto`; may ship `slint*.dll` on Windows) |
@@ -153,8 +153,8 @@ python scripts/build.py --test
 # Cross-language C++23 <-> Python bit-exact parity & FFmpeg container tagger verification
 .\.windows-build-venv\Scripts\python.exe -m unittest discover -s tests/parity -p "test_*.py" -v
 
-# Package Windows x64 MSI (7ZLAF-Studio-0.0.6.1-beta9-x64.msi, numeric ProductVersion 0.6.17)
+# Package Windows x64 MSI (7ZLAF-Studio-0.0.6.1-x64.msi, numeric ProductVersion 0.6.18)
 cd packaging\windows
 .\build_msi.ps1
-.\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.1-beta9-x64.msi
+.\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.1-x64.msi
 ```

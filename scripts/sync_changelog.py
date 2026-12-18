@@ -61,12 +61,12 @@ def commit_dates_equivalent(left, right):
 
 
 PREVIEW_HISTORY = (
-    ("0.0.6.1-beta9", (
+    ("0.0.6.1", (
         "Bit-perfect playback & Settings > Playback output routing: clamps and retries WASAPI Exclusive event-driven DMA periods (<= 40 ms down to device default/minimum periods) with null-guarded re-activation, adds the Audio output device selector, Refresh audio devices, Verify bit-perfect capability, live output status, and EQ/volume DSP-bypass UI in Settings > Playback and the Player view, maps and migrates legacy exclusive/EQ toggles to audio/exclusive and audio/eq_enabled, and wires AudioDevicePoller and ~100 ms playback telemetry while preserving strict zero-fallback routing.",
         "Full Screen background blur & foreground cover preservation: connects appearance/blurred_album_art_background and glass/blur (0-24 px, 80 ms debounced) to the Full Screen stage via the unified 512 px soft_blur_backdrop() pipeline (retiring the legacy 96 px blur path), while preserving unconditional cover-art dynamic tinting and center-stage foreground cover art when background blur is turned off.",
         "Album-art visualizer re-colouring & Full Screen / Mini Player display: adds appearance/visualizer_art_colors (default on) to tint the shared SpectrumVisualiser bars, L/R RMS meters, groove, and frame from the cover-art 24-bin dual-hue HSL histogram (with classic Studio Aero fallback) and appearance/fullscreen_mini_visualizer (default off) to display the live 60 FPS audible-synced visualizer in Full Screen and Mini Player.",
         "Mini Player auto-hide controls & dynamic top vignette: adds appearance/mini_player_auto_hide_controls (default off) to fade and park the bottom transport dock when idle (2.2 s tap reveal, pinned during seek/volume drags), and wraps long Mini Player titles/artists inside an always-on 5-stop top vignette sized dynamically to rendered text height and fill ratio.",
-        "Synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1-beta9 (MSI ProductVersion 0.6.17).",
+        "Synchronizes application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity to 0.0.6.1 (MSI ProductVersion 0.6.18).",
     )),
     ("0.0.6.1-beta8", (
         "Workspace album-art backdrop: removes the root-level whole-window 96 px ambient wash so the top title bar, secondary tab strip, left navigation sidebar, and bottom transport dock stay clean of album-art bleed, and renders a 512 px soft-focus cover-art backdrop (stride-safe 3-pass separable box blur with alpha-weighted transparent-pixel fill and neutral zero-alpha fallback) plus a palette-reactive scrim gradient inside the inner workspace behind frosted cards while keeping recessed data and input wells legible.",

@@ -1,6 +1,6 @@
-# Slint Beta 9 (`0.0.6.1-beta9`) Verification Matrix
+# Slint `0.0.6.1` Verification Matrix
 
-Captured directly from `7ZLAF-Studio.exe` (`0.0.6.1-beta9`, Slint Royalty-Free Desktop 2.0) on Windows 11 via `ZLAF_SCREENSHOT_PAGE` and `ZLAF_SCREENSHOT_OUT` (`window().take_snapshot()`), using three first-party `.7ZLAF` test tracks with procedural `512×512` geometric cover art (`Sunset Prism`, `Glacial Aurora`, and `Pure White Sleeve Contrast Test`):
+Captured directly from `7ZLAF-Studio.exe` (`0.0.6.1`, Slint Royalty-Free Desktop 2.0) on Windows 11 via `ZLAF_SCREENSHOT_PAGE` and `ZLAF_SCREENSHOT_OUT` (`window().take_snapshot()`), using three first-party `.7ZLAF` test tracks with procedural `512×512` geometric cover art (`Sunset Prism`, `Glacial Aurora`, and `Pure White Sleeve Contrast Test`):
 
 | File | Surface / Page | Key Configuration | Verification Focus |
 |---|---|---|---|
@@ -16,5 +16,5 @@ Captured directly from `7ZLAF-Studio.exe` (`0.0.6.1-beta9`, Slint Royalty-Free D
 | `10-mini-long-wrapped-bright-art.png` | `Mini player (320×320)` | Long wrapped title/artist over pure white top sleeve | Wrapped 3-line title + 2-line artist and dynamically expanded deeper/darker 5-stop top vignette |
 | `11-mini-auto-hide-hidden.png` | `Mini player (320×320)` | `mini_player_auto_hide_controls = true`, `show-visualizer = true` | Bottom transport dock auto-hidden off hit-test while compact `44 px` visualizer glides down to the bottom edge |
 | `12-mini-auto-hide-revealed-viz.png` | `Mini player (320×320)` | `mini_player_auto_hide_controls = true`, tap-revealed | Transport dock revealed above pointer/tap and compact `44 px` visualizer positioned cleanly above dock |
-| `13-settings-appearance.png` | `Settings > Appearance` | Default appearance | Appearance settings modal and `0.0.6.1-beta9` runtime metadata line |
-| `14-about-beta9.png` | `About` | Default appearance | `0.0.6.1-beta9` version identity, Beta 9 preview changelog entry, `AboutSlint`, and credit marks |
+| `13-settings-appearance.png` | `Settings > Appearance` | Default appearance | Appearance settings modal and `0.0.6.1` runtime metadata line |
+| `14-about-0.0.6.1.png` | `About` | Default appearance | `0.0.6.1` version identity, `0.0.6.1` changelog entry, `AboutSlint`, and credit marks |

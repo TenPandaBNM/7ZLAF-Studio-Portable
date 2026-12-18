@@ -487,12 +487,6 @@ def scan_windows_msi_stage(stage_dir: Path | None = None, root_dir: Path | None 
             status = "needs-review"
         elif is_lic and any(h in ("nonfree_flag", "fdk_aac_flag", "build_copyleft_flag") for h in hits):
             status = "needs-review"
-        elif low == "7zlaf-studio-uninstall.exe":
-            status = "verified-first-party-mit-static"
-            evidence.append(
-                "First-party C++23 cleanup utility (dynamic /MD CRT); imports only VC++ CRT and Windows system DLLs "
-                "(msi, advapi32, shell32, ole32, user32)"
-            )
         elif low in ("7zlaf-studio.exe", "7zlaf-cli.exe", "7zlaf_core.dll"):
             has_slint_dep = any("slint" in d.lower() for d in deps)
             has_qt_dep = any(d.lower().startswith("qt6") for d in deps)

@@ -2,12 +2,15 @@ name: Build Windows, Linux & Android Release Packages
 
 on:
   push:
+    branches:
+      - '**'
     tags:
       - 'v*'
+  pull_request:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Git tag to create or update as a GitHub pre-release'
+        description: 'Git tag to create or update as a GitHub release'
         required: false
         type: string
       draft_only:
@@ -23,6 +26,11 @@ on:
 permissions:
   contents: read
   actions: read
+
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && github.ref_type != 'tag' }}
 
 jobs:
   windows-msi:
@@ -58,6 +66,8 @@ jobs:
 
       - name: Build & verify MSI-only Windows x64 installer
         run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\uninstall\test_uninstall.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\build_msi.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\test_msi.ps1
@@ -68,8 +78,11 @@ jobs:
         run: |
           $msi = Get-Item packaging\windows\dist\7ZLAF-Studio-*-x64.msi | Select-Object -First 1
           if (-not $msi) { throw "Windows MSI not found in packaging\windows\dist" }
-          $uninstall = Get-Item packaging\windows\dist\7ZLAF-Studio-Uninstall.exe -ErrorAction SilentlyContinue
-          if (-not $uninstall) { throw "7ZLAF-Studio-Uninstall.exe not found in packaging\windows\dist" }
+          if (Get-ChildItem -LiteralPath packaging\windows\dist -Filter '*.exe' -ErrorAction SilentlyContinue) {
+            throw "Unexpected .exe artifact found in packaging\windows\dist"
+          }
+          $uninstall = Get-Item packaging\windows\dist\7ZLAF-Studio-Uninstall.ps1 -ErrorAction SilentlyContinue
+          if (-not $uninstall) { throw "7ZLAF-Studio-Uninstall.ps1 not found in packaging\windows\dist" }
           $lines = foreach ($f in @($msi, $uninstall)) {
             "$((Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($f.Name)"
           }
@@ -82,7 +95,7 @@ jobs:
           name: windows-x64-msi-package
           path: |
             packaging/windows/dist/7ZLAF-Studio-*-x64.msi
-            packaging/windows/dist/7ZLAF-Studio-Uninstall.exe
+            packaging/windows/dist/7ZLAF-Studio-Uninstall.ps1
             packaging/windows/dist/SHA256SUMS-windows.txt
           if-no-files-found: error
 
@@ -251,12 +264,15 @@ jobs:
         shell: bash
         run: |
           chmod +x ./gradlew
-          for attempt in 1 2; do
+          for attempt in 1 2 3 4; do
             if ./gradlew testDebugUnitTest copyNamedDebugApk --no-daemon; then
               exit 0
             fi
-            echo "Android Gradle build failed (attempt ${attempt}); retrying after backoff..."
-            sleep $((attempt * 20))
+            if [ "$attempt" -lt 4 ]; then
+              delay=$((attempt * 30 + (RANDOM % 15)))
+              echo "Android Gradle build failed (attempt ${attempt}/4); retrying in ${delay}s..."
+              sleep "$delay"
+            fi
           done
           exit 1
 
@@ -277,14 +293,81 @@ jobs:
             android/dist/SHA256SUMS-android.txt
           if-no-files-found: error
 
-  publish-release:
-    name: Publish GitHub Pre-Release (MSI, AppImage, Flatpak & APK)
+  virustotal-scan:
+    name: VirusTotal Malware Gate (All Release Assets)
     needs: [windows-msi, linux-packages, android-apk]
+    if: >-
+      ${{ !cancelled()
+        && needs.windows-msi.result == 'success'
+        && needs.linux-packages.result == 'success'
+        && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Download built Windows MSI package
+        uses: actions/download-artifact@v5
+        with:
+          name: windows-x64-msi-package
+          path: release-dist
+
+      - name: Download built Linux packages
+        uses: actions/download-artifact@v5
+        with:
+          name: linux-x86_64-packages
+          path: release-dist
+
+      - name: Download built Android APK
+        if: ${{ needs.android-apk.result == 'success' }}
+        uses: actions/download-artifact@v5
+        with:
+          name: android-apk-package
+          path: release-dist
+
+      - name: Scan all release assets with VirusTotal API v3
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: python3 scripts/virustotal_gate.py --dist-dir release-dist --summary-out release-dist/virustotal-summary.md
+
+      - name: Upload VirusTotal summary report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v5
+        with:
+          name: virustotal-summary
+          path: release-dist/virustotal-summary.md
+          if-no-files-found: warn
+
+  virustotal-fork-notice:
+    name: VirusTotal Gate Notice (External Fork PR)
+    if: >-
+      ${{ !cancelled()
+        && github.event_name == 'pull_request'
+        && github.event.pull_request.head.repo.full_name != github.repository }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Write external fork PR notice to step summary
+        run: |
+          {
+            echo "### VirusTotal Malware Gate"
+            echo ""
+            echo "VirusTotal scanning was skipped for this external fork pull request because GitHub Actions withholds \`secrets.VT_API_KEY\` from fork pull request workflows."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-release:
+    name: Publish GitHub Release (MSI, AppImage, Flatpak & APK)
+    needs: [windows-msi, linux-packages, android-apk, virustotal-scan]
     # Android is optional: publish the desktop packages even if the APK job failed.
     if: >-
       ${{ !cancelled()
         && needs.windows-msi.result == 'success'
         && needs.linux-packages.result == 'success'
+        && needs.virustotal-scan.result == 'success'
         && (github.ref_type == 'tag' || inputs.release_tag != '') }}
     runs-on: ubuntu-24.04
     permissions:
@@ -309,7 +392,15 @@ jobs:
           name: android-apk-package
           path: release-dist
 
-      - name: Create or Update GitHub Pre-Release
+      - name: Download VirusTotal scan summary
+        if: ${{ needs.virustotal-scan.result == 'success' }}
+        uses: actions/download-artifact@v5
+        with:
+          name: virustotal-summary
+          path: release-dist
+          continue-on-error: true
+
+      - name: Create or Update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.release_tag }}
@@ -327,7 +418,7 @@ jobs:
           cd release-dist
           first_match() { compgen -G "$1" | head -n 1 || true; }
           MSI_FILE="$(first_match '7ZLAF-Studio-*-x64.msi')"
-          UNINSTALL_FILE="$(first_match '7ZLAF-Studio-Uninstall.exe')"
+          UNINSTALL_FILE="$(first_match '7ZLAF-Studio-Uninstall.ps1')"
           APPIMAGE_FILE="$(first_match '*.AppImage')"
           FLATPAK_FILE="$(first_match '*.flatpak')"
           LINUX_UNINSTALL_FILE="$(first_match '7ZLAF-Studio-Uninstall.sh')"
@@ -339,7 +430,7 @@ jobs:
 
           ASSETS=("$MSI_FILE" "$UNINSTALL_FILE" "$APPIMAGE_FILE")
           ROWS="| \`${MSI_FILE}\` | Windows 10/11 x64 (MSI only) | \`$(sha256sum "$MSI_FILE" | awk '{print $1}')\` |"
-          ROWS+=$'\n'"| \`${UNINSTALL_FILE}\` | Windows 10/11 x64 cleanup utility (run as administrator; not an installer) | \`$(sha256sum "$UNINSTALL_FILE" | awk '{print $1}')\` |"
+          ROWS+=$'\n'"| \`${UNINSTALL_FILE}\` | Windows 10/11 x64 cleanup utility (PowerShell script; not an installer) | \`$(sha256sum "$UNINSTALL_FILE" | awk '{print $1}')\` |"
           ROWS+=$'\n'"| \`${APPIMAGE_FILE}\` | Linux x86_64 (AppImage, Slint) | \`$(sha256sum "$APPIMAGE_FILE" | awk '{print $1}')\` |"
           GAPS=""
           if [[ -n "$FLATPAK_FILE" ]]; then
@@ -360,24 +451,24 @@ jobs:
           sha256sum "${ASSETS[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-          TITLE="7ZLAF Studio 0.0.6.1-beta9 | Beta 9 — Bit-Perfect WASAPI/ALSA Routing, Full Screen Blur & Visualizer"
+          TITLE="7ZLAF Studio 0.0.6.1 — Bit-Perfect WASAPI/ALSA Routing, Full Screen Blur & Visualizer"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES_FILE" <<EOF
-          ## 7ZLAF Studio \`0.0.6.1-beta9\` — Beta 9 (Bit-Perfect WASAPI/ALSA Routing, Full Screen Blur & Visualizer)
+          ## 7ZLAF Studio \`0.0.6.1\` — Bit-Perfect WASAPI/ALSA Routing, Full Screen Blur & Visualizer
 
-          **Beta 9** of the native **C11/C++23** rewrite line (\`0.0.6.1-beta9\`, MSI \`ProductVersion\` \`0.6.17\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`. Ultimate++ remains retired. Android Player stays at \`0.0.0.5-a\` (unchanged).
+          Full **\`0.0.6.1\`** release of the native **C11/C++23** desktop line (MSI \`ProductVersion\` \`0.6.18\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`. Ultimate++ remains retired. Android Player stays at \`0.0.0.5-a\` (unchanged).
 
           ### Highlights
           - **Bit-perfect WASAPI/ALSA playback & \`Settings > Playback\` output routing:** clamps and retries WASAPI Exclusive event-driven DMA periods (\`<= 40 ms\` down to device \`def_period\`/\`min_period\`) with null-guarded re-activation, adds the **Audio output device** selector, **Refresh audio devices**, **Verify bit-perfect capability**, live \`output-status-label\`, and visual EQ/volume DSP-bypass dimming in \`Settings > Playback\` and Player, maps/migrates legacy toggles to \`audio/exclusive\` and \`audio/eq_enabled\`, and wires \`AudioDevicePoller\` + \`~100 ms\` telemetry while preserving strict zero-fallback routing.
           - **Full Screen background blur & foreground cover preservation:** connects \`appearance/blurred_album_art_background\` and \`glass/blur\` (\`0–24 px\`, 80 ms debounced) to the Full Screen stage via the shared \`512 px\` \`soft_blur_backdrop()\` pipeline (retiring \`96 px\` \`make_ambient_blur()\`), while keeping unconditional cover-art dynamic tinting and center-stage foreground cover art when background blur is off.
           - **Album-art visualizer re-colouring & Full Screen / Mini Player display:** adds \`appearance/visualizer_art_colors\` (default on) for 24-bin dual-hue HSL cover-art re-colouring of the shared \`SpectrumVisualiser\` (or classic Studio Aero fallback) and \`appearance/fullscreen_mini_visualizer\` (default off) for live 60 FPS audible-synced visualizer overlays in Full Screen and Mini Player.
           - **Mini Player auto-hide controls & dynamic top vignette:** adds \`appearance/mini_player_auto_hide_controls\` (default off) to fade and park the bottom transport dock when idle (\`2.2 s\` tap reveal, pinned during drags), and always wraps long titles/artists inside an adaptive 5-stop top vignette sized dynamically to rendered text height and fill ratio.
-          - **Synchronized identity:** Application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version strings share \`0.0.6.1-beta9\` (MSI \`ProductVersion\` \`0.6.17\`).
+          - **Synchronized identity:** Application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version strings share \`0.0.6.1\` (MSI \`ProductVersion\` \`0.6.18\`).
           - **Ship UI unchanged:** Slint Royalty-Free Desktop 2.0 remains the sole default Studio frontend on Windows MSI and Linux AppImage/Flatpak, with mandatory AboutSlint attribution and SVG Repo Orchid (\`MIT\`) vector icons.
 
           ### Install notes
           - **Windows:** install the MSI (per-user). Requires the Microsoft Visual C++ 2015–2022 Redistributable (x64).
-          - **Windows downgrade / "A newer version of 7ZLAF Studio is already installed":** run \`7ZLAF-Studio-Uninstall.exe\` as administrator first. It removes every installed 7ZLAF Studio MSI and leftover Windows Installer registration so any version installs cleanly (log: \`%TEMP%\\7zlaf-uninstall.log\`).
+          - **Windows downgrade / "A newer version of 7ZLAF Studio is already installed":** run \`powershell -NoProfile -ExecutionPolicy Bypass -File .\\7ZLAF-Studio-Uninstall.ps1\` first (prompts for elevation if needed). It removes every installed 7ZLAF Studio MSI and leftover Windows Installer registration so any version installs cleanly (log: \`%TEMP%\\7zlaf-uninstall.log\`).
           - **Linux:** \`chmod +x\` the AppImage and run it, or \`flatpak install --user <bundle>.flatpak\`.
           - **Linux uninstall / clean reinstall:** run \`bash 7ZLAF-Studio-Uninstall.sh\` (or \`./<AppImage> --uninstall\`). It uninstalls the 7ZLAF Studio Flatpak and removes its menu entries, file associations and icons; add \`--purge\` to also delete AppImage files and saved settings, or \`--dry-run\` to preview (log: \`/tmp/7zlaf-uninstall.log\`).
 
@@ -390,6 +481,19 @@ jobs:
           |---|---|---|
           ${ROWS}
           EOF
+
+          if [[ -f virustotal-summary.md ]]; then
+            printf '\n' >> "$NOTES_FILE"
+            cat virustotal-summary.md >> "$NOTES_FILE"
+          fi
+
+          if [[ "$TAG" == *-* ]]; then
+            IS_PRERELEASE="true"
+            PRERELEASE_CREATE_FLAG=(--prerelease)
+          else
+            IS_PRERELEASE="false"
+            PRERELEASE_CREATE_FLAG=(--prerelease=false)
+          fi
 
           DRAFT_FLAG=()
           if [[ "${DRAFT_ONLY:-false}" == "true" ]]; then
@@ -406,14 +510,14 @@ jobs:
               gh release edit "$TAG" \
                 --repo "$GITHUB_REPOSITORY" \
                 --draft \
-                --prerelease \
+                --prerelease="${IS_PRERELEASE}" \
                 --title "$TITLE" \
                 --notes-file "$NOTES_FILE"
             else
               gh release edit "$TAG" \
                 --repo "$GITHUB_REPOSITORY" \
                 --draft=false \
-                --prerelease \
+                --prerelease="${IS_PRERELEASE}" \
                 --title "$TITLE" \
                 --notes-file "$NOTES_FILE"
             fi
@@ -421,7 +525,7 @@ jobs:
             gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
               "${DRAFT_FLAG[@]}" \
-              --prerelease \
+              "${PRERELEASE_CREATE_FLAG[@]}" \
               --title "$TITLE" \
               --notes-file "$NOTES_FILE" \
               "${ASSETS[@]}" \
