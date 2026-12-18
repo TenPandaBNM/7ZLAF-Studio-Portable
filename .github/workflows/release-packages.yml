@@ -259,12 +259,15 @@ jobs:
         shell: bash
         run: |
           chmod +x ./gradlew
-          for attempt in 1 2; do
+          for attempt in 1 2 3 4; do
             if ./gradlew testDebugUnitTest copyNamedDebugApk --no-daemon; then
               exit 0
             fi
-            echo "Android Gradle build failed (attempt ${attempt}); retrying after backoff..."
-            sleep $((attempt * 20))
+            if [ "$attempt" -lt 4 ]; then
+              delay=$((attempt * 30 + (RANDOM % 15)))
+              echo "Android Gradle build failed (attempt ${attempt}/4); retrying in ${delay}s..."
+              sleep "$delay"
+            fi
           done
           exit 1
 
