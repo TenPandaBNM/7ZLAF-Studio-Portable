@@ -5,8 +5,28 @@ TenPandaBNM/7ZLAF-Studio-Portable. One artifact per PR, named e.g.
 `evidence` (or `ui-retest`, `cli-help` when a PR needs more than one).
 Delete sections that do not apply rather than leaving them empty.
 
-Publish with the REST API once Benjamin has enabled "Pull Request
-Artifacts" in GitHub Feature Preview and approved posting:
+Publish once Benjamin has enabled "Pull Request Artifacts" in GitHub
+Feature Preview (profile picture → Feature preview → Pull Request
+Artifacts → Enable) and approved posting. Publishing again under the
+same name updates that artifact rather than creating a second one.
+
+With screenshots or video, use the GitHub CLI extension — reference each
+file in the Markdown with ordinary image syntax, then pass it with
+`--attach` so it is uploaded and the local path swapped for the uploaded
+one:
+
+```text
+gh extension install github/gh-pr-artifact
+gh pr-artifact publish https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/pull/{pr_number} \
+  --name evidence --body-file report.md \
+  --attach ./screenshots/before.png \
+  --attach ./screenshots/after.png
+```
+
+That pins the artifact to the PR's current head commit; add
+`--commit {full_commit_sha}` to pin it to a specific commit instead.
+
+Or publish Markdown with the REST API:
 
 PUT /repos/TenPandaBNM/7ZLAF-Studio-Portable/pulls/{pr_number}/artifacts/{name}
 
