@@ -226,6 +226,13 @@ bool test_settings_migration() {
                  clamped.x + clamped.width <= 1920 && clamped.y + clamped.height <= 1040,
                  "clamp_window_geometry failed to recover offscreen window");
 
+    /* 3b. Saved 860x620 window at 150% UI scale grows to the scaled
+       shell minimum (1290x930), still capped to the work area (#55). */
+    WindowGeometry small{0, 0, 860, 620, false, true};
+    const WindowGeometry scaled = clamp_window_geometry(small, mons, 1290, 930);
+    REQUIRE_TRUE(scaled.width == 1290 && scaled.height == 930,
+                 "clamp_window_geometry ignored scaled minimum");
+
     return true;
 }
 

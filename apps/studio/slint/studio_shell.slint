@@ -799,12 +799,18 @@ export component StudioShell inherits Window {
     // Windows EXE also embeds assets/7zlaf-studio.ico via zlaf_studio.rc; C++
     // apply_win32_app_icon() reinforces caption/taskbar from that resource.
     icon: BrandAssets.app-logo;
-    preferred-width: 1200px;
-    preferred-height: 800px;
+    // Window geometry scales with Theme.ui-scale (#55): inner column
+    // minimums already scale, so an unscaled shell minimum let the window
+    // shrink far below the content minimum at 150-200% and clip columns,
+    // header buttons and the transport bar off-screen. At 100% these are
+    // exactly the previous values. The OS still caps the window to the
+    // screen; columns scroll/elide if the display is smaller than this.
+    preferred-width: 1200px * Theme.ui-scale;
+    preferred-height: 800px * Theme.ui-scale;
     in-out property <length> shell-min-width: 860px;
     in-out property <length> shell-min-height: 620px;
-    min-width: root.shell-min-width;
-    min-height: root.shell-min-height;
+    min-width: root.shell-min-width * Theme.ui-scale;
+    min-height: root.shell-min-height * Theme.ui-scale;
     full-screen: root.full-screen-active;
     // Transparent only while the OS composites per-pixel alpha (DWM glass / Linux compositor).
     background: Theme.glass-chrome ? transparent : Theme.window-bg;
@@ -2925,8 +2931,11 @@ export component StudioShell inherits Window {
             HorizontalBox {
                 alignment: center;
                 Rectangle {
-                    width: max(320px, min(720px * Theme.ui-scale, root.width - 24px));
-                    height: max(260px, min(620px * Theme.ui-scale, root.height - 24px));
+                    // Never wider/taller than the window (#55): the old
+                    // unscaled 320x260 floor plus scaled inner minimums
+                    // pushed the footer (Close) off-screen at 150-200%.
+                    width: min(720px * Theme.ui-scale, root.width - 24px);
+                    height: min(620px * Theme.ui-scale, root.height - 24px);
                     background: Theme.dialog-bg;
                     border-radius: 6px;
                     border-width: 1px;
@@ -2952,9 +2961,12 @@ export component StudioShell inherits Window {
                         }
                         HorizontalBox {
                             vertical-stretch: 1;
+                            min-height: 0px;
                             spacing: 8px;
                             Rectangle {
-                                width: 168px * Theme.ui-scale;
+                                // Shrink with the dialog instead of forcing
+                                // the content column off the right edge.
+                                width: min(168px * Theme.ui-scale, root.width * 0.26);
                                 background: Theme.sidebar-bg;
                                 border-radius: 4px;
                                 border-width: 1px;
@@ -2977,7 +2989,10 @@ export component StudioShell inherits Window {
                             ScrollView {
                                 horizontal-stretch: 1;
                                 vertical-stretch: 1;
-                                min-height: 160px * Theme.ui-scale;
+                                // No scaled floor: the footer must stay
+                                // reachable when the dialog is height-capped.
+                                min-height: 0px;
+                                min-width: 0px;
                                 VerticalBox {
                                     padding: 8px;
                                     spacing: 8px * Theme.ui-scale;
@@ -3268,9 +3283,11 @@ export component StudioShell inherits Window {
                             spacing: 8px;
                             alignment: start;
                             vertical-stretch: 0;
-                            Button { text: "About 7ZLAF Studio"; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.open-about(); } }
-                            Button { text: root.changelog-action-label; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.open-changelog(); } }
-                            Button { text: "Reset all settings..."; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; clicked => { root.request-reset-settings(); } }
+                            // Buttons share/shrink the row on narrow windows
+                            // so Close is never pushed off the right edge.
+                            Button { text: "About 7ZLAF Studio"; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; horizontal-stretch: 1; min-width: 0px; clicked => { root.open-about(); } }
+                            Button { text: root.changelog-action-label; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; horizontal-stretch: 1; min-width: 0px; clicked => { root.open-changelog(); } }
+                            Button { text: "Reset all settings..."; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; horizontal-stretch: 1; min-width: 0px; clicked => { root.request-reset-settings(); } }
                             Rectangle { horizontal-stretch: 1; }
                             Button {
                                 text: "Close";

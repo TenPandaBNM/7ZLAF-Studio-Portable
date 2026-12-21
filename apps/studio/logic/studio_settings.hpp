@@ -29,12 +29,18 @@ struct MonitorWorkArea {
     int height = 1080;
 };
 
-/** Clamp restored window geometry onto visible monitor work areas (multi-monitor safe). */
+/**
+ * Clamp restored window geometry onto visible monitor work areas (multi-monitor safe).
+ * Defaults match the Slint shell minimum at 100% UI scale (860x620); callers
+ * restoring geometry at a higher UI scale must pass the scaled minimum
+ * (860/620 * scale) so a saved small window cannot force clipped content (#55).
+ * The result is still capped to the monitor work area.
+ */
 WindowGeometry clamp_window_geometry(
     const WindowGeometry &saved,
     const std::vector<MonitorWorkArea> &monitors,
     int min_width = 860,
-    int min_height = 600
+    int min_height = 620
 );
 
 class SettingsStore {
