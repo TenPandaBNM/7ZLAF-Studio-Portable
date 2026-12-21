@@ -24,7 +24,8 @@ DRY_RUN=0 ASSUME_YES=0 REMOVE_APPIMAGES=0 REMOVE_SETTINGS=0 USE_TUI="auto"
 TUI_ACTIVE=0 TUI_STTY="" TUI_KEY="" TUI_MSG=""
 BOX_TL="+" BOX_TR="+" BOX_BL="+" BOX_BR="+" BOX_H="-" BOX_V="|"
 SYM_PTR=">" SYM_BULLET="*" SYM_CHECK="X"
-C_RESET="" C_BOLD="" C_DIM="" C_REV="" C_RED="" C_GREEN="" C_YELLOW="" C_CYAN=""
+C_OFF="" C_PANEL="" C_RESET="" C_BOLD="" C_DIM="" C_RED="" C_GREEN="" C_YELLOW="" C_CYAN=""
+C_SEL="" C_STATUS="" C_ERRLBL="" C_WARNLBL=""
 LOG_FILE=/dev/null BACKUP_DIR="" ERRORS=0 CHANGES=0
 TARGET_USER="" TARGET_HOME="" RUN_AS_TARGET=0
 CONFIG_HOME="" DATA_HOME="" CACHE_HOME="" STATE_HOME="" DESKTOP_DIR=""
@@ -45,7 +46,10 @@ for the AppImage. AppImage files, saved settings and your music files are kept
 unless you ask for them to be removed.
 
 When run in a terminal without --yes, --dry-run or --no-ui, an interactive
-keyboard menu opens automatically (arrow keys, 1-3, A, R, L, U, Q).
+DOS-style keyboard menu opens automatically: Up/Down move, Space/Enter
+select, 1-3 toggle AppImages/settings/test mode, A select all, R reset,
+L list exact items, U uninstall (with confirmation), F1 or ? help,
+Q/Esc/F10 cancel and exit changing nothing.
 
 Options:
   --dry-run            Show what would be removed without changing anything.
@@ -663,6 +667,11 @@ verify() {
 }
 
 # ---- Interactive terminal GUI (zero dependencies, pure Bash + ANSI) ----------------------
+# DOS-style shell menu, matching 7zlaf-cli shell: blue panels, double-line
+# borders, menu bar, yellow headings, cyan selection bar, grey status bar.
+# Colour only on a TTY with NO_COLOR unset and TERM not dumb; ASCII fallback
+# borders/symbols for non-UTF-8 locales. UI layer only: selection, removal,
+# confirmation, logging and exit-code logic are unchanged.
 
 should_use_tui() {
   [[ $USE_TUI == "0" ]] && return 1
@@ -677,23 +686,32 @@ should_use_tui() {
 tui_init_style() {
   local loc="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
   if [[ ${loc,,} == *utf-8* || ${loc,,} == *utf8* ]]; then
-    BOX_TL="┌" BOX_TR="┐" BOX_BL="└" BOX_BR="┘" BOX_H="─" BOX_V="│"
-    SYM_PTR="▸" SYM_BULLET="•" SYM_CHECK="✓"
+    BOX_TL="╔" BOX_TR="╗" BOX_BL="╚" BOX_BR="╝" BOX_H="═" BOX_V="║"
+    SYM_PTR="►" SYM_BULLET="•" SYM_CHECK="√"
   else
-    BOX_TL="+" BOX_TR="+" BOX_BL="+" BOX_BR="+" BOX_H="-" BOX_V="|"
+    BOX_TL="+" BOX_TR="+" BOX_BL="+" BOX_BR="+" BOX_H="=" BOX_V="|"
     SYM_PTR=">" SYM_BULLET="*" SYM_CHECK="X"
   fi
   if [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-dumb} != dumb ]]; then
-    C_RESET=$'\033[0m'
-    C_BOLD=$'\033[1m'
-    C_DIM=$'\033[2m'
-    C_REV=$'\033[7m'
-    C_RED=$'\033[1;31m'
-    C_GREEN=$'\033[1;32m'
-    C_YELLOW=$'\033[1;33m'
-    C_CYAN=$'\033[1;36m'
+    # DOS palette on blue panels. C_RESET returns to panel white-on-blue so
+    # embedded colour runs never punch holes in the background; C_OFF is the
+    # real reset used at end of line.
+    C_OFF=$'\033[0m'
+    C_PANEL=$'\033[1;37;44m'
+    C_RESET=$'\033[1;37;44m'
+    C_BOLD=$'\033[1;37;44m'
+    C_DIM=$'\033[2;37;44m'
+    C_RED=$'\033[1;31;44m'
+    C_GREEN=$'\033[1;32;44m'
+    C_YELLOW=$'\033[1;33;44m'
+    C_CYAN=$'\033[1;36;44m'
+    C_SEL=$'\033[1;30;46m'
+    C_STATUS=$'\033[0;30;47m'
+    C_ERRLBL=$'\033[1;37;41m'
+    C_WARNLBL=$'\033[1;30;43m'
   else
-    C_RESET="" C_BOLD="" C_DIM="" C_REV="" C_RED="" C_GREEN="" C_YELLOW="" C_CYAN=""
+    C_OFF="" C_PANEL="" C_RESET="" C_BOLD="" C_DIM="" C_RED="" C_GREEN=""
+    C_YELLOW="" C_CYAN="" C_SEL="" C_STATUS="" C_ERRLBL="" C_WARNLBL=""
   fi
 }
 
@@ -711,7 +729,7 @@ tui_leave() {
   ((TUI_ACTIVE)) || return 0
   TUI_ACTIVE=0
   if [[ -t 0 && -t 1 ]]; then
-    printf '\033[?25h\033[?1049l'
+    printf '\033[0m\033[?25h\033[?1049l'
     if [[ -n $TUI_STTY ]]; then
       stty "$TUI_STTY" 2>/dev/null || true
     else
@@ -728,28 +746,52 @@ tui_clear() {
   fi
 }
 
-tui_hr() { # LEFT RIGHT
+tui_strip_ansi() { # TEXT -> text without ANSI SGR sequences
+  local s=$1
+  while [[ $s =~ $'\033'\[[0-9\;]*m ]]; do
+    s=${s/"${BASH_REMATCH[0]}"/}
+  done
+  printf '%s' "$s"
+}
+
+# One 78-column panel line: border, two spaces, 72-column content, border.
+tui_line() { # [TEXT]
+  local text=${1:-} plain pad
+  plain=$(tui_strip_ansi "$text")
+  pad=$((72 - ${#plain}))
+  ((pad < 0)) && pad=0
+  printf '%s%s  %s%*s  %s%s\n' "$C_PANEL" "$BOX_V" "$text" "$pad" "" "$BOX_V" "$C_OFF"
+}
+
+tui_border() { # LEFT RIGHT
   local line="" i
-  for ((i = 0; i < 66; i++)); do line+="$BOX_H"; done
-  printf '%s%s%s%s%s\n' "$C_CYAN" "$1" "$line" "$2" "$C_RESET"
+  for ((i = 0; i < 76; i++)); do line+="$BOX_H"; done
+  printf '%s%s%s%s%s\n' "$C_PANEL" "$1" "$line" "$2" "$C_OFF"
 }
 
-tui_header() { # TITLE [RIGHT_TEXT]
+tui_menubar() {
+  printf '%s%-68s%s%10s%s\n' "$C_PANEL" \
+    " 7ZLAF STUDIO UNINSTALLER   Options   List   Help" \
+    "$C_YELLOW" "v$TOOL_VERSION " "$C_OFF"
+}
+
+tui_header() { # TITLE [RIGHT_TEXT] -- menu bar + open panel with title
   local title=$1 right=${2:-} pad
-  pad=$((62 - ${#title} - ${#right}))
+  pad=$((72 - ${#title} - ${#right}))
   ((pad < 1)) && pad=1
-  tui_hr "$BOX_TL" "$BOX_TR"
-  printf '%s%s%s  %s%s%s%*s%s%s%s  %s%s%s\n' \
-    "$C_CYAN" "$BOX_V" "$C_RESET" \
-    "$C_BOLD" "$title" "$C_RESET" \
-    "$pad" "" \
-    "$C_DIM" "$right" "$C_RESET" \
-    "$C_CYAN" "$BOX_V" "$C_RESET"
-  tui_hr "$BOX_BL" "$BOX_BR"
+  tui_menubar
+  tui_border "$BOX_TL" "$BOX_TR"
+  tui_line "${C_YELLOW}${title}${C_RESET}$(printf '%*s' "$pad" '')${C_DIM}${right}${C_RESET}"
+  tui_line ""
 }
 
-tui_read_key() { # sets TUI_KEY to UP, DOWN, LEFT, RIGHT, ENTER, SPACE, ESC, PGUP, PGDN, EOF, or single char
-  local k="" k2="" k3=""
+tui_footer() { # STATUS_TEXT -- close panel + grey DOS status bar
+  tui_border "$BOX_BL" "$BOX_BR"
+  printf '%s%-78s%s\n' "$C_STATUS" " $1" "$C_OFF"
+}
+
+tui_read_key() { # sets TUI_KEY: UP DOWN LEFT RIGHT ENTER SPACE ESC PGUP PGDN F1 F10 EOF or a char
+  local k="" k2="" k3="" seq=""
   if ! IFS= read -rsn1 k; then
     TUI_KEY="EOF"
     return 1
@@ -768,16 +810,45 @@ tui_read_key() { # sets TUI_KEY to UP, DOWN, LEFT, RIGHT, ENTER, SPACE, ESC, PGU
   fi
   if [[ $k == $'\e' ]]; then
     if IFS= read -rsn1 -t 0.05 k2; then
-      if [[ $k2 == "[" || $k2 == "O" ]]; then
+      if [[ $k2 == "O" ]]; then
+        IFS= read -rsn1 -t 0.05 k3 || true
+        case $k3 in
+          A) TUI_KEY="UP" ;;
+          B) TUI_KEY="DOWN" ;;
+          C) TUI_KEY="RIGHT" ;;
+          D) TUI_KEY="LEFT" ;;
+          P) TUI_KEY="F1" ;;
+          Q) TUI_KEY="F2" ;;
+          R) TUI_KEY="F3" ;;
+          S) TUI_KEY="F4" ;;
+          *) TUI_KEY="ESC" ;;
+        esac
+        return 0
+      elif [[ $k2 == "[" ]]; then
         IFS= read -rsn1 -t 0.05 k3 || true
         case $k3 in
           A) TUI_KEY="UP"; return 0 ;;
           B) TUI_KEY="DOWN"; return 0 ;;
           C) TUI_KEY="RIGHT"; return 0 ;;
           D) TUI_KEY="LEFT"; return 0 ;;
-          5) IFS= read -rsn1 -t 0.05 _ || true; TUI_KEY="PGUP"; return 0 ;;
-          6) IFS= read -rsn1 -t 0.05 _ || true; TUI_KEY="PGDN"; return 0 ;;
           Z) TUI_KEY="UP"; return 0 ;;
+          P) TUI_KEY="F1"; return 0 ;;
+          [0-9])
+            seq=$k3
+            while IFS= read -rsn1 -t 0.05 k3; do
+              [[ $k3 == "~" ]] && break
+              seq+=$k3
+              ((${#seq} > 3)) && break
+            done
+            case $seq in
+              5) TUI_KEY="PGUP" ;;
+              6) TUI_KEY="PGDN" ;;
+              11) TUI_KEY="F1" ;;
+              21) TUI_KEY="F10" ;;
+              *) TUI_KEY="ESC" ;;
+            esac
+            return 0
+            ;;
           *) TUI_KEY="ESC"; return 0 ;;
         esac
       fi
@@ -787,6 +858,34 @@ tui_read_key() { # sets TUI_KEY to UP, DOWN, LEFT, RIGHT, ENTER, SPACE, ESC, PGU
   fi
   TUI_KEY="$k"
   return 0
+}
+
+tui_help() {
+  while true; do
+    tui_clear
+    tui_header "HELP" "$TOOL_VERSION"
+    tui_line "${C_YELLOW}KEYS${C_RESET}"
+    tui_line "  Up/Down or j/k   Move the selection"
+    tui_line "  Space / Enter    Toggle an option or run the action"
+    tui_line "  1 / 2 / 3        Toggle AppImages / settings / test mode"
+    tui_line "  A                Select all (full clean)"
+    tui_line "  R                Reset to safe defaults"
+    tui_line "  L                View the exact list of items to remove"
+    tui_line "  U                Uninstall (asks for confirmation first)"
+    tui_line "  F1 or ?          This help screen"
+    tui_line "  Q / Esc / F10    Cancel and exit, changing nothing"
+    tui_line ""
+    tui_line "${C_YELLOW}SAFETY${C_RESET}"
+    tui_line "  Your music files are NEVER deleted. AppImage files and"
+    tui_line "  saved settings are kept unless you tick those options."
+    tui_line "  Test mode previews everything and changes nothing."
+    tui_line ""
+    tui_footer "F1 Help   F10 Quit   Q/Esc/Enter Back"
+    tui_read_key || return 0
+    case $TUI_KEY in
+      q | Q | ESC | ENTER | F10) return 0 ;;
+    esac
+  done
 }
 
 tui_collect_preview_lines() { # populates PREVIEW_LINES array
@@ -817,23 +916,20 @@ tui_preview_list() {
   while true; do
     tui_clear
     tui_header "Exact Items Selected for Removal" "$total item(s)"
-    printf '\n'
     if ((total == 0)); then
-      printf '  %sNothing is currently selected to remove.%s\n' "$C_YELLOW" "$C_RESET"
-      printf '  Go back and press 1 or 2 to include AppImages or settings.\n'
+      tui_line "${C_YELLOW}Nothing is currently selected to remove.${C_RESET}"
+      tui_line "Go back and press 1 or 2 to include AppImages or settings."
     else
       end=$((offset + page_size))
       ((end > total)) && end=$total
       for ((i = offset; i < end; i++)); do
-        printf '  %s %s\n' "$SYM_BULLET" "${PREVIEW_LINES[$i]}"
+        tui_line " ${C_CYAN}${SYM_BULLET}${C_RESET} ${PREVIEW_LINES[$i]:0:68}"
       done
-      printf '\n  %sShowing %d-%d of %d%s\n' "$C_DIM" "$((offset + 1))" "$end" "$total" "$C_RESET"
+      tui_line ""
+      tui_line "${C_DIM}Showing $((offset + 1))-$end of $total${C_RESET}"
     fi
-    printf '\n'
-    tui_hr "$BOX_TL" "$BOX_TR"
-    printf '%s%s%s  Keys: Up/Down or PgUp/PgDn Scroll  |  Q / Esc / Enter Back      %s%s%s\n' \
-      "$C_CYAN" "$BOX_V" "$C_RESET" "$C_CYAN" "$BOX_V" "$C_RESET"
-    tui_hr "$BOX_BL" "$BOX_BR"
+    tui_line ""
+    tui_footer "Up/Dn Scroll   PgUp/PgDn Page   F1 Help   Q/Esc/Enter Back"
 
     tui_read_key || return 0
     case $TUI_KEY in
@@ -851,7 +947,10 @@ tui_preview_list() {
         offset=$((offset + page_size))
         ((offset > max_off)) && offset=$max_off
         ;;
-      q | Q | ESC | ENTER | l | L)
+      F1 | '?')
+        tui_help
+        ;;
+      q | Q | ESC | ENTER | l | L | F10)
         return 0
         ;;
     esac
@@ -878,24 +977,23 @@ tui_confirm() { # returns 0 if confirmed, 1 if user goes back
   while true; do
     tui_clear
     tui_header "Confirm Uninstall" "$TARGET_USER"
-    printf '\n'
-    printf '  %sReady to uninstall 7ZLAF Studio for %s:%s\n\n' "$C_BOLD" "$TARGET_USER" "$C_RESET"
-    printf '    %s Total items to remove : %s%d item(s)%s\n' "$SYM_BULLET" "$C_BOLD" "$count" "$C_RESET"
-    printf '    %s AppImage files        : %s\n' "$SYM_BULLET" "$ai_status"
-    printf '    %s Saved settings        : %s\n' "$SYM_BULLET" "$st_status"
-    printf '    %s Your music files      : %sSAFE (never touched)%s\n' "$SYM_BULLET" "$C_GREEN" "$C_RESET"
-    printf '\n'
-    printf '  %sPress Y to confirm and uninstall now.%s\n' "$C_RED" "$C_RESET"
-    printf '  Press N or Esc to go back to the menu.\n\n'
-    tui_hr "$BOX_TL" "$BOX_TR"
-    printf '%s%s%s  [Y] Yes, Uninstall Now       [N / Esc] Go Back to Menu          %s%s%s\n' \
-      "$C_CYAN" "$BOX_V" "$C_RESET" "$C_CYAN" "$BOX_V" "$C_RESET"
-    tui_hr "$BOX_BL" "$BOX_BR"
+    tui_line "${C_BOLD}Ready to uninstall 7ZLAF Studio for ${TARGET_USER}:${C_RESET}"
+    tui_line ""
+    tui_line "  ${C_CYAN}${SYM_BULLET}${C_RESET} Total items to remove : ${C_BOLD}${count} item(s)${C_RESET}"
+    tui_line "  ${C_CYAN}${SYM_BULLET}${C_RESET} AppImage files        : $ai_status"
+    tui_line "  ${C_CYAN}${SYM_BULLET}${C_RESET} Saved settings        : $st_status"
+    tui_line "  ${C_CYAN}${SYM_BULLET}${C_RESET} Your music files      : ${C_GREEN}SAFE (never touched)${C_RESET}"
+    tui_line ""
+    tui_line "${C_ERRLBL} Warning: ${C_RESET} ${C_RED}Press Y to confirm and uninstall now.${C_RESET}"
+    tui_line "Press N or Esc to go back to the menu."
+    tui_line ""
+    tui_footer "Y Yes, Uninstall Now   N/Esc Go Back   F1 Help"
 
     tui_read_key || return 1
     case $TUI_KEY in
       y | Y) return 0 ;;
-      n | N | ESC | q | Q) return 1 ;;
+      F1 | '?') tui_help ;;
+      n | N | ESC | q | Q | F10) return 1 ;;
     esac
   done
 }
@@ -906,6 +1004,20 @@ tui_checkbox() { # FLAG [COLOR] [RESET_SEQ]
     printf '[%s%s%s]' "$col" "$SYM_CHECK" "$rst"
   else
     printf '[ ]'
+  fi
+}
+
+tui_menu_row() { # SELECTED(0/1) TEXT
+  local sel=$1 text=$2 plain pad ptr
+  plain=$(tui_strip_ansi "$text")
+  pad=$((72 - ${#plain}))
+  ((pad < 0)) && pad=0
+  if ((sel)); then
+    ptr=$SYM_PTR
+    # Plain text on the cyan bar so embedded colours cannot break it up.
+    printf '%s%s%s %s %s%*s %s%s\n' "$C_PANEL" "$BOX_V" "$C_SEL" "$ptr" "$plain" "$pad" "" "$C_PANEL$BOX_V" "$C_OFF"
+  else
+    printf '%s%s   %s%*s %s%s\n' "$C_PANEL" "$BOX_V" "$text" "$pad" "" "$BOX_V" "$C_OFF"
   fi
 }
 
@@ -932,9 +1044,9 @@ tui_render_menu() { # CURSOR (0..5)
   if ((st_count > 0)); then st_note="(${st_count} found)"; else st_note="(none found)"; fi
 
   local rst0=$C_RESET rst1=$C_RESET rst2=$C_RESET
-  ((cur == 0)) && rst0="${C_RESET}${C_REV}"
-  ((cur == 1)) && rst1="${C_RESET}${C_REV}"
-  ((cur == 2)) && rst2="${C_RESET}${C_REV}"
+  ((cur == 0)) && rst0=$C_SEL
+  ((cur == 1)) && rst1=$C_SEL
+  ((cur == 2)) && rst2=$C_SEL
 
   local cb1 cb2 cb3
   cb1=$(tui_checkbox "$REMOVE_APPIMAGES" "$C_GREEN" "$rst0")
@@ -951,17 +1063,16 @@ tui_render_menu() { # CURSOR (0..5)
   fi
 
   tui_clear
-  tui_header "7ZLAF Studio Uninstaller (Linux)" "$TOOL_VERSION"
-  printf '  Account: %s%s%s   |   %sYour music files are NEVER deleted.%s\n\n' \
-    "$C_BOLD" "$TARGET_USER" "$C_RESET" "$C_GREEN" "$C_RESET"
-
-  printf '  %sWhat was found on this computer:%s\n' "$C_BOLD" "$C_RESET"
-  printf '   %s App & menu shortcuts : %s\n' "$SYM_BULLET" "$core_summary"
-  printf '   %s AppImage files       : %d found\n' "$SYM_BULLET" "$ai_count"
-  printf '   %s Saved settings       : %d found\n\n' "$SYM_BULLET" "$st_count"
-
-  printf '  %sOptions (press 1-3 or Space to toggle):%s\n' "$C_BOLD" "$C_RESET"
-  local idx ptr hi hi_end
+  tui_header "7ZLAF Studio Uninstaller (Linux)" "v$TOOL_VERSION"
+  tui_line "Account: ${C_BOLD}${TARGET_USER}${C_RESET}   |   ${C_GREEN}Your music files are NEVER deleted.${C_RESET}"
+  tui_line ""
+  tui_line "${C_YELLOW}WHAT WAS FOUND ON THIS COMPUTER:${C_RESET}"
+  tui_line " ${C_CYAN}${SYM_BULLET}${C_RESET} App & menu shortcuts : $core_summary"
+  tui_line " ${C_CYAN}${SYM_BULLET}${C_RESET} AppImage files       : $ai_count found"
+  tui_line " ${C_CYAN}${SYM_BULLET}${C_RESET} Saved settings       : $st_count found"
+  tui_line ""
+  tui_line "${C_YELLOW}OPTIONS (press 1-3 or Space to toggle):${C_RESET}"
+  local idx
   local -a rows=(
     "[1] $cb1 Delete AppImage files too                  $ai_note"
     "[2] $cb2 Delete saved settings & app data too       $st_note"
@@ -971,36 +1082,26 @@ tui_render_menu() { # CURSOR (0..5)
     "[Q] Cancel and exit (change nothing)"
   )
   for idx in 0 1 2; do
-    if ((cur == idx)); then ptr="$SYM_PTR" hi="$C_REV" hi_end="$C_RESET"; else ptr=" " hi="" hi_end=""; fi
-    printf '  %s%s %s%s\n' "$hi" "$ptr" "${rows[$idx]}" "$hi_end"
+    if ((cur == idx)); then tui_menu_row 1 "${rows[$idx]}"; else tui_menu_row 0 "${rows[$idx]}"; fi
   done
-  printf '\n  %sActions:%s\n' "$C_BOLD" "$C_RESET"
+  tui_line ""
+  tui_line "${C_YELLOW}ACTIONS:${C_RESET}"
   for idx in 3 4 5; do
-    if ((cur == idx)); then ptr="$SYM_PTR" hi="$C_REV" hi_end="$C_RESET"; else ptr=" " hi="" hi_end=""; fi
-    printf '  %s%s %s%s\n' "$hi" "$ptr" "${rows[$idx]}" "$hi_end"
+    if ((cur == idx)); then tui_menu_row 1 "${rows[$idx]}"; else tui_menu_row 0 "${rows[$idx]}"; fi
   done
-
-  printf '\n'
+  tui_line ""
   local ai_word="KEPT" st_word="KEPT"
   ((REMOVE_APPIMAGES)) && ai_word="DELETE"
   ((REMOVE_SETTINGS)) && st_word="DELETE"
   if ((DRY_RUN)); then
-    printf '  %sTEST MODE: Will preview %d item(s) — nothing will be deleted.%s\n' "$C_YELLOW" "$pend" "$C_RESET"
+    tui_line "${C_WARNLBL} Warning: ${C_RESET} ${C_YELLOW}TEST MODE: Will preview $pend item(s) — nothing will be deleted.${C_RESET}"
   else
-    printf '  %sSummary:%s Will remove %s%d item(s)%s  (AppImages: %s | Settings: %s)\n' \
-      "$C_BOLD" "$C_RESET" "$C_BOLD" "$pend" "$C_RESET" "$ai_word" "$st_word"
+    tui_line "${C_BOLD}Summary:${C_RESET} Will remove ${C_BOLD}$pend item(s)${C_RESET}  (AppImages: $ai_word | Settings: $st_word)"
   fi
   if [[ -n $TUI_MSG ]]; then
-    printf '  %s%s%s\n' "$C_YELLOW" "$TUI_MSG" "$C_RESET"
+    tui_line "${C_YELLOW}$TUI_MSG${C_RESET}"
   fi
-
-  printf '\n'
-  tui_hr "$BOX_TL" "$BOX_TR"
-  printf '%s%s%s  Keys: Up/Down Move   Space/Enter Select   1-3 Toggle            %s%s%s\n' \
-    "$C_CYAN" "$BOX_V" "$C_RESET" "$C_CYAN" "$BOX_V" "$C_RESET"
-  printf '%s%s%s        A Select All   R Reset   L List   U Uninstall   Q Quit    %s%s%s\n' \
-    "$C_CYAN" "$BOX_V" "$C_RESET" "$C_CYAN" "$BOX_V" "$C_RESET"
-  tui_hr "$BOX_BL" "$BOX_BR"
+  tui_footer "F1 Help   F10 Quit   Up/Dn Move   Enter Select   1-3 Toggle   Q Quit"
 }
 
 tui_run() { # returns 0 to proceed with removal/dry-run, 1 to exit without changes
@@ -1010,11 +1111,13 @@ tui_run() { # returns 0 to proceed with removal/dry-run, 1 to exit without chang
 
   if (($(total_found) == 0)); then
     tui_clear
-    tui_header "7ZLAF Studio Uninstaller (Linux)" "$TOOL_VERSION"
-    printf '\n'
-    printf '  %s7ZLAF Studio is not installed on this account (%s).%s\n' "$C_GREEN" "$TARGET_USER" "$C_RESET"
-    printf '  Nothing was found to remove.\n\n'
-    printf '  Press any key to exit.\n'
+    tui_header "7ZLAF Studio Uninstaller (Linux)" "v$TOOL_VERSION"
+    tui_line "${C_GREEN}7ZLAF Studio is not installed on this account (${TARGET_USER}).${C_RESET}"
+    tui_line "Nothing was found to remove."
+    tui_line ""
+    tui_line "Press any key to exit."
+    tui_line ""
+    tui_footer "F1 Help   F10 Quit   Q Quit"
     tui_read_key || true
     tui_leave
     info "Nothing to clean up. 7ZLAF Studio is not installed or registered for $TARGET_USER."
@@ -1064,6 +1167,9 @@ tui_run() { # returns 0 to proceed with removal/dry-run, 1 to exit without chang
       l | L)
         tui_preview_list
         ;;
+      F1 | '?')
+        tui_help
+        ;;
       u | U)
         if (($(pending_count) == 0)); then
           TUI_MSG="Nothing selected to remove. Press 1 or 2 to include leftovers, or Q to quit."
@@ -1077,7 +1183,7 @@ tui_run() { # returns 0 to proceed with removal/dry-run, 1 to exit without chang
           TUI_MSG="Back in menu — nothing was changed."
         fi
         ;;
-      q | Q | ESC)
+      q | Q | ESC | F10)
         tui_leave
         info "Cancelled; nothing was changed."
         return 1

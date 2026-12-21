@@ -98,6 +98,9 @@ $helpRes = Invoke-Cli @('-Help')
 Assert-True ($helpRes.Code -eq 0) "-Help exited $($helpRes.Code)"
 Assert-True ($helpRes.Output -match '-DryRun') "-Help missing -DryRun"
 Assert-True ($helpRes.Output -match '-Purge') "-Help missing -Purge"
+Assert-True ($helpRes.Output -match '-UI') "-Help missing -UI"
+Assert-True ($helpRes.Output -match '-NoUI') "-Help missing -NoUI"
+Assert-True ($helpRes.Output -match 'F1') "-Help missing menu keys"
 
 $badRes = Invoke-Cli @('--bogus-unknown-flag')
 Assert-True ($badRes.Code -eq 2) "Unknown option expected exit 2, got $($badRes.Code)"

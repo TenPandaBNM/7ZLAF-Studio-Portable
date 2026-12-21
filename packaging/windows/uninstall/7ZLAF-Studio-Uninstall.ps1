@@ -19,6 +19,8 @@ param(
     [switch]$Yes,
     [switch]$Purge,
     [switch]$AllUsers,
+    [switch]$UI,
+    [switch]$NoUI,
     [switch]$Version,
     [switch]$Help,
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -61,12 +63,22 @@ cleanly. Requires Administrator rights for actual removal (-DryRun, -Version,
 and -Help run without elevation). Settings in HKCU\Software\TenPandaBNM\7ZLAFStudio
 and your music files are kept unless -Purge is given.
 
+When run interactively without -Yes, -DryRun or -NoUI, a DOS-style keyboard
+menu opens automatically: Up/Down move, Space/Enter select, 1-3 toggle
+purge/all-users/test mode, L list exact items, U uninstall (with
+confirmation), F1 or ? help, Q/Esc/F10 cancel and exit changing nothing.
+Administrator elevation is requested only after you confirm in the menu.
+
 Options:
   -DryRun, --dry-run       Show what would be removed without changing anything.
   -Yes, -y, --yes          Do not ask for confirmation (for unattended use).
   -Purge, --purge          Also delete leftover files in the install folder and
                            saved installer preferences.
   -AllUsers, --all-users   Also clean 7ZLAF Studio registrations of other users.
+  -UI, --ui                Open the interactive DOS-style menu (requires a
+                           console; not with -Yes).
+  -NoUI, --no-ui           Use plain command-line output and the [y/N] prompt
+                           instead of the interactive menu.
   -Version, --version      Print the tool version.
   -Help, -h, --help        Show this help.
 
@@ -969,6 +981,527 @@ function Clear-InstallDirectory {
     }
 }
 
+# ---- Interactive DOS-style shell menu ---------------------------------------------
+# Same visual language as the 7zlaf-cli shell and the Linux uninstaller menu:
+# blue panels, double-line borders, menu bar, yellow headings, cyan selection
+# bar, grey F-key status bar. Rendered with [Console] colours (no P/Invoke, no
+# ANSI/VT requirement) so it works in Windows PowerShell 5.1 conhost and
+# Windows Terminal alike. UI layer only: the menu collects the same options
+# the command line already accepts (Purge / AllUsers / DryRun) plus an
+# explicit confirmation, then the existing discovery/removal flow runs
+# unchanged. Cancellation changes nothing.
+
+$Script:DosUseColor = $false
+$Script:DosUnicode = $false
+$Script:DosWidth = 78
+$Script:DosOrigFg = $null
+$Script:DosOrigBg = $null
+$Script:DosOrigEncoding = $null
+
+function Test-DosMenuAvailable {
+    try {
+        return (Test-IsInteractiveConsole) -and (-not [Console]::IsOutputRedirected)
+    } catch {
+        return $false
+    }
+}
+
+function Initialize-DosStyle {
+    $Script:DosUseColor = [string]::IsNullOrEmpty($env:NO_COLOR) -and ($env:TERM -ne 'dumb')
+    $Script:DosUnicode = $false
+    try {
+        $Script:DosOrigEncoding = [Console]::OutputEncoding
+        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        $Script:DosUnicode = $true
+    } catch {
+        $Script:DosOrigEncoding = $null
+    }
+    try {
+        $Script:DosOrigFg = [Console]::ForegroundColor
+        $Script:DosOrigBg = [Console]::BackgroundColor
+    } catch {
+        $Script:DosOrigFg = $null
+        $Script:DosOrigBg = $null
+    }
+    try {
+        $w = [Console]::WindowWidth
+        if ($w -gt 20 -and $w -lt 80) { $Script:DosWidth = $w - 2 } else { $Script:DosWidth = 78 }
+    } catch {
+        $Script:DosWidth = 78
+    }
+    try { [Console]::CursorVisible = $false } catch { }
+}
+
+function Restore-DosStyle {
+    try {
+        if ($null -ne $Script:DosOrigFg) { [Console]::ForegroundColor = $Script:DosOrigFg }
+        if ($null -ne $Script:DosOrigBg) { [Console]::BackgroundColor = $Script:DosOrigBg }
+    } catch { }
+    try { [Console]::CursorVisible = $true } catch { }
+    try {
+        if ($null -ne $Script:DosOrigEncoding) { [Console]::OutputEncoding = $Script:DosOrigEncoding }
+    } catch { }
+}
+
+function Get-DosBoxChars {
+    if ($Script:DosUnicode) {
+        return @{ TL = [string][char]0x2554; TR = [string][char]0x2557; BL = [string][char]0x255A
+                  BR = [string][char]0x255D; H = [string][char]0x2550; V = [string][char]0x2551
+                  Ptr = [string][char]0x25BA; Bullet = [string][char]0x2022; Check = [string][char]0x221A }
+    }
+    return @{ TL = '+'; TR = '+'; BL = '+'; BR = '+'; H = '='; V = '|'; Ptr = '>'; Bullet = '*'; Check = 'X' }
+}
+
+function Write-DosSegments {
+    # Segments: array of @('text', 'ForegroundColor', 'BackgroundColor').
+    # The line is padded to the panel width with the last background colour.
+    param([object[]]$Segments)
+    $total = 0
+    foreach ($seg in $Segments) { $total += ([string]$seg[0]).Length }
+    foreach ($seg in $Segments) {
+        if ($Script:DosUseColor) {
+            try {
+                [Console]::ForegroundColor = [ConsoleColor]([string]$seg[1])
+                [Console]::BackgroundColor = [ConsoleColor]([string]$seg[2])
+            } catch { }
+        }
+        [Console]::Out.Write([string]$seg[0])
+    }
+    $pad = $Script:DosWidth - $total
+    if ($pad -gt 0) { [Console]::Out.Write((' ' * $pad)) }
+    [Console]::Out.WriteLine('')
+}
+
+function Write-DosMenuBar {
+    $left = ' 7ZLAF STUDIO UNINSTALLER   Options   List   Help'
+    $right = "v$($Script:ToolVersion) "
+    $gap = $Script:DosWidth - $left.Length - $right.Length
+    if ($gap -lt 1) { $gap = 1 }
+    Write-DosSegments @(
+        @($left, 'White', 'DarkBlue'),
+        @((' ' * $gap), 'White', 'DarkBlue'),
+        @($right, 'Yellow', 'DarkBlue')
+    )
+}
+
+function Write-DosBorder {
+    param([bool]$Top)
+    $box = Get-DosBoxChars
+    $left = if ($Top) { $box.TL } else { $box.BL }
+    $right = if ($Top) { $box.TR } else { $box.BR }
+    $line = $left + ($box.H * ($Script:DosWidth - 2)) + $right
+    Write-DosSegments @(, @($line, 'White', 'DarkBlue'))
+}
+
+function Write-DosPanelLine {
+    # One panel content line. Optional foreground colour for the whole text.
+    param([string]$Text = '', [string]$Foreground = 'White')
+    $box = Get-DosBoxChars
+    $inner = $Script:DosWidth - 6
+    if ($Text.Length -gt $inner) { $Text = $Text.Substring(0, $inner) }
+    Write-DosSegments @(
+        @("$($box.V)  ", 'White', 'DarkBlue'),
+        @($Text, $Foreground, 'DarkBlue'),
+        @((' ' * ($inner - $Text.Length)), 'White', 'DarkBlue'),
+        @("  $($box.V)", 'White', 'DarkBlue')
+    )
+}
+
+function Write-DosTitle {
+    param([string]$Title, [string]$Right = '')
+    $box = Get-DosBoxChars
+    $inner = $Script:DosWidth - 6
+    $gap = $inner - $Title.Length - $Right.Length
+    if ($gap -lt 1) { $gap = 1 }
+    Write-DosSegments @(
+        @("$($box.V)  ", 'White', 'DarkBlue'),
+        @($Title, 'Yellow', 'DarkBlue'),
+        @((' ' * $gap), 'White', 'DarkBlue'),
+        @($Right, 'Gray', 'DarkBlue'),
+        @("  $($box.V)", 'White', 'DarkBlue')
+    )
+    Write-DosPanelLine ''
+}
+
+function Write-DosFooter {
+    param([string]$StatusText)
+    Write-DosBorder -Top $false
+    Write-DosSegments @(, @(" $StatusText", 'Black', 'Gray'))
+}
+
+function Write-DosMenuRow {
+    param([bool]$Selected, [string]$Text)
+    $box = Get-DosBoxChars
+    $inner = $Script:DosWidth - 6
+    if ($Text.Length -gt $inner) { $Text = $Text.Substring(0, $inner) }
+    if ($Selected) {
+        Write-DosSegments @(
+            @("$($box.V)", 'White', 'DarkBlue'),
+            @(" $($box.Ptr) ", 'Black', 'DarkCyan'),
+            @($Text, 'Black', 'DarkCyan'),
+            @((' ' * ($inner - $Text.Length)), 'Black', 'DarkCyan'),
+            @(' ', 'Black', 'DarkCyan'),
+            @("$($box.V)", 'White', 'DarkBlue')
+        )
+    } else {
+        Write-DosSegments @(
+            @("$($box.V)   ", 'White', 'DarkBlue'),
+            @($Text, 'White', 'DarkBlue'),
+            @((' ' * ($inner - $Text.Length)), 'White', 'DarkBlue'),
+            @(" $($box.V)", 'White', 'DarkBlue')
+        )
+    }
+}
+
+function Get-DosDiscovery {
+    # Read-only discovery for the menu preview, reusing the same finder
+    # functions as the main flow. Returns lines plus headline counts.
+    param([bool]$IncludeAllUsers, [bool]$IncludePurge)
+    $lines = New-Object System.Collections.Generic.List[string]
+    $result = @{ Lines = [string[]]@(); Registrations = 0; Shortcuts = 0; Folders = 0 }
+    try {
+        $currentSid = Get-CurrentUserSid
+        if ([string]::IsNullOrEmpty($currentSid)) {
+            [void]$lines.Add('Could not determine the current user SID.')
+            $result.Lines = $lines.ToArray()
+            return $result
+        }
+        $sids = @(Get-LoadedUserSids -CurrentSid $currentSid -IncludeAllUsers $IncludeAllUsers)
+        $instRoots = @(Get-InstallerRoots -Sids $sids -IncludeAllUsers $IncludeAllUsers -CurrentSid $currentSid)
+        $udSids = @(Get-UserDataSids -IncludeAllUsers $IncludeAllUsers -CurrentSid $currentSid)
+        $arpRoots = @(Get-ArpRoots -Sids $sids)
+        $installDirs = @(Get-CandidateInstallDirs -Sids $sids)
+
+        $products = @{}
+        Find-ProductsViaMsiCom -Products $products
+        Find-ProductsViaRegistry -Products $products -InstallerRoots $instRoots -UserDataSids $udSids -ArpRoots $arpRoots
+        $bundles = @(Find-LegacyBundles -ArpRoots $arpRoots)
+        $running = @(Find-RunningAppProcesses)
+        $shortcuts = @(Find-LeftoverShortcuts -InstallDirs $installDirs)
+        $leftoverDirs = @($installDirs | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+
+        $result.Registrations = $products.Count + $bundles.Count
+        $result.Shortcuts = @($shortcuts | Where-Object { -not [string]::IsNullOrEmpty($_.Lnk) }).Count
+        $result.Folders = $leftoverDirs.Count
+
+        if ($result.Registrations -eq 0) {
+            [void]$lines.Add('No 7ZLAF Studio Windows Installer registrations found.')
+        } else {
+            [void]$lines.Add("Found $($result.Registrations) 7ZLAF Studio installer registration(s):")
+            foreach ($p in $products.Values) {
+                $label = if ([string]::IsNullOrEmpty($p.Name)) { '(name unknown)' } else { $p.Name }
+                $verNote = if ([string]::IsNullOrEmpty($p.Version)) { '' } else { " ($($p.Version))" }
+                [void]$lines.Add("  MSI    $($p.Code)  $label$verNote")
+            }
+            foreach ($b in $bundles) {
+                [void]$lines.Add("  Bundle $($b.Id)  $($b.Name)")
+            }
+        }
+        foreach ($app in $running) {
+            [void]$lines.Add("  Running: $($app.ProcessName) (PID $($app.Id)) will be asked to close gracefully")
+        }
+        foreach ($d in $leftoverDirs) { [void]$lines.Add("  Folder: $d") }
+        foreach ($s in $shortcuts) {
+            if (-not [string]::IsNullOrEmpty($s.Lnk)) { [void]$lines.Add("  Shortcut: $($s.Lnk)") }
+        }
+        if ($IncludePurge) {
+            foreach ($sid in $sids) {
+                if (Test-RegistryKeyExists -HiveName 'HKU' -SubKey "$sid\$($Script:PreferencesSubKey)") {
+                    [void]$lines.Add("  Saved preferences: HKCU\$($Script:PreferencesSubKey)")
+                    break
+                }
+            }
+        }
+    } catch {
+        [void]$lines.Add("Discovery failed: $($_.Exception.Message)")
+    }
+    $result.Lines = $lines.ToArray()
+    return $result
+}
+
+function Read-DosKey {
+    # Returns a token: UP DOWN ENTER ESC SPACE PGUP PGDN F1 F10 or one character.
+    $key = [Console]::ReadKey($true)
+    switch ($key.Key) {
+        'UpArrow'   { return 'UP' }
+        'DownArrow' { return 'DOWN' }
+        'Enter'     { return 'ENTER' }
+        'Escape'    { return 'ESC' }
+        'Spacebar'  { return 'SPACE' }
+        'PageUp'    { return 'PGUP' }
+        'PageDown'  { return 'PGDN' }
+        'F1'        { return 'F1' }
+        'F10'       { return 'F10' }
+        'Tab'       { return 'DOWN' }
+        default {
+            if ($key.KeyChar -ne [char]0) { return ([string]$key.KeyChar) }
+            return ''
+        }
+    }
+}
+
+function Show-DosHelp {
+    while ($true) {
+        [Console]::Clear()
+        Write-DosMenuBar
+        Write-DosBorder -Top $true
+        Write-DosTitle -Title 'HELP' -Right "v$($Script:ToolVersion)"
+        Write-DosPanelLine 'KEYS' 'Yellow'
+        Write-DosPanelLine '  Up/Down or j/k   Move the selection'
+        Write-DosPanelLine '  Space / Enter    Toggle an option or run the action'
+        Write-DosPanelLine '  1 / 2 / 3        Toggle purge / all users / test mode'
+        Write-DosPanelLine '  L                View what would be removed'
+        Write-DosPanelLine '  U                Uninstall (asks for confirmation first)'
+        Write-DosPanelLine '  F1 or ?          This help screen'
+        Write-DosPanelLine '  Q / Esc / F10    Cancel and exit, changing nothing'
+        Write-DosPanelLine ''
+        Write-DosPanelLine 'SAFETY' 'Yellow'
+        Write-DosPanelLine '  Your music files are NEVER deleted. Saved settings and'
+        Write-DosPanelLine '  leftover install files are kept unless Purge is ticked.'
+        Write-DosPanelLine '  Test mode (dry run) previews everything, changes nothing.'
+        Write-DosPanelLine '  Administrator rights are requested only after you confirm.'
+        Write-DosPanelLine ''
+        Write-DosFooter 'F1 Help   F10 Quit   Q/Esc/Enter Back'
+        $k = Read-DosKey
+        if ($k -in @('q', 'Q', 'ESC', 'ENTER', 'F10')) { return }
+    }
+}
+
+function Show-DosPreview {
+    param([hashtable]$Discovery)
+    $lines = @($Discovery.Lines)
+    $pageSize = 12
+    $offset = 0
+    $maxOff = [Math]::Max(0, $lines.Count - $pageSize)
+    $box = Get-DosBoxChars
+    while ($true) {
+        [Console]::Clear()
+        Write-DosMenuBar
+        Write-DosBorder -Top $true
+        Write-DosTitle -Title 'Exact Items Selected for Removal' -Right "$($lines.Count) line(s)"
+        if ($lines.Count -eq 0) {
+            Write-DosPanelLine 'Nothing was found to remove.' 'Yellow'
+        } else {
+            $end = [Math]::Min($lines.Count, $offset + $pageSize)
+            for ($i = $offset; $i -lt $end; $i++) {
+                Write-DosPanelLine " $($box.Bullet) $($lines[$i])"
+            }
+            Write-DosPanelLine ''
+            Write-DosPanelLine "Showing $($offset + 1)-$end of $($lines.Count)" 'Gray'
+        }
+        Write-DosPanelLine ''
+        Write-DosFooter 'Up/Dn Scroll   PgUp/PgDn Page   F1 Help   Q/Esc/Enter Back'
+        $k = Read-DosKey
+        switch -CaseSensitive ($k) {
+            'UP'    { if ($offset -gt 0) { $offset-- } }
+            'k'     { if ($offset -gt 0) { $offset-- } }
+            'K'     { if ($offset -gt 0) { $offset-- } }
+            'DOWN'  { if ($offset -lt $maxOff) { $offset++ } }
+            'j'     { if ($offset -lt $maxOff) { $offset++ } }
+            'J'     { if ($offset -lt $maxOff) { $offset++ } }
+            'PGUP'  { $offset = [Math]::Max(0, $offset - $pageSize) }
+            'PGDN'  { $offset = [Math]::Min($maxOff, $offset + $pageSize) }
+            'SPACE' { $offset = [Math]::Min($maxOff, $offset + $pageSize) }
+            'F1'    { Show-DosHelp }
+            '?'     { Show-DosHelp }
+            'q'     { return }
+            'Q'     { return }
+            'ESC'   { return }
+            'ENTER' { return }
+            'l'     { return }
+            'L'     { return }
+            'F10'   { return }
+        }
+    }
+}
+
+function Show-DosConfirm {
+    # Returns $true if confirmed, $false to go back to the menu.
+    param([bool]$DoPurge, [bool]$DoAllUsers, [hashtable]$Discovery)
+    $box = Get-DosBoxChars
+    while ($true) {
+        [Console]::Clear()
+        Write-DosMenuBar
+        Write-DosBorder -Top $true
+        Write-DosTitle -Title 'Confirm Uninstall' -Right ([string]$env:USERNAME)
+        Write-DosPanelLine 'Ready to uninstall 7ZLAF Studio:'
+        Write-DosPanelLine ''
+        Write-DosPanelLine "  $($box.Bullet) Installer registrations : $($Discovery.Registrations)"
+        Write-DosPanelLine "  $($box.Bullet) Leftover folders        : $($Discovery.Folders)"
+        Write-DosPanelLine "  $($box.Bullet) Shortcuts               : $($Discovery.Shortcuts)"
+        if ($DoPurge) {
+            Write-DosPanelLine "  $($box.Bullet) Saved settings          : WILL BE DELETED (purge)" 'Red'
+        } else {
+            Write-DosPanelLine "  $($box.Bullet) Saved settings          : KEPT SAFE" 'Green'
+        }
+        if ($DoAllUsers) {
+            Write-DosPanelLine "  $($box.Bullet) Other users             : registrations cleaned too"
+        } else {
+            Write-DosPanelLine "  $($box.Bullet) Other users             : left alone"
+        }
+        Write-DosPanelLine "  $($box.Bullet) Your music files        : SAFE (never touched)" 'Green'
+        Write-DosPanelLine ''
+        Write-DosPanelLine 'Press Y to confirm and uninstall now.' 'Red'
+        Write-DosPanelLine 'Press N or Esc to go back to the menu.'
+        Write-DosPanelLine ''
+        Write-DosFooter 'Y Yes, Uninstall Now   N/Esc Go Back   F1 Help'
+        $k = Read-DosKey
+        switch -CaseSensitive ($k) {
+            'y'   { return $true }
+            'Y'   { return $true }
+            'F1'  { Show-DosHelp }
+            '?'   { Show-DosHelp }
+            'n'   { return $false }
+            'N'   { return $false }
+            'ESC' { return $false }
+            'q'   { return $false }
+            'Q'   { return $false }
+            'F10' { return $false }
+        }
+    }
+}
+
+function Invoke-DosUninstallMenu {
+    # Returns @{ Purge; AllUsers; DryRun } on confirm, $null on cancel.
+    param([bool]$InitialPurge, [bool]$InitialAllUsers, [bool]$InitialDryRun)
+    $doPurge = $InitialPurge
+    $doAllUsers = $InitialAllUsers
+    $doDryRun = $InitialDryRun
+    $cursor = 4
+    $discovery = $null
+    $message = ''
+    try {
+        Initialize-DosStyle
+        while ($true) {
+            if ($null -eq $discovery) {
+                $discovery = Get-DosDiscovery -IncludeAllUsers $doAllUsers -IncludePurge $doPurge
+            }
+            $box = Get-DosBoxChars
+            $check = $box.Check
+            $cb1 = if ($doPurge) { "[$check]" } else { '[ ]' }
+            $cb2 = if ($doAllUsers) { "[$check]" } else { '[ ]' }
+            $cb3 = if ($doDryRun) { "[$check]" } else { '[ ]' }
+            $runLabel = if ($doDryRun) { 'RUN TEST (PREVIEW ONLY, CHANGE NOTHING) ->' } else { 'UNINSTALL NOW ->' }
+            $rows = @(
+                "[1] $cb1 Purge leftover files & saved settings too",
+                "[2] $cb2 Clean registrations of all users too",
+                "[3] $cb3 Test mode (dry run, change nothing)",
+                '[L] View exact list of items to remove',
+                "[U] $runLabel",
+                '[Q] Cancel and exit (change nothing)'
+            )
+
+            [Console]::Clear()
+            Write-DosMenuBar
+            Write-DosBorder -Top $true
+            Write-DosTitle -Title '7ZLAF Studio Uninstaller (Windows)' -Right "v$($Script:ToolVersion)"
+            Write-DosPanelLine "Account: $([string]$env:USERNAME)   |   Your music files are NEVER deleted."
+            Write-DosPanelLine ''
+            Write-DosPanelLine 'WHAT WAS FOUND ON THIS COMPUTER:' 'Yellow'
+            Write-DosPanelLine " $($box.Bullet) Installer registrations : $($discovery.Registrations)"
+            Write-DosPanelLine " $($box.Bullet) Leftover folders        : $($discovery.Folders)"
+            Write-DosPanelLine " $($box.Bullet) Shortcuts               : $($discovery.Shortcuts)"
+            Write-DosPanelLine ''
+            Write-DosPanelLine 'OPTIONS (press 1-3 or Space to toggle):' 'Yellow'
+            for ($i = 0; $i -lt 3; $i++) { Write-DosMenuRow -Selected ($cursor -eq $i) -Text $rows[$i] }
+            Write-DosPanelLine ''
+            Write-DosPanelLine 'ACTIONS:' 'Yellow'
+            for ($i = 3; $i -lt 6; $i++) { Write-DosMenuRow -Selected ($cursor -eq $i) -Text $rows[$i] }
+            Write-DosPanelLine ''
+            if ($doDryRun) {
+                Write-DosPanelLine 'TEST MODE: Will preview only - nothing will be deleted.' 'Yellow'
+            } else {
+                $purgeWord = if ($doPurge) { 'DELETE' } else { 'KEPT' }
+                $usersWord = if ($doAllUsers) { 'ALL USERS' } else { 'THIS USER' }
+                Write-DosPanelLine "Summary: Uninstall 7ZLAF Studio  (Settings: $purgeWord | Scope: $usersWord)"
+            }
+            if (-not [string]::IsNullOrEmpty($message)) {
+                Write-DosPanelLine $message 'Yellow'
+                $message = ''
+            }
+            Write-DosFooter 'F1 Help   F10 Quit   Up/Dn Move   Enter Select   1-3 Toggle   Q Quit'
+
+            $k = Read-DosKey
+            switch -CaseSensitive ($k) {
+                'UP'   { $cursor = ($cursor + 5) % 6 }
+                'k'    { $cursor = ($cursor + 5) % 6 }
+                'K'    { $cursor = ($cursor + 5) % 6 }
+                'DOWN' { $cursor = ($cursor + 1) % 6 }
+                'j'    { $cursor = ($cursor + 1) % 6 }
+                'J'    { $cursor = ($cursor + 1) % 6 }
+                '1'    { $doPurge = -not $doPurge; $discovery = $null; $cursor = 0 }
+                '2'    { $doAllUsers = -not $doAllUsers; $discovery = $null; $cursor = 1 }
+                '3'    { $doDryRun = -not $doDryRun; $cursor = 2 }
+                'l'    { Show-DosPreview -Discovery $discovery }
+                'L'    { Show-DosPreview -Discovery $discovery }
+                'F1'   { Show-DosHelp }
+                '?'    { Show-DosHelp }
+                'q'    { return $null }
+                'Q'    { return $null }
+                'ESC'  { return $null }
+                'F10'  { return $null }
+                'u'    {
+                    if ($doDryRun) {
+                        return @{ Purge = $doPurge; AllUsers = $doAllUsers; DryRun = $doDryRun }
+                    }
+                    if (Show-DosConfirm -DoPurge $doPurge -DoAllUsers $doAllUsers -Discovery $discovery) {
+                        return @{ Purge = $doPurge; AllUsers = $doAllUsers; DryRun = $doDryRun }
+                    }
+                    $message = 'Back in menu - nothing was changed.'
+                }
+                'U'    {
+                    if ($doDryRun) {
+                        return @{ Purge = $doPurge; AllUsers = $doAllUsers; DryRun = $doDryRun }
+                    }
+                    if (Show-DosConfirm -DoPurge $doPurge -DoAllUsers $doAllUsers -Discovery $discovery) {
+                        return @{ Purge = $doPurge; AllUsers = $doAllUsers; DryRun = $doDryRun }
+                    }
+                    $message = 'Back in menu - nothing was changed.'
+                }
+                'SPACE' {
+                    switch ($cursor) {
+                        0 { $doPurge = -not $doPurge; $discovery = $null }
+                        1 { $doAllUsers = -not $doAllUsers; $discovery = $null }
+                        2 { $doDryRun = -not $doDryRun }
+                        3 { Show-DosPreview -Discovery $discovery }
+                        4 {
+                            if ($doDryRun) {
+                                return @{ Purge = $doPurge; AllUsers = $doAllUsers; DryRun = $doDryRun }
+                            }
+                            if (Show-DosConfirm -DoPurge $doPurge -DoAllUsers $doAllUsers -Discovery $discovery) {
+                                return @{ Purge = $doPurge; AllUsers = $doAllUsers; DryRun = $doDryRun }
+                            }
+                            $message = 'Back in menu - nothing was changed.'
+                        }
+                        5 { return $null }
+                    }
+                }
+                'ENTER' {
+                    switch ($cursor) {
+                        0 { $doPurge = -not $doPurge; $discovery = $null }
+                        1 { $doAllUsers = -not $doAllUsers; $discovery = $null }
+                        2 { $doDryRun = -not $doDryRun }
+                        3 { Show-DosPreview -Discovery $discovery }
+                        4 {
+                            if ($doDryRun) {
+                                return @{ Purge = $doPurge; AllUsers = $doAllUsers; DryRun = $doDryRun }
+                            }
+                            if (Show-DosConfirm -DoPurge $doPurge -DoAllUsers $doAllUsers -Discovery $discovery) {
+                                return @{ Purge = $doPurge; AllUsers = $doAllUsers; DryRun = $doDryRun }
+                            }
+                            $message = 'Back in menu - nothing was changed.'
+                        }
+                        5 { return $null }
+                    }
+                }
+            }
+        }
+    } finally {
+        Restore-DosStyle
+        try { [Console]::Clear() } catch { }
+    }
+}
+
 function Get-SelfElevationArgumentList {
     param(
         [string]$ScriptPath,
@@ -1012,6 +1545,9 @@ function Invoke-UninstallMain {
     $isYes = [bool]$Yes
     $isPurge = [bool]$Purge
     $isAllUsers = [bool]$AllUsers
+    $uiMode = 'auto'
+    if ($UI) { $uiMode = '1' }
+    if ($NoUI) { $uiMode = '0' }
     $isVersion = [bool]$Version
     $isHelp = [bool]$Help
 
@@ -1025,6 +1561,10 @@ function Invoke-UninstallMain {
             '/q'          { $isYes = $true }
             '--purge'     { $isPurge = $true }
             '--all-users' { $isAllUsers = $true }
+            '--ui'        { $uiMode = '1' }
+            '--tui'       { $uiMode = '1' }
+            '--no-ui'     { $uiMode = '0' }
+            '--cli'       { $uiMode = '0' }
             '--version'   { $isVersion = $true }
             '-h'          { $isHelp = $true }
             '--help'      { $isHelp = $true }
@@ -1052,10 +1592,44 @@ function Invoke-UninstallMain {
         $selfPath = $PSCommandPath
         Write-LogDetail '=================================================================='
         Write-LogDetail "7ZLAF-Studio-Uninstall $($Script:ToolVersion) ($selfPath)"
-        Write-LogDetail "arguments: dry-run=$isDryRun, yes=$isYes, purge=$isPurge, all-users=$isAllUsers"
+        Write-LogDetail "arguments: dry-run=$isDryRun, yes=$isYes, purge=$isPurge, all-users=$isAllUsers, ui=$uiMode"
         [Console]::Out.WriteLine("7ZLAF Studio cleanup utility $($Script:ToolVersion)")
         [Console]::Out.WriteLine("Log: $($Script:LogPath)")
         [Console]::Out.WriteLine('')
+
+        # Interactive DOS-style menu: collects Purge/AllUsers/DryRun plus an
+        # explicit confirmation, then the existing flow below runs unchanged.
+        # -Yes (unattended) and -NoUI never open it; -UI forces it even with
+        # -DryRun so test mode can be toggled in the menu.
+        $useMenu = ($uiMode -ne '0') -and (-not $isYes) -and
+            (($uiMode -eq '1') -or (-not $isDryRun)) -and (Test-DosMenuAvailable)
+        if ($useMenu) {
+            $menuResult = $null
+            $menuFailed = $false
+            try {
+                $menuResult = Invoke-DosUninstallMenu -InitialPurge $isPurge -InitialAllUsers $isAllUsers -InitialDryRun $isDryRun
+            } catch {
+                $menuFailed = $true
+                Write-LogWarn "Interactive menu unavailable ($($_.Exception.Message)); falling back to plain prompts."
+            }
+            if (-not $menuFailed) {
+                if ($null -eq $menuResult) {
+                    Write-LogInfo 'Cancelled; nothing was changed.'
+                    return $Script:ExitOk
+                }
+                $isPurge = [bool]$menuResult.Purge
+                $isAllUsers = [bool]$menuResult.AllUsers
+                $isDryRun = [bool]$menuResult.DryRun
+                # Confirmed in the menu: no second [y/N] prompt, and the
+                # elevated child (if any) receives -Yes so it does not
+                # reopen the menu.
+                $isYes = $true
+                Write-LogDetail "menu selection: dry-run=$isDryRun, purge=$isPurge, all-users=$isAllUsers"
+                [Console]::Out.WriteLine("7ZLAF Studio cleanup utility $($Script:ToolVersion)")
+                [Console]::Out.WriteLine("Log: $($Script:LogPath)")
+                [Console]::Out.WriteLine('')
+            }
+        }
 
         $elevated = Test-IsElevated
         if (-not $elevated) {

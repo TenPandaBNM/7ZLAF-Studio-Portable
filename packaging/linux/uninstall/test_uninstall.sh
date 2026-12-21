@@ -350,6 +350,13 @@ check "TUI preview list changes nothing" test "$before" == "$(snapshot)"
 
 setup
 before=$(snapshot)
+run_tui "$(printf '\033OPq\033[21~')"
+check "TUI F1 help then F10 quit exits 0" test "$RC" -eq 0
+check "TUI F1 help screen displayed" output_has "F1 or ?          This help screen"
+check "TUI F1/F10 changes nothing" test "$before" == "$(snapshot)"
+
+setup
+before=$(snapshot)
 run_tui "aunq"
 check "TUI confirm cancel (n) then quit exits 0" test "$RC" -eq 0
 check "TUI confirm screen displayed" output_has "Confirm Uninstall"
