@@ -117,6 +117,23 @@ bool locale_is_utf8() {
 }
 
 #ifdef _WIN32
+/* Switch the console to UTF-8 so box-drawing output renders, restoring the
+ * original code page at exit. Returns true when UTF-8 output is active. */
+UINT saved_console_cp = 0;
+void restore_console_cp() {
+    if (saved_console_cp) SetConsoleOutputCP(saved_console_cp);
+}
+bool enable_utf8_console() {
+    if (GetConsoleOutputCP() == CP_UTF8) return true;
+    saved_console_cp = GetConsoleOutputCP();
+    if (!SetConsoleOutputCP(CP_UTF8)) {
+        saved_console_cp = 0;
+        return false;
+    }
+    std::atexit(restore_console_cp);
+    return true;
+}
+
 /* Enable ANSI/VT processing on the console; report whether it is available. */
 bool enable_vt_processing(FILE *stream) {
     const HANDLE handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stream)));
@@ -131,7 +148,13 @@ bool enable_vt_processing(FILE *stream) {
 Style style_for(FILE *stream) {
     Style style;
     style.tty = stream_is_tty(stream);
+#ifdef _WIN32
+    /* Windows consoles rarely start in UTF-8; switch (and restore at exit)
+     * rather than falling back to ASCII borders. */
+    style.utf8 = style.tty ? enable_utf8_console() : locale_is_utf8();
+#else
     style.utf8 = locale_is_utf8();
+#endif
     if (style.utf8) {
         style.check = "√";   /* CP437 square-root tick, as DOS apps drew it */
         style.bullet = "■";
@@ -139,8 +162,15 @@ Style style_for(FILE *stream) {
     }
     const char *no_color = std::getenv("NO_COLOR");
     const char *term = std::getenv("TERM");
+#ifdef _WIN32
+    /* TERM is normally unset on Windows; only an explicit "dumb" disables
+     * colour there. VT availability is checked below. */
+    style.colour = style.tty && (!no_color || !*no_color) &&
+                   !(term && std::strcmp(term, "dumb") == 0);
+#else
     style.colour = style.tty && (!no_color || !*no_color) && term && *term &&
                    std::strcmp(term, "dumb") != 0;
+#endif
 #ifdef _WIN32
     if (style.colour && !enable_vt_processing(stream)) style.colour = false;
 #endif
