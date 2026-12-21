@@ -2274,10 +2274,13 @@ struct ShellUi {
         colour = style.colour;
         utf8 = style.utf8;
         const char *term = std::getenv("TERM");
-        ansi = term && *term && std::strcmp(term, "dumb") != 0;
 #ifdef _WIN32
+        /* TERM is normally unset on Windows; VT availability decides. */
+        ansi = !(term && std::strcmp(term, "dumb") == 0);
         if (ansi && !enable_vt_processing(stdout)) ansi = false;
         if (!ansi) colour = false;
+#else
+        ansi = term && *term && std::strcmp(term, "dumb") != 0;
 #endif
         if (utf8) {
             tl = "╔"; tr = "╗"; bl = "╚"; br = "╝";
