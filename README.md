@@ -4,15 +4,26 @@
 
 # 7ZLAF Studio
 
-7ZLAF Studio is a desktop music player, audio CD ripper, and lossless audio encoder built around the custom `.7ZLAF` format. It combines a play queue, spectrum visualizer, 10-band equalizer, album-art and tag tools, hardware C2 optical ripping, and single-track or batch conversion in a native **C11/C++23** application.
+7ZLAF Studio is a desktop music player, audio CD ripper, and lossless audio encoder built around the custom `.7ZLAF` format. It combines a play queue, spectrum visualiser, 10-band equaliser, album-art and tag tools, hardware C2 optical ripping, and single-track, batch, or single-file album conversion in a native **C11/C++23** application.
 
-The current release is **[v0.0.6.1](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1)** (GitHub **Latest**), powered by the toolkit-free `zlaf_studio_logic` + `lib7zlaf` engine and the **Slint** (`Royalty-Free Desktop 2.0`, `AboutSlint`) desktop UI — keeping first-party code MIT-licensed (see [ADR-002](docs/adr/ADR-002-slint-desktop-ui.md)), packaging Windows strictly as **MSI only**, and shipping alongside the **`0.0.0.5-a`** Android player. The legacy Python-era **v0.0.5.37** archive remains available on [GitHub Releases](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.5.37-r2).
+The latest **published** GitHub Release is **[v0.0.6.1](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1)** (with Android **`0.0.0.5-a`**). On `master`, this repository currently stages **`0.0.6.2-b1`** (Windows MSI `ProductVersion` **`0.6.19`**) alongside companion Android player **`0.0.0.6-a`** — not yet published as a GitHub Release. It is powered by the toolkit-free `zlaf_studio_logic` + `lib7zlaf` engine and the **Slint** (`Royalty-Free Desktop 2.0`, `AboutSlint`) desktop UI — keeping first-party code MIT-licensed (see [ADR-002](docs/adr/ADR-002-slint-desktop-ui.md)) and packaging Windows strictly as **MSI only**. The legacy Python-era **v0.0.5.37** archive remains available on [GitHub Releases](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.5.37-r2).
 
-### `0.0.6.1` highlights
+### `0.0.6.2-b1` highlights *(staged on `master` — not yet published)*
 
-- **In-process C11/C++23 `lib7zlaf` engine (`include/`, `src/`, `apps/`):** Runs `.7ZLAF` v1–v5 multi-threaded decode, V6 CPU/RAM-bounded parallel encode (`v6_standard`, `v6_potato`, `v6_high`, `v6_experimental`, and `classic`), deterministic 1–10 local encoder benchmark, Cooley-Tukey/Bluestein FFT spectrum analyzer, 10-band RBJ peaking biquad EQ, lock-free SPSC WASAPI Exclusive / Direct ALSA `hw:` bit-perfect audio engine, first-party multi-format tagger, strict-TLS WinHTTP/`libcurl` metadata lookup, and Win32 SPTD / Linux `SG_IO` hardware C2 optical ripping with zero Python or GPL runtime dependencies.
-- **Bit-exact `7ZART` v1/v2/v3 cover art & dynamic theming:** Restores embedded `7ZART\x03` Baseline/Progressive JPEGs bit-for-bit, `7ZART\x02` planar art, `7ZART\x01` raw art, and sibling `cover.jpg`/`folder.jpg` images, driving shared `512 px` soft-blur backdrops across main and Full Screen views and dual-hue album-art visualizer re-colouring.
-- **Full-featured Windows MSI wizard & Linux setup:** The Windows WiX v5 MSI (`0.6.18`, upgrading `0.6.x` installs cleanly) lets users configure install and default output folders, shortcuts, `.7ZLAF` file associations, File Explorer folder context-menu integration, `7zlaf-cli.exe` (`PATH`), and initial theme/V6/CD defaults. On Linux (Wayland/X11), a fresh-install setup dialog configures output folders, translucency, PipeWire vs direct ALSA routing, and `~/.local/share` desktop integration without touching existing configs.
+- **Single-file Album `.7ZLAF` v6 containers (`7ZLAF\x06`) & random-access `ZCK\x06` chunks:** Packs multi-track albums into one seekable container with a CRC-32–protected 64-byte header, 20-byte chunk seek table (`65,536`-frame default, `16..262,144`-frame range, `16 MiB` inner-payload cap), content-addressed deduplicated cover-art blobs (FNV-1a 64-bit hash + byte comparison), non-throwing JSON manifest validation, per-chunk IEEE CRC-32 verification (`7zlaf-cli verify --quick` for header + manifest only), and SHA-256 PCM digests on decoded virtual tracks.
+- **Zero-seek gapless playback & `Track | Album` scrubber:** Ring-buffered contiguous decoding drives sample-accurate audible boundary transitions across the play queue row, Now Playing metadata, shared `512 px` blurred cover-art backdrop, Windows SMTC, and Linux MPRIS2 (`org.mpris.MediaPlayer2.zlaf_studio`). The bottom transport dock adds a toggleable **`Track | Album`** scrubber with clickable chapter markers and hover tooltips (up to 24 marker hitboxes on wider windows).
+- **ReplayGain 2.0 & `-0.3 dBFS` true-peak limiter:** Built-in ITU-R BS.1770-4 / EBU R128 loudness analyser (`-18.0 LUFS` target) supports `Off`, `Auto (Album / Track)`, `Track`, and `Album` modes with a linked 4× Catmull-Rom `-0.3 dBFS` true-peak limiter in shared desktop output — strictly bypassed in WASAPI/ALSA Exclusive and direct CD DSP-bypass modes.
+- **Zero-re-encode album tooling & live in-place editing:** `7zlaf-cli pack` / `unpack` and Studio's **Pack / Unpack Album Wizard** (`AlbumToolsDialog`) merge or split `.7ZLAF` tracks without re-encoding audio. **Multi-Track Album Metadata & Artwork Editor** (`AlbumMetadataDialog`) and `7zlaf-cli edit` / `rg-tag` perform two-tier in-place edits (Tier 1 tail manifest rewrite; Tier 2 artwork garbage-collection compaction) and live `hot_swap_container_handle()` queue refreshes.
+- **Mixed-mode playlists & missing-file recovery:** Saves and loads `.zlafpl` JSON and `#EXTZLAF:` `.m3u8` playlists combining standalone tracks and album virtual tracks (`#track=N`), displays `Single` / `Album #NN` queue badges with gapless group connectors, and offers 3-tier missing-file recovery plus one-click batch **`Relink...`**.
+- **Native RFC 9639 FLAC, RF64 WAV & Red Book `.cue` I/O:** Adds a first-party MIT RFC 9639 FLAC reader, transparent 64-bit RF64 (`ds64`) WAV reading/writing for > 4 GiB albums, and Red Book `.cue` import/export (including Track 01 `INDEX 00` HTOA preservation) via `7zlaf-cli encode|convert <file.cue|dir> <out.7zlaf> --single-file [--keep-htoa]`, `7zlaf-cli decode <album.7zlaf> <out.wav|out_dir> [--cue|--split]`, the CD Ripper, and the Batch Converter.
+- **Interactive DOS-style CLI shell, uninstallers & HiDPI scaling:** `7zlaf-cli shell` (or bare TTY invocation) provides an interactive DOS-style menu alongside per-command `--help`, strict argument validation, and `completion <bash|zsh|fish|powershell>`. Both `7ZLAF-Studio-Uninstall.ps1` and `7ZLAF-Studio-Uninstall.sh` open interactive DOS-style menus by default when run in a terminal (`#44`), and `Theme.ui-scale` clamps shell minimum sizes and modal dialogs so buttons remain reachable at 100%–200% scaling (`#55`).
+- **Companion Android player `0.0.0.6-a` (`android/`):** Adds `7ZLAF\x06` / `ZCK\x06` album container decoding (`AlbumManifestParser`, `ZckV6ChunkDecoder`), virtual-track queue URIs, ReplayGain 2.0 playback normalisation, and album scrubber maths.
+
+### `0.0.6.1` highlights *(latest published release)*
+
+- **In-process C11/C++23 `lib7zlaf` engine (`include/`, `src/`, `apps/`):** Runs `.7ZLAF` v1–v5 multi-threaded decode, V6 CPU/RAM-bounded parallel encode (`v6_standard`, `v6_potato`, `v6_high`, `v6_experimental`, and `classic`), deterministic 1–10 local encoder benchmark, Cooley-Tukey/Bluestein FFT spectrum analyser, 10-band RBJ peaking biquad EQ, lock-free SPSC WASAPI Exclusive / Direct ALSA `hw:` bit-perfect audio engine, first-party multi-format tagger, strict-TLS WinHTTP/`libcurl` metadata lookup, and Win32 SPTD / Linux `SG_IO` hardware C2 optical ripping with zero Python or GPL runtime dependencies.
+- **Bit-exact `7ZART` v1/v2/v3 cover art & dynamic theming:** Restores embedded `7ZART\x03` Baseline/Progressive JPEGs bit-for-bit, `7ZART\x02` planar art, `7ZART\x01` raw art, and sibling `cover.jpg`/`folder.jpg` images, driving shared `512 px` soft-blur backdrops across main and Full Screen views and dual-hue album-art visualiser re-colouring.
+- **Full-featured Windows MSI wizard & Linux setup:** The Windows WiX v5 MSI (`0.6.18` in published `v0.0.6.1`; `0.6.19` in staged `0.0.6.2-b1`, upgrading `0.6.x` installs cleanly) lets users configure install and default output folders, shortcuts, `.7ZLAF` file associations, File Explorer folder context-menu integration, `7zlaf-cli.exe` (`PATH`), and initial theme/V6/CD defaults. On Linux (Wayland/X11), a fresh-install setup dialog configures output folders, translucency, PipeWire vs direct ALSA routing, and `~/.local/share` desktop integration without touching existing configs.
 - **Android `0.0.0.5-a` companion player (`android/`):** Scales progressive `.7ZLAF` decode with pipelined LZMA2 + Rice early-start and zero-copy SAF `mmap`, streams Hi-Res PCM via `URGENT_AUDIO` `AudioTrack`, and supports Android 8–16+ themes (`Material 3 Expressive`, `Material You`, `Holo Classic`, and more).
 
 ## Screenshots
@@ -94,21 +105,23 @@ Captured from the v0.0.6.1 native C++23 Slint app on Windows 11 (maximised on a 
 
 ## Features
 
-- **Playback & queue:** Open individual files or folders, manage the play queue, seek, shuffle, loop (`Off`, `Loop All`, `Loop One`), adjust volume, and control playback across main, **Mini player**, and **Full screen** views (with Windows SMTC & taskbar controls).
-- **Bit-perfect output & DSP:** Configure shared desktop routing or strict zero-fallback **WASAPI Exclusive** (Windows) / **Direct ALSA `hw:`** (Linux) bit-perfect hardware output in **Settings > Playback**, alongside a 10-band equalizer and live 60 FPS FFT visualizer (optionally re-coloured from album art and visible in Full Screen and Mini Player).
-- **Lossless encoding (`v5` & V6 multi-threaded):** Convert WAV, FLAC, AIFF, MP3, M4A, OGG, and Opus into `.7ZLAF` v5 files with post-encode SHA-256 PCM round-trip verification and V6 concurrency modes (`v6_potato`, `v6_standard`, `v6_high`, `v6_experimental`).
-- **CD ripping:** Scan audio CDs, edit tags, choose Secure (paranoia re-read) or Fast/Burst mode, set drive offsets, probe hardware C2 error pointers, optionally verify/repair whole discs via CUETools Database (CTDB), write rip logs, and load CDs into the player queue without auto-play.
-- **Tags & artwork:** Edit `.7ZLAF` metadata and cover art non-destructively, restore `7ZART` artwork, or search iTunes, MusicBrainz / Cover Art Archive, and (with a personal token in **Settings > Metadata**) Discogs online.
-- **Diagnostics & benchmarks:** Inspect live logs and `lfreist/hwinfo` hardware inventories in **Settings > Diagnostics** and **Settings > System info**, verify archives with `7zlaf-cli verify <file|folder> --tamper`, and inspect codec/size comparisons in [docs/benchmarks/](docs/benchmarks/README.md) and [docs/PCM_BEFORE_LZMA2.md](docs/PCM_BEFORE_LZMA2.md).
+- **Playback, album containers & queue:** Open individual files, folders, single-file `.7ZLAF` v6 album containers, or mixed-mode `.zlafpl` / `#EXTZLAF:` `.m3u8` playlists; manage the play queue with `Single` / `Album #NN` badges, gapless connectors, and batch **`Relink...`** recovery; scrub with the toggleable **`Track | Album`** bar and chapter markers; shuffle, loop (`Off`, `Loop All`, `Loop One`), adjust volume, and control playback across main, **Mini player**, and **Full screen** views (with Windows SMTC, taskbar controls, and Linux MPRIS2).
+- **Bit-perfect output, ReplayGain 2.0 & DSP:** Configure shared desktop routing or strict zero-fallback **WASAPI Exclusive** (Windows) / **Direct ALSA `hw:`** (Linux) bit-perfect hardware output in **Settings > Playback**, alongside ReplayGain 2.0 (`Off`, `Auto (Album / Track)`, `Track`, `Album`) with a `-0.3 dBFS` 4× true-peak limiter (bypassed in exclusive and direct CD DSP-bypass modes), a 10-band equaliser, and a live 60 FPS FFT visualiser (optionally re-coloured from album art and visible in Full Screen and Mini Player).
+- **Lossless encoding (`v5`, V6 modes & `7ZLAF\x06` albums):** Convert WAV/RF64, native RFC 9639 FLAC, AIFF, MP3, M4A, OGG, and Opus into `.7ZLAF` v5 tracks or single-file `.7ZLAF` v6 albums (including Red Book `.cue` sheets with HTOA support) with SHA-256 PCM round-trip verification and V6 concurrency modes (`v6_potato`, `v6_standard`, `v6_high`, `v6_experimental`). Zero-re-encode `pack` / `unpack` works in both Studio (**Pack / Unpack Album Wizard**) and `7zlaf-cli`.
+- **CD ripping:** Scan audio CDs, edit tags, choose Secure (paranoia re-read) or Fast/Burst mode, set drive offsets, probe hardware C2 error pointers, optionally verify/repair whole discs via CUETools Database (CTDB), output individual files or a single-file Album `.7ZLAF` v6 container, write rip logs, and load CDs into the player queue without auto-play.
+- **Tags, artwork & in-place editing:** Edit standalone `.7ZLAF` metadata and cover art non-destructively, edit multi-track Album `.7ZLAF` containers live via two-tier in-place tail/GC rewrites (`AlbumMetadataDialog` or `7zlaf-cli edit` / `rg-tag`), restore `7ZART` artwork, or search iTunes, MusicBrainz / Cover Art Archive, and (with a personal token in **Settings > Metadata**) Discogs online.
+- **CLI shell, diagnostics & benchmarks:** Run `7zlaf-cli shell` (or launch `7zlaf-cli` in an interactive terminal) for a DOS-style menu, use `<command> --help` or `completion <bash|zsh|fish|powershell>`, verify archives with `7zlaf-cli verify <file|dir> [--quick] [--tamper]`, inspect live logs and `lfreist/hwinfo` hardware inventories in **Settings > Diagnostics** and **Settings > System info**, and review codec/size comparisons in [docs/benchmarks/](docs/benchmarks/README.md) and [docs/PCM_BEFORE_LZMA2.md](docs/PCM_BEFORE_LZMA2.md).
 
 ## Install and run
+
+Pre-built download links below point to **[v0.0.6.1](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1)**, the latest **published** GitHub Release (`0.0.6.2-b1` is staged on `master` and not yet published).
 
 ### Windows x64
 
 1. Ensure the **Microsoft Visual C++ 2015–2022 Redistributable (x64) 14.44+** is installed (standard on updated Windows 10/11 systems; the MSI checks `msvcp140.dll >= 14.44.35207.0` up front on clean systems).
 2. Download `7ZLAF-Studio-0.0.6.1-x64.msi` from the [v0.0.6.1 release page](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1).
-3. Run the MSI to install for the current Windows user, then launch **7ZLAF Studio** from the Start menu (MSI `ProductVersion` `0.6.18`, upgrading `0.6.x` installs).
-4. Uninstall via Windows Settings, or download `7ZLAF-Studio-Uninstall.ps1` from the release page and run `powershell -NoProfile -ExecutionPolicy Bypass -File .\7ZLAF-Studio-Uninstall.ps1` to remove leftover installations cleanly; see [docs/INSTALLERS.md](docs/INSTALLERS.md).
+3. Run the MSI to install for the current Windows user, then launch **7ZLAF Studio** from the Start menu (published `v0.0.6.1` uses MSI `ProductVersion` `0.6.18`, upgrading `0.6.x` installs; staged `0.0.6.2-b1` bumps this to `0.6.19`).
+4. Uninstall via Windows Settings, or download `7ZLAF-Studio-Uninstall.ps1` from the release page and run `powershell -NoProfile -ExecutionPolicy Bypass -File .\7ZLAF-Studio-Uninstall.ps1` (opens an interactive DOS-style keyboard menu when run in a terminal without `-Yes` / `-DryRun` / `-NoUI`, or pass `-Purge` to remove leftover settings) to remove leftover installations cleanly; see [docs/INSTALLERS.md](docs/INSTALLERS.md).
 
 ### Linux x86_64 Flatpak & AppImage (Wayland / X11)
 
@@ -121,7 +134,7 @@ flatpak install --user ./7ZLAF-Studio-0.0.6.1-x86_64.flatpak
 flatpak run com.github.TenPandaBNM.ZLAFStudio
 ```
 
-Or download the portable AppImage (`chmod +x 7ZLAF-Studio-0.0.6.1-x86_64.AppImage && ./7ZLAF-Studio-0.0.6.1-x86_64.AppImage`, or pass `--appimage-extract-and-run` without FUSE). To remove Flatpak/AppImage installs and desktop associations in one step, run `bash 7ZLAF-Studio-Uninstall.sh` (add `--purge` to delete settings); see [docs/INSTALLERS.md](docs/INSTALLERS.md).
+Or download the portable AppImage (`chmod +x 7ZLAF-Studio-0.0.6.1-x86_64.AppImage && ./7ZLAF-Studio-0.0.6.1-x86_64.AppImage`, or pass `--appimage-extract-and-run` without FUSE). To remove Flatpak/AppImage installs and desktop associations in one step, run `bash 7ZLAF-Studio-Uninstall.sh` (opens an interactive DOS-style menu in a terminal; add `--purge` to delete settings or `--no-ui` for non-interactive use); see [docs/INSTALLERS.md](docs/INSTALLERS.md).
 
 ### macOS and other environments
 
@@ -131,10 +144,11 @@ The source includes macOS paths (`drutil` / `cdparanoia`), but pre-built install
 
 ### Play music
 
-1. Open **Music player** and click **Add audio files** or **Add folder** (or pass paths on the command line).
-2. Double-click a track in **Play queue** to start playback, or use **Settings > Playback** to choose an audio output device and toggle **Bit-perfect output** (hardware exclusive mode bypasses EQ and software volume).
-3. Customize themes, blur, visualizer album-art colours, Full Screen/Mini Player visualizer overlay, and Mini Player auto-hide controls under **Settings > Appearance**.
-4. Click **Artwork & tags** or open **Metadata** to view or edit tags and cover art.
+1. Open **Music player** and click **Add audio files** or **Add folder** (or open a single-file `.7ZLAF` v6 album container, `.zlafpl`/`.m3u8` playlist, or pass paths on the command line).
+2. Double-click a track in **Play queue** to start playback. For Album `.7ZLAF` containers, toggle **`Track | Album`** on the bottom transport dock to scrub within the active track or across the whole album with clickable chapter markers. If a playlist references a moved file, click **`Relink...`** to reconnect all affected tracks in one step.
+3. Use **Settings > Playback** to choose an audio output device, configure **ReplayGain 2.0** (`Off`, `Auto (Album / Track)`, `Track`, `Album`), and toggle **Bit-perfect output** (hardware exclusive mode bypasses EQ, ReplayGain, the true-peak limiter, and software volume).
+4. Customise themes, blur, visualiser album-art colours, Full Screen/Mini Player visualiser overlay, and Mini Player auto-hide controls under **Settings > Appearance**.
+5. Click **Artwork & tags** or open **Metadata** to view or edit tags and cover art (or open the **Multi-Track Album Metadata & Artwork Editor** for live in-place `.7ZLAF` v6 edits and ReplayGain 2.0 scanning).
 
 Keyboard shortcuts outside text inputs: `Space` play/pause, `Left`/`Right` seek, `Up`/`Down` volume, `M` mute, `L` cycle loop mode, and `Esc` exit Full screen.
 
@@ -142,12 +156,13 @@ Keyboard shortcuts outside text inputs: `Space` play/pause, `Left`/`Right` seek,
 
 1. Insert an audio CD, open **CD ripper**, select your optical drive, and click **Load / scan audio CD**.
 2. Review or edit track/album metadata, or use **Look up disc online** / **Manual online search...**.
-3. Pick **Save WAV tracks to**, output format (`WAV` or `.7ZLAF`), read mode, offset, C2, CTDB, and art options, then click **Rip selected tracks**.
+3. Pick **Save WAV tracks to**, output format (`WAV`, per-track `.7ZLAF`, or single-file Album `.7ZLAF` v6), read mode, offset, C2, CTDB, and art options, then click **Rip selected tracks**.
 
 ### Convert audio
 
 - **Single track:** Choose a source file, destination path, encoder backend (**Settings > Conversion**), and optional tag/art overrides, then click **Start conversion**.
-- **Batch converter:** Choose an input folder and destination folder, configure subfolder/override/art options, and click **Start conversion**.
+- **Batch converter:** Choose an input folder and destination folder, configure subfolder/override/art options (or enable single-file Album `.7ZLAF` v6 output), and click **Start conversion**.
+- **Pack / Unpack Album Wizard & CLI:** Merge a folder of existing `.7ZLAF` tracks into an Album `.7ZLAF` v6 container — or split one back out — with zero audio re-encoding via Studio's **Pack / Unpack Album Wizard** or `7zlaf-cli pack <input_dir> <output.7zlaf>` / `7zlaf-cli unpack <album.7zlaf> <output_dir>`. To pack a folder of WAV/FLAC files or a Red Book `.cue` sheet directly, run `7zlaf-cli encode <file.cue|dir> <out.7zlaf> --single-file [--keep-htoa]` (or `convert`), and export back with `7zlaf-cli decode <album.7zlaf> <out.wav|out_dir> [--cue|--split]`.
 
 ### Playback regression harness (native)
 
@@ -172,7 +187,7 @@ Frozen golden fixtures live under `tests/parity/fixtures/legacy_v0/`.
 ├── LICENSE               # First-party project MIT License
 ├── NOTICE                # Third-party licence caveats, Slint RF & API notices
 ├── CMakeLists.txt        # Root C11/C++23 CMake project (lib7zlaf, 7ZLAF-Studio, 7zlaf-cli)
-├── include/zlaf/         # Public C11 ABI header (zlaf_core.h)
+├── include/zlaf/         # Public C11 ABI headers (zlaf_core.h, zlaf_album.h)
 ├── src/                  # Core C11/C++23 lib7zlaf implementation
 ├── apps/
 │   ├── studio/           # Native C++23 Slint desktop application (7ZLAF-Studio)
@@ -191,9 +206,9 @@ Frozen golden fixtures live under `tests/parity/fixtures/legacy_v0/`.
 └── docs/                 # HOW_IT_WORKS.md, INSTALLERS.md, AI_DISCLOSURE.md, screenshots/, licensing/, audits/
 ```
 
-- **Native C11/C++23 Desktop Build (`0.0.6.1`):** requires CMake >= 3.22, Ninja, a C11/C++23 compiler, and Rust (or an installed Slint package). Build and run CTest with `python scripts/build.py --ui slint --test` (`auto` requires Slint; `--ui qt` / `win32` remain optional source-only tracks).
-- **Windows MSI & Linux Packaging:** package the Windows MSI (`packaging\windows\dist\7ZLAF-Studio-0.0.6.1-x64.msi`, `ProductVersion` `0.6.18`) with WiX CLI 5.0.2 and `packaging\windows\build_msi.ps1`. See [packaging/windows/WINDOWS_BUILD.md](packaging/windows/WINDOWS_BUILD.md) and [docs/INSTALLERS.md](docs/INSTALLERS.md).
-- **Android Build (`android/`, `0.0.0.5-a`):** run `./gradlew :app:copyNamedDebugApk` inside `android/`. See [android/README.md](android/README.md).
+- **Native C11/C++23 Desktop Build (`0.0.6.2-b1` staged on `master`):** requires CMake >= 3.22, Ninja, a C11/C++23 compiler, and Rust (or an installed Slint package). Build and run CTest with `python scripts/build.py --ui slint --test` (`auto` requires Slint; `--ui qt` / `win32` remain optional source-only tracks).
+- **Windows MSI & Linux Packaging:** package the Windows MSI (`packaging\windows\dist\7ZLAF-Studio-0.0.6.2-b1-x64.msi`, `ProductVersion` `0.6.19`) with WiX CLI 5.0.2 and `packaging\windows\build_msi.ps1`. See [packaging/windows/WINDOWS_BUILD.md](packaging/windows/WINDOWS_BUILD.md) and [docs/INSTALLERS.md](docs/INSTALLERS.md).
+- **Android Build (`android/`, `0.0.0.6-a`):** run `./gradlew :app:copyNamedDebugApk` inside `android/` (outputs `dist/7ZLAF-Player-V0.0.0.6-a.apk`). See [android/README.md](android/README.md).
 
 For full architecture and implementation details across `lib7zlaf`, `7ZART` cover-art restoration, WASAPI/ALSA bit-perfect audio, C2 + CTDB ripping, the Slint Studio UI, Android, and packaging, see [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md).
 
