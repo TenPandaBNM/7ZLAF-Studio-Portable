@@ -622,12 +622,12 @@ private fun PlayerPanel(
         }
     }
     val formatBadgeText = remember(audioFormat, encoderGeneration, encoderBackend, encoderMode) {
-        val provenance = if (!encoderGeneration.isNullOrBlank()) {
-            buildString {
-                append(encoderGeneration)
-                if (!encoderBackend.isNullOrBlank()) append(" · ").append(encoderBackend)
-                if (!encoderMode.isNullOrBlank()) append(" · ").append(encoderMode)
-            }
+        val mode = encoderMode?.trim()?.takeIf { it.isNotEmpty() }
+        val provenance = mode ?: if (!encoderGeneration.isNullOrBlank()) {
+            listOfNotNull(
+                encoderGeneration.trim().takeIf { it.isNotEmpty() },
+                encoderBackend?.trim()?.takeIf { it.isNotEmpty() },
+            ).joinToString(" · ")
         } else {
             null
         }

@@ -99,7 +99,7 @@ inline constexpr std::array<ToggleSpec, 31> kStudioLegacyToggles = {{
      "10-band software equalizer (bypassed during exclusive bit-perfect or direct CD DSP-bypass playback)."},
     {"Playback", "cd_auto_load_var", "Automatically load inserted CDs into player queue (never auto-play)", true,
      "Automatically load inserted audio CDs into the player queue in stopped state (never auto-plays). Turning this off leaves CD ripper disc detection and online metadata lookup active."},
-    {"Playback", "cd_bitperfect_var", "Direct CD DSP bypass (bypass volume && EQ)", true,
+    {"Playback", "cd_bitperfect_var", "Direct CD DSP bypass (bypass volume & EQ)", true,
      "Bypass software volume and EQ for direct CD playback. Hardware bit-perfect output also requires exclusive WASAPI or direct ALSA."},
     {"CD ripper", "cd_use_c2_var", "C2 error pointers (Windows SPTD / Linux SG_IO)", false,
      "Probe optical drive C2 error pointers via Windows SCSI pass-through or Linux SG_IO; fail rather than silently downgrading if unsupported."},

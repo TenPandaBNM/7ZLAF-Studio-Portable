@@ -3878,6 +3878,7 @@ export component StudioShell inherits Window {
                                     }
 
                                     if root.settings-category-index >= 1 && root.settings-category-index <= 6: VerticalBox {
+                                        padding: 0px;
                                         spacing: 6px * Theme.ui-scale;
                                         for toggle in root.category-toggles: ControlledCheckBox {
                                             text: toggle.label;
