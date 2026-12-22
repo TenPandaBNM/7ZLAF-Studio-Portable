@@ -64,6 +64,7 @@ jobs:
             -DZLAF_BUILD_GUI=OFF \
             -DZLAF_BUILD_TESTS=ON \
             -DZLAF_ENABLE_SANITIZERS=ON \
+            -DXZ_SANDBOX=no \
             -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
@@ -133,6 +134,7 @@ jobs:
             -DZLAF_BUILD_CLI=OFF \
             -DZLAF_BUILD_TESTS=OFF \
             -DZLAF_ENABLE_FUZZING=ON \
+            -DXZ_SANDBOX=no \
             -DCMAKE_C_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer"
           cmake --build build-fuzz --target fuzz_container_parser --parallel
