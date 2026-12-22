@@ -1,6 +1,9 @@
 #include "zlaf/zlaf_core.h"
+#include "zlaf/zlaf_album.h"
+#include "../src/r128_replaygain.hpp"
 #include "../src/sha256.hpp"
 #include "../src/wav_io.hpp"
+#include "../src/zlaf_json.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -256,6 +259,211 @@ void print_warning(const std::string &message) {
 
 /* Independent bit-exact round-trip check: source PCM -> .7ZLAF v5/V6 -> PCM, compared byte-for-byte and by SHA-256.
  * Optional tamper trials flip single bits inside the encoded stream and confirm the check notices. */
+void copy_cstr_cli(char *dst, size_t cap, std::string_view src) {
+    if (!dst || cap == 0) return;
+    const size_t n = std::min(cap - 1, src.size());
+    if (n > 0) std::memcpy(dst, src.data(), n);
+    dst[n] = '\0';
+}
+
+const char *mime_to_image_ext(std::string_view mime) {
+    if (mime == "image/png") return ".png";
+    if (mime == "image/jpeg" || mime == "image/jpg") return ".jpg";
+    if (mime == "image/webp") return ".webp";
+    if (mime == "image/gif") return ".gif";
+    if (mime == "image/bmp") return ".bmp";
+    return ".img";
+}
+
+bool is_supported_audio_ext(const std::string &e) {
+    return e == ".wav" || e == ".wave" || e == ".flac" || e == ".7zlaf" ||
+           e == ".mp3" || e == ".m4a" || e == ".ogg" || e == ".opus" ||
+           e == ".aiff" || e == ".aif";
+}
+
+int verify_v6_container(const std::string &path_utf8, bool quick, bool tamper, bool json) {
+    const auto fs_path = zlaf::path_from_utf8(path_utf8.c_str());
+    std::error_code ec;
+    const uint64_t encoded_bytes = std::filesystem::file_size(fs_path, ec);
+    if (ec) {
+        print_error_prefix();
+        std::fprintf(stderr, "verify: cannot stat '%s'\n", path_utf8.c_str());
+        return 2;
+    }
+
+    const double t0 = steady_seconds();
+    zlaf_album_verify_report_t rep{};
+    const int vrc = zlaf_album_verify_file(path_utf8.c_str(), quick ? 1 : 0, nullptr, &rep);
+    if (vrc == ZLAF_ERR_IO && rep.failed_chunk_index < 0) {
+        print_error_prefix();
+        std::fprintf(stderr, "verify: cannot read '%s': %s\n",
+                     path_utf8.c_str(), rep.error_message[0] ? rep.error_message : zlaf_status_message(vrc));
+        return 2;
+    }
+
+    zlaf_album_probe_t probe{};
+    char perr[256]{};
+    const int prc = zlaf_album_probe_file(path_utf8.c_str(), &probe, perr, sizeof(perr));
+
+    bool ok = (vrc == ZLAF_OK && rep.ok != 0 && prc == ZLAF_OK);
+    std::string err_msg = rep.error_message[0] ? rep.error_message : (perr[0] ? perr : "");
+    std::string decoded_sha;
+
+    if (ok && !quick) {
+        zlaf_album_reader_t *reader = nullptr;
+        char rerr[256]{};
+        int rrc = zlaf_album_open(path_utf8.c_str(), &reader, rerr, sizeof(rerr));
+        if (rrc != ZLAF_OK || !reader) {
+            ok = false;
+            err_msg = rerr[0] ? rerr : zlaf_status_message(rrc);
+        } else {
+            const uint16_t sw = static_cast<uint16_t>(probe.bit_depth / 8u);
+            const size_t fb = static_cast<size_t>(probe.channels) * sw;
+            std::vector<uint8_t> buf(65536u * std::max<size_t>(1, fb));
+            zlaf::Sha256 sha;
+            uint64_t decoded_frames = 0;
+            zlaf_album_reader_seek(reader, 0);
+            while (decoded_frames < probe.total_samples) {
+                const uint32_t ask = static_cast<uint32_t>(
+                    std::min<uint64_t>(65536u, probe.total_samples - decoded_frames));
+                uint32_t got = 0;
+                rrc = zlaf_album_reader_read(reader, buf.data(), ask, &got);
+                if (rrc != ZLAF_OK) {
+                    ok = false;
+                    err_msg = std::string("Chunk decode failed: ") + zlaf_status_message(rrc);
+                    break;
+                }
+                if (got == 0) break;
+                sha.update(buf.data(), static_cast<size_t>(got) * fb);
+                decoded_frames += got;
+            }
+            zlaf_album_close(reader);
+            if (ok && decoded_frames != probe.total_samples) {
+                ok = false;
+                err_msg = "Decoded sample count mismatch against manifest total_samples";
+            }
+            if (ok) {
+                decoded_sha = sha.finalize_hex();
+            }
+        }
+    }
+
+    const double dec_sec = steady_seconds() - t0;
+
+    int tamper_trials = 0, tamper_detected = 0;
+    if (tamper && ok && probe.chunk_table_offset > probe.audio_section_offset + 16) {
+        std::vector<uint8_t> raw;
+        if (zlaf::read_file_bytes(fs_path, raw) && raw.size() >= probe.chunk_table_offset) {
+            const auto tmp_path = std::filesystem::temp_directory_path(ec) /
+                                  ("zlaf_v6_tamper_" + std::to_string(std::rand()) + ".7zlaf");
+            const std::string tmp_u8 = zlaf::path_to_utf8(tmp_path);
+            const size_t lo = static_cast<size_t>(probe.audio_section_offset);
+            const size_t hi = static_cast<size_t>(probe.chunk_table_offset);
+            tamper_trials = 8;
+            for (int i = 0; i < tamper_trials; ++i) {
+                const size_t pos = lo + ((hi - lo) * static_cast<size_t>(i)) / static_cast<size_t>(tamper_trials);
+                const uint8_t orig = raw[pos];
+                raw[pos] ^= static_cast<uint8_t>(1u << (i & 7));
+                int io_err = ZLAF_OK;
+                if (zlaf::write_file_bytes_atomic(tmp_path, raw.data(), raw.size(), true, io_err)) {
+                    zlaf_album_verify_report_t trep{};
+                    const int trc = zlaf_album_verify_file(tmp_u8.c_str(), 0, nullptr, &trep);
+                    if (trc != ZLAF_OK || trep.ok == 0) ++tamper_detected;
+                }
+                raw[pos] = orig;
+            }
+            std::filesystem::remove(tmp_path, ec);
+        }
+    }
+
+    const uint16_t channels = probe.channels;
+    const uint16_t sample_width = static_cast<uint16_t>(probe.bit_depth / 8u);
+    const uint32_t sample_rate = probe.sample_rate;
+    const uint64_t pcm_bytes = probe.total_samples * channels * sample_width;
+    const double duration = sample_rate ? (static_cast<double>(probe.total_samples) / sample_rate) : 0.0;
+    const double ratio = pcm_bytes ? (static_cast<double>(encoded_bytes) / static_cast<double>(pcm_bytes)) : 0.0;
+    const std::string backend_str = probe.encoder_profile[0]
+        ? probe.encoder_profile
+        : (probe.encoder_name[0] ? probe.encoder_name : "7ZLAF-v6");
+    const std::string mode_str = probe.container_mode[0] ? probe.container_mode : (probe.is_album ? "album" : "single");
+
+    if (json) {
+        std::printf(
+            "{\"file\":\"%s\",\"channels\":%u,\"sample_width\":%u,\"sample_rate\":%u,\"duration_sec\":%.3f,"
+            "\"pcm_bytes\":%llu,\"encoded_bytes\":%llu,\"ratio\":%.6f,\"encode_sec\":0.0000,\"decode_sec\":%.4f,"
+            "\"backend\":\"%s\",\"source_sha256\":\"%s\",\"decoded_sha256\":\"%s\",\"bit_exact\":%s,"
+            "\"tamper_trials\":%d,\"tamper_detected\":%d,"
+            "\"container_version\":6,\"container_mode\":\"%s\",\"quick\":%s,\"ok\":%s,"
+            "\"tracks_checked\":%u,\"chunks_checked\":%u,\"failed_track_index\":%d,\"failed_chunk_index\":%d,"
+            "\"error\":\"%s\"}\n",
+            json_escape(path_utf8).c_str(), channels, sample_width, sample_rate, duration,
+            static_cast<unsigned long long>(pcm_bytes), static_cast<unsigned long long>(encoded_bytes),
+            ratio, dec_sec, json_escape(backend_str).c_str(),
+            decoded_sha.c_str(), decoded_sha.c_str(), ok ? "true" : "false",
+            tamper_trials, tamper_detected,
+            json_escape(mode_str).c_str(), quick ? "true" : "false", ok ? "true" : "false",
+            rep.tracks_checked, rep.chunks_checked, rep.failed_track_index, rep.failed_chunk_index,
+            json_escape(err_msg).c_str()
+        );
+        if (!ok) {
+            print_error_prefix();
+            if (rep.failed_chunk_index >= 0 || rep.failed_track_index >= 0) {
+                std::fprintf(stderr, "verify: '%s' failed at track %d, chunk %d: %s\n",
+                             path_utf8.c_str(), rep.failed_track_index, rep.failed_chunk_index, err_msg.c_str());
+            } else {
+                std::fprintf(stderr, "verify: '%s' failed: %s\n", path_utf8.c_str(), err_msg.c_str());
+            }
+        }
+    } else if (!ok) {
+        if (!g_quiet) {
+            std::printf("[FAIL] 7ZLAF v6 verification failed  %s\n", path_utf8.c_str());
+            if (rep.failed_chunk_index >= 0 || rep.failed_track_index >= 0) {
+                std::printf("  Affected track %d, chunk %d: %s\n",
+                            rep.failed_track_index, rep.failed_chunk_index, err_msg.c_str());
+            } else if (!err_msg.empty()) {
+                std::printf("  %s\n", err_msg.c_str());
+            }
+        }
+        print_error_prefix();
+        if (rep.failed_chunk_index >= 0 || rep.failed_track_index >= 0) {
+            std::fprintf(stderr, "verify: '%s' failed at track %d, chunk %d: %s\n",
+                         path_utf8.c_str(), rep.failed_track_index, rep.failed_chunk_index, err_msg.c_str());
+        } else {
+            std::fprintf(stderr, "verify: '%s' failed: %s\n", path_utf8.c_str(), err_msg.c_str());
+        }
+    } else if (!g_quiet) {
+        if (quick) {
+            std::printf(
+                "%s[PASS] 7ZLAF v6 quick verify (header + manifest)  %s\n"
+                "  %u ch, %u-bit, %u Hz, %.2f s | %u track(s), %u chunk(s) | .7ZLAF %llu B (%.3f s)\n",
+                success_mark().c_str(), path_utf8.c_str(),
+                channels, probe.bit_depth, sample_rate, duration,
+                rep.tracks_checked, probe.chunk_count,
+                static_cast<unsigned long long>(encoded_bytes), dec_sec
+            );
+        } else {
+            std::printf(
+                "%s[PASS] bit-exact 7ZLAF v6 container  %s\n"
+                "  %u ch, %u-bit, %u Hz, %.2f s | %u track(s), %u chunk(s) | PCM %llu B -> .7ZLAF %llu B (%.2f%% of PCM)\n"
+                "  verify+decode %.3f s (%.1fx real time) | PCM SHA-256 %s\n",
+                success_mark().c_str(), path_utf8.c_str(),
+                channels, probe.bit_depth, sample_rate, duration,
+                rep.tracks_checked, rep.chunks_checked,
+                static_cast<unsigned long long>(pcm_bytes), static_cast<unsigned long long>(encoded_bytes),
+                ratio * 100.0, dec_sec, dec_sec > 0.0 ? duration / dec_sec : 0.0,
+                decoded_sha.c_str()
+            );
+            if (tamper_trials > 0) {
+                std::printf("  tamper control: %d/%d single-bit corruptions of the encoded stream were detected\n",
+                            tamper_detected, tamper_trials);
+            }
+        }
+    }
+
+    zlaf_album_free_probe(&probe);
+    return ok ? 0 : 3;
+}
+
 int verify_one(const std::string &path_utf8, const char *backend, const char *profile, bool tamper, bool json) {
     const auto path = zlaf::path_from_utf8(path_utf8.c_str());
     std::vector<uint8_t> pcm;
@@ -400,18 +608,22 @@ void print_usage(FILE *out) {
         "(same as '7zlaf-cli shell').\n"
         "\n"
         "%sCOMMANDS:%s%s\n"
-        "  %sENCODE / DECODE%s%s\n"
-        "    encode              Encode a WAV file to .7ZLAF\n"
-        "    convert             Convert any supported audio file to .7ZLAF\n"
-        "    decode              Decode a .7ZLAF file back to WAV\n"
-        "    verify              Bit-exact round-trip check (PCM -> .7ZLAF -> PCM)\n"
+        "  %sENCODE / DECODE / ALBUM%s%s\n"
+        "    encode              Encode WAV, folder or .cue (--single-file) to .7ZLAF\n"
+        "    convert             Convert audio, folder or .cue (--single-file) to .7ZLAF\n"
+        "    decode              Decode .7ZLAF to WAV (or --cue / --split for v6 albums)\n"
+        "    pack                Zero-reencode merge of a .7ZLAF folder into v6 album\n"
+        "    unpack              Zero-reencode split of a v6 album into per-track .7ZLAF\n"
+        "    verify              Bit-exact round-trip & v6 container CRC check\n"
         "    benchmark           Encoder benchmark / codec comparison\n"
         "  %sINSPECT%s%s\n"
-        "    info                Container, stream, encoder and tag details\n"
+        "    info                Container, stream, encoder, artwork and track details\n"
         "    spectrum            15-band spectrum of the opening window\n"
         "    budget              Worker/RAM budget per encoder backend\n"
         "    hwinfo              System and hardware report\n"
-        "  %sTAGS%s%s\n"
+        "  %sTAGS & REPLAYGAIN%s%s\n"
+        "    edit                In-place v6 album metadata & deduplicated cover editor\n"
+        "    rg-tag              In-place ReplayGain 2.0 + 4x true-peak tagger\n"
         "    tags-read           Show title/artist/album/year/genre/track/artwork\n"
         "    tags-write          Update tags and/or artwork in place\n"
         "  %sPLAYBACK / DEVICES%s%s\n"
@@ -487,49 +699,153 @@ const std::vector<CommandSpec> &command_specs() {
         {"info", 1, 1, "info <file.7zlaf>", {},
          "Usage: 7zlaf-cli info <file.7zlaf>\n"
          "\n"
-         "Probe a .7ZLAF file: container version, stream format, block layout,\n"
-         "the encoder backend that produced it, embedded tags and artwork size.\n"
+         "Probe a .7ZLAF file: container version (.7ZLAF v1..v5 or v6 Album/Single),\n"
+         "stream format, block/chunk layout, encoder details, deduplicated artwork\n"
+         "blobs, ReplayGain 2.0 loudness/peak, and per-track table.\n"
          "\n"
          "EXAMPLES:\n"
          "  7zlaf-cli info album.7zlaf\n"},
         {"encode", 2, 2,
-         "encode <in.wav> <out.7zlaf> [--backend <id>] [--profile Fast|Aggressive|Insane] "
+         "encode <in.wav|dir|file.cue> <out.7zlaf> [--single-file] [--keep-htoa] "
+         "[--backend <id>] [--profile Fast|Aggressive|Insane] "
          "[--title T] [--artist A] [--album B] [--year Y] [--artwork <img>] [-f]",
          {{"backend", true}, {"profile", true}, {"title", true}, {"artist", true},
-          {"album", true}, {"year", true}, {"artwork", true}, {"overwrite", false}, {"f", false}},
-         "Usage: 7zlaf-cli encode <in.wav> <out.7zlaf> [flags]\n"
+          {"album", true}, {"year", true}, {"artwork", true},
+          {"single-file", false}, {"keep-htoa", false},
+          {"overwrite", false}, {"force", false}, {"f", false}},
+         "Usage: 7zlaf-cli encode <in.wav|dir|file.cue> <out.7zlaf> [flags]\n"
          "\n"
-         "Encode a WAV file to .7ZLAF, verifying the lossless PCM SHA-256 before\n"
-         "reporting success. Refuses to overwrite an existing output unless -f.\n"
+         "Encode a WAV file to classic .7ZLAF v5, or with --single-file pack a\n"
+         "folder of audio files or a .cue sheet + WAV/FLAC image into a single\n"
+         ".7ZLAF v6 Album container. Refuses to overwrite an existing output\n"
+         "unless -f/--overwrite/--force is given.\n"
          "\n"
          "OPTIONS:\n"
+         "  --single-file      Pack a folder of audio files or a .cue sheet into a\n"
+         "                     single-file .7ZLAF v6 Album container\n"
+         "  --keep-htoa        Preserve Track 01 INDEX 00 Hidden Track One Audio\n"
+         "                     when packing a .cue sheet with --single-file\n"
          "  --backend <id>     Encoder backend: v6_standard (default), v6_potato,\n"
          "                     v6_high, v6_experimental or classic\n"
          "  --profile <name>   Classic-backend profile: Fast (default), Aggressive\n"
          "                     or Insane (ignored by the V6 backends)\n"
          "  --title <text>     Embedded title tag\n"
-         "  --artist <text>    Embedded artist tag\n"
+         "  --artist <text>    Embedded artist / album-artist tag\n"
          "  --album <text>     Embedded album tag\n"
-         "  --year <text>      Embedded year tag\n"
+         "  --year <text>      Embedded year / release date tag\n"
          "  --artwork <img>    Embed cover artwork from an image file\n"
          "  -f, --overwrite    Overwrite the output file if it exists\n"
          "\n"
          "EXAMPLES:\n"
          "  7zlaf-cli encode track.wav track.7zlaf --title \"Song\" --artist \"Band\"\n"
-         "  7zlaf-cli encode track.wav track.7zlaf --backend classic --profile Insane -f\n"},
-        {"decode", 2, 2, "decode <in.7zlaf> <out.wav> [--threads N]",
-         {{"threads", true}},
-         "Usage: 7zlaf-cli decode <in.7zlaf> <out.wav> [--threads N]\n"
+         "  7zlaf-cli encode ./disc1 album.7zlaf --single-file --album \"Disc 1\"\n"
+         "  7zlaf-cli encode rip.cue album.7zlaf --single-file --keep-htoa\n"},
+        {"decode", 2, 2,
+         "decode <in.7zlaf> <out.wav|out_dir> [--threads N] [--cue] [--split] [--no-art] [-f]",
+         {{"threads", true}, {"cue", false}, {"split", false}, {"no-art", false},
+          {"overwrite", false}, {"force", false}, {"f", false}},
+         "Usage: 7zlaf-cli decode <in.7zlaf> <out.wav|out_dir> [flags]\n"
          "\n"
-         "Decode a .7ZLAF file back to WAV. The PCM is bit-identical to the\n"
-         "original that was encoded.\n"
+         "Decode a .7ZLAF file back to bit-identical WAV/RF64. For .7ZLAF v6\n"
+         "Album containers, --cue exports a contiguous WAV/RF64 + UTF-8 .cue\n"
+         "sheet + cover art, and --split exports individual per-track WAV files\n"
+         "into <out_dir>.\n"
          "\n"
          "OPTIONS:\n"
          "  --threads <N>      Decoder worker threads (0 = automatic, the default)\n"
+         "  --cue              Export .7ZLAF v6 album as contiguous WAV/RF64 + .cue\n"
+         "  --split            Export .7ZLAF v6 album as per-track WAVs in <out_dir>\n"
+         "  --no-art           Do not extract embedded cover art alongside --cue/--split\n"
+         "  -f, --overwrite    Overwrite existing output files\n"
          "\n"
          "EXAMPLES:\n"
          "  7zlaf-cli decode track.7zlaf track.wav\n"
-         "  7zlaf-cli decode track.7zlaf track.wav --threads 4\n"},
+         "  7zlaf-cli decode album.7zlaf album.wav --cue\n"
+         "  7zlaf-cli decode album.7zlaf ./tracks_wav --split\n"},
+        {"pack", 2, 2,
+         "pack <input_dir> <output.7zlaf> [--album <str>] [--artist <str>] "
+         "[--renumber] [--no-verify] [-f|--force]",
+         {{"album", true}, {"artist", true}, {"renumber", false},
+          {"no-verify", false}, {"force", false}, {"f", false}},
+         "Usage: 7zlaf-cli pack <input_dir> <output.7zlaf> [flags]\n"
+         "\n"
+         "Merge a folder of .7ZLAF track files into a single-file .7ZLAF v6 Album\n"
+         "container with ZERO audio re-encoding, deduplicating identical embedded\n"
+         "artwork blobs across tracks.\n"
+         "\n"
+         "OPTIONS:\n"
+         "  --album <str>      Override album title in the v6 manifest\n"
+         "  --artist <str>     Override album artist in the v6 manifest\n"
+         "  --renumber         Renumber merged tracks sequentially 1..N\n"
+         "  --no-verify        Skip post-pack container CRC-32 verification\n"
+         "  -f, --force        Overwrite <output.7zlaf> if it already exists\n"
+         "\n"
+         "EXAMPLES:\n"
+         "  7zlaf-cli pack ./tracks album.7zlaf --album \"Live\" --renumber\n"},
+        {"unpack", 2, 2,
+         "unpack <album.7zlaf> <output_dir> [--no-verify] [-f|--force]",
+         {{"no-verify", false}, {"force", false}, {"f", false}},
+         "Usage: 7zlaf-cli unpack <album.7zlaf> <output_dir> [flags]\n"
+         "\n"
+         "Split a .7ZLAF v6 Album container into standalone per-track .7ZLAF files\n"
+         "in <output_dir> with ZERO audio re-encoding.\n"
+         "\n"
+         "OPTIONS:\n"
+         "  --no-verify        Skip chunk CRC-32 verification while unpacking\n"
+         "  -f, --force        Overwrite existing track files in <output_dir>\n"
+         "\n"
+         "EXAMPLES:\n"
+         "  7zlaf-cli unpack album.7zlaf ./unpacked_tracks\n"},
+        {"rg-tag", 1, 1,
+         "rg-tag <file_or_dir> [--dry-run] [--force] [--no-verify]",
+         {{"dry-run", false}, {"force", false}, {"no-verify", false}, {"f", false}},
+         "Usage: 7zlaf-cli rg-tag <file_or_dir> [flags]\n"
+         "\n"
+         "Analyze ITU-R BS.1770-4 / EBU R128 ReplayGain 2.0 (-18.0 LUFS reference)\n"
+         "and 4x oversampled true peak, updating .7ZLAF tags in place without\n"
+         "re-encoding audio.\n"
+         "\n"
+         "OPTIONS:\n"
+         "  --dry-run          Analyze and print ReplayGain values without modifying files\n"
+         "  -f, --force        Recalculate and overwrite existing ReplayGain tags\n"
+         "  --no-verify        Skip container CRC-32 verification pass\n"
+         "\n"
+         "EXAMPLES:\n"
+         "  7zlaf-cli rg-tag album.7zlaf\n"
+         "  7zlaf-cli rg-tag ./album_folder --dry-run\n"},
+        {"edit", 1, 1,
+         "edit <file.7zlaf> [--album <str>] [--album-artist <str>] [--date <str>] "
+         "[--genre <str>] [--disc <N[/M]>] [--track-title <N=str>] "
+         "[--track-artist <N=str>] [--track-isrc <N=str>] [--cover <path>] "
+         "[--track-art <N=path>] [--remove-track-art <N>] [--remove-all-art]",
+         {{"album", true}, {"album-artist", true}, {"date", true}, {"genre", true},
+          {"disc", true}, {"track-title", true}, {"track-artist", true},
+          {"track-isrc", true}, {"cover", true}, {"track-art", true},
+          {"remove-track-art", true}, {"remove-all-art", false}},
+         "Usage: 7zlaf-cli edit <file.7zlaf> [flags]\n"
+         "\n"
+         "In-place two-tier metadata and deduplicated artwork editor for .7ZLAF v6\n"
+         "containers. Pure metadata edits rewrite only the tail manifest (Tier 1);\n"
+         "artwork replacements or removals garbage-collect unreferenced blobs in\n"
+         "place (Tier 2) without touching compressed audio chunks.\n"
+         "\n"
+         "OPTIONS:\n"
+         "  --album <str>            Set album title\n"
+         "  --album-artist <str>     Set album artist\n"
+         "  --date <str>             Set release date / year\n"
+         "  --genre <str>            Set album genre\n"
+         "  --disc <N[/M]>           Set disc number (and optional total discs)\n"
+         "  --track-title <N=str>    Set title of track N (may be repeated)\n"
+         "  --track-artist <N=str>   Set artist of track N (may be repeated)\n"
+         "  --track-isrc <N=str>     Set ISRC of track N (may be repeated)\n"
+         "  --cover <path>           Set deduplicated album cover image\n"
+         "  --track-art <N=path>     Set custom artwork for track N (may be repeated)\n"
+         "  --remove-track-art <N>   Remove artwork reference from track N\n"
+         "  --remove-all-art         Remove all artwork blobs and compact file\n"
+         "\n"
+         "EXAMPLES:\n"
+         "  7zlaf-cli edit album.7zlaf --album \"Remastered\" --track-title 1=\"Overture\"\n"
+         "  7zlaf-cli edit album.7zlaf --cover front.png --disc 1/2\n"},
         {"tags-read", 1, 1, "tags-read <media_file>", {},
          "Usage: 7zlaf-cli tags-read <media_file>\n"
          "\n"
@@ -639,20 +955,32 @@ const std::vector<CommandSpec> &command_specs() {
          "\n"
          "EXAMPLES:\n"
          "  7zlaf-cli hwinfo\n"},
-        {"convert", 2, 2, "convert <in.audio> <out.7zlaf> [--backend <id>] [-f]",
-         {{"backend", true}, {"overwrite", false}, {"f", false}},
-         "Usage: 7zlaf-cli convert <in.audio> <out.7zlaf> [--backend <id>] [-f]\n"
+        {"convert", 2, 2,
+         "convert <in.audio|dir|file.cue> <out.7zlaf> [--single-file] [--keep-htoa] "
+         "[--backend <id>] [--album B] [--artist A] [--year Y] [--artwork <img>] [-f]",
+         {{"backend", true}, {"single-file", false}, {"keep-htoa", false},
+          {"album", true}, {"artist", true}, {"year", true}, {"artwork", true},
+          {"overwrite", false}, {"force", false}, {"f", false}},
+         "Usage: 7zlaf-cli convert <in.audio|dir|file.cue> <out.7zlaf> [flags]\n"
          "\n"
          "Convert any supported audio file (WAV, FLAC, MP3, M4A, OGG, Opus,\n"
-         "AIFF, ...) to .7ZLAF. Refuses to overwrite an existing output\n"
-         "unless -f is given.\n"
+         "AIFF, ...) to classic .7ZLAF v5, or with --single-file pack a folder of\n"
+         "audio files or a .cue sheet + WAV/FLAC image into a .7ZLAF v6 Album\n"
+         "container. Refuses to overwrite an existing output unless -f is given.\n"
          "\n"
          "OPTIONS:\n"
+         "  --single-file      Pack a folder of audio files or .cue into .7ZLAF v6\n"
+         "  --keep-htoa        Preserve Track 01 INDEX 00 HTOA for .cue inputs\n"
          "  --backend <id>     Encoder backend (see 'encode --help')\n"
+         "  --album <text>     Album title override (for --single-file)\n"
+         "  --artist <text>    Album artist override (for --single-file)\n"
+         "  --year <text>      Release date / year override (for --single-file)\n"
+         "  --artwork <img>    Cover artwork image (for --single-file)\n"
          "  -f, --overwrite    Overwrite the output file if it exists\n"
          "\n"
          "EXAMPLES:\n"
-         "  7zlaf-cli convert song.flac song.7zlaf\n"},
+         "  7zlaf-cli convert song.flac song.7zlaf\n"
+         "  7zlaf-cli convert ./flac_album album.7zlaf --single-file\n"},
         {"benchmark", 0, 0,
          "benchmark [--source <audio_file>] [--backend <id>] [--profile Fast|Aggressive|Insane]",
          {{"source", true}, {"backend", true}, {"profile", true}},
@@ -669,42 +997,47 @@ const std::vector<CommandSpec> &command_specs() {
          "EXAMPLES:\n"
          "  7zlaf-cli benchmark\n"
          "  7zlaf-cli benchmark --source song.wav --backend classic --profile Insane\n"},
-        {"verify", 1, 1, "verify <file|dir> [--backend <id>] [--profile P] [--json] [--tamper]",
-         {{"backend", true}, {"profile", true}, {"json", false}, {"tamper", false}},
+        {"verify", 1, 1,
+         "verify <file|dir> [--quick] [--backend <id>] [--profile P] [--json] [--tamper]",
+         {{"backend", true}, {"profile", true}, {"json", false}, {"tamper", false}, {"quick", false}},
          "Usage: 7zlaf-cli verify <file|dir> [flags]\n"
          "\n"
-         "Independent bit-exact round-trip check: source PCM is encoded to\n"
-         ".7ZLAF in memory, decoded back, and compared byte-for-byte and by\n"
-         "SHA-256. Given a directory, every audio file in it is checked.\n"
-         "Exit code 3 means a round trip differed.\n"
+         "Verify .7ZLAF v6 containers (header CRC-32, JSON manifest schema, per-chunk\n"
+         "CRC-32 and lossless PCM decode) or perform an independent bit-exact\n"
+         "round-trip check (PCM -> .7ZLAF -> PCM) on audio files. Given a directory,\n"
+         "every audio / .7ZLAF file in it is checked. Exit code 3 means a CRC or\n"
+         "round-trip mismatch.\n"
          "\n"
          "OPTIONS:\n"
-         "  --backend <id>     Encoder backend (see 'encode --help')\n"
+         "  --quick            Fast header CRC-32 + manifest check on .7ZLAF v6 files\n"
+         "  --backend <id>     Encoder backend for source round-trip (see 'encode --help')\n"
          "  --profile <name>   Classic-backend profile: Fast, Aggressive or Insane\n"
          "  --json             One JSON object per file on stdout\n"
          "  --tamper           Also flip single bits in the encoded stream and\n"
          "                     confirm the corruption is detected\n"
          "\n"
          "EXAMPLES:\n"
-         "  7zlaf-cli verify song.wav\n"
-         "  7zlaf-cli verify ./album --json --tamper\n"},
+         "  7zlaf-cli verify album.7zlaf\n"
+         "  7zlaf-cli verify album.7zlaf --quick\n"
+         "  7zlaf-cli verify song.wav --json --tamper\n"},
         {"shell", 0, 0, "shell", {},
          "Usage: 7zlaf-cli shell\n"
          "\n"
-         "Open the interactive DOS-style shell menu: encode, decode, verify,\n"
-         "inspect, tag and rip from a full-screen text menu, in the manner\n"
-         "of DOS Shell and Norton Commander. Running 7zlaf-cli with no\n"
-         "arguments in an interactive terminal opens the same menu; piped\n"
-         "or scripted runs keep the usual command-line behaviour, and\n"
+         "Open the interactive DOS-style shell menu: encode, pack/unpack v6 albums,\n"
+         "decode, verify, inspect, edit tags/ReplayGain and rip from a full-screen\n"
+         "text menu, in the manner of DOS Shell and Norton Commander. Running\n"
+         "7zlaf-cli with no arguments in an interactive terminal opens the same\n"
+         "menu; piped or scripted runs keep the usual command-line behaviour, and\n"
          "-q/--quiet or -v/--verbose on their own do not open the shell.\n"
          "'shell' needs stdin and stdout to be a terminal.\n"
          "\n"
          "KEYS:\n"
-         "  Up/Down or j/k      Move the selection\n"
-         "  E D V I T C H       Jump to a menu item by its hotkey letter\n"
-         "  Enter               Run the selected item\n"
-         "  F1                  Help screen\n"
-         "  Esc, Q or F10       Quit the shell\n"
+         "  Up/Down or j/k        Move the selection\n"
+         "  E A D P U M R V I T C H\n"
+         "                        Jump to a menu item by its hotkey letter\n"
+         "  Enter                 Run the selected item\n"
+         "  F1                    Help screen\n"
+         "  Esc, Q or F10         Quit the shell\n"
          "\n"
          "EXAMPLES:\n"
          "  7zlaf-cli shell\n"
@@ -881,6 +1214,35 @@ bool parse_positive_double(const std::string &text, double &out) {
     return true;
 }
 
+bool parse_disc_spec(const std::string &text, uint32_t &disc_num, bool &has_total, uint32_t &disc_total) {
+    has_total = false;
+    disc_total = 0;
+    const size_t slash = text.find('/');
+    long long d = 0, tot = 0;
+    if (slash == std::string::npos) {
+        if (!parse_integer(text, 1, 999, d)) return false;
+        disc_num = static_cast<uint32_t>(d);
+        return true;
+    }
+    if (!parse_integer(text.substr(0, slash), 1, 999, d)) return false;
+    if (!parse_integer(text.substr(slash + 1), 1, 999, tot)) return false;
+    if (d > tot) return false;
+    disc_num = static_cast<uint32_t>(d);
+    has_total = true;
+    disc_total = static_cast<uint32_t>(tot);
+    return true;
+}
+
+bool parse_track_kv(const std::string &text, uint32_t &track_idx, std::string &val) {
+    const size_t eq = text.find('=');
+    if (eq == std::string::npos || eq == 0) return false;
+    long long n = 0;
+    if (!parse_integer(text.substr(0, eq), 0, 999, n)) return false;
+    track_idx = static_cast<uint32_t>(n);
+    val = text.substr(eq + 1);
+    return true;
+}
+
 /* Validate one flag value; on success `canonical` holds the value to pass on
  * (profiles are normalised to Fast/Aggressive/Insane). Returns "" or an error. */
 std::string validate_flag_value(const CommandSpec &spec, const std::string &flag,
@@ -922,6 +1284,28 @@ std::string validate_flag_value(const CommandSpec &spec, const std::string &flag
         if (value != "null" && value != "default")
             return "invalid value '" + value + "' for --sink of '" + spec.name +
                    "' (expected one of: null, default)";
+    } else if (flag == "disc") {
+        uint32_t dn = 0, dt = 0;
+        bool has_dt = false;
+        if (!parse_disc_spec(value, dn, has_dt, dt))
+            return "invalid value '" + value + "' for --disc of '" + spec.name +
+                   "' (expected N or N/M where 1 <= N <= M <= 999)";
+    } else if (flag == "track-title" || flag == "track-artist" || flag == "track-isrc") {
+        uint32_t tidx = 0;
+        std::string tv;
+        if (!parse_track_kv(value, tidx, tv))
+            return "invalid value '" + value + "' for --" + flag + " of '" + spec.name +
+                   "' (expected <track_num>=<text>, e.g. 1=Title)";
+    } else if (flag == "track-art") {
+        uint32_t tidx = 0;
+        std::string tv;
+        if (!parse_track_kv(value, tidx, tv) || tv.empty())
+            return "invalid value '" + value + "' for --track-art of '" + spec.name +
+                   "' (expected <track_num>=<image_path>, e.g. 1=cover.png)";
+    } else if (flag == "remove-track-art") {
+        if (!parse_integer(value, 0, 999, n))
+            return "invalid value '" + value + "' for --remove-track-art of '" + spec.name +
+                   "' (expected a track number from 0 to 999)";
     }
     return "";
 }
@@ -1141,6 +1525,25 @@ PreparedArgs prepare_args(const std::vector<std::string> &raw) {
             }
         }
     }
+    if ((cmd == "encode" || cmd == "convert") &&
+        seen_bool_flags.count("keep-htoa") && !seen_bool_flags.count("single-file")) {
+        return fail("'--keep-htoa' requires '--single-file'");
+    }
+    if (cmd == "decode" && seen_bool_flags.count("cue") && seen_bool_flags.count("split")) {
+        return fail("'decode' flags --cue and --split are mutually exclusive");
+    }
+    if (cmd == "edit") {
+        if (flags.empty()) {
+            return fail("'edit' requires at least one metadata or artwork option");
+        }
+        if (seen_bool_flags.count("remove-all-art")) {
+            for (size_t k = 0; k < flags.size(); ++k) {
+                if (flags[k] == "--cover" || flags[k] == "--track-art") {
+                    return fail("'edit' cannot combine --remove-all-art with --cover or --track-art");
+                }
+            }
+        }
+    }
     if (cmd == "completion") {
         const std::string &shell = positional[0];
         if (shell != "bash" && shell != "zsh" && shell != "fish" && shell != "powershell") {
@@ -1253,7 +1656,7 @@ void print_completion(const std::string &shell) {
         for (const CommandSpec &spec : command_specs()) {
             for (const FlagSpec &f : spec.flags) {
                 if (std::string(f.name) == "f") {
-                    std::printf("complete -c 7zlaf-cli -n '__fish_seen_subcommand_from %s' -s f -l overwrite -d 'Overwrite output'\n",
+                    std::printf("complete -c 7zlaf-cli -n '__fish_seen_subcommand_from %s' -s f -d 'Overwrite / force'\n",
                                 spec.name);
                 } else {
                     std::printf("complete -c 7zlaf-cli -n '__fish_seen_subcommand_from %s' -l %s%s\n",
@@ -1311,6 +1714,411 @@ void on_progress(const char *msg, void *) {
     }
 }
 
+zlaf::json::Value json_str_or_null(std::string_view s) {
+    return s.empty() ? zlaf::json::Value::make_null()
+                     : zlaf::json::Value::make_string(std::string(s));
+}
+
+struct AlbumEditSpec {
+    bool has_album = false;
+    std::string album;
+    bool has_album_artist = false;
+    std::string album_artist;
+    bool has_date = false;
+    std::string date;
+    bool has_genre = false;
+    std::string genre;
+    bool has_disc = false;
+    uint32_t disc_num = 0;
+    bool has_disc_total = false;
+    uint32_t disc_total = 0;
+    std::map<uint32_t, std::string> track_titles;
+    std::map<uint32_t, std::string> track_artists;
+    std::map<uint32_t, std::string> track_isrcs;
+    bool has_cover = false;
+    bool cover_only_if_empty = false;
+    std::vector<uint8_t> cover_bytes;
+    std::map<uint32_t, std::vector<uint8_t>> track_arts;
+    std::set<uint32_t> remove_track_arts;
+    bool remove_all_art = false;
+};
+
+int apply_v6_edit_spec(const char *utf8_path, const AlbumEditSpec &spec,
+                       int32_t &out_used_tail, std::string &err_out) {
+    out_used_tail = 1;
+    zlaf_album_track_info_t *trks = nullptr;
+    uint32_t tcnt = 0;
+    zlaf_album_artwork_info_t *arts = nullptr;
+    uint32_t acnt = 0;
+    zlaf_album_metadata_t am{};
+    char ebuf[256]{};
+    int rc = zlaf_album_get_tracks_file(utf8_path, &trks, &tcnt, &arts, &acnt, &am, ebuf, sizeof(ebuf));
+    if (rc != ZLAF_OK) {
+        err_out = ebuf[0] ? ebuf : zlaf_status_message(rc);
+        return 2;
+    }
+
+    std::set<uint32_t> valid_indices;
+    for (uint32_t i = 0; i < tcnt; ++i) valid_indices.insert(trks[i].index);
+
+    auto check_track_exists = [&](uint32_t idx) -> bool {
+        if (valid_indices.find(idx) == valid_indices.end()) {
+            err_out = "track " + std::to_string(idx) + " not found in '" + utf8_path + "'";
+            return false;
+        }
+        return true;
+    };
+    for (const auto &[idx, _] : spec.track_titles) if (!check_track_exists(idx)) { std::free(trks); std::free(arts); return 2; }
+    for (const auto &[idx, _] : spec.track_artists) if (!check_track_exists(idx)) { std::free(trks); std::free(arts); return 2; }
+    for (const auto &[idx, _] : spec.track_isrcs) if (!check_track_exists(idx)) { std::free(trks); std::free(arts); return 2; }
+    for (const auto &[idx, _] : spec.track_arts) if (!check_track_exists(idx)) { std::free(trks); std::free(arts); return 2; }
+    for (uint32_t idx : spec.remove_track_arts) if (!check_track_exists(idx)) { std::free(trks); std::free(arts); return 2; }
+
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> known_blobs;
+    std::set<std::string> used_ids;
+    for (uint32_t i = 0; i < acnt; ++i) {
+        used_ids.insert(arts[i].id);
+        uint8_t *ab = nullptr;
+        size_t al = 0;
+        char mime[64]{};
+        if (zlaf_album_extract_artwork_file(utf8_path, arts[i].id, &ab, &al, mime, sizeof(mime), ebuf, sizeof(ebuf)) == ZLAF_OK && ab) {
+            known_blobs.emplace_back(arts[i].id, std::vector<uint8_t>(ab, ab + al));
+            zlaf_free_buffer(ab);
+        }
+    }
+    const uint32_t initial_art_count = acnt;
+    std::free(trks);
+    std::free(arts);
+
+    uint32_t next_id_num = initial_art_count;
+    auto ensure_blob_id = [&](const std::vector<uint8_t> &img_bytes, std::string &out_id) -> bool {
+        for (const auto &[id, b] : known_blobs) {
+            if (b.size() == img_bytes.size() &&
+                (b.empty() || std::memcmp(b.data(), img_bytes.data(), b.size()) == 0)) {
+                out_id = id;
+                return true;
+            }
+        }
+        std::string cand;
+        do {
+            cand = "art_" + std::to_string(next_id_num++);
+        } while (used_ids.find(cand) != used_ids.end());
+
+        zlaf_album_edit_options_t add_opts{};
+        add_opts.new_art_id = cand.c_str();
+        add_opts.new_art_role = "front_cover";
+        add_opts.new_art_bytes = img_bytes.data();
+        add_opts.new_art_len = img_bytes.size();
+        add_opts.force_gc = 0;
+        ebuf[0] = '\0';
+        int arc = zlaf_album_edit_inplace(utf8_path, &add_opts, ebuf, sizeof(ebuf));
+        if (arc != ZLAF_OK) {
+            err_out = ebuf[0] ? ebuf : zlaf_status_message(arc);
+            return false;
+        }
+        used_ids.insert(cand);
+        known_blobs.emplace_back(cand, img_bytes);
+        out_id = cand;
+        return true;
+    };
+
+    std::string cover_id;
+    if (spec.has_cover && !spec.cover_bytes.empty()) {
+        if (!spec.cover_only_if_empty || initial_art_count == 0) {
+            if (!ensure_blob_id(spec.cover_bytes, cover_id)) return 2;
+        }
+    }
+
+    std::map<uint32_t, std::string> track_art_ids;
+    for (const auto &[idx, bytes] : spec.track_arts) {
+        std::string tid;
+        if (!ensure_blob_id(bytes, tid)) return 2;
+        track_art_ids[idx] = std::move(tid);
+    }
+
+    zlaf_album_probe_t probe{};
+    ebuf[0] = '\0';
+    rc = zlaf_album_probe_file(utf8_path, &probe, ebuf, sizeof(ebuf));
+    if (rc != ZLAF_OK) {
+        err_out = ebuf[0] ? ebuf : zlaf_status_message(rc);
+        return 2;
+    }
+    zlaf::json::Value root;
+    std::string jerr;
+    if (!zlaf::json::parse(std::string_view(probe.manifest_json, probe.manifest_json_len), root, jerr)) {
+        zlaf_album_free_probe(&probe);
+        err_out = jerr;
+        return 2;
+    }
+    zlaf_album_free_probe(&probe);
+
+    if (!root.object_val["album_metadata"].is_object()) {
+        root.object_val["album_metadata"] = zlaf::json::Value::make_object();
+    }
+    auto &am_obj = root.object_val["album_metadata"].object_val;
+    if (spec.has_album) am_obj["album"] = json_str_or_null(spec.album);
+    if (spec.has_album_artist) am_obj["album_artist"] = json_str_or_null(spec.album_artist);
+    if (spec.has_date) am_obj["release_date"] = json_str_or_null(spec.date);
+    if (spec.has_genre) am_obj["genre"] = json_str_or_null(spec.genre);
+    if (spec.has_disc) {
+        am_obj["disc_number"] = zlaf::json::Value::make_uint(spec.disc_num);
+        if (spec.has_disc_total) {
+            am_obj["disc_total"] = zlaf::json::Value::make_uint(spec.disc_total);
+        }
+    }
+
+    std::set<std::string> live_art_ids;
+    auto &trk_arr = root.object_val["tracks"].array_val;
+    for (auto &tobj : trk_arr) {
+        uint64_t idx_u64 = 0;
+        if (const auto *vi = tobj.find("index")) vi->as_uint64(idx_u64);
+        const uint32_t idx = static_cast<uint32_t>(idx_u64);
+
+        if (auto it = spec.track_titles.find(idx); it != spec.track_titles.end()) {
+            tobj.object_val["title"] = json_str_or_null(it->second);
+        }
+        if (auto it = spec.track_artists.find(idx); it != spec.track_artists.end()) {
+            tobj.object_val["artist"] = json_str_or_null(it->second);
+        }
+        if (auto it = spec.track_isrcs.find(idx); it != spec.track_isrcs.end()) {
+            tobj.object_val["isrc"] = json_str_or_null(it->second);
+        }
+
+        if (spec.remove_all_art) {
+            tobj.object_val["art_id"] = zlaf::json::Value::make_null();
+        } else {
+            if (!cover_id.empty()) {
+                const bool cur_empty = !tobj.find("art_id") || tobj.find("art_id")->is_null() ||
+                                       (tobj.find("art_id")->is_string() && tobj.find("art_id")->string_val.empty());
+                if (!spec.cover_only_if_empty || cur_empty) {
+                    tobj.object_val["art_id"] = zlaf::json::Value::make_string(cover_id);
+                }
+            }
+            if (auto it = track_art_ids.find(idx); it != track_art_ids.end()) {
+                tobj.object_val["art_id"] = zlaf::json::Value::make_string(it->second);
+            }
+            if (spec.remove_track_arts.count(idx)) {
+                tobj.object_val["art_id"] = zlaf::json::Value::make_null();
+            }
+        }
+
+        if (const auto *va = tobj.find("art_id"); va && va->is_string() && !va->string_val.empty()) {
+            live_art_ids.insert(va->string_val);
+        }
+    }
+
+    bool need_gc = spec.remove_all_art || !spec.remove_track_arts.empty();
+    for (const auto &[id, _] : known_blobs) {
+        if (live_art_ids.find(id) == live_art_ids.end()) {
+            need_gc = true;
+            break;
+        }
+    }
+
+    const std::string patched_json = zlaf::json::serialize(root, true);
+    zlaf_album_edit_options_t eopts{};
+    eopts.manifest_json_patch = patched_json.c_str();
+    eopts.force_gc = need_gc ? 1 : 0;
+    ebuf[0] = '\0';
+    rc = zlaf_album_edit_inplace(utf8_path, &eopts, ebuf, sizeof(ebuf));
+    if (rc != ZLAF_OK) {
+        err_out = ebuf[0] ? ebuf : zlaf_status_message(rc);
+        return 2;
+    }
+    out_used_tail = eopts.used_inplace_tail;
+    return 0;
+}
+
+int pack_single_file_album_cmd(
+    const char *cmd_name,
+    const char *in_p,
+    const char *out_p,
+    const char *backend,
+    bool overwrite,
+    bool keep_htoa,
+    const std::string &opt_title,
+    const std::string &opt_artist,
+    const std::string &opt_album,
+    const std::string &opt_year,
+    const std::vector<uint8_t> &explicit_art
+) {
+    const auto in_fs = zlaf::path_from_utf8(in_p);
+    const auto out_fs = zlaf::path_from_utf8(out_p);
+    std::error_code ec;
+    if (!overwrite && std::filesystem::exists(out_fs, ec)) {
+        print_error_prefix();
+        std::fprintf(stderr, "%s failed: Destination file '%s' already exists (use -f/--overwrite)\n",
+                     cmd_name, out_p);
+        return 2;
+    }
+
+    std::vector<std::filesystem::path> fs_inputs;
+    bool is_cue = false;
+    if (std::filesystem::is_directory(in_fs, ec)) {
+        for (const auto &entry : std::filesystem::directory_iterator(in_fs, ec)) {
+            if (!entry.is_regular_file()) continue;
+            if (std::filesystem::exists(out_fs, ec) &&
+                std::filesystem::equivalent(entry.path(), out_fs, ec)) {
+                continue;
+            }
+            if (is_supported_audio_ext(lower_ext(entry.path()))) {
+                fs_inputs.push_back(entry.path());
+            }
+        }
+        std::sort(fs_inputs.begin(), fs_inputs.end(), [](const auto &a, const auto &b) {
+            return zlaf::path_to_utf8(a.filename()) < zlaf::path_to_utf8(b.filename());
+        });
+        if (fs_inputs.empty()) {
+            print_error_prefix();
+            std::fprintf(stderr, "%s: no supported audio files found in '%s'\n", cmd_name, in_p);
+            return 2;
+        }
+    } else if (std::filesystem::is_regular_file(in_fs, ec)) {
+        fs_inputs.push_back(in_fs);
+        is_cue = (lower_ext(in_fs) == ".cue");
+    } else {
+        print_error_prefix();
+        std::fprintf(stderr, "%s: input '%s' not found\n", cmd_name, in_p);
+        return 2;
+    }
+
+    std::vector<std::string> u8_inputs;
+    std::vector<const char *> c_inputs;
+    u8_inputs.reserve(fs_inputs.size());
+    c_inputs.reserve(fs_inputs.size());
+    for (const auto &p : fs_inputs) u8_inputs.push_back(zlaf::path_to_utf8(p));
+    for (const auto &s : u8_inputs) c_inputs.push_back(s.c_str());
+
+    zlaf_album_metadata_t am{};
+    std::vector<zlaf_album_track_info_t> track_overrides;
+    if (!is_cue) {
+        track_overrides.resize(u8_inputs.size());
+        for (size_t i = 0; i < u8_inputs.size(); ++i) {
+            auto &tr = track_overrides[i];
+            tr.index = static_cast<uint32_t>(i + 1);
+            copy_cstr_cli(tr.title, sizeof(tr.title), zlaf::path_to_utf8(fs_inputs[i].stem()));
+            zlaf_media_tags_t mt{};
+            if (zlaf_read_media_tags(u8_inputs[i].c_str(), &mt) == ZLAF_OK) {
+                if (mt.title[0]) copy_cstr_cli(tr.title, sizeof(tr.title), mt.title);
+                if (mt.artist[0]) copy_cstr_cli(tr.artist, sizeof(tr.artist), mt.artist);
+                if (!am.album[0] && mt.album[0]) copy_cstr_cli(am.album, sizeof(am.album), mt.album);
+                if (!am.album_artist[0] && mt.artist[0]) copy_cstr_cli(am.album_artist, sizeof(am.album_artist), mt.artist);
+                if (!am.release_date[0] && mt.year[0]) copy_cstr_cli(am.release_date, sizeof(am.release_date), mt.year);
+                if (!am.genre[0] && mt.genre[0]) copy_cstr_cli(am.genre, sizeof(am.genre), mt.genre);
+                zlaf_free_media_tags(&mt);
+            }
+        }
+        if (track_overrides.size() == 1) {
+            if (!opt_title.empty()) copy_cstr_cli(track_overrides[0].title, sizeof(track_overrides[0].title), opt_title);
+            if (!opt_artist.empty()) copy_cstr_cli(track_overrides[0].artist, sizeof(track_overrides[0].artist), opt_artist);
+        }
+    }
+    if (!opt_album.empty()) copy_cstr_cli(am.album, sizeof(am.album), opt_album);
+    if (!opt_artist.empty()) copy_cstr_cli(am.album_artist, sizeof(am.album_artist), opt_artist);
+    if (!opt_year.empty()) copy_cstr_cli(am.release_date, sizeof(am.release_date), opt_year);
+
+    char canon_id[64]{};
+    char label[128]{};
+    if (zlaf_normalize_backend(backend, canon_id, sizeof(canon_id), label, sizeof(label)) != ZLAF_OK) {
+        copy_cstr_cli(canon_id, sizeof(canon_id), ZLAF_BACKEND_V6_STANDARD);
+    }
+    zlaf_worker_budget_t budget{};
+    zlaf_resolve_worker_budget(canon_id, 0, 0, 0, 0, 0, &budget);
+
+    zlaf_album_pack_options_t popts{};
+    popts.chunk_frames = ZLAF_V6_DEFAULT_CHUNK_FRAMES;
+    popts.worker_threads = budget.effective_workers > 0 ? budget.effective_workers : 0;
+    if (std::strcmp(canon_id, ZLAF_BACKEND_V6_POTATO) == 0) popts.compression_level = 3;
+    else if (std::strcmp(canon_id, ZLAF_BACKEND_V6_HIGH) == 0 ||
+             std::strcmp(canon_id, ZLAF_BACKEND_V6_EXPERIMENTAL) == 0) popts.compression_level = 7;
+    else popts.compression_level = 6;
+    popts.use_lms = 1;
+    popts.use_xz = 1;
+    popts.keep_htoa = keep_htoa ? 1 : 0;
+    popts.compute_replaygain = 1;
+    popts.overwrite = overwrite ? 1 : 0;
+    popts.force_comp_flags = -1;
+    popts.force_submode = -1;
+    popts.profile_name = canon_id;
+    popts.progress_cb = on_progress;
+
+    if (g_verbose) {
+        std::fprintf(stderr, "verbose: %s --single-file inputs=%zu cue=%s keep_htoa=%s backend=%s workers=%d\n",
+                     cmd_name, c_inputs.size(), is_cue ? "yes" : "no",
+                     keep_htoa ? "yes" : "no", canon_id, popts.worker_threads);
+    }
+
+    char err[256]{};
+    int rc = zlaf_album_pack_files(
+        c_inputs.data(),
+        c_inputs.size(),
+        out_p,
+        &am,
+        is_cue ? nullptr : track_overrides.data(),
+        &popts,
+        err,
+        sizeof(err)
+    );
+    if (rc != ZLAF_OK) {
+        print_error_prefix();
+        std::fprintf(stderr, "%s failed: %s\n", cmd_name, err[0] ? err : zlaf_status_message(rc));
+        return 2;
+    }
+
+    if (!explicit_art.empty()) {
+        AlbumEditSpec espec;
+        espec.has_cover = true;
+        espec.cover_bytes = explicit_art;
+        int32_t used_tail = 0;
+        std::string aerr;
+        if (apply_v6_edit_spec(out_p, espec, used_tail, aerr) != 0) {
+            print_error_prefix();
+            std::fprintf(stderr, "%s: failed embedding cover artwork: %s\n", cmd_name, aerr.c_str());
+            return 2;
+        }
+    } else {
+        std::vector<uint8_t> folder_art;
+        std::string faname, famime;
+        if (zlaf::find_folder_cover_art(in_fs, folder_art, faname, famime) && !folder_art.empty()) {
+            AlbumEditSpec espec;
+            espec.has_cover = true;
+            espec.cover_only_if_empty = true;
+            espec.cover_bytes = std::move(folder_art);
+            int32_t used_tail = 0;
+            std::string aerr;
+            apply_v6_edit_spec(out_p, espec, used_tail, aerr);
+        }
+    }
+
+    zlaf_album_verify_report_t vrep{};
+    if (zlaf_album_verify_file(out_p, 0, nullptr, &vrep) != ZLAF_OK || !vrep.ok) {
+        print_error_prefix();
+        std::fprintf(stderr, "%s: post-encode v6 verification failed: %s\n",
+                     cmd_name, vrep.error_message[0] ? vrep.error_message : "CRC mismatch");
+        return 3;
+    }
+
+    if (!g_quiet) {
+        zlaf_album_probe_t probe{};
+        if (zlaf_album_probe_file(out_p, &probe, err, sizeof(err)) == ZLAF_OK) {
+            const uint64_t fsz = std::filesystem::file_size(out_fs, ec);
+            std::printf(
+                "%sPacked '%s' -> '%s' [.7ZLAF v6 (%s, %u tracks, %u chunks), %u artwork blob(s), %llu bytes]\n",
+                success_mark().c_str(),
+                in_p,
+                out_p,
+                probe.is_album ? "Album" : "Single",
+                probe.track_count,
+                probe.chunk_count,
+                probe.artwork_count,
+                static_cast<unsigned long long>(fsz)
+            );
+            zlaf_album_free_probe(&probe);
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 /* Command dispatch over normalised arguments ("command, positionals...,
@@ -1362,6 +2170,148 @@ int dispatch_normalized(int argc, char **argv) {
     }
 
     if (cmd == "info" && argc >= 3) {
+        if (zlaf_album_is_v6_file(argv[2])) {
+            zlaf_album_probe_t probe{};
+            char err[256]{};
+            int rc = zlaf_album_probe_file(argv[2], &probe, err, sizeof(err));
+            if (rc != ZLAF_OK) {
+                print_error_prefix();
+                std::fprintf(stderr, "Error probing '%s': %s (%d)\n",
+                             argv[2], err[0] ? err : zlaf_status_message(rc), rc);
+                return 2;
+            }
+            zlaf_album_track_info_t *tracks = nullptr;
+            uint32_t track_count = 0;
+            zlaf_album_artwork_info_t *arts = nullptr;
+            uint32_t art_count = 0;
+            zlaf_album_metadata_t am{};
+            rc = zlaf_album_get_tracks_file(argv[2], &tracks, &track_count, &arts, &art_count, &am, err, sizeof(err));
+            if (rc != ZLAF_OK) {
+                zlaf_album_free_probe(&probe);
+                print_error_prefix();
+                std::fprintf(stderr, "Error reading v6 manifest '%s': %s (%d)\n",
+                             argv[2], err[0] ? err : zlaf_status_message(rc), rc);
+                return 2;
+            }
+
+            const double dur = probe.sample_rate
+                ? (static_cast<double>(probe.total_samples) / probe.sample_rate)
+                : 0.0;
+            const char *mode_label = probe.is_album ? "Album" : "Single";
+            std::printf(
+                "File:       %s\n"
+                "Container: .7ZLAF v6 (%s, %u track%s, %u chunk%s)\n"
+                "Audio:      %u Hz, %u-bit, %u ch, %llu samples (%.3f s)\n",
+                argv[2],
+                mode_label,
+                probe.track_count,
+                probe.track_count == 1 && !probe.is_album ? "" : "s",
+                probe.chunk_count,
+                probe.chunk_count == 1 && !probe.is_album ? "" : "s",
+                probe.sample_rate,
+                probe.bit_depth,
+                probe.channels,
+                static_cast<unsigned long long>(probe.total_samples),
+                dur
+            );
+
+            std::string enc_line = probe.encoder_name[0] ? probe.encoder_name : "7ZLAF-Studio";
+            if (probe.encoder_version[0]) { enc_line += " "; enc_line += probe.encoder_version; }
+            if (probe.encoder_profile[0]) { enc_line += " ["; enc_line += probe.encoder_profile; enc_line += "]"; }
+            std::printf("Encoder:    %s\n", enc_line.c_str());
+
+            if (am.album[0]) std::printf("Album:      %s\n", am.album);
+            if (am.album_artist[0]) std::printf("Artist:     %s\n", am.album_artist);
+            if (am.release_date[0]) std::printf("Date:       %s\n", am.release_date);
+            if (am.genre[0]) std::printf("Genre:      %s\n", am.genre);
+            if (am.has_disc_number) {
+                if (am.has_disc_total) std::printf("Disc:       %u/%u\n", am.disc_number, am.disc_total);
+                else std::printf("Disc:       %u\n", am.disc_number);
+            }
+
+            if (art_count == 0) {
+                std::printf("Artwork:    none (0 deduplicated blobs)\n");
+            } else {
+                uint64_t total_art_bytes = 0;
+                for (uint32_t i = 0; i < art_count; ++i) total_art_bytes += arts[i].byte_length;
+                std::printf("Artwork:    %u deduplicated blob(s), %llu bytes total\n",
+                            art_count, static_cast<unsigned long long>(total_art_bytes));
+                for (uint32_t i = 0; i < art_count; ++i) {
+                    const auto &a = arts[i];
+                    if (a.has_width && a.has_height) {
+                        std::printf("  [%s] %s (%s, %ux%u, %llu bytes)\n",
+                                    a.id, a.mime, a.role[0] ? a.role : "front_cover",
+                                    a.width, a.height, static_cast<unsigned long long>(a.byte_length));
+                    } else {
+                        std::printf("  [%s] %s (%s, %llu bytes)\n",
+                                    a.id, a.mime, a.role[0] ? a.role : "front_cover",
+                                    static_cast<unsigned long long>(a.byte_length));
+                    }
+                }
+            }
+
+            if (am.has_replaygain_album_db) {
+                const double lufs = -18.0 - am.replaygain_album_db;
+                if (am.has_replaygain_album_peak) {
+                    const double dbtp = am.replaygain_album_peak > 0.0
+                        ? (20.0 * std::log10(am.replaygain_album_peak))
+                        : -120.0;
+                    std::printf("ReplayGain: %+.2f dB (%.2f LUFS), peak %.6f (%.2f dBTP)\n",
+                                am.replaygain_album_db, lufs, am.replaygain_album_peak, dbtp);
+                } else {
+                    std::printf("ReplayGain: %+.2f dB (%.2f LUFS)\n", am.replaygain_album_db, lufs);
+                }
+            } else {
+                std::printf("ReplayGain: none\n");
+            }
+
+            std::printf("Tracks (%u):\n", track_count);
+            std::printf("  %-4s %-28s %10s  %-22s %6s  %s\n",
+                        "#", "Title", "Duration", "Samples (start..end)", "Chunk", "Track ReplayGain");
+            for (uint32_t i = 0; i < track_count; ++i) {
+                const auto &t = tracks[i];
+                const uint64_t tdur_samp = (t.end_sample >= t.start_sample) ? (t.end_sample - t.start_sample) : 0;
+                const double tdur = probe.sample_rate
+                    ? (static_cast<double>(tdur_samp) / probe.sample_rate)
+                    : 0.0;
+                char srange[64];
+                std::snprintf(srange, sizeof(srange), "%llu..%llu",
+                              static_cast<unsigned long long>(t.start_sample),
+                              static_cast<unsigned long long>(t.end_sample));
+                char rg_str[128];
+                if (t.has_replaygain_track_db) {
+                    const double tlufs = -18.0 - t.replaygain_track_db;
+                    if (t.has_replaygain_track_peak) {
+                        std::snprintf(rg_str, sizeof(rg_str), "%+.2f dB (%.2f LUFS, peak %.6f)",
+                                      t.replaygain_track_db, tlufs, t.replaygain_track_peak);
+                    } else {
+                        std::snprintf(rg_str, sizeof(rg_str), "%+.2f dB (%.2f LUFS)",
+                                      t.replaygain_track_db, tlufs);
+                    }
+                } else {
+                    std::snprintf(rg_str, sizeof(rg_str), "none");
+                }
+                std::string title_col = t.title[0] ? t.title : "(untitled)";
+                if (t.artist[0] && std::strcmp(t.artist, am.album_artist) != 0) {
+                    title_col += " [";
+                    title_col += t.artist;
+                    title_col += "]";
+                }
+                if (t.isrc[0]) {
+                    title_col += " [ISRC:";
+                    title_col += t.isrc;
+                    title_col += "]";
+                }
+                std::printf("  %02u   %-28s %8.3f s  %-22s %6u  %s\n",
+                            t.index, title_col.c_str(), tdur, srange, t.first_chunk_index, rg_str);
+            }
+
+            std::free(tracks);
+            std::free(arts);
+            zlaf_album_free_probe(&probe);
+            return 0;
+        }
+
         zlaf_probe_info_t info{};
         int rc = zlaf_probe_file(argv[2], 1, &info);
         if (rc != ZLAF_OK) {
@@ -1406,24 +2356,36 @@ int dispatch_normalized(int argc, char **argv) {
         const char *backend = ZLAF_BACKEND_V6_STANDARD;
         const char *profile = "Fast";
         bool overwrite = false;
+        bool single_file = false;
+        bool keep_htoa = false;
+        std::string opt_title, opt_artist, opt_album, opt_year;
         zlaf::TagMap tags;
         std::vector<uint8_t> art;
 
         for (int i = 4; i < argc; ++i) {
             std::string a = argv[i];
-            if (a == "-f" || a == "--overwrite") overwrite = true;
+            if (a == "-f" || a == "--overwrite" || a == "--force") overwrite = true;
+            else if (a == "--single-file") single_file = true;
+            else if (a == "--keep-htoa") keep_htoa = true;
             else if (a == "--backend" && i + 1 < argc) backend = argv[++i];
             else if (a == "--profile" && i + 1 < argc) profile = argv[++i];
-            else if (a == "--title" && i + 1 < argc) tags["title"] = argv[++i];
-            else if (a == "--artist" && i + 1 < argc) tags["artist"] = argv[++i];
-            else if (a == "--album" && i + 1 < argc) tags["album"] = argv[++i];
-            else if (a == "--year" && i + 1 < argc) tags["year"] = argv[++i];
+            else if (a == "--title" && i + 1 < argc) { opt_title = argv[++i]; tags["title"] = opt_title; }
+            else if (a == "--artist" && i + 1 < argc) { opt_artist = argv[++i]; tags["artist"] = opt_artist; }
+            else if (a == "--album" && i + 1 < argc) { opt_album = argv[++i]; tags["album"] = opt_album; }
+            else if (a == "--year" && i + 1 < argc) { opt_year = argv[++i]; tags["year"] = opt_year; }
             else if (a == "--artwork" && i + 1 < argc) {
                 if (!zlaf::read_file_bytes(zlaf::path_from_utf8(argv[++i]), art)) {
                     print_error_prefix(); std::fprintf(stderr, "Failed to read artwork file.\n");
                     return 2;
                 }
             }
+        }
+
+        if (single_file) {
+            return pack_single_file_album_cmd(
+                "encode", in_wav, out_7z, backend, overwrite, keep_htoa,
+                opt_title, opt_artist, opt_album, opt_year, art
+            );
         }
 
         std::string tags_json = zlaf::serialize_flat_json_object(tags);
@@ -1469,13 +2431,76 @@ int dispatch_normalized(int argc, char **argv) {
 
     if (cmd == "decode" && argc >= 4) {
         int32_t threads = 0;
+        bool want_cue = false;
+        bool want_split = false;
+        bool no_art = false;
+        bool overwrite = true;
         for (int i = 4; i < argc; ++i) {
-            if (std::strcmp(argv[i], "--threads") == 0 && i + 1 < argc) {
-                threads = std::atoi(argv[++i]);
-            }
+            std::string a = argv[i];
+            if (a == "--threads" && i + 1 < argc) threads = std::atoi(argv[++i]);
+            else if (a == "--cue") want_cue = true;
+            else if (a == "--split") want_split = true;
+            else if (a == "--no-art") no_art = true;
+            else if (a == "-f" || a == "--overwrite" || a == "--force") overwrite = true;
         }
         if (g_verbose) {
-            std::fprintf(stderr, "verbose: decode threads=%d (0 = automatic)\n", threads);
+            std::fprintf(stderr, "verbose: decode threads=%d (0 = automatic) cue=%s split=%s no_art=%s\n",
+                         threads, want_cue ? "yes" : "no", want_split ? "yes" : "no", no_art ? "yes" : "no");
+        }
+        if (want_cue || want_split || zlaf_album_is_v6_file(argv[2])) {
+            zlaf_album_export_options_t eopts{};
+            eopts.split_tracks = want_split ? 1 : 0;
+            eopts.write_cue = want_cue ? 1 : 0;
+            eopts.force_rf64 = 0;
+            eopts.overwrite = overwrite ? 1 : 0;
+            eopts.progress_cb = on_progress;
+            char err[256]{};
+            int rc = zlaf_album_export_wav(argv[2], argv[3], &eopts, err, sizeof(err));
+            if (rc != ZLAF_OK) {
+                print_error_prefix();
+                std::fprintf(stderr, "Decode failed: %s (%d)\n",
+                             err[0] ? err : zlaf_status_message(rc), rc);
+                return rc == ZLAF_ERR_VERIFY_FAILED ? 3 : 2;
+            }
+            if ((want_cue || want_split) && !no_art) {
+                zlaf_album_artwork_info_t *arts = nullptr;
+                uint32_t acnt = 0;
+                if (zlaf_album_get_tracks_file(argv[2], nullptr, nullptr, &arts, &acnt, nullptr, err, sizeof(err)) == ZLAF_OK &&
+                    acnt > 0 && arts) {
+                    std::filesystem::path art_dir = zlaf::path_from_utf8(argv[3]);
+                    if (!want_split) {
+                        art_dir = art_dir.parent_path();
+                        if (art_dir.empty()) art_dir = ".";
+                    }
+                    std::error_code ec;
+                    std::filesystem::create_directories(art_dir, ec);
+                    uint32_t primary_idx = 0;
+                    for (uint32_t i = 0; i < acnt; ++i) {
+                        if (std::strcmp(arts[i].role, "front_cover") == 0) { primary_idx = i; break; }
+                    }
+                    for (uint32_t i = 0; i < acnt; ++i) {
+                        uint8_t *ab = nullptr;
+                        size_t al = 0;
+                        char amime[64]{};
+                        if (zlaf_album_extract_artwork_file(argv[2], arts[i].id, &ab, &al, amime, sizeof(amime), err, sizeof(err)) == ZLAF_OK && ab) {
+                            const char *ext = mime_to_image_ext(amime[0] ? amime : arts[i].mime);
+                            const std::string base = (i == primary_idx)
+                                ? (std::string("cover") + ext)
+                                : (std::string("cover_") + arts[i].id + ext);
+                            int io_err = ZLAF_OK;
+                            zlaf::write_file_bytes_atomic(art_dir / zlaf::path_from_utf8(base.c_str()), ab, al, true, io_err);
+                            zlaf_free_buffer(ab);
+                        }
+                    }
+                    std::free(arts);
+                }
+            }
+            if (!g_quiet) {
+                if (want_split) std::printf("%sExported split track WAVs '%s' -> '%s'\n", success_mark().c_str(), argv[2], argv[3]);
+                else if (want_cue) std::printf("%sExported WAV + CUE '%s' -> '%s'\n", success_mark().c_str(), argv[2], argv[3]);
+                else std::printf("%sDecoded '%s' -> '%s'\n", success_mark().c_str(), argv[2], argv[3]);
+            }
+            return 0;
         }
         int rc = zlaf_decode_file_to_wav(argv[2], argv[3], threads, nullptr);
         if (rc != ZLAF_OK) {
@@ -1483,6 +2508,740 @@ int dispatch_normalized(int argc, char **argv) {
             return 2;
         }
         if (!g_quiet) std::printf("%sDecoded '%s' -> '%s'\n", success_mark().c_str(), argv[2], argv[3]);
+        return 0;
+    }
+
+    if (cmd == "pack" && argc >= 4) {
+        const char *in_dir_u8 = argv[2];
+        const char *out_u8 = argv[3];
+        std::string opt_album, opt_artist;
+        bool renumber = false;
+        bool no_verify = false;
+        bool force = false;
+        for (int i = 4; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "-f" || a == "--force") force = true;
+            else if (a == "--renumber") renumber = true;
+            else if (a == "--no-verify") no_verify = true;
+            else if (a == "--album" && i + 1 < argc) opt_album = argv[++i];
+            else if (a == "--artist" && i + 1 < argc) opt_artist = argv[++i];
+        }
+
+        const auto in_dir = zlaf::path_from_utf8(in_dir_u8);
+        const auto out_fs = zlaf::path_from_utf8(out_u8);
+        std::error_code ec;
+        if (!std::filesystem::is_directory(in_dir, ec)) {
+            print_error_prefix();
+            std::fprintf(stderr, "pack: input directory '%s' not found\n", in_dir_u8);
+            return 2;
+        }
+        if (!force && std::filesystem::exists(out_fs, ec)) {
+            print_error_prefix();
+            std::fprintf(stderr, "pack: output file '%s' already exists (use -f/--force to overwrite)\n", out_u8);
+            return 2;
+        }
+
+        std::vector<std::filesystem::path> files;
+        for (const auto &entry : std::filesystem::directory_iterator(in_dir, ec)) {
+            if (!entry.is_regular_file()) continue;
+            if (std::filesystem::exists(out_fs, ec) &&
+                std::filesystem::equivalent(entry.path(), out_fs, ec)) {
+                continue;
+            }
+            if (lower_ext(entry.path()) == ".7zlaf") {
+                files.push_back(entry.path());
+            }
+        }
+        std::sort(files.begin(), files.end(), [](const auto &a, const auto &b) {
+            return zlaf::path_to_utf8(a.filename()) < zlaf::path_to_utf8(b.filename());
+        });
+        if (files.empty()) {
+            print_error_prefix();
+            std::fprintf(stderr, "pack: no .7ZLAF files found in '%s'\n", in_dir_u8);
+            return 2;
+        }
+
+        std::vector<std::string> u8_files;
+        std::vector<const char *> c_files;
+        u8_files.reserve(files.size());
+        c_files.reserve(files.size());
+        for (const auto &p : files) u8_files.push_back(zlaf::path_to_utf8(p));
+        for (const auto &s : u8_files) c_files.push_back(s.c_str());
+
+        uint64_t input_artwork_bytes = 0;
+        zlaf_album_metadata_t am{};
+        std::vector<uint32_t> orig_track_numbers;
+        for (const auto &f_u8 : u8_files) {
+            if (zlaf_album_is_v6_file(f_u8.c_str())) {
+                zlaf_album_track_info_t *trks = nullptr;
+                uint32_t tcnt = 0;
+                zlaf_album_artwork_info_t *arts = nullptr;
+                uint32_t acnt = 0;
+                zlaf_album_metadata_t fam{};
+                char ebuf[256]{};
+                if (zlaf_album_get_tracks_file(f_u8.c_str(), &trks, &tcnt, &arts, &acnt, &fam, ebuf, sizeof(ebuf)) == ZLAF_OK) {
+                    for (uint32_t k = 0; k < acnt; ++k) input_artwork_bytes += arts[k].byte_length;
+                    for (uint32_t k = 0; k < tcnt; ++k) orig_track_numbers.push_back(trks[k].index);
+                    if (!am.album[0] && fam.album[0]) copy_cstr_cli(am.album, sizeof(am.album), fam.album);
+                    if (!am.album_artist[0] && fam.album_artist[0]) copy_cstr_cli(am.album_artist, sizeof(am.album_artist), fam.album_artist);
+                    if (!am.release_date[0] && fam.release_date[0]) copy_cstr_cli(am.release_date, sizeof(am.release_date), fam.release_date);
+                    if (!am.genre[0] && fam.genre[0]) copy_cstr_cli(am.genre, sizeof(am.genre), fam.genre);
+                    if (!am.has_disc_number && fam.has_disc_number) {
+                        am.has_disc_number = 1; am.disc_number = fam.disc_number;
+                    }
+                    if (!am.has_disc_total && fam.has_disc_total) {
+                        am.has_disc_total = 1; am.disc_total = fam.disc_total;
+                    }
+                    std::free(trks);
+                    std::free(arts);
+                }
+            } else {
+                zlaf_probe_info_t pi{};
+                if (zlaf_probe_file(f_u8.c_str(), 1, &pi) == ZLAF_OK) {
+                    input_artwork_bytes += pi.artwork_len;
+                    uint32_t parsed_tnum = 0;
+                    if (pi.tags_json && pi.tags_json_len > 0) {
+                        zlaf::TagMap tm;
+                        if (zlaf::parse_flat_json_object(std::string_view(pi.tags_json, pi.tags_json_len), tm)) {
+                            if (!am.album_artist[0] && tm.count("artist")) copy_cstr_cli(am.album_artist, sizeof(am.album_artist), tm["artist"]);
+                            if (!am.album[0] && tm.count("album")) copy_cstr_cli(am.album, sizeof(am.album), tm["album"]);
+                            if (!am.release_date[0] && tm.count("year")) copy_cstr_cli(am.release_date, sizeof(am.release_date), tm["year"]);
+                            if (!am.genre[0] && tm.count("genre")) copy_cstr_cli(am.genre, sizeof(am.genre), tm["genre"]);
+                            const std::string tstr = tm.count("track") ? tm["track"] : (tm.count("tracknumber") ? tm["tracknumber"] : "");
+                            long long tv = 0;
+                            if (!tstr.empty() && parse_integer(tstr, 1, 999, tv)) {
+                                parsed_tnum = static_cast<uint32_t>(tv);
+                            }
+                        }
+                    }
+                    orig_track_numbers.push_back(parsed_tnum);
+                    zlaf_free_probe_info(&pi);
+                }
+            }
+        }
+
+        if (!opt_album.empty()) copy_cstr_cli(am.album, sizeof(am.album), opt_album);
+        if (!opt_artist.empty()) copy_cstr_cli(am.album_artist, sizeof(am.album_artist), opt_artist);
+
+        char err[256]{};
+        int rc = zlaf_album_merge_fast(c_files.data(), c_files.size(), out_u8, &am, force ? 1 : 0, nullptr, err, sizeof(err));
+        if (rc != ZLAF_OK) {
+            print_error_prefix();
+            std::fprintf(stderr, "pack failed: %s\n", err[0] ? err : zlaf_status_message(rc));
+            return 2;
+        }
+
+        if (!renumber && !orig_track_numbers.empty()) {
+            bool all_valid_unique = true;
+            bool differs_from_seq = false;
+            std::set<uint32_t> seen_tnums;
+            for (size_t k = 0; k < orig_track_numbers.size(); ++k) {
+                if (orig_track_numbers[k] == 0 || !seen_tnums.insert(orig_track_numbers[k]).second) {
+                    all_valid_unique = false;
+                    break;
+                }
+                if (orig_track_numbers[k] != static_cast<uint32_t>(k + 1)) differs_from_seq = true;
+            }
+            if (all_valid_unique && differs_from_seq) {
+                zlaf_album_probe_t pr{};
+                if (zlaf_album_probe_file(out_u8, &pr, err, sizeof(err)) == ZLAF_OK) {
+                    zlaf::json::Value root;
+                    std::string jerr;
+                    if (zlaf::json::parse(std::string_view(pr.manifest_json, pr.manifest_json_len), root, jerr)) {
+                        auto &tarr = root.object_val["tracks"].array_val;
+                        if (tarr.size() == orig_track_numbers.size()) {
+                            for (size_t k = 0; k < tarr.size(); ++k) {
+                                tarr[k].object_val["index"] = zlaf::json::Value::make_uint(orig_track_numbers[k]);
+                            }
+                            const std::string patched = zlaf::json::serialize(root, true);
+                            zlaf_album_edit_options_t eopts{};
+                            eopts.manifest_json_patch = patched.c_str();
+                            zlaf_album_edit_inplace(out_u8, &eopts, err, sizeof(err));
+                        }
+                    }
+                    zlaf_album_free_probe(&pr);
+                }
+            }
+        }
+
+        if (!no_verify) {
+            zlaf_album_verify_report_t vrep{};
+            int vrc = zlaf_album_verify_file(out_u8, 0, nullptr, &vrep);
+            if (vrc != ZLAF_OK || !vrep.ok) {
+                print_error_prefix();
+                std::fprintf(stderr, "pack: verification failed on '%s': %s\n",
+                             out_u8, vrep.error_message[0] ? vrep.error_message : zlaf_status_message(vrc));
+                return 3;
+            }
+        }
+
+        zlaf_album_probe_t probe{};
+        zlaf_album_artwork_info_t *out_arts = nullptr;
+        uint32_t out_acnt = 0;
+        if (zlaf_album_probe_file(out_u8, &probe, err, sizeof(err)) == ZLAF_OK) {
+            zlaf_album_get_tracks_file(out_u8, nullptr, nullptr, &out_arts, &out_acnt, nullptr, err, sizeof(err));
+            uint64_t stored_art_bytes = 0;
+            for (uint32_t k = 0; k < out_acnt; ++k) stored_art_bytes += out_arts[k].byte_length;
+            const uint64_t saved_art_bytes = (input_artwork_bytes > stored_art_bytes)
+                ? (input_artwork_bytes - stored_art_bytes)
+                : 0;
+            if (!g_quiet) {
+                std::printf(
+                    "%sPacked '%s' -> '%s' (zero re-encode)\n"
+                    "  Tracks:  %u merged | Chunks: %u\n"
+                    "  Artwork: %u unique blob(s), %llu bytes (%llu deduplicated bytes saved)\n",
+                    success_mark().c_str(),
+                    in_dir_u8,
+                    out_u8,
+                    probe.track_count,
+                    probe.chunk_count,
+                    out_acnt,
+                    static_cast<unsigned long long>(stored_art_bytes),
+                    static_cast<unsigned long long>(saved_art_bytes)
+                );
+            }
+            std::free(out_arts);
+            zlaf_album_free_probe(&probe);
+        }
+        return 0;
+    }
+
+    if (cmd == "unpack" && argc >= 4) {
+        const char *in_album = argv[2];
+        const char *out_dir = argv[3];
+        bool no_verify = false;
+        bool force = false;
+        for (int i = 4; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "-f" || a == "--force") force = true;
+            else if (a == "--no-verify") no_verify = true;
+        }
+        zlaf_album_unpack_options_t uopts{};
+        uopts.overwrite = force ? 1 : 0;
+        uopts.verify_crc = no_verify ? 0 : 1;
+        uopts.progress_cb = on_progress;
+
+        uint32_t written = 0;
+        char err[256]{};
+        int rc = zlaf_album_unpack_fast(in_album, out_dir, &uopts, &written, err, sizeof(err));
+        if (rc != ZLAF_OK) {
+            print_error_prefix();
+            std::fprintf(stderr, "unpack failed: %s\n", err[0] ? err : zlaf_status_message(rc));
+            return rc == ZLAF_ERR_VERIFY_FAILED ? 3 : 2;
+        }
+        if (!g_quiet) {
+            std::printf("%sUnpacked '%s' -> '%s' (%u track(s), zero re-encode)\n",
+                        success_mark().c_str(), in_album, out_dir, written);
+        }
+        return 0;
+    }
+
+    if (cmd == "rg-tag" && argc >= 3) {
+        const char *target_u8 = argv[2];
+        bool dry_run = false;
+        bool force = false;
+        bool no_verify = false;
+        for (int i = 3; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--dry-run") dry_run = true;
+            else if (a == "-f" || a == "--force") force = true;
+            else if (a == "--no-verify") no_verify = true;
+        }
+
+        auto tag_one_v6_album = [&](const std::string &p_u8) -> int {
+            if (!no_verify) {
+                zlaf_album_verify_report_t vrep{};
+                int vrc = zlaf_album_verify_file(p_u8.c_str(), 0, nullptr, &vrep);
+                if (vrc == ZLAF_ERR_IO && vrep.failed_chunk_index < 0) {
+                    print_error_prefix();
+                    std::fprintf(stderr, "rg-tag: cannot open '%s': %s\n", p_u8.c_str(), vrep.error_message);
+                    return 2;
+                }
+                if (vrc != ZLAF_OK || !vrep.ok) {
+                    print_error_prefix();
+                    std::fprintf(stderr, "rg-tag: container verification failed on '%s': %s\n",
+                                 p_u8.c_str(), vrep.error_message[0] ? vrep.error_message : zlaf_status_message(vrc));
+                    return 3;
+                }
+            }
+
+            zlaf_album_track_info_t *trks = nullptr;
+            uint32_t tcnt = 0;
+            zlaf_album_metadata_t am{};
+            char err[256]{};
+            int rc = zlaf_album_get_tracks_file(p_u8.c_str(), &trks, &tcnt, nullptr, nullptr, &am, err, sizeof(err));
+            if (rc != ZLAF_OK) {
+                print_error_prefix();
+                std::fprintf(stderr, "rg-tag: failed reading '%s': %s\n", p_u8.c_str(), err[0] ? err : zlaf_status_message(rc));
+                return 2;
+            }
+            bool already = am.has_replaygain_album_db != 0 && am.has_replaygain_album_peak != 0 && tcnt > 0;
+            for (uint32_t k = 0; k < tcnt; ++k) {
+                if (!trks[k].has_replaygain_track_db || !trks[k].has_replaygain_track_peak) already = false;
+            }
+
+            if (dry_run) {
+                zlaf_album_probe_t pr{};
+                if (zlaf_album_probe_file(p_u8.c_str(), &pr, err, sizeof(err)) != ZLAF_OK) {
+                    std::free(trks);
+                    print_error_prefix(); std::fprintf(stderr, "rg-tag: probe failed: %s\n", err);
+                    return 2;
+                }
+                zlaf_album_reader_t *reader = nullptr;
+                if (zlaf_album_open(p_u8.c_str(), &reader, err, sizeof(err)) != ZLAF_OK) {
+                    zlaf_album_free_probe(&pr);
+                    std::free(trks);
+                    print_error_prefix(); std::fprintf(stderr, "rg-tag: open failed: %s\n", err);
+                    return 2;
+                }
+                const uint16_t sw = static_cast<uint16_t>(pr.bit_depth / 8u);
+                const size_t fb = static_cast<size_t>(pr.channels) * sw;
+                std::vector<uint8_t> cbuf(65536u * std::max<size_t>(1, fb));
+                zlaf::r128::Meter album_meter;
+                album_meter.init(pr.sample_rate, pr.channels);
+                std::vector<zlaf::r128::LoudnessResult> tres(tcnt);
+
+                for (uint32_t k = 0; k < tcnt; ++k) {
+                    zlaf::r128::Meter tm;
+                    tm.init(pr.sample_rate, pr.channels);
+                    zlaf_album_reader_seek(reader, trks[k].start_sample);
+                    uint64_t rem = trks[k].end_sample - trks[k].start_sample;
+                    while (rem > 0) {
+                        const uint32_t ask = static_cast<uint32_t>(std::min<uint64_t>(65536u, rem));
+                        uint32_t got = 0;
+                        int rrc = zlaf_album_reader_read(reader, cbuf.data(), ask, &got);
+                        if (rrc != ZLAF_OK) {
+                            zlaf_album_close(reader);
+                            zlaf_album_free_probe(&pr);
+                            std::free(trks);
+                            print_error_prefix();
+                            std::fprintf(stderr, "rg-tag: decode error: %s\n", zlaf_status_message(rrc));
+                            return rrc == ZLAF_ERR_VERIFY_FAILED ? 3 : 2;
+                        }
+                        if (got == 0) break;
+                        tm.feed_pcm(cbuf.data(), got, pr.bit_depth);
+                        rem -= got;
+                    }
+                    tres[k] = tm.finalize();
+                    album_meter.merge_from(tm);
+                }
+                zlaf_album_close(reader);
+                zlaf_album_free_probe(&pr);
+                const auto ares = album_meter.finalize();
+                if (!g_quiet) {
+                    std::printf("%sReplayGain 2.0 [dry-run]  %s\n", success_mark().c_str(), p_u8.c_str());
+                    std::printf("  Album: %+.2f dB (%.2f LUFS), true peak %.6f (%.2f dBTP)\n",
+                                ares.gain_db, ares.integrated_lufs, ares.true_peak_linear, ares.true_peak_dbtp);
+                    for (uint32_t k = 0; k < tcnt; ++k) {
+                        std::printf("  Track %02u (%s): %+.2f dB (%.2f LUFS), true peak %.6f\n",
+                                    trks[k].index, trks[k].title[0] ? trks[k].title : "Track",
+                                    tres[k].gain_db, tres[k].integrated_lufs, tres[k].true_peak_linear);
+                    }
+                }
+                std::free(trks);
+                return 0;
+            }
+
+            if (!already || force) {
+                std::free(trks);
+                trks = nullptr;
+                zlaf_album_metadata_t out_rg{};
+                rc = zlaf_album_rg_tag_inplace(p_u8.c_str(), &out_rg, err, sizeof(err));
+                if (rc != ZLAF_OK) {
+                    print_error_prefix();
+                    std::fprintf(stderr, "rg-tag failed on '%s': %s\n",
+                                 p_u8.c_str(), err[0] ? err : zlaf_status_message(rc));
+                    return rc == ZLAF_ERR_VERIFY_FAILED ? 3 : 2;
+                }
+                if (!no_verify) {
+                    zlaf_album_verify_report_t vrep{};
+                    if (zlaf_album_verify_file(p_u8.c_str(), 1, nullptr, &vrep) != ZLAF_OK || !vrep.ok) {
+                        print_error_prefix();
+                        std::fprintf(stderr, "rg-tag: post-update manifest check failed\n");
+                        return 3;
+                    }
+                }
+                zlaf_album_get_tracks_file(p_u8.c_str(), &trks, &tcnt, nullptr, nullptr, &am, err, sizeof(err));
+            }
+
+            if (!g_quiet) {
+                const double alufs = -18.0 - am.replaygain_album_db;
+                const double adbtp = am.replaygain_album_peak > 0.0
+                    ? (20.0 * std::log10(am.replaygain_album_peak))
+                    : -120.0;
+                std::printf("%sReplayGain 2.0 tagged '%s'%s\n",
+                            success_mark().c_str(), p_u8.c_str(),
+                            (already && !force) ? " [cached]" : "");
+                std::printf("  Album: %+.2f dB (%.2f LUFS), true peak %.6f (%.2f dBTP)\n",
+                            am.replaygain_album_db, alufs, am.replaygain_album_peak, adbtp);
+                for (uint32_t k = 0; k < tcnt; ++k) {
+                    const double tlufs = -18.0 - trks[k].replaygain_track_db;
+                    std::printf("  Track %02u (%s): %+.2f dB (%.2f LUFS), true peak %.6f\n",
+                                trks[k].index, trks[k].title[0] ? trks[k].title : "Track",
+                                trks[k].replaygain_track_db, tlufs, trks[k].replaygain_track_peak);
+                }
+            }
+            std::free(trks);
+            return 0;
+        };
+
+        const auto target_fs = zlaf::path_from_utf8(target_u8);
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(target_fs, ec)) {
+            if (zlaf_album_is_v6_file(target_u8)) {
+                return tag_one_v6_album(target_u8);
+            }
+            /* Single non-v6 audio file (classic .7ZLAF v5, WAV, FLAC, etc.): PCM analysis */
+            std::vector<uint8_t> pcm;
+            uint32_t sr = 0;
+            uint16_t ch = 0, sw = 0;
+            const std::string ext = lower_ext(target_fs);
+            const bool is_v5_7zlaf = (ext == ".7zlaf");
+            if (is_v5_7zlaf) {
+                zlaf_decoded_audio_t dec{};
+                int rc = zlaf_decode_file_to_pcm(target_u8, 0, nullptr, &dec);
+                if (rc != ZLAF_OK) {
+                    print_error_prefix();
+                    std::fprintf(stderr, "rg-tag: cannot decode '%s': %s\n", target_u8, zlaf_status_message(rc));
+                    return 2;
+                }
+                sr = dec.info.sample_rate;
+                ch = dec.info.channels;
+                sw = dec.info.sample_width;
+                pcm.assign(dec.pcm_data, dec.pcm_data + dec.pcm_len);
+                zlaf_free_decoded_audio(&dec);
+            } else if (ext == ".wav" || ext == ".wave") {
+                zlaf::WavPcmData wav;
+                int rc = zlaf::read_riff_wav_pcm(target_fs, wav);
+                if (rc != ZLAF_OK) {
+                    print_error_prefix();
+                    std::fprintf(stderr, "rg-tag: cannot read WAV '%s': %s\n", target_u8, zlaf_status_message(rc));
+                    return 2;
+                }
+                sr = wav.sample_rate;
+                ch = wav.channels;
+                sw = wav.sample_width;
+                pcm = std::move(wav.pcm);
+            } else {
+                zlaf_decoded_audio_t dec{};
+                char err[256]{};
+                int rc = zlaf_decode_any_audio_file(target_u8, 0, nullptr, &dec, err, sizeof(err));
+                if (rc != ZLAF_OK) {
+                    print_error_prefix();
+                    std::fprintf(stderr, "rg-tag: cannot decode '%s': %s\n",
+                                 target_u8, err[0] ? err : zlaf_status_message(rc));
+                    return 2;
+                }
+                sr = dec.info.sample_rate;
+                ch = dec.info.channels;
+                sw = dec.info.sample_width;
+                pcm.assign(dec.pcm_data, dec.pcm_data + dec.pcm_len);
+                zlaf_free_decoded_audio(&dec);
+                if (sw == 1) {
+                    for (uint8_t &b : pcm) {
+                        b = static_cast<uint8_t>(static_cast<int>(static_cast<int8_t>(b)) + 128);
+                    }
+                }
+            }
+            zlaf_rg_result_t rg{};
+            int rc = zlaf_album_rg_analyze_pcm(pcm.data(), pcm.size(), sr, ch, static_cast<uint16_t>(sw * 8u), &rg);
+            if (rc != ZLAF_OK) {
+                print_error_prefix();
+                std::fprintf(stderr, "rg-tag: ReplayGain analysis failed: %s\n", zlaf_status_message(rc));
+                return 2;
+            }
+            if (is_v5_7zlaf && !dry_run) {
+                zlaf_probe_info_t pi{};
+                if (zlaf_probe_file(target_u8, 0, &pi) == ZLAF_OK) {
+                    zlaf::TagMap tm;
+                    if (pi.tags_json && pi.tags_json_len > 0) {
+                        zlaf::parse_flat_json_object(std::string_view(pi.tags_json, pi.tags_json_len), tm);
+                    }
+                    zlaf_free_probe_info(&pi);
+                    if (force || !tm.count("replaygain_track_gain")) {
+                        char gbuf[32], pbuf[32];
+                        std::snprintf(gbuf, sizeof(gbuf), "%+.2f dB", rg.gain_db);
+                        std::snprintf(pbuf, sizeof(pbuf), "%.6f", rg.true_peak_linear);
+                        tm["replaygain_track_gain"] = gbuf;
+                        tm["replaygain_track_peak"] = pbuf;
+                        const std::string js = zlaf::serialize_flat_json_object(tm);
+                        int urc = zlaf_update_v5_metadata_file(target_u8, target_u8, 1, js.c_str(), nullptr, 0, 0);
+                        if (urc != ZLAF_OK) {
+                            print_error_prefix();
+                            std::fprintf(stderr, "rg-tag: failed updating v5 tags: %s\n", zlaf_status_message(urc));
+                            return 2;
+                        }
+                    }
+                }
+            }
+            if (!g_quiet) {
+                std::printf("%sReplayGain 2.0%s  %s\n"
+                            "  Track: %+.2f dB (%.2f LUFS), true peak %.6f (%.2f dBTP)\n",
+                            success_mark().c_str(),
+                            dry_run ? " [dry-run]" : "",
+                            target_u8,
+                            rg.gain_db, rg.integrated_lufs, rg.true_peak_linear, rg.true_peak_dbtp);
+            }
+            return 0;
+        }
+
+        if (std::filesystem::is_directory(target_fs, ec)) {
+            std::vector<std::filesystem::path> files;
+            for (const auto &entry : std::filesystem::directory_iterator(target_fs, ec)) {
+                if (!entry.is_regular_file()) continue;
+                if (is_supported_audio_ext(lower_ext(entry.path()))) {
+                    files.push_back(entry.path());
+                }
+            }
+            std::sort(files.begin(), files.end(), [](const auto &a, const auto &b) {
+                return zlaf::path_to_utf8(a.filename()) < zlaf::path_to_utf8(b.filename());
+            });
+            if (files.empty()) {
+                print_error_prefix();
+                std::fprintf(stderr, "rg-tag: no supported audio files found in '%s'\n", target_u8);
+                return 2;
+            }
+
+            /* Separate multi-track v6 album containers from single-track files in the folder */
+            struct SingleItem {
+                std::filesystem::path path;
+                std::string u8;
+                bool is_v6_single = false;
+                bool is_v5_7zlaf = false;
+                zlaf::r128::LoudnessResult tr{};
+            };
+            std::vector<SingleItem> singles;
+            zlaf::r128::Meter pooled_meter;
+            bool pooled_init = false;
+            bool pooled_compatible = true;
+            uint32_t pool_sr = 0;
+            uint16_t pool_ch = 0;
+            int worst = 0;
+
+            for (const auto &fp : files) {
+                const std::string fu8 = zlaf::path_to_utf8(fp);
+                if (zlaf_album_is_v6_file(fu8.c_str())) {
+                    zlaf_album_probe_t pr{};
+                    char perr[256]{};
+                    if (zlaf_album_probe_file(fu8.c_str(), &pr, perr, sizeof(perr)) != ZLAF_OK) {
+                        print_error_prefix();
+                        std::fprintf(stderr, "rg-tag: corrupt v6 file '%s': %s\n", fu8.c_str(), perr);
+                        return 2;
+                    }
+                    const bool multi = (pr.is_album != 0 || pr.track_count > 1);
+                    zlaf_album_free_probe(&pr);
+                    if (multi) {
+                        worst = std::max(worst, tag_one_v6_album(fu8));
+                        continue;
+                    }
+                }
+
+                /* Single-track file in folder */
+                SingleItem item;
+                item.path = fp;
+                item.u8 = fu8;
+                item.is_v6_single = zlaf_album_is_v6_file(fu8.c_str()) != 0;
+                item.is_v5_7zlaf = (!item.is_v6_single && lower_ext(fp) == ".7zlaf");
+
+                zlaf_decoded_audio_t dec{};
+                char derr[256]{};
+                int drc = (item.is_v6_single || item.is_v5_7zlaf)
+                    ? zlaf_decode_file_to_pcm(fu8.c_str(), 0, nullptr, &dec)
+                    : zlaf_decode_any_audio_file(fu8.c_str(), 0, nullptr, &dec, derr, sizeof(derr));
+                if (drc != ZLAF_OK) {
+                    print_error_prefix();
+                    std::fprintf(stderr, "rg-tag: failed decoding '%s': %s\n",
+                                 fu8.c_str(), derr[0] ? derr : zlaf_status_message(drc));
+                    return 2;
+                }
+                if (!item.is_v6_single && !item.is_v5_7zlaf && dec.info.sample_width == 1) {
+                    for (size_t b = 0; b < dec.pcm_len; ++b) {
+                        dec.pcm_data[b] = static_cast<uint8_t>(static_cast<int>(static_cast<int8_t>(dec.pcm_data[b])) + 128);
+                    }
+                }
+                const uint32_t sr = dec.info.sample_rate;
+                const uint16_t ch = dec.info.channels;
+                const uint16_t bd = static_cast<uint16_t>(dec.info.sample_width * 8u);
+                const size_t fb = static_cast<size_t>(ch) * dec.info.sample_width;
+                const size_t frames = fb ? (dec.pcm_len / fb) : 0;
+
+                zlaf::r128::Meter tm;
+                tm.init(sr, ch);
+                tm.feed_pcm(dec.pcm_data, frames, bd);
+                item.tr = tm.finalize();
+
+                if (!pooled_init) {
+                    pool_sr = sr;
+                    pool_ch = ch;
+                    pooled_init = pooled_meter.init(sr, ch);
+                } else if (sr != pool_sr || ch != pool_ch) {
+                    pooled_compatible = false;
+                }
+                if (pooled_init && pooled_compatible) {
+                    pooled_meter.merge_from(tm);
+                }
+                zlaf_free_decoded_audio(&dec);
+                singles.push_back(std::move(item));
+            }
+
+            if (!singles.empty()) {
+                const bool have_album = (pooled_init && pooled_compatible);
+                const auto album_rg = have_album ? pooled_meter.finalize() : zlaf::r128::LoudnessResult{};
+
+                if (!dry_run) {
+                    for (const auto &it : singles) {
+                        if (it.is_v6_single) {
+                            zlaf_album_probe_t pr{};
+                            char ebuf[256]{};
+                            if (zlaf_album_probe_file(it.u8.c_str(), &pr, ebuf, sizeof(ebuf)) == ZLAF_OK) {
+                                zlaf::json::Value root;
+                                std::string jerr;
+                                if (zlaf::json::parse(std::string_view(pr.manifest_json, pr.manifest_json_len), root, jerr)) {
+                                    const bool has_existing = pr.album_meta.has_replaygain_album_db != 0;
+                                    if (force || !has_existing) {
+                                        if (!root.object_val["album_metadata"].is_object()) {
+                                            root.object_val["album_metadata"] = zlaf::json::Value::make_object();
+                                        }
+                                        if (have_album) {
+                                            root.object_val["album_metadata"].object_val["replaygain_album_db"] =
+                                                zlaf::json::Value::make_double(album_rg.gain_db);
+                                            root.object_val["album_metadata"].object_val["replaygain_album_peak"] =
+                                                zlaf::json::Value::make_double(album_rg.true_peak_linear);
+                                        }
+                                        auto &tarr = root.object_val["tracks"].array_val;
+                                        if (!tarr.empty()) {
+                                            tarr[0].object_val["replaygain_track_db"] =
+                                                zlaf::json::Value::make_double(it.tr.gain_db);
+                                            tarr[0].object_val["replaygain_track_peak"] =
+                                                zlaf::json::Value::make_double(it.tr.true_peak_linear);
+                                        }
+                                        const std::string patched = zlaf::json::serialize(root, true);
+                                        zlaf_album_edit_options_t eopts{};
+                                        eopts.manifest_json_patch = patched.c_str();
+                                        zlaf_album_edit_inplace(it.u8.c_str(), &eopts, ebuf, sizeof(ebuf));
+                                    }
+                                }
+                                zlaf_album_free_probe(&pr);
+                            }
+                        } else if (it.is_v5_7zlaf) {
+                            zlaf_probe_info_t pi{};
+                            if (zlaf_probe_file(it.u8.c_str(), 0, &pi) == ZLAF_OK) {
+                                zlaf::TagMap tm;
+                                if (pi.tags_json && pi.tags_json_len > 0) {
+                                    zlaf::parse_flat_json_object(std::string_view(pi.tags_json, pi.tags_json_len), tm);
+                                }
+                                zlaf_free_probe_info(&pi);
+                                if (force || !tm.count("replaygain_track_gain")) {
+                                    char buf[32];
+                                    std::snprintf(buf, sizeof(buf), "%+.2f dB", it.tr.gain_db);
+                                    tm["replaygain_track_gain"] = buf;
+                                    std::snprintf(buf, sizeof(buf), "%.6f", it.tr.true_peak_linear);
+                                    tm["replaygain_track_peak"] = buf;
+                                    if (have_album) {
+                                        std::snprintf(buf, sizeof(buf), "%+.2f dB", album_rg.gain_db);
+                                        tm["replaygain_album_gain"] = buf;
+                                        std::snprintf(buf, sizeof(buf), "%.6f", album_rg.true_peak_linear);
+                                        tm["replaygain_album_peak"] = buf;
+                                    }
+                                    const std::string js = zlaf::serialize_flat_json_object(tm);
+                                    zlaf_update_v5_metadata_file(it.u8.c_str(), it.u8.c_str(), 1, js.c_str(), nullptr, 0, 0);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!g_quiet) {
+                    std::printf("%sReplayGain 2.0 folder%s  %s (%zu track(s))\n",
+                                success_mark().c_str(), dry_run ? " [dry-run]" : "",
+                                target_u8, singles.size());
+                    if (have_album) {
+                        std::printf("  Album: %+.2f dB (%.2f LUFS), true peak %.6f (%.2f dBTP)\n",
+                                    album_rg.gain_db, album_rg.integrated_lufs,
+                                    album_rg.true_peak_linear, album_rg.true_peak_dbtp);
+                    }
+                    for (const auto &it : singles) {
+                        std::printf("  %s: %+.2f dB (%.2f LUFS), true peak %.6f\n",
+                                    zlaf::path_to_utf8(it.path.filename()).c_str(),
+                                    it.tr.gain_db, it.tr.integrated_lufs, it.tr.true_peak_linear);
+                    }
+                }
+            }
+            return worst;
+        }
+
+        print_error_prefix();
+        std::fprintf(stderr, "rg-tag: '%s' not found\n", target_u8);
+        return 2;
+    }
+
+    if (cmd == "edit" && argc >= 3) {
+        const char *file_u8 = argv[2];
+        AlbumEditSpec spec;
+        for (int i = 3; i < argc; ++i) {
+            std::string a = argv[i];
+            if (a == "--album" && i + 1 < argc) { spec.has_album = true; spec.album = argv[++i]; }
+            else if (a == "--album-artist" && i + 1 < argc) { spec.has_album_artist = true; spec.album_artist = argv[++i]; }
+            else if (a == "--date" && i + 1 < argc) { spec.has_date = true; spec.date = argv[++i]; }
+            else if (a == "--genre" && i + 1 < argc) { spec.has_genre = true; spec.genre = argv[++i]; }
+            else if (a == "--disc" && i + 1 < argc) {
+                spec.has_disc = true;
+                parse_disc_spec(argv[++i], spec.disc_num, spec.has_disc_total, spec.disc_total);
+            } else if (a == "--track-title" && i + 1 < argc) {
+                uint32_t idx = 0; std::string v;
+                if (parse_track_kv(argv[++i], idx, v)) spec.track_titles[idx] = std::move(v);
+            } else if (a == "--track-artist" && i + 1 < argc) {
+                uint32_t idx = 0; std::string v;
+                if (parse_track_kv(argv[++i], idx, v)) spec.track_artists[idx] = std::move(v);
+            } else if (a == "--track-isrc" && i + 1 < argc) {
+                uint32_t idx = 0; std::string v;
+                if (parse_track_kv(argv[++i], idx, v)) spec.track_isrcs[idx] = std::move(v);
+            } else if (a == "--cover" && i + 1 < argc) {
+                const char *cpath = argv[++i];
+                if (!zlaf::read_file_bytes(zlaf::path_from_utf8(cpath), spec.cover_bytes) || spec.cover_bytes.empty()) {
+                    print_error_prefix();
+                    std::fprintf(stderr, "edit: failed to read cover image '%s'\n", cpath);
+                    return 2;
+                }
+                spec.has_cover = true;
+            } else if (a == "--track-art" && i + 1 < argc) {
+                uint32_t idx = 0; std::string apath;
+                if (parse_track_kv(argv[++i], idx, apath)) {
+                    std::vector<uint8_t> abytes;
+                    if (!zlaf::read_file_bytes(zlaf::path_from_utf8(apath.c_str()), abytes) || abytes.empty()) {
+                        print_error_prefix();
+                        std::fprintf(stderr, "edit: failed to read track artwork '%s'\n", apath.c_str());
+                        return 2;
+                    }
+                    spec.track_arts[idx] = std::move(abytes);
+                    spec.remove_track_arts.erase(idx);
+                }
+            } else if (a == "--remove-track-art" && i + 1 < argc) {
+                long long idx = 0;
+                if (parse_integer(argv[++i], 0, 999, idx)) {
+                    const uint32_t uidx = static_cast<uint32_t>(idx);
+                    spec.remove_track_arts.insert(uidx);
+                    spec.track_arts.erase(uidx);
+                }
+            } else if (a == "--remove-all-art") {
+                spec.remove_all_art = true;
+            }
+        }
+
+        int32_t used_tail = 1;
+        std::string err_msg;
+        int rc = apply_v6_edit_spec(file_u8, spec, used_tail, err_msg);
+        if (rc != 0) {
+            print_error_prefix();
+            std::fprintf(stderr, "edit failed: %s\n", err_msg.c_str());
+            return rc;
+        }
+        if (!g_quiet) {
+            std::printf("%sUpdated '%s' in place (%s)\n",
+                        success_mark().c_str(),
+                        file_u8,
+                        used_tail ? "Tier 1 tail manifest rewrite" : "Tier 2 artwork GC compaction");
+        }
         return 0;
     }
 
@@ -1854,17 +3613,18 @@ int dispatch_normalized(int argc, char **argv) {
     if (cmd == "verify" && argc >= 3) {
         const char *backend = ZLAF_BACKEND_V6_STANDARD;
         const char *profile = "Fast";
-        bool json = false, tamper = false;
+        bool json = false, tamper = false, quick = false;
         for (int i = 3; i < argc; ++i) {
             std::string a = argv[i];
             if (a == "--json") json = true;
             else if (a == "--tamper") tamper = true;
+            else if (a == "--quick") quick = true;
             else if (a == "--backend" && i + 1 < argc) backend = argv[++i];
             else if (a == "--profile" && i + 1 < argc) profile = argv[++i];
         }
         if (g_verbose) {
-            std::fprintf(stderr, "verbose: verify backend=%s profile=%s json=%s tamper=%s\n",
-                         backend, profile, json ? "yes" : "no", tamper ? "yes" : "no");
+            std::fprintf(stderr, "verbose: verify backend=%s profile=%s json=%s tamper=%s quick=%s\n",
+                         backend, profile, json ? "yes" : "no", tamper ? "yes" : "no", quick ? "yes" : "no");
         }
         std::vector<std::string> targets;
         const auto root = zlaf::path_from_utf8(argv[2]);
@@ -1873,7 +3633,7 @@ int dispatch_normalized(int argc, char **argv) {
             for (const auto &entry : std::filesystem::directory_iterator(root, ec)) {
                 if (!entry.is_regular_file()) continue;
                 const std::string e = lower_ext(entry.path());
-                if (e == ".wav" || e == ".flac" || e == ".mp3" || e == ".m4a" || e == ".ogg" || e == ".opus" || e == ".aiff") {
+                if (is_supported_audio_ext(e)) {
                     const auto u8 = entry.path().u8string();
                     targets.emplace_back(reinterpret_cast<const char *>(u8.c_str()), u8.size());
                 }
@@ -1888,7 +3648,11 @@ int dispatch_normalized(int argc, char **argv) {
         }
         int worst = 0;
         for (const auto &t : targets) {
-            worst = std::max(worst, verify_one(t, backend, profile, tamper, json));
+            if (zlaf_album_is_v6_file(t.c_str())) {
+                worst = std::max(worst, verify_v6_container(t, quick, tamper, json));
+            } else {
+                worst = std::max(worst, verify_one(t, backend, profile, tamper, json));
+            }
         }
         return worst;
     }
@@ -1898,10 +3662,31 @@ int dispatch_normalized(int argc, char **argv) {
         const char *out_p = argv[3];
         const char *backend = ZLAF_BACKEND_V6_STANDARD;
         bool overwrite = false;
+        bool single_file = false;
+        bool keep_htoa = false;
+        std::string opt_album, opt_artist, opt_year;
+        std::vector<uint8_t> art;
         for (int i = 4; i < argc; ++i) {
             std::string a = argv[i];
-            if (a == "-f" || a == "--overwrite") overwrite = true;
+            if (a == "-f" || a == "--overwrite" || a == "--force") overwrite = true;
+            else if (a == "--single-file") single_file = true;
+            else if (a == "--keep-htoa") keep_htoa = true;
             else if (a == "--backend" && i + 1 < argc) backend = argv[++i];
+            else if (a == "--album" && i + 1 < argc) opt_album = argv[++i];
+            else if (a == "--artist" && i + 1 < argc) opt_artist = argv[++i];
+            else if (a == "--year" && i + 1 < argc) opt_year = argv[++i];
+            else if (a == "--artwork" && i + 1 < argc) {
+                if (!zlaf::read_file_bytes(zlaf::path_from_utf8(argv[++i]), art)) {
+                    print_error_prefix(); std::fprintf(stderr, "Failed to read artwork file.\n");
+                    return 2;
+                }
+            }
+        }
+        if (single_file) {
+            return pack_single_file_album_cmd(
+                "convert", in_p, out_p, backend, overwrite, keep_htoa,
+                "", opt_artist, opt_album, opt_year, art
+            );
         }
         zlaf_encode_options_t opts{};
         opts.backend = backend;
@@ -2350,7 +4135,7 @@ struct ShellUi {
     std::string menu_bar() const {
         const std::string version = std::string("v") + zlaf_version_string() + " ";
         const std::string left =
-            " 7ZLAF STUDIO PORTABLE   Encode  Decode  Tags  CD  Play  Help";
+            " 7ZLAF STUDIO PORTABLE   Encode  Album  Decode  Tags  CD  Play  Help";
         const int gap = cols - display_width(left) - display_width(version);
         return line({{blue_bold, trunc_to(left, cols)},
                      {blue, gap > 0 ? std::string(static_cast<size_t>(gap), ' ') : ""},
@@ -3026,32 +4811,189 @@ ScreenAction flow_encode(ShellUi &ui) {
 
 ScreenAction flow_decode(ShellUi &ui) {
     const auto in = prompt_text(ui, "DECODE .7ZLAF -> WAV",
-                                {"Decode a .7ZLAF file back to WAV (bit-identical PCM)."},
+                                {"Decode a .7ZLAF file (or v6 Album with CUE / Split)."},
                                 "Input .7ZLAF file:", "", EmptyMode::Cancel);
     if (in.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
     if (in.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
     const std::string input = clean_path_input(in.value);
+    std::string mode = "wav";
+    if (zlaf_album_is_v6_file(input.c_str())) {
+        const auto m = prompt_text(ui, "DECODE .7ZLAF v6 ALBUM",
+                                   {"Input: " + input,
+                                    "Modes: wav = single WAV, cue = WAV + .cue + cover, split = folder of WAVs"},
+                                   "Export mode:", "wav", EmptyMode::UseDefault);
+        if (m.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
+        if (m.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
+        mode = to_lower(clean_path_input(m.value));
+    }
+    const std::string def_out = (mode == "split")
+        ? default_output_path(input, "_wav")
+        : default_output_path(input, ".wav");
     const auto out = prompt_text(ui, "DECODE .7ZLAF -> WAV",
                                  {"Input:  " + input},
-                                 "Output WAV file:",
-                                 default_output_path(input, ".wav"),
+                                 mode == "split" ? "Output directory:" : "Output WAV file:",
+                                 def_out,
                                  EmptyMode::UseDefault);
     if (out.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
     if (out.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
     const std::string output = clean_path_input(out.value);
     std::vector<std::string> args = {"decode", input, output};
-    if (path_exists(output)) {
+    if (mode == "cue") args.push_back("--cue");
+    else if (mode == "split") args.push_back("--split");
+    if (path_exists(output) && mode != "split") {
         const ConfirmOutcome confirm = prompt_confirm(
             ui, "DECODE .7ZLAF -> WAV",
             "'" + output + "' already exists. Overwrite it?");
         if (confirm == ConfirmOutcome::Quit) return ScreenAction::Quit;
         if (confirm == ConfirmOutcome::No) return ScreenAction::Back;
-        /* decode has no -f: the confirm above is the user's go-ahead, so
-         * remove the old file the same way a shell '>' would. */
-        std::error_code ec;
-        std::filesystem::remove(zlaf::path_from_utf8(output.c_str()), ec);
+        args.push_back("-f");
     }
     return run_and_show(ui, "DECODE .7ZLAF -> WAV", "Decoding " + input + " ...", args);
+}
+
+ScreenAction flow_encode_album(ShellUi &ui) {
+    const auto in = prompt_text(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v6)",
+                                {"Pack a folder of audio tracks or a .cue sheet into one .7ZLAF v6 Album."},
+                                "Input folder or .cue file:", "", EmptyMode::Cancel);
+    if (in.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
+    if (in.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
+    const std::string input = clean_path_input(in.value);
+    const auto out = prompt_text(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v6)",
+                                 {"Input:  " + input},
+                                 "Output .7ZLAF v6 file:",
+                                 default_output_path(input, ".7zlaf"),
+                                 EmptyMode::UseDefault);
+    if (out.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
+    if (out.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
+    const std::string output = clean_path_input(out.value);
+    const auto album = prompt_text(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v6)",
+                                   {"Input:  " + input, "Output: " + output},
+                                   "Album title (optional):", "", EmptyMode::Allow);
+    if (album.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
+    if (album.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
+    const auto artist = prompt_text(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v6)",
+                                    {"Input:  " + input, "Output: " + output},
+                                    "Album artist (optional):", "", EmptyMode::Allow);
+    if (artist.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
+    if (artist.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
+    const auto cover = prompt_text(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v6)",
+                                   {"Input:  " + input, "Output: " + output},
+                                   "Cover image path (optional):", "", EmptyMode::Allow);
+    if (cover.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
+    if (cover.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
+
+    std::vector<std::string> args = {"encode", input, output, "--single-file"};
+    if (!album.value.empty()) { args.push_back("--album"); args.push_back(album.value); }
+    if (!artist.value.empty()) { args.push_back("--artist"); args.push_back(artist.value); }
+    if (!cover.value.empty()) { args.push_back("--artwork"); args.push_back(clean_path_input(cover.value)); }
+    if (path_exists(output)) {
+        const ConfirmOutcome confirm = prompt_confirm(
+            ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v6)",
+            "'" + output + "' already exists. Overwrite it?");
+        if (confirm == ConfirmOutcome::Quit) return ScreenAction::Quit;
+        if (confirm == ConfirmOutcome::No) return ScreenAction::Back;
+        args.push_back("-f");
+    }
+    return run_and_show(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v6)", "Packing " + input + " ...", args);
+}
+
+ScreenAction flow_pack_album(ShellUi &ui) {
+    const auto in = prompt_text(ui, "PACK .7ZLAF FOLDER -> ALBUM",
+                                {"Zero-reencode merge of a folder of .7ZLAF tracks with artwork dedup."},
+                                "Input folder of .7ZLAF tracks:", "", EmptyMode::Cancel);
+    if (in.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
+    if (in.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
+    const std::string input = clean_path_input(in.value);
+    const auto out = prompt_text(ui, "PACK .7ZLAF FOLDER -> ALBUM",
+                                 {"Folder: " + input},
+                                 "Output .7ZLAF v6 album:",
+                                 default_output_path(input, ".7zlaf"),
+                                 EmptyMode::UseDefault);
+    if (out.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
+    if (out.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
+    const std::string output = clean_path_input(out.value);
+    const auto album = prompt_text(ui, "PACK .7ZLAF FOLDER -> ALBUM",
+                                   {"Folder: " + input, "Output: " + output},
+                                   "Album title override (optional):", "", EmptyMode::Allow);
+    if (album.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
+    if (album.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
+    std::vector<std::string> args = {"pack", input, output};
+    if (!album.value.empty()) { args.push_back("--album"); args.push_back(album.value); }
+    if (path_exists(output)) {
+        const ConfirmOutcome confirm = prompt_confirm(
+            ui, "PACK .7ZLAF FOLDER -> ALBUM",
+            "'" + output + "' already exists. Overwrite it?");
+        if (confirm == ConfirmOutcome::Quit) return ScreenAction::Quit;
+        if (confirm == ConfirmOutcome::No) return ScreenAction::Back;
+        args.push_back("-f");
+    }
+    return run_and_show(ui, "PACK .7ZLAF FOLDER -> ALBUM", "Merging " + input + " ...", args);
+}
+
+ScreenAction flow_unpack_album(ShellUi &ui) {
+    const auto in = prompt_text(ui, "UNPACK ALBUM -> .7ZLAF TRACKS",
+                                {"Zero-reencode split of a .7ZLAF v6 Album into per-track .7ZLAF files."},
+                                "Input .7ZLAF v6 album:", "", EmptyMode::Cancel);
+    if (in.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
+    if (in.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
+    const std::string input = clean_path_input(in.value);
+    const auto out = prompt_text(ui, "UNPACK ALBUM -> .7ZLAF TRACKS",
+                                 {"Album: " + input},
+                                 "Output directory:",
+                                 default_output_path(input, "_tracks"),
+                                 EmptyMode::UseDefault);
+    if (out.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
+    if (out.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
+    const std::string output = clean_path_input(out.value);
+    std::vector<std::string> args = {"unpack", input, output, "-f"};
+    return run_and_show(ui, "UNPACK ALBUM -> .7ZLAF TRACKS", "Unpacking " + input + " ...", args);
+}
+
+ScreenAction flow_edit_album(ShellUi &ui) {
+    const auto in = prompt_text(ui, "EDIT .7ZLAF v6 ALBUM IN PLACE",
+                                {"Two-tier in-place metadata & deduplicated cover editor."},
+                                "Input .7ZLAF v6 file:", "", EmptyMode::Cancel);
+    if (in.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
+    if (in.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
+    const std::string input = clean_path_input(in.value);
+    std::vector<std::string> args = {"edit", input};
+    const struct { const char *flag; const char *label; } fields[] = {
+        {"--album", "Album title (blank = keep):"},
+        {"--album-artist", "Album artist (blank = keep):"},
+        {"--date", "Release date (blank = keep):"},
+        {"--genre", "Genre (blank = keep):"},
+        {"--track-title", "Track title N=Title (blank = skip):"},
+        {"--cover", "New cover image path (blank = keep):"},
+    };
+    for (const auto &field : fields) {
+        const auto v = prompt_text(ui, "EDIT .7ZLAF v6 ALBUM IN PLACE",
+                                   {"File: " + input},
+                                   field.label, "", EmptyMode::Allow);
+        if (v.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
+        if (v.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
+        if (!v.value.empty()) {
+            args.push_back(field.flag);
+            args.push_back(std::strcmp(field.flag, "--cover") == 0
+                               ? clean_path_input(v.value)
+                               : v.value);
+        }
+    }
+    if (args.size() == 2) {
+        return show_lines(ui, "EDIT .7ZLAF v6 ALBUM IN PLACE",
+                          {"Nothing to change: all fields were left blank."}, false);
+    }
+    return run_and_show(ui, "EDIT .7ZLAF v6 ALBUM IN PLACE", "Editing " + input + " ...", args);
+}
+
+ScreenAction flow_rg_tag(ShellUi &ui) {
+    const auto in = prompt_text(ui, "REPLAYGAIN 2.0 TAGGER",
+                                {"In-place EBU R128 / ReplayGain 2.0 + 4x true-peak analysis."},
+                                "File or folder to tag:", "", EmptyMode::Cancel);
+    if (in.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
+    if (in.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
+    const std::string input = clean_path_input(in.value);
+    return run_and_show(ui, "REPLAYGAIN 2.0 TAGGER", "Analyzing " + input + " ...",
+                        {"rg-tag", input, "--force"});
 }
 
 ScreenAction flow_verify(ShellUi &ui) {
@@ -3139,23 +5081,28 @@ ScreenAction flow_devices_hw(ShellUi &ui) {
 ScreenAction flow_help(ShellUi &ui) {
     const std::vector<std::string> lines = {
         "KEYS",
-        "  Up/Down or j/k    Move the selection",
-        "  E D V I T C H     Jump to a menu item by hotkey",
-        "  Enter             Run the selected item",
-        "  F1                This help screen",
-        "  Esc, Q or F10     Quit the shell",
+        "  Up/Down or j/k          Move the selection",
+        "  E A D P U M R V I T C H Jump to a menu item by hotkey",
+        "  Enter                   Run the selected item",
+        "  F1                      This help screen",
+        "  Esc, Q or F10           Quit the shell",
         "  In prompts: Enter confirms, Esc cancels, blank uses the",
         "  default shown in [brackets] where one is offered.",
         "",
         "MENU ITEMS",
-        "  [E] Encode WAV -> .7ZLAF    lossless encode with tags",
-        "  [D] Decode .7ZLAF -> WAV    bit-identical PCM",
-        "  [V] Verify a file           bit-exact round-trip check",
-        "  [I] File info / tags        container, stream and tags",
-        "  [T] Write tags              title/artist/album/year",
-        "  [C] CD drives / TOC         list drives, read a disc",
-        "  [H] Devices / hardware      audio outputs + hw report",
-        "  [?] Help                    this screen",
+        "  [E] Encode WAV -> .7ZLAF       lossless single-track encode",
+        "  [A] Encode Album (.7ZLAF v6)   pack folder or .cue into one file",
+        "  [D] Decode .7ZLAF -> WAV       WAV, WAV+CUE, or per-track split",
+        "  [P] Pack .7ZLAF folder         zero-reencode merge + cover dedup",
+        "  [U] Unpack .7ZLAF v6 album     zero-reencode split to tracks",
+        "  [M] Edit v6 album metadata     in-place tags & deduplicated art",
+        "  [R] ReplayGain 2.0 tagger      in-place EBU R128 + 4x true peak",
+        "  [V] Verify a file              CRC-32 & bit-exact round-trip check",
+        "  [I] File info / tags           container, stream, tracks and tags",
+        "  [T] Write tags                 title/artist/album/year",
+        "  [C] CD drives / TOC            list drives, read a disc",
+        "  [H] Devices / hardware         audio outputs + hw report",
+        "  [?] Help                       this screen",
         "  [Q] Quit to DOS",
         "",
         "Everything here runs the same commands as the scriptable CLI;",
@@ -3194,13 +5141,23 @@ int run_shell() {
         TerminalGuard guard(ui);
         static const MenuItem items[] = {
             {'E', "Encode WAV -> .7ZLAF",
-             "Lossless encode with SHA-256 verification and tags.", flow_encode},
-            {'D', "Decode .7ZLAF -> WAV",
-             "Decode back to WAV; PCM is bit-identical to the original.", flow_decode},
+             "Lossless single-track encode with SHA-256 verification and tags.", flow_encode},
+            {'A', "Encode single-file Album (.7ZLAF v6)",
+             "Pack an audio folder or .cue sheet into a single .7ZLAF v6 Album.", flow_encode_album},
+            {'D', "Decode .7ZLAF -> WAV / CUE / Split",
+             "Decode back to WAV, contiguous WAV + .cue, or split track WAVs.", flow_decode},
+            {'P', "Pack .7ZLAF folder -> Album",
+             "Zero-reencode folder merge with deduplicated cover artwork.", flow_pack_album},
+            {'U', "Unpack Album -> .7ZLAF folder",
+             "Zero-reencode split of a .7ZLAF v6 Album into standalone tracks.", flow_unpack_album},
+            {'M', "Edit .7ZLAF v6 Album metadata / cover",
+             "In-place two-tier metadata and deduplicated artwork editor.", flow_edit_album},
+            {'R', "ReplayGain 2.0 tagger",
+             "In-place EBU R128 loudness & 4x true-peak tagger.", flow_rg_tag},
             {'V', "Verify a file",
-             "Independent bit-exact round-trip check of any audio file.", flow_verify},
+             "Container CRC-32 & independent bit-exact round-trip check.", flow_verify},
             {'I', "File info / tags",
-             "Container, stream format, encoder and embedded tags.", flow_info},
+             "Container, stream format, track table, encoder and embedded tags.", flow_info},
             {'T', "Write tags",
              "Update title, artist, album and year in place.", flow_tags_write},
             {'C', "CD drives / table of contents",

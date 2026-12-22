@@ -19,10 +19,12 @@ import unittest
 import wave
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-CLI = REPO_ROOT / "build" / ("7zlaf-cli.exe" if os.name == "nt" else "7zlaf-cli")
+_DEFAULT_CLI = REPO_ROOT / "build" / ("7zlaf-cli.exe" if os.name == "nt" else "7zlaf-cli")
+CLI = Path(os.environ.get("ZLAF_CLI_BIN", str(_DEFAULT_CLI)))
 
 COMMANDS = [
-    "budget", "info", "encode", "decode", "tags-read", "tags-write",
+    "budget", "info", "encode", "decode", "pack", "unpack", "rg-tag", "edit",
+    "tags-read", "tags-write",
     "devices", "spectrum", "play", "cd-drives", "cd-toc", "cd-rip",
     "hwinfo", "convert", "benchmark", "verify", "shell", "completion", "version",
     "licenses", "--headless-playback-test",
@@ -90,6 +92,17 @@ class CliUsabilityTests(unittest.TestCase):
             (["info"], "requires 1 argument"),
             (["completion", "tcsh"], "bash, zsh, fish, powershell"),
             (["--headless-playback-test", "a.7zlaf", "--sink", "void"], "null, default"),
+            (["pack", "in_dir"], "requires 2 argument"),
+            (["pack", "in_dir", "out.7zlaf", "--bogus"], "--bogus"),
+            (["unpack", "album.7zlaf"], "requires 2 argument"),
+            (["rg-tag", "album.7zlaf", "--unknown"], "--unknown"),
+            (["edit", "album.7zlaf"], "at least one"),
+            (["edit", "album.7zlaf", "--disc", "banana"], "--disc"),
+            (["edit", "album.7zlaf", "--disc", "3/2"], "--disc"),
+            (["edit", "album.7zlaf", "--track-title", "missing_eq"], "--track-title"),
+            (["edit", "album.7zlaf", "--cover", "c.png", "--remove-all-art"], "cannot combine"),
+            (["decode", "a.7zlaf", "b.wav", "--cue", "--split"], "mutually exclusive"),
+            (["encode", "a.cue", "b.7zlaf", "--keep-htoa"], "--single-file"),
         ]
         for args, needle in cases:
             proc = run_cli(*args)
@@ -136,8 +149,8 @@ class CliUsabilityTests(unittest.TestCase):
             proc = run_cli("completion", shell)
             self.assertEqual(proc.returncode, 0, shell)
             self.assertIn(marker, proc.stdout, shell)
-            self.assertIn("encode", proc.stdout, shell)
-            self.assertIn("shell", proc.stdout, shell)
+            for expected_cmd in ("encode", "shell", "pack", "unpack", "rg-tag", "edit"):
+                self.assertIn(expected_cmd, proc.stdout, (shell, expected_cmd))
 
     def test_quiet_verbose_and_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
