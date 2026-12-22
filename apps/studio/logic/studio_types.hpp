@@ -7,11 +7,22 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace zlaf::studio {
+
+struct ContainerHandle;
+
+enum class UnresolvedReason : uint8_t {
+    None = 0,
+    FileMissing = 1,
+    CorruptFile = 2,
+    TrackMissing = 3
+};
 
 inline constexpr const char *kStudioVersion = "0.0.6.1";
 
@@ -250,7 +261,22 @@ struct TrackMetadataInfo {
 
 struct QueueItem {
     bool is_cd_track = false;
+    bool is_album_track = false;
+    bool unresolved = false;
+    UnresolvedReason unresolved_reason = UnresolvedReason::None;
+    std::string unresolved_detail;
+
     std::string file_path;
+    std::shared_ptr<const ContainerHandle> album_container;
+    uint32_t album_track_vec_index = 0;
+    uint64_t start_sample = 0;
+    uint64_t end_sample = 0;
+    std::string art_id;
+    std::optional<double> replaygain_track_db;
+    std::optional<double> replaygain_track_peak;
+    std::optional<double> replaygain_album_db;
+    std::optional<double> replaygain_album_peak;
+
     std::string cd_device;
     std::string disc_signature;
     int track_number = 0;
@@ -264,6 +290,7 @@ struct QueueItem {
     std::vector<uint8_t> art_bytes;
 
     std::string identity() const;
+    std::string playlist_uri() const;
     std::string display_name() const;
     std::string tooltip_text() const;
 };
@@ -285,8 +312,43 @@ public:
     bool remove_cd_tracks(const std::string &device);
 
     void remove_rows(std::vector<int> rows);
+    bool reorder_row(int from_index, int to_index);
     void clear() { items.clear(); }
     int index_of_identity(const std::string &id) const;
+
+    /** Live in-place metadata/artwork editor refresh across all virtual tracks of a container. */
+    int hot_swap_container_handle(
+        std::string_view canonical_or_raw_path,
+        std::shared_ptr<const ContainerHandle> new_handle
+    );
+
+    /**
+     * Batch-restore every unresolved virtual track (or standalone track) belonging to the
+     * moved album container at `row_index` in one pass. Returns count of restored rows.
+     */
+    int relink_unresolved_container(
+        int row_index,
+        std::string_view new_file_path,
+        std::string *error_out = nullptr
+    );
+
+    /** Save mixed-mode queue to `.zlafpl` (JSON) or `.m3u8` (`#EXTZLAF:` + `#EXTINF:`). */
+    bool save_playlist(
+        std::string_view playlist_path,
+        std::string_view playlist_name = {},
+        std::string *error_out = nullptr
+    ) const;
+
+    /**
+     * Load mixed-mode `.zlafpl` or `.m3u8` playlist with per-load ContainerHandle cache
+     * and 3-tier missing-file recovery (`relative_uri` -> `absolute_uri` -> lazy `search_roots`).
+     */
+    bool load_playlist(
+        std::string_view playlist_path,
+        const std::vector<std::string> &search_roots = {},
+        bool append = false,
+        std::string *error_out = nullptr
+    );
 };
 
 struct AudioEndpointChoice {

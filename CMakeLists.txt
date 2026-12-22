@@ -206,6 +206,7 @@ if((ZLAF_BUILD_GUI OR ZLAF_BUILD_TESTS) AND NOT ANDROID)
         apps/studio/logic/studio_diagnostics.cpp
         apps/studio/logic/aero_backdrop_renderer.cpp
         apps/studio/logic/studio_image_blur.cpp
+        apps/studio/logic/studio_album.cpp
         apps/studio/logic/studio_player.cpp
         apps/studio/logic/studio_cd_rip.cpp
     )
@@ -233,6 +234,7 @@ if((ZLAF_BUILD_GUI OR ZLAF_BUILD_TESTS) AND NOT ANDROID)
     add_library(zlaf_studio_platform STATIC
         apps/studio/platform/win_platform_bridge.cpp
         apps/studio/platform/linux_platform_bridge.cpp
+        apps/studio/platform/linux_mpris.cpp
     )
     target_include_directories(zlaf_studio_platform PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/include"

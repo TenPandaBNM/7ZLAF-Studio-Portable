@@ -299,6 +299,234 @@ Step publish_staged_track(
     return Step::Ok;
 }
 
+Step publish_single_file_album_tracks(
+    const CdRipJob &job,
+    const CdRipPlan &plan,
+    const std::vector<std::filesystem::path> &staged_wavs,
+    const std::vector<zlaf_cd_rip_result_t> &track_stats,
+    CancellationToken &cancel,
+    const std::function<void(const std::string &, int, bool)> &note,
+    std::vector<std::string> &created,
+    std::string &error_out
+) {
+    const size_t n = plan.tracks.size();
+    if (n == 0 || staged_wavs.size() != n || track_stats.size() != n) {
+        error_out = "Internal CD rip state mismatch while staging album container.";
+        return Step::Failed;
+    }
+    const bool want_wav = cd_rip_format_writes_wav(job.format);
+    const bool have_art = !job.artwork.empty();
+
+    auto cleanup_all_staged = [&]() {
+        for (const auto &w : staged_wavs) {
+            remove_file(w);
+        }
+    };
+
+    if (cancel.is_cancelled()) {
+        cleanup_all_staged();
+        return Step::Cancelled;
+    }
+
+    const std::string backend = job.encoder_backend.empty() ? std::string(ZLAF_BACKEND_V6_STANDARD) : job.encoder_backend;
+    const std::string profile = job.compression_profile.empty() ? std::string("Fast") : job.compression_profile;
+    zlaf_worker_budget_t budget{};
+    zlaf_resolve_worker_budget(backend.c_str(), zlaf_detect_hwi_logical_cpus(), 0, 0, 0, 0, &budget);
+
+    std::vector<std::string> wav_u8(n);
+    std::vector<const char *> wav_ptrs(n);
+    std::vector<zlaf_album_track_info_t> track_overrides(n);
+    for (size_t i = 0; i < n; ++i) {
+        wav_u8[i] = path_to_u8(staged_wavs[i]);
+        wav_ptrs[i] = wav_u8[i].c_str();
+        std::memset(&track_overrides[i], 0, sizeof(zlaf_album_track_info_t));
+        track_overrides[i].index = static_cast<uint32_t>(std::max(1, plan.tracks[i].track.track_number));
+        copy_field(track_overrides[i].title, sizeof(track_overrides[i].title), plan.tracks[i].title);
+        copy_field(track_overrides[i].artist, sizeof(track_overrides[i].artist), trim_ascii(job.artist));
+    }
+
+    zlaf_album_metadata_t album_meta{};
+    const std::string resolved_album = trim_ascii(job.album).empty()
+                                           ? cd_album_subfolder_name(job.album, job.musicbrainz_disc_id)
+                                           : trim_ascii(job.album);
+    copy_field(album_meta.album, sizeof(album_meta.album), resolved_album);
+    copy_field(album_meta.album_artist, sizeof(album_meta.album_artist), trim_ascii(job.artist));
+    copy_field(album_meta.release_date, sizeof(album_meta.release_date), trim_ascii(job.year));
+    album_meta.has_disc_number = 1;
+    album_meta.disc_number = 1;
+
+    zlaf_album_pack_options_t popts{};
+    popts.chunk_frames = ZLAF_V6_DEFAULT_CHUNK_FRAMES;
+    popts.worker_threads = std::max<int32_t>(1, budget.effective_workers);
+    popts.compression_level = ascii_iequals(profile, "Insane") ? 9 : (ascii_iequals(profile, "Aggressive") ? 7 : 6);
+    popts.use_lms = 1;
+    popts.use_xz = 1;
+    popts.keep_htoa = 0;
+    popts.compute_replaygain = 1;
+    popts.overwrite = 0;
+    popts.force_comp_flags = -1;
+    popts.force_submode = -1;
+    popts.profile_name = backend.c_str();
+    popts.cancel_flag = &cancel.c_flag;
+
+    note("Packing " + std::to_string(n) + " track(s) into single-file 7ZLAF v6 Album container with ReplayGain 2.0...", 97, true);
+    char perr[512]{};
+    const auto album_dst = u8_to_path(plan.album_zlaf_path);
+    int rc = zlaf_album_pack_files(
+        wav_ptrs.data(),
+        n,
+        plan.album_zlaf_path.c_str(),
+        &album_meta,
+        track_overrides.data(),
+        &popts,
+        perr,
+        sizeof(perr)
+    );
+    if (rc != ZLAF_OK) {
+        remove_file(album_dst);
+        cleanup_all_staged();
+        if (cancel.is_cancelled() || rc == ZLAF_ERR_CANCELLED) {
+            return Step::Cancelled;
+        }
+        error_out = std::string("7ZLAF v6 single-file album pack failed: ") +
+                    (perr[0] ? std::string(perr) : std::string(zlaf_status_message(rc)));
+        return Step::Failed;
+    }
+
+    if (job.embed_art && !job.sidecar_art && have_art) {
+        std::vector<uint8_t> raw_art;
+        const uint8_t *art_ptr = job.artwork.data();
+        size_t art_len = job.artwork.size();
+        if (art_len >= 6 && std::memcmp(art_ptr, "7ZART", 5) == 0) {
+            uint8_t *dec_pix = nullptr;
+            size_t dec_len = 0;
+            if (zlaf_decode_7zart_buffer(art_ptr, art_len, &dec_pix, &dec_len, nullptr, 0, nullptr, nullptr) == ZLAF_OK &&
+                dec_pix && dec_len > 0) {
+                raw_art.assign(dec_pix, dec_pix + dec_len);
+                art_ptr = raw_art.data();
+                art_len = raw_art.size();
+            }
+            if (dec_pix) zlaf_free_buffer(dec_pix);
+        }
+
+        zlaf_album_edit_options_t e1{};
+        e1.track_index = -1;
+        e1.new_art_id = "cover";
+        e1.new_art_role = "front_cover";
+        e1.new_art_bytes = art_ptr;
+        e1.new_art_len = art_len;
+        rc = zlaf_album_edit_inplace(plan.album_zlaf_path.c_str(), &e1, perr, sizeof(perr));
+        if (rc == ZLAF_OK) {
+            zlaf_album_probe_t pr{};
+            if (zlaf_album_probe_file(plan.album_zlaf_path.c_str(), &pr, perr, sizeof(perr)) == ZLAF_OK &&
+                pr.manifest_json && pr.manifest_json_len > 0) {
+                JsonValue doc;
+                if (parse_json(std::string_view(pr.manifest_json, pr.manifest_json_len), doc) && doc.is_object()) {
+                    auto &root_obj = std::get<JsonObject>(doc.data);
+                    auto it_tr = root_obj.find("tracks");
+                    if (it_tr != root_obj.end() && it_tr->second.is_array()) {
+                        auto &tarr = std::get<JsonArray>(it_tr->second.data);
+                        for (auto &tv : tarr) {
+                            if (tv.is_object()) {
+                                std::get<JsonObject>(tv.data)["art_id"] = JsonValue("cover");
+                            }
+                        }
+                    }
+                    const std::string patched = serialize_json(doc, true);
+                    zlaf_album_free_probe(&pr);
+                    zlaf_album_edit_options_t e2{};
+                    e2.track_index = -1;
+                    e2.manifest_json_patch = patched.c_str();
+                    rc = zlaf_album_edit_inplace(plan.album_zlaf_path.c_str(), &e2, perr, sizeof(perr));
+                } else {
+                    zlaf_album_free_probe(&pr);
+                }
+            } else {
+                zlaf_album_free_probe(&pr);
+            }
+        }
+        if (rc != ZLAF_OK) {
+            remove_file(album_dst);
+            cleanup_all_staged();
+            error_out = std::string("Failed embedding deduplicated cover art into 7ZLAF v6 Album container: ") +
+                        (perr[0] ? std::string(perr) : std::string(zlaf_status_message(rc)));
+            return Step::Failed;
+        }
+    }
+
+    created.push_back(plan.album_zlaf_path);
+
+    if (want_wav) {
+        for (size_t i = 0; i < n; ++i) {
+            const auto &planned = plan.tracks[i];
+            const std::string stage_u8 = path_to_u8(staged_wavs[i]);
+            zlaf_media_tags_t tags{};
+            copy_field(tags.title, sizeof(tags.title), planned.title);
+            copy_field(tags.artist, sizeof(tags.artist), job.artist);
+            copy_field(tags.album, sizeof(tags.album), job.album);
+            copy_field(tags.year, sizeof(tags.year), job.year);
+            copy_field(tags.track_number, sizeof(tags.track_number), std::to_string(planned.track.track_number));
+            const bool apply_art = job.embed_art && have_art;
+            if (apply_art) {
+                tags.artwork_data = const_cast<uint8_t *>(job.artwork.data());
+                tags.artwork_len = job.artwork.size();
+            }
+            const int tag_rc = zlaf_write_media_tags(stage_u8.c_str(), &tags, 1, apply_art ? 1 : 0, 0);
+            tags.artwork_data = nullptr;
+            if (tag_rc != ZLAF_OK) {
+                remove_file(album_dst);
+                created.clear();
+                cleanup_all_staged();
+                error_out = std::string("Failed writing WAV metadata/artwork on track ") +
+                            std::to_string(planned.track.track_number) + " (" + zlaf_status_message(tag_rc) + ").";
+                return Step::Failed;
+            }
+            std::error_code ec;
+            std::filesystem::rename(staged_wavs[i], u8_to_path(planned.wav_path), ec);
+            if (ec) {
+                remove_file(album_dst);
+                for (size_t j = 0; j < i; ++j) {
+                    remove_file(u8_to_path(plan.tracks[j].wav_path));
+                }
+                created.clear();
+                cleanup_all_staged();
+                error_out = "Could not publish WAV output: " + planned.wav_path;
+                return Step::Failed;
+            }
+            created.push_back(planned.wav_path);
+        }
+    } else {
+        cleanup_all_staged();
+    }
+
+    const std::string album_fname = path_to_u8(album_dst.filename());
+    for (size_t i = 0; i < n; ++i) {
+        const auto &planned = plan.tracks[i];
+        const auto &stats = track_stats[i];
+        char crc[16];
+        std::snprintf(crc, sizeof(crc), "%08X", static_cast<unsigned>(stats.crc32));
+        std::string names;
+        if (want_wav) {
+            names = path_to_u8(u8_to_path(planned.wav_path).filename()) + " + ";
+        }
+        names += album_fname + "#track=" + std::to_string(planned.track.track_number);
+        char line[640];
+        std::snprintf(
+            line,
+            sizeof(line),
+            "Track %02d: %s; sectors %d; CRC32 0x%s; retries %d; C2 stitched %d",
+            planned.track.track_number,
+            names.c_str(),
+            stats.sectors_ripped,
+            crc,
+            stats.retries,
+            stats.c2_stitched_sectors
+        );
+        note(line, 99, true);
+    }
+    return Step::Ok;
+}
+
 Step rip_one_wav(
     const CdRipJob &job,
     const CdTrackEntry &track,
@@ -424,8 +652,10 @@ bool plan_cd_rip_outputs(const CdRipJob &job, CdRipPlan &out, std::string &error
     out.log_path = path_to_u8(album_dir / "rip_log.txt");
     out.tracks.reserve(job.selected.size());
 
+    const bool single_album_7z = job.single_file_album && cd_rip_format_writes_7zlaf(job.format);
+
     std::vector<std::string> seen;
-    seen.reserve(job.selected.size() * 2);
+    seen.reserve(job.selected.size() * 2 + 1);
     auto claim = [&](const std::filesystem::path &path) -> bool {
         const std::string key = path_key(path);
         if (std::find(seen.begin(), seen.end(), key) != seen.end()) {
@@ -440,6 +670,14 @@ bool plan_cd_rip_outputs(const CdRipJob &job, CdRipPlan &out, std::string &error
         }
         return true;
     };
+
+    if (single_album_7z) {
+        const auto single_path = album_dir / u8_to_path(album + ".7zlaf");
+        if (!claim(single_path)) {
+            return false;
+        }
+        out.album_zlaf_path = path_to_u8(single_path);
+    }
 
     for (const auto &sel : job.selected) {
         CdRipPlannedTrack planned;
@@ -457,7 +695,7 @@ bool plan_cd_rip_outputs(const CdRipJob &job, CdRipPlan &out, std::string &error
             }
             planned.wav_path = path_to_u8(path);
         }
-        if (cd_rip_format_writes_7zlaf(job.format)) {
+        if (!single_album_7z && cd_rip_format_writes_7zlaf(job.format)) {
             const auto path = album_dir / u8_to_path(cd_rip_track_filename(sel.track.track_number, true, sel.title));
             if (!claim(path)) {
                 return false;
@@ -584,6 +822,9 @@ bool rip_selected_cd_tracks(
 
     std::string ctdb_summary;
     const int track_count = static_cast<int>(plan.tracks.size());
+    const bool single_album_7z = !plan.album_zlaf_path.empty() &&
+                                 job.single_file_album &&
+                                 cd_rip_format_writes_7zlaf(job.format);
 
     auto publish_and_log = [&](size_t idx, const std::filesystem::path &wav, const zlaf_cd_rip_result_t &stats) -> Step {
         std::string line;
@@ -705,16 +946,58 @@ bool rip_selected_cd_tracks(
                                              " samples)");
         note(ctdb_line, 96, true);
         ctdb_summary = " [" + ctdb_line + "]";
+        if (single_album_7z) {
+            std::vector<std::filesystem::path> chosen_wavs(plan.tracks.size());
+            for (size_t i = 0; i < plan.tracks.size(); ++i) {
+                std::error_code exists_ec;
+                const bool use_repair = ctdb.repaired && std::filesystem::exists(repaired[i], exists_ec);
+                chosen_wavs[i] = use_repair ? repaired[i] : staged[i];
+            }
+            const Step step = publish_single_file_album_tracks(
+                job, plan, chosen_wavs, results, cancel, note, out.created_files, error_out
+            );
+            if (step != Step::Ok) {
+                return false;
+            }
+        } else {
+            for (size_t i = 0; i < plan.tracks.size(); ++i) {
+                if (cancel.is_cancelled()) {
+                    return false;
+                }
+                std::error_code exists_ec;
+                const bool use_repair = ctdb.repaired && std::filesystem::exists(repaired[i], exists_ec);
+                const Step step = publish_and_log(i, use_repair ? repaired[i] : staged[i], results[i]);
+                if (step != Step::Ok) {
+                    return false;
+                }
+            }
+        }
+    } else if (single_album_7z) {
+        std::vector<std::filesystem::path> staged(plan.tracks.size());
+        std::vector<zlaf_cd_rip_result_t> results(plan.tracks.size());
         for (size_t i = 0; i < plan.tracks.size(); ++i) {
             if (cancel.is_cancelled()) {
                 return false;
             }
-            std::error_code exists_ec;
-            const bool use_repair = ctdb.repaired && std::filesystem::exists(repaired[i], exists_ec);
-            const Step step = publish_and_log(i, use_repair ? repaired[i] : staged[i], results[i]);
-            if (step != Step::Ok) {
+            const auto &tr = plan.tracks[i];
+            staged[i] = stage_root / ("stage_track_" + std::to_string(tr.track.track_number) + ".wav");
+            note(
+                "Ripping track " + std::to_string(i + 1) + "/" + std::to_string(plan.tracks.size()) + " (" + tr.title + ")...",
+                (static_cast<int>(i) * 95) / std::max(1, track_count),
+                true
+            );
+            const Step ripped = rip_one_wav(
+                job, tr.track, staged[i], false, cancel, progress, static_cast<int>(i), track_count, results[i], error_out
+            );
+            if (ripped != Step::Ok) {
                 return false;
             }
+        }
+        const Step packed = publish_single_file_album_tracks(
+            job, plan, staged, results, cancel, note, out.created_files, error_out
+        );
+        if (packed != Step::Ok) {
+            return false;
         }
     } else {
         for (size_t i = 0; i < plan.tracks.size(); ++i) {
@@ -765,7 +1048,16 @@ bool rip_selected_cd_tracks(
 
     const auto spec = get_encoder_backend_spec(job.encoder_backend);
     const std::string profile = job.compression_profile.empty() ? std::string("Fast") : job.compression_profile;
-    if (job.format == CdRipFormat::Both) {
+    if (single_album_7z) {
+        const std::string album_fname = path_to_u8(u8_to_path(plan.album_zlaf_path).filename());
+        if (job.format == CdRipFormat::Both) {
+            out.summary = "Ripped " + std::to_string(plan.tracks.size()) + " track(s) to WAV and single-file " +
+                          album_fname + " (" + spec.short_label + ").";
+        } else {
+            out.summary = "Ripped " + std::to_string(plan.tracks.size()) + " track(s) to single-file " +
+                          album_fname + " (" + spec.short_label + ").";
+        }
+    } else if (job.format == CdRipFormat::Both) {
         out.summary = "Ripped " + std::to_string(plan.tracks.size()) + " track(s) to WAV and .7ZLAF (" + profile + ", " +
                       spec.short_label + ").";
     } else if (job.format == CdRipFormat::SevenZlaf) {

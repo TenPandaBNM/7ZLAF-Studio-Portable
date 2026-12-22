@@ -49,6 +49,7 @@ struct CdRipJob {
     std::vector<uint8_t> artwork;
     std::string encoder_backend;
     std::string compression_profile;
+    bool single_file_album = false;
 };
 
 struct CdRipPlannedTrack {
@@ -61,6 +62,7 @@ struct CdRipPlannedTrack {
 struct CdRipPlan {
     std::string album_dir;
     std::string log_path;
+    std::string album_zlaf_path;
     std::vector<CdRipPlannedTrack> tracks;
 };
 

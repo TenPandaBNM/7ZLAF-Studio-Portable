@@ -122,6 +122,13 @@ struct PlayerController::PrimedCdStream {
     }
 };
 
+struct PlayerController::V6SeekCommand {
+    int queue_index = -1;
+    QueueItem item;
+    TrackMetadataInfo meta;
+    uint64_t target_container_sample = 0;
+};
+
 struct PlayerController::JobHandle {
     std::shared_ptr<CancellationToken> token;
     std::atomic<bool> done{false};
@@ -141,6 +148,24 @@ PlayerController::~PlayerController() {
 
 void PlayerController::set_callbacks(PlayerCallbacks callbacks) {
     callbacks_ = std::move(callbacks);
+}
+
+void PlayerController::bind_settings_store(SettingsStore *store) {
+    settings_store_ = store;
+    if (store) {
+        std::lock_guard<std::mutex> lk(dsp_mutex_);
+        replaygain_mode_ = store->get_replaygain_mode("off");
+        true_peak_limiter_ = store->get_true_peak_limiter(true);
+    }
+}
+
+void PlayerController::sync_queue_snapshot() {
+    std::lock_guard<std::mutex> lk(queue_snap_mutex_);
+    if (queue_) {
+        queue_snapshot_ = queue_->items;
+    } else {
+        queue_snapshot_.clear();
+    }
 }
 
 void PlayerController::emit_changed() {
@@ -472,6 +497,16 @@ void PlayerController::stop_playback_stream() {
         release_optical_drive(claimed_cd_device_, "direct CD playback");
         claimed_cd_device_.clear();
     }
+    is_v6_stream_ = false;
+    active_v6_container_.reset();
+    active_track_stream_start_frame_.store(0, std::memory_order_relaxed);
+    active_track_container_start_sample_.store(0, std::memory_order_relaxed);
+    active_track_container_end_sample_.store(0, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lk(boundary_mutex_);
+        pending_boundaries_.clear();
+        pending_v6_seek_.reset();
+    }
     {
         std::lock_guard<std::mutex> lk(pcm_mutex_);
         clear_viz_pcm_history_unlocked();
@@ -484,13 +519,140 @@ void PlayerController::play_index(int index) {
     if (!queue_ || index < 0 || index >= static_cast<int>(queue_->items.size())) {
         return;
     }
+    sync_queue_snapshot();
+    const QueueItem item = queue_->items[static_cast<size_t>(index)];
+    if (item.unresolved) {
+        stop_playback_stream();
+        cancel_job("DecodeTrack");
+        current_index_ = index;
+        emit_job_failed(
+            "Cannot play unresolved track '" + item.display_name() + "' (" +
+            unresolved_reason_label(item.unresolved_reason) + ")."
+        );
+        emit_changed();
+        return;
+    }
+
+    /* Zero-reopen instant seek when switching tracks inside the already-open 7ZLAF\x06 container */
+    if (!item.is_cd_track &&
+        audio_stream_ != nullptr &&
+        is_v6_stream_ &&
+        active_v6_container_ != nullptr &&
+        item.album_container != nullptr &&
+        (active_v6_container_.get() == item.album_container.get() ||
+         (!active_v6_container_->canonical_path.empty() &&
+          active_v6_container_->canonical_path == item.album_container->canonical_path))) {
+        cancel_job("DecodeTrack");
+        stop_requested_.store(false);
+        playback_generation_.fetch_add(1);
+        TrackMetadataInfo v6_meta = build_container_track_metadata(
+            *item.album_container, item.album_track_vec_index, true
+        );
+        if (perform_in_stream_v6_seek(index, item, v6_meta, item.start_sample, true)) {
+            if (paused_.load()) {
+                paused_.store(false);
+                playing_.store(true);
+                zlaf_audio_stream_set_paused(audio_stream_, 0);
+            }
+            emit_status("Playing " + current_item_.display_name());
+            emit_changed();
+            return;
+        }
+    }
+
     stop_playback_stream();
     cancel_job("DecodeTrack");
     stop_requested_.store(false);
     const uint64_t play_gen = playback_generation_.fetch_add(1) + 1;
 
-    const QueueItem item = queue_->items[static_cast<size_t>(index)];
     current_index_ = index;
+
+    if (!item.is_cd_track &&
+        (item.album_container != nullptr ||
+         (!item.file_path.empty() && zlaf_album_is_v6_file(item.file_path.c_str()) != 0))) {
+        auto prepared_handle = std::make_shared<std::shared_ptr<const ContainerHandle>>(item.album_container);
+        auto prepared_item = std::make_shared<QueueItem>(item);
+        auto prepared_meta = std::make_shared<TrackMetadataInfo>();
+
+        run_job(
+            "DecodeTrack",
+            [item, prepared_handle, prepared_item, prepared_meta](
+                CancellationToken &cancel,
+                const std::function<void(const std::string &)> &progress,
+                std::string &err_out
+            ) {
+                if (cancel.is_cancelled()) return;
+                progress("Opening " + item.display_name() + "...");
+                if (!*prepared_handle) {
+                    *prepared_handle = load_container_handle(item.file_path, &err_out);
+                    if (!*prepared_handle) {
+                        if (err_out.empty()) err_out = "Failed probing 7ZLAF v6 container.";
+                        return;
+                    }
+                    uint32_t vec_idx = 0;
+                    if (item.track_number > 0) {
+                        const int found = (*prepared_handle)->find_track_vec_index_by_number(
+                            static_cast<uint32_t>(item.track_number)
+                        );
+                        if (found >= 0) vec_idx = static_cast<uint32_t>(found);
+                    }
+                    *prepared_item = build_container_queue_item(
+                        *prepared_handle,
+                        vec_idx,
+                        (*prepared_handle)->probe.is_album != 0 || (*prepared_handle)->tracks.size() > 1
+                    );
+                }
+                if (cancel.is_cancelled()) return;
+                const auto &h = *prepared_handle;
+                const uint32_t vec_idx = std::min<uint32_t>(
+                    prepared_item->album_track_vec_index,
+                    static_cast<uint32_t>(h->tracks.size() - 1)
+                );
+                *prepared_meta = build_container_track_metadata(*h, vec_idx, true);
+                if (prepared_meta->art_bytes.empty()) {
+                    resolve_sidecar_7zart_artwork(h->file_path, *prepared_meta, true);
+                }
+                if (prepared_meta->art_bytes.empty()) {
+                    uint8_t *fart = nullptr;
+                    size_t flen = 0;
+                    char fsrc[64]{};
+                    char fmime[32]{};
+                    if (zlaf_find_folder_artwork(h->file_path.c_str(), &fart, &flen, fsrc, sizeof(fsrc), fmime, sizeof(fmime)) == ZLAF_OK &&
+                        fart && flen > 0) {
+                        prepared_meta->art_bytes.assign(fart, fart + flen);
+                        prepared_meta->art_source = fsrc;
+                        zlaf_free_buffer(fart);
+                    }
+                }
+            },
+            [this, index, prepared_handle, prepared_item, prepared_meta, play_gen]() {
+                if (stop_requested_.load() || playback_generation_.load() != play_gen || !*prepared_handle) {
+                    return;
+                }
+                if (!start_v6_container_stream(
+                        index,
+                        *prepared_item,
+                        *prepared_meta,
+                        *prepared_handle,
+                        prepared_item->start_sample
+                    )) {
+                    return;
+                }
+                if (stop_requested_.load() || playback_generation_.load() != play_gen) {
+                    stop_playback_stream();
+                    return;
+                }
+                has_current_ = true;
+                current_index_ = index;
+                current_item_ = *prepared_item;
+                current_meta_ = *prepared_meta;
+                emit_track_loaded(current_item_, current_meta_);
+                emit_status("Playing " + current_item_.display_name());
+                emit_changed();
+            }
+        );
+        return;
+    }
 
     if (item.is_cd_track) {
         const bool use_c2 = cd_use_c2();
@@ -800,8 +962,11 @@ bool PlayerController::start_pcm_stream(
     const uint16_t ch = meta.channels;
     const uint16_t sw = meta.sample_width;
     const bool is_cd = item.is_cd_track;
+    const QueueItem item_copy = item;
+    const TrackMetadataInfo meta_copy = meta;
+    const int queue_idx_copy = current_index_;
 
-    feeder_thread_ = std::jthread([this, sr, ch, sw, is_cd]() {
+    feeder_thread_ = std::jthread([this, sr, ch, sw, is_cd, item_copy, meta_copy, queue_idx_copy]() {
         const size_t frame_bytes = static_cast<size_t>(ch) * sw;
         if (frame_bytes == 0) return;
 
@@ -819,6 +984,7 @@ bool PlayerController::start_pcm_stream(
         }
 
         uint64_t cursor = 0;
+        uint32_t microfade_cursor = 64; /* Active (0..63) only immediately after an explicit seek */
         std::vector<uint8_t> dsp_buf(2048 * frame_bytes);
 
         while (!stream_abort_.load(std::memory_order_relaxed)) {
@@ -827,7 +993,9 @@ bool PlayerController::start_pcm_stream(
                 cursor = std::min<uint64_t>(static_cast<uint64_t>(seek_req), total_frames);
                 played_frames_.store(cursor, std::memory_order_relaxed);
                 for (auto &f : filters) f.reset_state();
+                microfade_cursor = 0;
             }
+            const uint64_t chunk_seek_gen = seek_generation_.load(std::memory_order_acquire);
             if (paused_.load(std::memory_order_relaxed)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(15));
                 continue;
@@ -851,15 +1019,24 @@ bool PlayerController::start_pcm_stream(
             }
 
             const size_t chunk_frames = static_cast<size_t>(std::min<uint64_t>(2048, total_frames - cursor));
-            bool bypass = false;
+            bool excl_snap = false;
+            bool cd_bypass_snap = true;
             bool eq_en = false;
+            bool shuf_snap = false;
+            std::string rg_mode_snap;
+            bool limiter_snap = true;
             std::array<int, 10> gains_snap{};
             {
                 std::lock_guard<std::mutex> lk(dsp_mutex_);
-                bypass = exclusive_ || (is_cd && cd_dsp_bypass_);
+                excl_snap = exclusive_;
+                cd_bypass_snap = cd_dsp_bypass_;
                 eq_en = eq_enabled_;
+                shuf_snap = shuffle_;
+                rg_mode_snap = replaygain_mode_;
+                limiter_snap = true_peak_limiter_;
                 gains_snap = eq_gains_db_;
             }
+            const bool bypass = should_bypass_all_dsp(excl_snap, is_cd, cd_bypass_snap);
             bool use_eq = !bypass && eq_en;
             if (use_eq) {
                 bool any_nz = false;
@@ -869,7 +1046,22 @@ bool PlayerController::start_pcm_stream(
                 use_eq = any_nz;
             }
 
+            ReplayGainResolution rg_res;
+            if (!bypass && rg_mode_snap != "off") {
+                AudioQueue snap_q;
+                {
+                    std::lock_guard<std::mutex> lk(queue_snap_mutex_);
+                    snap_q.items = queue_snapshot_;
+                }
+                rg_res = resolve_replaygain_for_queue_item(
+                    rg_mode_snap, excl_snap, cd_bypass_snap, shuf_snap,
+                    &snap_q, queue_idx_copy, item_copy, &meta_copy
+                );
+            }
+            const bool need_post_dsp = !bypass && (rg_res.active || microfade_cursor < 64u);
+
             const uint8_t *src_ptr = nullptr;
+            bool used_dsp_buf = false;
             {
                 std::lock_guard<std::mutex> lk(pcm_mutex_);
                 if (cursor * frame_bytes + chunk_frames * frame_bytes > active_pcm_.size()) break;
@@ -892,10 +1084,32 @@ bool PlayerController::start_pcm_stream(
                             write_pcm_norm(dsp_buf.data() + off, sw, v);
                         }
                     }
+                    used_dsp_buf = true;
+                } else if (need_post_dsp) {
+                    dsp_buf.assign(src_ptr, src_ptr + chunk_frames * frame_bytes);
+                    used_dsp_buf = true;
                 }
             }
 
-            const uint8_t *write_ptr = use_eq ? dsp_buf.data() : src_ptr;
+            if (used_dsp_buf && need_post_dsp) {
+                apply_shared_replaygain_and_microfade_pcm(
+                    dsp_buf.data(),
+                    chunk_frames,
+                    sr,
+                    ch,
+                    sw,
+                    excl_snap,
+                    is_cd,
+                    cd_bypass_snap,
+                    rg_res.active,
+                    rg_res.gain_db,
+                    limiter_snap,
+                    microfade_cursor,
+                    64u
+                );
+            }
+
+            const uint8_t *write_ptr = used_dsp_buf ? dsp_buf.data() : src_ptr;
             const size_t total_chunk_bytes = chunk_frames * frame_bytes;
             size_t written_bytes = 0;
             while (written_bytes < total_chunk_bytes &&
@@ -923,11 +1137,508 @@ bool PlayerController::start_pcm_stream(
                     continue;
                 }
                 written_bytes += wb;
-                played_frames_.store(cursor + (written_bytes / frame_bytes), std::memory_order_relaxed);
+                if (seek_generation_.load(std::memory_order_acquire) == chunk_seek_gen) {
+                    played_frames_.store(cursor + (written_bytes / frame_bytes), std::memory_order_relaxed);
+                }
                 if (seek_target_frame_.load(std::memory_order_relaxed) >= 0) break;
             }
             cursor += (written_bytes / frame_bytes);
-            played_frames_.store(cursor, std::memory_order_relaxed);
+            if (seek_generation_.load(std::memory_order_acquire) == chunk_seek_gen) {
+                played_frames_.store(cursor, std::memory_order_relaxed);
+            }
+        }
+    });
+
+    return true;
+}
+
+bool PlayerController::perform_in_stream_v6_seek(
+    int new_queue_index,
+    const QueueItem &new_item,
+    const TrackMetadataInfo &new_meta,
+    uint64_t target_container_sample,
+    bool emit_loaded_if_track_changed
+) {
+    if (!audio_stream_ || !is_v6_stream_ || !active_v6_container_) {
+        return false;
+    }
+    const uint64_t track_len = (new_item.end_sample > new_item.start_sample)
+                                   ? (new_item.end_sample - new_item.start_sample)
+                                   : 0ULL;
+    uint64_t clamped_sample = std::max(target_container_sample, new_item.start_sample);
+    if (track_len > 0 && clamped_sample > new_item.end_sample) {
+        clamped_sample = new_item.end_sample;
+    }
+    const uint64_t rel_frames = clamped_sample - new_item.start_sample;
+
+    auto cmd = std::make_shared<V6SeekCommand>();
+    cmd->queue_index = new_queue_index;
+    cmd->item = new_item;
+    cmd->meta = new_meta;
+    cmd->target_container_sample = clamped_sample;
+
+    {
+        std::lock_guard<std::mutex> lk(boundary_mutex_);
+        pending_boundaries_.clear();
+        pending_v6_seek_ = std::move(cmd);
+    }
+
+    seek_generation_.fetch_add(1, std::memory_order_acq_rel);
+    active_track_stream_start_frame_.store(0, std::memory_order_relaxed);
+    active_track_container_start_sample_.store(new_item.start_sample, std::memory_order_relaxed);
+    active_track_container_end_sample_.store(new_item.end_sample, std::memory_order_relaxed);
+    played_frames_.store(rel_frames, std::memory_order_release);
+    reset_audible_cursor(rel_frames);
+
+    zlaf_audio_stream_flush(audio_stream_);
+    {
+        std::lock_guard<std::mutex> lk(pcm_mutex_);
+        clear_viz_pcm_history_unlocked();
+        ensure_viz_pcm_capacity_unlocked(new_meta.sample_rate, new_meta.channels, new_meta.sample_width);
+        active_pcm_.clear();
+        active_pcm_base_frame_ = rel_frames;
+    }
+
+    const bool track_changed = !has_current_ ||
+                               current_index_ != new_queue_index ||
+                               current_item_.identity() != new_item.identity();
+    has_current_ = true;
+    current_index_ = new_queue_index;
+    current_item_ = new_item;
+    current_meta_ = new_meta;
+    if (emit_loaded_if_track_changed && track_changed) {
+        emit_track_loaded(current_item_, current_meta_);
+    }
+    return true;
+}
+
+bool PlayerController::start_v6_container_stream(
+    int queue_index,
+    const QueueItem &item,
+    const TrackMetadataInfo &meta,
+    std::shared_ptr<const ContainerHandle> container,
+    uint64_t initial_container_sample
+) {
+    stop_playback_stream();
+    if (!container || meta.sample_rate == 0 || meta.channels == 0 || meta.sample_width == 0) {
+        emit_job_failed("Invalid 7ZLAF v6 audio stream format.");
+        return false;
+    }
+
+    zlaf_album_reader_t *raw_reader = nullptr;
+    char rerr[512]{};
+    const int orc = zlaf_album_open(container->file_path.c_str(), &raw_reader, rerr, sizeof(rerr));
+    if (orc != ZLAF_OK || !raw_reader) {
+        const std::string msg = rerr[0]
+            ? std::string(rerr)
+            : ("Failed opening 7ZLAF v6 container stream (" + std::string(zlaf_status_message(orc)) + ")");
+        emit_job_failed(msg);
+        emit_changed();
+        return false;
+    }
+
+    std::string dev_key_snap;
+    bool excl_snap = false;
+    double vol_snap = 0.70;
+    {
+        std::lock_guard<std::mutex> lk(dsp_mutex_);
+        dev_key_snap = trim_ascii(device_key_);
+        excl_snap = exclusive_;
+        vol_snap = volume_;
+    }
+
+    zlaf_audio_stream_config_t cfg{};
+    cfg.device_hw_id = dev_key_snap.empty() ? nullptr : dev_key_snap.c_str();
+    cfg.sample_rate = meta.sample_rate;
+    cfg.channels = meta.channels;
+    cfg.sample_width = meta.sample_width;
+    cfg.exclusive_bitperfect = excl_snap ? 1 : 0;
+    cfg.buffer_ms = 240;
+
+    zlaf_audio_stream_state_t st_info{};
+    char err[512]{};
+    const int rc = zlaf_audio_stream_open(&cfg, &audio_stream_, &st_info, err, sizeof(err));
+    if (rc != ZLAF_OK || !audio_stream_) {
+        zlaf_album_close(raw_reader);
+        const std::string msg = err[0]
+            ? std::string(err)
+            : ("Audio output open failed (" + std::string(zlaf_status_message(rc)) + ")");
+        last_output_status_ = "Output error: " + msg;
+        emit_job_failed(msg);
+        emit_changed();
+        return false;
+    }
+
+    const std::string active_dev = st_info.active_device_name[0] ? st_info.active_device_name : "System default output";
+    if (st_info.active_bitperfect) {
+        last_output_status_ = "Exclusive (bit-perfect): " + std::to_string(st_info.stream_sample_rate) + " Hz / " +
+                              std::to_string(st_info.stream_valid_bits) + "-bit -> " + active_dev + " (" + st_info.backend_label + ")";
+    } else {
+        last_output_status_ = "Shared: " + std::to_string(st_info.stream_sample_rate) + " Hz -> " + active_dev +
+                              " (" + st_info.backend_label + "; OS mixer active; not bit-perfect)";
+    }
+    const bool bypass_dsp = should_bypass_all_dsp(excl_snap, false, false);
+    zlaf_audio_stream_set_volume(audio_stream_, bypass_dsp ? 1.0f : static_cast<float>(vol_snap));
+
+    const uint64_t clamped_init = std::clamp(
+        initial_container_sample,
+        item.start_sample,
+        std::max(item.start_sample, item.end_sample)
+    );
+    zlaf_album_reader_seek(raw_reader, clamped_init);
+    const uint64_t init_rel = clamped_init - item.start_sample;
+
+    is_v6_stream_ = true;
+    active_v6_container_ = container;
+    active_track_stream_start_frame_.store(0, std::memory_order_relaxed);
+    active_track_container_start_sample_.store(item.start_sample, std::memory_order_relaxed);
+    active_track_container_end_sample_.store(item.end_sample, std::memory_order_relaxed);
+
+    {
+        std::lock_guard<std::mutex> lk(boundary_mutex_);
+        pending_boundaries_.clear();
+        pending_v6_seek_.reset();
+    }
+    {
+        std::lock_guard<std::mutex> lk(pcm_mutex_);
+        active_pcm_.clear();
+        active_pcm_base_frame_ = init_rel;
+        clear_viz_pcm_history_unlocked();
+        ensure_viz_pcm_capacity_unlocked(meta.sample_rate, meta.channels, meta.sample_width);
+        stream_fatal_error_.clear();
+    }
+
+    seek_generation_.fetch_add(1, std::memory_order_acq_rel);
+    played_frames_.store(init_rel, std::memory_order_release);
+    seek_target_frame_.store(-1);
+    reset_audible_cursor(init_rel);
+    stream_abort_.store(false);
+    stream_eof_.store(false);
+    playing_.store(true);
+    paused_.store(false);
+
+    const uint32_t sr = meta.sample_rate;
+    const uint16_t ch = meta.channels;
+    const uint16_t sw = meta.sample_width;
+
+    feeder_thread_ = std::jthread([
+        this,
+        raw_reader,
+        sr,
+        ch,
+        sw,
+        init_q_idx = queue_index,
+        init_item = item,
+        init_meta = meta,
+        clamped_init,
+        init_rel
+    ]() mutable {
+        struct ScopedReader {
+            zlaf_album_reader_t *ptr = nullptr;
+            ~ScopedReader() {
+                if (ptr) zlaf_album_close(ptr);
+            }
+        } reader{raw_reader};
+
+        const size_t frame_bytes = static_cast<size_t>(ch) * sw;
+        if (frame_bytes == 0) return;
+
+        static constexpr std::array<double, 10> kEqFreqs = {
+            31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0
+        };
+        std::array<BiquadFilter, 10> filters;
+        std::array<int, 10> last_gains{};
+        last_gains.fill(999);
+
+        int feeder_q_idx = init_q_idx;
+        QueueItem feeder_item = init_item;
+        TrackMetadataInfo feeder_meta = init_meta;
+        uint64_t track_end_sample = feeder_item.end_sample;
+        uint64_t container_cursor = clamped_init;
+        uint64_t stream_cursor = init_rel;
+        uint32_t microfade_cursor = 64u;
+
+        constexpr uint32_t kChunkFrames = 2048u;
+        std::vector<uint8_t> read_buf(kChunkFrames * frame_bytes);
+        std::vector<uint8_t> dsp_buf(kChunkFrames * frame_bytes);
+
+        while (!stream_abort_.load(std::memory_order_relaxed)) {
+            /* 1. Check pending explicit v6 seek command */
+            std::shared_ptr<V6SeekCommand> seek_cmd;
+            {
+                std::lock_guard<std::mutex> lk(boundary_mutex_);
+                if (pending_v6_seek_) {
+                    seek_cmd = std::move(pending_v6_seek_);
+                    pending_v6_seek_.reset();
+                }
+            }
+            if (seek_cmd) {
+                feeder_q_idx = seek_cmd->queue_index;
+                feeder_item = std::move(seek_cmd->item);
+                feeder_meta = std::move(seek_cmd->meta);
+                track_end_sample = feeder_item.end_sample;
+                container_cursor = seek_cmd->target_container_sample;
+                stream_cursor = (container_cursor > feeder_item.start_sample)
+                                    ? (container_cursor - feeder_item.start_sample)
+                                    : 0ULL;
+                zlaf_album_reader_seek(reader.ptr, container_cursor);
+                played_frames_.store(stream_cursor, std::memory_order_relaxed);
+                for (auto &f : filters) f.reset_state();
+                microfade_cursor = 0u;
+            }
+            const uint64_t chunk_seek_gen = seek_generation_.load(std::memory_order_acquire);
+
+            if (paused_.load(std::memory_order_relaxed)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                continue;
+            }
+
+            /* 2. Virtual track boundary handling (zero-seek gapless ContiguousSameContainer!) */
+            if (container_cursor >= track_end_sample) {
+                bool loop_one = false;
+                bool shuf_snap = false;
+                std::string lmode_snap;
+                {
+                    std::lock_guard<std::mutex> lk(dsp_mutex_);
+                    loop_one = (loop_mode_ == "one");
+                    shuf_snap = shuffle_;
+                    lmode_snap = loop_mode_;
+                }
+
+                if (loop_one && track_end_sample > feeder_item.start_sample) {
+                    zlaf_album_reader_seek(reader.ptr, feeder_item.start_sample);
+                    container_cursor = feeder_item.start_sample;
+                    TrackBoundaryEvent ev;
+                    ev.boundary_stream_frame = stream_cursor;
+                    ev.queue_index = feeder_q_idx;
+                    ev.item = feeder_item;
+                    ev.meta = feeder_meta;
+                    ev.container_start_sample = feeder_item.start_sample;
+                    ev.container_end_sample = feeder_item.end_sample;
+                    ev.is_loop_wrap = true;
+                    {
+                        std::lock_guard<std::mutex> lk(boundary_mutex_);
+                        pending_boundaries_.push_back(std::move(ev));
+                    }
+                    continue;
+                }
+
+                int next_idx = -1;
+                QueueItem next_item;
+                {
+                    std::lock_guard<std::mutex> lk(queue_snap_mutex_);
+                    next_idx = choose_next_index_from_snapshot(
+                        queue_snapshot_, feeder_q_idx, 1, true, shuf_snap, lmode_snap
+                    );
+                    if (next_idx >= 0 && next_idx < static_cast<int>(queue_snapshot_.size())) {
+                        next_item = queue_snapshot_[static_cast<size_t>(next_idx)];
+                    } else {
+                        next_idx = -1;
+                    }
+                }
+
+                if (next_idx >= 0 && !next_item.unresolved) {
+                    const TrackTransitionKind tkind = classify_transition(feeder_item, next_item);
+                    if (tkind == TrackTransitionKind::ContiguousSameContainer ||
+                        tkind == TrackTransitionKind::SeekSameContainer) {
+                        if (tkind == TrackTransitionKind::SeekSameContainer) {
+                            /* Non-contiguous jump in same container: seek reader without closing audio stream */
+                            zlaf_album_reader_seek(reader.ptr, next_item.start_sample);
+                            microfade_cursor = 0u;
+                        }
+                        /* For ContiguousSameContainer: ZERO seek, ZERO flush, ZERO stream reopen! */
+                        container_cursor = next_item.start_sample;
+                        track_end_sample = next_item.end_sample;
+                        feeder_q_idx = next_idx;
+                        feeder_item = next_item;
+                        feeder_meta = build_container_track_metadata(
+                            *feeder_item.album_container,
+                            feeder_item.album_track_vec_index,
+                            true
+                        );
+
+                        TrackBoundaryEvent ev;
+                        ev.boundary_stream_frame = stream_cursor;
+                        ev.queue_index = feeder_q_idx;
+                        ev.item = feeder_item;
+                        ev.meta = feeder_meta;
+                        ev.container_start_sample = feeder_item.start_sample;
+                        ev.container_end_sample = feeder_item.end_sample;
+                        ev.is_loop_wrap = false;
+                        {
+                            std::lock_guard<std::mutex> lk(boundary_mutex_);
+                            pending_boundaries_.push_back(std::move(ev));
+                        }
+                        continue;
+                    }
+                }
+
+                stream_eof_.store(true);
+                break;
+            }
+
+            /* 3. Stream next bounded PCM chunk from 7ZLAF\x06 reader */
+            const uint32_t ask_frames = static_cast<uint32_t>(
+                std::min<uint64_t>(kChunkFrames, track_end_sample - container_cursor)
+            );
+            uint32_t got_frames = 0;
+            const int rrc = zlaf_album_reader_read(reader.ptr, read_buf.data(), ask_frames, &got_frames);
+            if (rrc != ZLAF_OK) {
+                std::lock_guard<std::mutex> lk(pcm_mutex_);
+                stream_fatal_error_ = std::string("7ZLAF v6 container decode/CRC error (") +
+                                      zlaf_status_message(rrc) + "); playback stopped.";
+                stream_abort_.store(true);
+                break;
+            }
+            if (got_frames == 0) {
+                container_cursor = track_end_sample;
+                continue;
+            }
+
+            const size_t chunk_bytes = static_cast<size_t>(got_frames) * frame_bytes;
+            if (sw == 1) {
+                /* Convert 8-bit unsigned [0..255] container PCM to signed int8 [-128..127] playback contract */
+                for (size_t bi = 0; bi < chunk_bytes; ++bi) {
+                    read_buf[bi] ^= 0x80u;
+                }
+            }
+
+            {
+                std::lock_guard<std::mutex> lk(pcm_mutex_);
+                active_pcm_.assign(read_buf.data(), read_buf.data() + chunk_bytes);
+                active_pcm_base_frame_ = stream_cursor;
+                append_viz_pcm_history_unlocked(stream_cursor, read_buf.data(), got_frames, sr, ch, sw);
+            }
+
+            /* 4. Shared-mode DSP (EQ + ReplayGain 2.0 + -0.3 dBFS 4x limiter + 64-frame micro-fade) vs strict Exclusive bypass */
+            bool excl_snap = false;
+            bool eq_en = false;
+            bool shuf_snap = false;
+            std::string rg_mode_snap;
+            bool limiter_snap = true;
+            std::array<int, 10> gains_snap{};
+            {
+                std::lock_guard<std::mutex> lk(dsp_mutex_);
+                excl_snap = exclusive_;
+                eq_en = eq_enabled_;
+                shuf_snap = shuffle_;
+                rg_mode_snap = replaygain_mode_;
+                limiter_snap = true_peak_limiter_;
+                gains_snap = eq_gains_db_;
+            }
+            const bool bypass = should_bypass_all_dsp(excl_snap, false, false);
+            bool use_eq = !bypass && eq_en;
+            if (use_eq) {
+                bool any_nz = false;
+                for (int g : gains_snap) {
+                    if (g != 0) { any_nz = true; break; }
+                }
+                use_eq = any_nz;
+            }
+
+            ReplayGainResolution rg_res;
+            if (!bypass && rg_mode_snap != "off") {
+                AudioQueue snap_q;
+                {
+                    std::lock_guard<std::mutex> lk(queue_snap_mutex_);
+                    snap_q.items = queue_snapshot_;
+                }
+                rg_res = resolve_replaygain_for_queue_item(
+                    rg_mode_snap, excl_snap, false, shuf_snap,
+                    &snap_q, feeder_q_idx, feeder_item, &feeder_meta
+                );
+            }
+            const bool need_post_dsp = !bypass && (rg_res.active || microfade_cursor < 64u);
+
+            const uint8_t *write_ptr = read_buf.data();
+            if (use_eq || need_post_dsp) {
+                if (dsp_buf.size() < chunk_bytes) dsp_buf.resize(chunk_bytes);
+                if (use_eq) {
+                    if (gains_snap != last_gains) {
+                        last_gains = gains_snap;
+                        for (size_t b = 0; b < 10; ++b) {
+                            filters[b].configure_peaking(sr, kEqFreqs[b], 1.41, static_cast<double>(last_gains[b]));
+                        }
+                    }
+                    for (size_t f = 0; f < got_frames; ++f) {
+                        for (uint16_t c = 0; c < ch; ++c) {
+                            const size_t off = (f * ch + c) * sw;
+                            double v = read_pcm_norm(read_buf.data() + off, sw);
+                            for (size_t b = 0; b < 10; ++b) {
+                                if (last_gains[b] != 0) v = filters[b].process(c, v);
+                            }
+                            write_pcm_norm(dsp_buf.data() + off, sw, v);
+                        }
+                    }
+                } else {
+                    std::memcpy(dsp_buf.data(), read_buf.data(), chunk_bytes);
+                }
+
+                if (need_post_dsp) {
+                    apply_shared_replaygain_and_microfade_pcm(
+                        dsp_buf.data(),
+                        got_frames,
+                        sr,
+                        ch,
+                        sw,
+                        excl_snap,
+                        false,
+                        false,
+                        rg_res.active,
+                        rg_res.gain_db,
+                        limiter_snap,
+                        microfade_cursor,
+                        64u
+                    );
+                }
+                write_ptr = dsp_buf.data();
+            }
+
+            /* 5. Push PCM frames to hardware audio stream */
+            size_t written_bytes = 0;
+            bool interrupted_by_seek = false;
+            while (written_bytes < chunk_bytes &&
+                   !stream_abort_.load(std::memory_order_relaxed) &&
+                   !paused_.load(std::memory_order_relaxed)) {
+                {
+                    std::lock_guard<std::mutex> lk(boundary_mutex_);
+                    if (pending_v6_seek_) {
+                        interrupted_by_seek = true;
+                        break;
+                    }
+                }
+                size_t wb = 0;
+                const int wrc = zlaf_audio_stream_write_pcm(
+                    audio_stream_,
+                    write_ptr + written_bytes,
+                    chunk_bytes - written_bytes,
+                    &wb
+                );
+                if (wrc != ZLAF_OK && wrc != ZLAF_ERR_CANCELLED) {
+                    zlaf_audio_stream_state_t st{};
+                    const bool has_detail = (zlaf_audio_stream_get_state(audio_stream_, &st) == ZLAF_OK && st.last_error[0] != '\0');
+                    std::lock_guard<std::mutex> lk(pcm_mutex_);
+                    stream_fatal_error_ = has_detail
+                        ? (std::string(st.last_error) + " Playback stopped without silent device fallback.")
+                        : "Hardware audio stream reported a device error; playback stopped without fallback.";
+                    stream_abort_.store(true);
+                    break;
+                }
+                if (wb == 0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(8));
+                    continue;
+                }
+                written_bytes += wb;
+                if (seek_generation_.load(std::memory_order_acquire) == chunk_seek_gen) {
+                    played_frames_.store(stream_cursor + (written_bytes / frame_bytes), std::memory_order_relaxed);
+                }
+            }
+            const uint64_t advanced = written_bytes / frame_bytes;
+            stream_cursor += advanced;
+            container_cursor += advanced;
+            if (!interrupted_by_seek && seek_generation_.load(std::memory_order_acquire) == chunk_seek_gen) {
+                played_frames_.store(stream_cursor, std::memory_order_relaxed);
+            }
         }
     });
 
@@ -1274,26 +1985,26 @@ void PlayerController::stop() {
     emit_changed();
 }
 
-int PlayerController::choose_next_index(int delta, bool auto_advance) const {
-    if (!queue_ || queue_->items.empty()) return -1;
-    const int n = static_cast<int>(queue_->items.size());
-    bool shuf = false;
-    std::string lmode;
-    {
-        std::lock_guard<std::mutex> lk(dsp_mutex_);
-        shuf = shuffle_;
-        lmode = loop_mode_;
-    }
+int PlayerController::choose_next_index_from_snapshot(
+    const std::vector<QueueItem> &items,
+    int base_index,
+    int delta,
+    bool auto_advance,
+    bool shuf,
+    std::string_view lmode
+) const {
+    if (items.empty()) return -1;
+    const int n = static_cast<int>(items.size());
     if (shuf && n > 1) {
         thread_local std::mt19937 rng{std::random_device{}()};
         std::uniform_int_distribution<int> dist(0, n - 1);
-        int pick = current_index_;
-        for (int tries = 0; tries < 8 && pick == current_index_; ++tries) {
+        int pick = base_index;
+        for (int tries = 0; tries < 8 && pick == base_index; ++tries) {
             pick = dist(rng);
         }
         return pick;
     }
-    const int next = (current_index_ < 0) ? 0 : (current_index_ + delta);
+    const int next = (base_index < 0) ? 0 : (base_index + delta);
     if (next >= 0 && next < n) return next;
     if (lmode == "all" || !auto_advance) {
         if (lmode == "all") {
@@ -1301,6 +2012,18 @@ int PlayerController::choose_next_index(int delta, bool auto_advance) const {
         }
     }
     return -1;
+}
+
+int PlayerController::choose_next_index(int delta, bool auto_advance) const {
+    if (!queue_ || queue_->items.empty()) return -1;
+    bool shuf = false;
+    std::string lmode;
+    {
+        std::lock_guard<std::mutex> lk(dsp_mutex_);
+        shuf = shuffle_;
+        lmode = loop_mode_;
+    }
+    return choose_next_index_from_snapshot(queue_->items, current_index_, delta, auto_advance, shuf, lmode);
 }
 
 void PlayerController::skip(int delta) {
@@ -1312,6 +2035,25 @@ void PlayerController::skip(int delta) {
 
 void PlayerController::seek_seconds(int seconds) {
     if (!audio_stream_ || current_meta_.sample_rate == 0) return;
+    if (is_v6_stream_ && active_v6_container_) {
+        const uint64_t track_len = (current_item_.end_sample > current_item_.start_sample)
+                                       ? (current_item_.end_sample - current_item_.start_sample)
+                                       : current_meta_.num_frames;
+        const uint64_t rel = std::min<uint64_t>(
+            static_cast<uint64_t>(std::max(0, seconds)) * current_meta_.sample_rate,
+            track_len
+        );
+        perform_in_stream_v6_seek(
+            current_index_,
+            current_item_,
+            current_meta_,
+            current_item_.start_sample + rel,
+            false
+        );
+        emit_changed();
+        return;
+    }
+
     const uint64_t target = static_cast<uint64_t>(std::max(0, seconds)) * current_meta_.sample_rate;
     seek_generation_.fetch_add(1, std::memory_order_acq_rel);
     seek_target_frame_.store(static_cast<int64_t>(target));
@@ -1331,6 +2073,136 @@ void PlayerController::seek_seconds(int seconds) {
         /* File PCM stays in active_pcm_; audible index simply moves. */
     }
     emit_changed();
+}
+
+void PlayerController::seek_album_normalized(float norm_01) {
+    std::shared_ptr<const ContainerHandle> container = active_v6_container_;
+    if (!container && has_current_) {
+        container = current_item_.album_container;
+    }
+    if (!container) {
+        if (audio_stream_ && current_meta_.duration_sec > 0.0) {
+            const float cl = std::clamp(norm_01, 0.0f, 1.0f);
+            seek_seconds(static_cast<int>(std::llround(static_cast<double>(cl) * current_meta_.duration_sec)));
+        }
+        return;
+    }
+
+    const auto hit = resolve_album_bar_click(*container, static_cast<double>(norm_01));
+    if (!hit.has_value()) return;
+
+    int target_q_idx = current_index_;
+    QueueItem target_item;
+    bool found_in_queue = false;
+    if (queue_) {
+        if (current_index_ >= 0 &&
+            current_index_ < static_cast<int>(queue_->items.size()) &&
+            queue_->items[static_cast<size_t>(current_index_)].album_container &&
+            queue_->items[static_cast<size_t>(current_index_)].album_container->canonical_path == container->canonical_path &&
+            queue_->items[static_cast<size_t>(current_index_)].album_track_vec_index == hit->track_vec_index) {
+            target_item = queue_->items[static_cast<size_t>(current_index_)];
+            found_in_queue = true;
+        } else {
+            for (size_t i = 0; i < queue_->items.size(); ++i) {
+                const auto &qi = queue_->items[i];
+                if (!qi.unresolved &&
+                    qi.album_container &&
+                    qi.album_container->canonical_path == container->canonical_path &&
+                    qi.album_track_vec_index == hit->track_vec_index) {
+                    target_q_idx = static_cast<int>(i);
+                    target_item = qi;
+                    found_in_queue = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (!found_in_queue) {
+        target_item = build_container_queue_item(
+            container,
+            hit->track_vec_index,
+            container->probe.is_album != 0 || container->tracks.size() > 1
+        );
+    }
+
+    TrackMetadataInfo target_meta = build_container_track_metadata(*container, hit->track_vec_index, true);
+    if (audio_stream_ && is_v6_stream_ && active_v6_container_ &&
+        active_v6_container_->canonical_path == container->canonical_path) {
+        perform_in_stream_v6_seek(target_q_idx, target_item, target_meta, hit->target_container_sample, true);
+        emit_changed();
+        return;
+    }
+
+    sync_queue_snapshot();
+    if (start_v6_container_stream(target_q_idx, target_item, target_meta, container, hit->target_container_sample)) {
+        has_current_ = true;
+        current_index_ = target_q_idx;
+        current_item_ = std::move(target_item);
+        current_meta_ = std::move(target_meta);
+        emit_track_loaded(current_item_, current_meta_);
+        emit_status("Playing " + current_item_.display_name());
+        emit_changed();
+    }
+}
+
+void PlayerController::jump_to_album_track(uint32_t track_vec_idx) {
+    std::shared_ptr<const ContainerHandle> container = active_v6_container_;
+    if (!container && has_current_) {
+        container = current_item_.album_container;
+    }
+    if (!container || track_vec_idx >= container->tracks.size()) {
+        return;
+    }
+
+    int target_q_idx = current_index_;
+    QueueItem target_item;
+    bool found_in_queue = false;
+    if (queue_) {
+        for (size_t i = 0; i < queue_->items.size(); ++i) {
+            const auto &qi = queue_->items[i];
+            if (!qi.unresolved &&
+                qi.album_container &&
+                qi.album_container->canonical_path == container->canonical_path &&
+                qi.album_track_vec_index == track_vec_idx) {
+                target_q_idx = static_cast<int>(i);
+                target_item = qi;
+                found_in_queue = true;
+                break;
+            }
+        }
+    }
+    if (!found_in_queue) {
+        target_item = build_container_queue_item(
+            container,
+            track_vec_idx,
+            container->probe.is_album != 0 || container->tracks.size() > 1
+        );
+    }
+
+    TrackMetadataInfo target_meta = build_container_track_metadata(*container, track_vec_idx, true);
+    if (audio_stream_ && is_v6_stream_ && active_v6_container_ &&
+        active_v6_container_->canonical_path == container->canonical_path) {
+        perform_in_stream_v6_seek(target_q_idx, target_item, target_meta, target_item.start_sample, true);
+        if (paused_.load()) {
+            paused_.store(false);
+            playing_.store(true);
+            zlaf_audio_stream_set_paused(audio_stream_, 0);
+        }
+        emit_status("Playing " + current_item_.display_name());
+        emit_changed();
+        return;
+    }
+
+    sync_queue_snapshot();
+    if (start_v6_container_stream(target_q_idx, target_item, target_meta, container, target_item.start_sample)) {
+        has_current_ = true;
+        current_index_ = target_q_idx;
+        current_item_ = std::move(target_item);
+        current_meta_ = std::move(target_meta);
+        emit_track_loaded(current_item_, current_meta_);
+        emit_status("Playing " + current_item_.display_name());
+        emit_changed();
+    }
 }
 
 void PlayerController::set_volume_percent(int pct) {
@@ -1409,6 +2281,21 @@ void PlayerController::set_equalizer(bool enabled, const std::array<int, 10> &ga
     eq_gains_db_ = gains_db;
 }
 
+void PlayerController::set_replaygain_options(std::string_view mode, bool limiter_enabled) {
+    const std::string norm = normalize_replaygain_mode(mode);
+    {
+        std::lock_guard<std::mutex> lk(dsp_mutex_);
+        replaygain_mode_ = norm;
+        true_peak_limiter_ = limiter_enabled;
+    }
+    if (settings_store_) {
+        settings_store_->set_replaygain_mode(norm);
+        settings_store_->set_true_peak_limiter(limiter_enabled);
+        settings_store_->save();
+    }
+    emit_changed();
+}
+
 void PlayerController::set_cd_playback_options(bool use_c2, bool dsp_bypass) {
     bool bypass = false;
     double vol_snap = 0.70;
@@ -1443,6 +2330,7 @@ void PlayerController::release_cd_device(std::string_view device) {
 }
 
 void PlayerController::queue_changed() {
+    sync_queue_snapshot();
     if (!queue_ || queue_->items.empty()) {
         if (audio_stream_) stop();
         has_current_ = false;
@@ -1467,13 +2355,103 @@ void PlayerController::queue_changed() {
             if (!updated.art_bytes.empty()) {
                 current_meta_.art_bytes = updated.art_bytes;
             }
+        } else if (current_index_ >= 0 && queue_->items[static_cast<size_t>(current_index_)].album_container) {
+            /* Refresh live metadata/artwork after hot_swap_container_handle in-place edit */
+            const auto &updated = queue_->items[static_cast<size_t>(current_index_)];
+            const bool swapped = (updated.album_container.get() != current_item_.album_container.get());
+            current_item_ = updated;
+            if (is_v6_stream_) {
+                active_v6_container_ = updated.album_container;
+            }
+            if (swapped) {
+                current_meta_ = build_container_track_metadata(
+                    *updated.album_container, updated.album_track_vec_index, true
+                );
+                emit_track_loaded(current_item_, current_meta_);
+            }
         }
     }
     emit_changed();
 }
 
+uint64_t PlayerController::audible_container_sample() const noexcept {
+    if (!has_current_) return 0;
+    if (is_v6_stream_ && audio_stream_ != nullptr) {
+        const uint64_t aud = get_audible_frame_position();
+        const uint64_t t_start = active_track_stream_start_frame_.load(std::memory_order_relaxed);
+        const uint64_t c_start = active_track_container_start_sample_.load(std::memory_order_relaxed);
+        const uint64_t c_end = active_track_container_end_sample_.load(std::memory_order_relaxed);
+        const uint64_t rel = (aud > t_start) ? (aud - t_start) : 0ULL;
+        const uint64_t max_rel = (c_end > c_start) ? (c_end - c_start) : rel;
+        return c_start + std::min(rel, max_rel);
+    }
+    if (current_item_.album_container) {
+        return current_item_.start_sample;
+    }
+    return get_audible_frame_position();
+}
+
+uint64_t PlayerController::container_total_samples() const noexcept {
+    if (active_v6_container_) {
+        return active_v6_container_->probe.total_samples;
+    }
+    if (has_current_ && current_item_.album_container) {
+        return current_item_.album_container->probe.total_samples;
+    }
+    return current_meta_.num_frames;
+}
+
+double PlayerController::album_position_seconds() const noexcept {
+    const uint32_t sr = active_v6_container_
+                            ? active_v6_container_->probe.sample_rate
+                            : ((has_current_ && current_item_.album_container)
+                                   ? current_item_.album_container->probe.sample_rate
+                                   : current_meta_.sample_rate);
+    if (sr == 0) return 0.0;
+    return std::min(
+        album_duration_seconds(),
+        static_cast<double>(audible_container_sample()) / static_cast<double>(sr)
+    );
+}
+
+double PlayerController::album_duration_seconds() const noexcept {
+    const auto *h = active_v6_container_
+                        ? active_v6_container_.get()
+                        : (has_current_ ? current_item_.album_container.get() : nullptr);
+    if (h && h->probe.sample_rate > 0) {
+        return static_cast<double>(h->probe.total_samples) / static_cast<double>(h->probe.sample_rate);
+    }
+    return current_meta_.duration_sec;
+}
+
+bool PlayerController::is_playing_album_container() const noexcept {
+    const auto *h = active_v6_container_
+                        ? active_v6_container_.get()
+                        : (has_current_ ? current_item_.album_container.get() : nullptr);
+    return h != nullptr && (h->probe.is_album != 0 || h->tracks.size() > 1);
+}
+
+std::vector<AlbumMarker> PlayerController::current_album_markers() const {
+    if (active_v6_container_) {
+        return build_album_markers(*active_v6_container_);
+    }
+    if (has_current_ && current_item_.album_container) {
+        return build_album_markers(*current_item_.album_container);
+    }
+    return {};
+}
+
 double PlayerController::position_seconds() const noexcept {
     if (current_meta_.sample_rate == 0) return 0.0;
+    if (is_v6_stream_) {
+        const uint64_t aud = get_audible_frame_position();
+        const uint64_t t_start = active_track_stream_start_frame_.load(std::memory_order_relaxed);
+        const uint64_t rel = (aud > t_start) ? (aud - t_start) : 0ULL;
+        return std::min(
+            current_meta_.duration_sec,
+            static_cast<double>(rel) / static_cast<double>(current_meta_.sample_rate)
+        );
+    }
     return std::min(
         current_meta_.duration_sec,
         static_cast<double>(played_frames_.load()) / static_cast<double>(current_meta_.sample_rate)
@@ -1514,6 +2492,16 @@ std::array<int, 10> PlayerController::eq_gains_db() const {
     return eq_gains_db_;
 }
 
+std::string PlayerController::replaygain_mode() const {
+    std::lock_guard<std::mutex> lk(dsp_mutex_);
+    return replaygain_mode_;
+}
+
+bool PlayerController::true_peak_limiter_enabled() const {
+    std::lock_guard<std::mutex> lk(dsp_mutex_);
+    return true_peak_limiter_;
+}
+
 bool PlayerController::cd_dsp_bypass() const {
     std::lock_guard<std::mutex> lk(dsp_mutex_);
     return cd_dsp_bypass_;
@@ -1527,6 +2515,47 @@ bool PlayerController::cd_use_c2() const {
 std::string PlayerController::selected_device_key() const {
     std::lock_guard<std::mutex> lk(dsp_mutex_);
     return device_key_;
+}
+
+int PlayerController::poll_audible_track_changes() {
+    if (!audio_stream_ || !is_v6_stream_) return 0;
+    const uint64_t audible_frame = get_audible_frame_position();
+    std::vector<TrackBoundaryEvent> matured;
+    {
+        std::lock_guard<std::mutex> lk(boundary_mutex_);
+        while (!pending_boundaries_.empty() &&
+               audible_frame >= pending_boundaries_.front().boundary_stream_frame) {
+            matured.push_back(std::move(pending_boundaries_.front()));
+            pending_boundaries_.pop_front();
+        }
+    }
+    if (matured.empty()) return 0;
+
+    int fired = 0;
+    for (auto &ev : matured) {
+        has_current_ = true;
+        if (queue_ && ev.queue_index >= 0 && ev.queue_index < static_cast<int>(queue_->items.size()) &&
+            queue_->items[static_cast<size_t>(ev.queue_index)].identity() == ev.item.identity()) {
+            current_index_ = ev.queue_index;
+        } else if (queue_) {
+            const int resolved = queue_->index_of_identity(ev.item.identity());
+            current_index_ = (resolved >= 0) ? resolved : ev.queue_index;
+        } else {
+            current_index_ = ev.queue_index;
+        }
+        current_item_ = std::move(ev.item);
+        current_meta_ = std::move(ev.meta);
+        active_track_stream_start_frame_.store(ev.boundary_stream_frame, std::memory_order_relaxed);
+        active_track_container_start_sample_.store(ev.container_start_sample, std::memory_order_relaxed);
+        active_track_container_end_sample_.store(ev.container_end_sample, std::memory_order_relaxed);
+        if (!ev.is_loop_wrap) {
+            emit_track_loaded(current_item_, current_meta_);
+            emit_status("Playing " + current_item_.display_name());
+        }
+        ++fired;
+    }
+    emit_changed();
+    return fired;
 }
 
 void PlayerController::poll_playback_tick() {
@@ -1552,6 +2581,8 @@ void PlayerController::poll_playback_tick() {
         return;
     }
 
+    poll_audible_track_changes();
+
     if (stream_eof_.load()) {
         /* Drain ring + device pipeline so audible cursor can reach the final samples. */
         const uint64_t ring_q = audio_stream_ ? zlaf_audio_stream_get_queued_ring_frames(audio_stream_) : 0;
@@ -1559,6 +2590,32 @@ void PlayerController::poll_playback_tick() {
         if (ring_q + dev_q > 64) {
             emit_changed();
             return;
+        }
+        /* Flush any final boundary event right at the last sample before closing stream */
+        poll_audible_track_changes();
+        {
+            std::vector<TrackBoundaryEvent> tail_events;
+            {
+                std::lock_guard<std::mutex> lk(boundary_mutex_);
+                while (!pending_boundaries_.empty()) {
+                    tail_events.push_back(std::move(pending_boundaries_.front()));
+                    pending_boundaries_.pop_front();
+                }
+            }
+            for (auto &ev : tail_events) {
+                has_current_ = true;
+                current_index_ = (queue_ && queue_->index_of_identity(ev.item.identity()) >= 0)
+                                     ? queue_->index_of_identity(ev.item.identity())
+                                     : ev.queue_index;
+                current_item_ = std::move(ev.item);
+                current_meta_ = std::move(ev.meta);
+                active_track_stream_start_frame_.store(ev.boundary_stream_frame, std::memory_order_relaxed);
+                active_track_container_start_sample_.store(ev.container_start_sample, std::memory_order_relaxed);
+                active_track_container_end_sample_.store(ev.container_end_sample, std::memory_order_relaxed);
+                if (!ev.is_loop_wrap) {
+                    emit_track_loaded(current_item_, current_meta_);
+                }
+            }
         }
         stop_playback_stream();
         const int next = choose_next_index(1, true);

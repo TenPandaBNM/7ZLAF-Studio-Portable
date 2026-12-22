@@ -1,0 +1,1569 @@
+#include "logic/studio_album.hpp"
+
+#include "logic/studio_json.hpp"
+#include "logic/studio_settings.hpp"
+#include "logic/studio_track_readout.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <system_error>
+#include <utility>
+
+namespace zlaf::studio {
+
+namespace {
+
+const std::vector<uint8_t> kEmptyBytes{};
+
+std::string normalize_slashes(std::string s) {
+    for (char &c : s) {
+        if (c == '\\') c = '/';
+    }
+    return s;
+}
+
+std::string clean_abs_u8(const std::filesystem::path &p) {
+    std::error_code ec;
+    const auto abs = std::filesystem::absolute(p, ec);
+    return path_to_u8((ec ? p : abs).lexically_normal());
+}
+
+std::string extract_year_4(std::string_view date_str) {
+    const std::string t = trim_ascii(date_str);
+    if (t.size() >= 4 &&
+        t[0] >= '0' && t[0] <= '9' &&
+        t[1] >= '0' && t[1] <= '9' &&
+        t[2] >= '0' && t[2] <= '9' &&
+        t[3] >= '0' && t[3] <= '9') {
+        return t.substr(0, 4);
+    }
+    return t;
+}
+
+std::optional<double> parse_rg_db_string(std::string_view raw) {
+    const std::string s = trim_ascii(raw);
+    if (s.empty()) return std::nullopt;
+    char *ep = nullptr;
+    const double v = std::strtod(s.c_str(), &ep);
+    if (ep == s.c_str() || !std::isfinite(v)) return std::nullopt;
+    return v;
+}
+
+std::optional<double> parse_rg_peak_string(std::string_view raw) {
+    const std::string s = trim_ascii(raw);
+    if (s.empty()) return std::nullopt;
+    char *ep = nullptr;
+    const double v = std::strtod(s.c_str(), &ep);
+    if (ep == s.c_str() || !std::isfinite(v) || v <= 0.0) return std::nullopt;
+    return v;
+}
+
+float read_pcm_f32(const uint8_t *p, uint16_t sw) noexcept {
+    if (sw == 2) {
+        const int16_t s = static_cast<int16_t>(
+            static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8)
+        );
+        return static_cast<float>(static_cast<double>(s) / 32768.0);
+    }
+    if (sw == 3) {
+        int32_t v = static_cast<int32_t>(
+            static_cast<uint32_t>(p[0]) |
+            (static_cast<uint32_t>(p[1]) << 8) |
+            (static_cast<uint32_t>(p[2]) << 16)
+        );
+        if (v & 0x800000) v |= ~0xFFFFFF;
+        return static_cast<float>(static_cast<double>(v) / 8388608.0);
+    }
+    if (sw == 4) {
+        const int32_t v = static_cast<int32_t>(
+            static_cast<uint32_t>(p[0]) |
+            (static_cast<uint32_t>(p[1]) << 8) |
+            (static_cast<uint32_t>(p[2]) << 16) |
+            (static_cast<uint32_t>(p[3]) << 24)
+        );
+        return static_cast<float>(static_cast<double>(v) / 2147483648.0);
+    }
+    const int8_t s8 = static_cast<int8_t>(p[0]);
+    return static_cast<float>(static_cast<double>(s8) / 128.0);
+}
+
+void write_pcm_f32(uint8_t *dst, uint16_t sw, float vf) noexcept {
+    const double cl = std::clamp(static_cast<double>(vf), -1.0, 0.99999988);
+    if (sw == 2) {
+        const int32_t q = std::clamp(static_cast<int32_t>(std::lround(cl * 32768.0)), -32768, 32767);
+        const uint16_t u = static_cast<uint16_t>(static_cast<int16_t>(q));
+        dst[0] = static_cast<uint8_t>(u & 0xFFu);
+        dst[1] = static_cast<uint8_t>((u >> 8) & 0xFFu);
+    } else if (sw == 3) {
+        const int32_t q = std::clamp(static_cast<int32_t>(std::lround(cl * 8388608.0)), -8388608, 8388607);
+        const uint32_t u = static_cast<uint32_t>(q);
+        dst[0] = static_cast<uint8_t>(u & 0xFFu);
+        dst[1] = static_cast<uint8_t>((u >> 8) & 0xFFu);
+        dst[2] = static_cast<uint8_t>((u >> 16) & 0xFFu);
+    } else if (sw == 4) {
+        const int64_t q = std::clamp<int64_t>(
+            static_cast<int64_t>(std::llround(cl * 2147483648.0)), -2147483648LL, 2147483647LL
+        );
+        const uint32_t u = static_cast<uint32_t>(static_cast<int32_t>(q));
+        dst[0] = static_cast<uint8_t>(u & 0xFFu);
+        dst[1] = static_cast<uint8_t>((u >> 8) & 0xFFu);
+        dst[2] = static_cast<uint8_t>((u >> 16) & 0xFFu);
+        dst[3] = static_cast<uint8_t>((u >> 24) & 0xFFu);
+    } else {
+        const int32_t q = std::clamp(static_cast<int32_t>(std::lround(cl * 128.0)), -128, 127);
+        dst[0] = static_cast<uint8_t>(static_cast<int8_t>(q));
+    }
+}
+
+bool same_album_group(const QueueItem &a, const QueueItem &b) noexcept {
+    if (a.unresolved || b.unresolved || a.is_cd_track || b.is_cd_track) return false;
+    if (a.album_container && b.album_container) {
+        return a.album_container.get() == b.album_container.get() ||
+               (!a.album_container->canonical_path.empty() &&
+                a.album_container->canonical_path == b.album_container->canonical_path);
+    }
+    if (!a.album.empty() && !b.album.empty() && ascii_iequals(a.album, b.album)) {
+        std::error_code ec1, ec2;
+        const auto p1 = u8_to_path(a.file_path).parent_path();
+        const auto p2 = u8_to_path(b.file_path).parent_path();
+        return canonical_container_key(path_to_u8(p1)) == canonical_container_key(path_to_u8(p2));
+    }
+    return false;
+}
+
+bool is_sequential_neighbor(const QueueItem &first, const QueueItem &second) noexcept {
+    if (!same_album_group(first, second)) return false;
+    if (first.track_number > 0 && second.track_number > 0) {
+        return second.track_number == first.track_number + 1;
+    }
+    if (first.album_container && second.album_container) {
+        return second.album_track_vec_index == first.album_track_vec_index + 1;
+    }
+    return true;
+}
+
+struct RawPlaylistRow {
+    std::string relative_uri;
+    std::string absolute_uri;
+    bool is_album_track = false;
+    int track_number = 0;
+    std::string title;
+    std::string artist;
+    std::string album;
+    double duration_sec = 0.0;
+};
+
+struct CachedContainerLoad {
+    bool probed = false;
+    bool is_v6 = false;
+    bool corrupt = false;
+    std::string error;
+    std::shared_ptr<const ContainerHandle> handle;
+};
+
+bool is_regular_audio_candidate(const std::filesystem::path &p) {
+    std::error_code ec;
+    const auto st = std::filesystem::symlink_status(p, ec);
+    if (ec || std::filesystem::is_symlink(st) || !std::filesystem::is_regular_file(st)) {
+        return false;
+    }
+    return is_supported_audio_extension(path_to_u8(p));
+}
+
+bool verify_standalone_file_not_corrupt(const std::filesystem::path &p, std::string &err_out) {
+    std::error_code ec;
+    const auto fsz = std::filesystem::file_size(p, ec);
+    if (ec || fsz < 12) {
+        err_out = "Truncated or empty audio file";
+        return false;
+    }
+    const std::string ext = ascii_to_lower(path_to_u8(p.extension()));
+    const std::string u8 = path_to_u8(p);
+    if (ext == ".7zlaf") {
+        std::ifstream ifs(p, std::ios::binary);
+        uint8_t magic[6]{};
+        ifs.read(reinterpret_cast<char *>(magic), 6);
+        if (!ifs || ifs.gcount() != 6 || std::memcmp(magic, "7ZLAF", 5) != 0) {
+            err_out = "Invalid .7ZLAF header magic";
+            return false;
+        }
+        if (magic[5] == 0x06) {
+            zlaf_album_probe_t pr{};
+            char perr[256]{};
+            const int rc = zlaf_album_probe_file(u8.c_str(), &pr, perr, sizeof(perr));
+            zlaf_album_free_probe(&pr);
+            if (rc != ZLAF_OK) {
+                err_out = perr[0] ? perr : "Corrupt 7ZLAF v6 container";
+                return false;
+            }
+            return true;
+        }
+        zlaf_probe_info_t pi{};
+        const int rc = zlaf_probe_file(u8.c_str(), 0, &pi);
+        zlaf_free_probe_info(&pi);
+        if (rc != ZLAF_OK) {
+            err_out = zlaf_status_message(rc);
+            return false;
+        }
+    }
+    return true;
+}
+
+class LazySearchRootIndex {
+public:
+    explicit LazySearchRootIndex(const std::vector<std::string> &roots) : roots_(roots) {}
+
+    bool was_scanned() const noexcept { return scanned_; }
+
+    std::filesystem::path find_match(
+        std::string_view wanted_filename,
+        std::string_view wanted_album,
+        bool want_v6_album,
+        std::map<std::string, CachedContainerLoad> &container_cache
+    ) {
+        if (roots_.empty() || wanted_filename.empty()) return {};
+        ensure_scanned();
+
+        const std::string key = ascii_to_lower(wanted_filename);
+        auto it = by_filename_.find(key);
+        if (it == by_filename_.end() || it->second.empty()) return {};
+
+        const std::string want_alb = trim_ascii(wanted_album);
+        std::filesystem::path fallback_match_single;
+        int valid_candidates = 0;
+
+        for (const auto &cand : it->second) {
+            const std::string cand_u8 = clean_abs_u8(cand);
+            const std::string ckey = canonical_container_key(cand_u8);
+            std::string cand_album;
+
+            if (zlaf_album_is_v6_file(cand_u8.c_str()) != 0) {
+                auto &ce = container_cache[ckey];
+                if (!ce.probed) {
+                    ce.probed = true;
+                    ce.is_v6 = true;
+                    ce.handle = load_container_handle(cand_u8, &ce.error);
+                    ce.corrupt = (ce.handle == nullptr);
+                }
+                if (ce.corrupt || !ce.handle) continue;
+                cand_album = trim_ascii(ce.handle->album_meta.album);
+            } else {
+                if (want_v6_album) continue;
+                zlaf_media_tags_t mt{};
+                if (zlaf_read_media_tags(cand_u8.c_str(), &mt) == ZLAF_OK) {
+                    cand_album = trim_ascii(mt.album);
+                    zlaf_free_media_tags(&mt);
+                }
+            }
+
+            if (!want_alb.empty()) {
+                if (!cand_album.empty() && ascii_iequals(cand_album, want_alb)) {
+                    return cand;
+                }
+                if (cand_album.empty()) {
+                    /* Folder name fallback when standalone WAV lacks embedded album tag */
+                    const std::string parent_name = trim_ascii(path_to_u8(cand.parent_path().filename()));
+                    if (!parent_name.empty() && ascii_iequals(parent_name, want_alb)) {
+                        return cand;
+                    }
+                }
+            } else {
+                fallback_match_single = cand;
+                ++valid_candidates;
+            }
+        }
+
+        if (want_alb.empty() && valid_candidates == 1) {
+            return fallback_match_single;
+        }
+        return {};
+    }
+
+private:
+    void ensure_scanned() {
+        if (scanned_) return;
+        scanned_ = true;
+        std::error_code ec;
+        for (const auto &raw_root : roots_) {
+            const auto root = u8_to_path(trim_ascii(raw_root));
+            if (root.empty() || !std::filesystem::is_directory(root, ec)) {
+                ec.clear();
+                continue;
+            }
+            for (std::filesystem::recursive_directory_iterator it(
+                     root, std::filesystem::directory_options::skip_permission_denied, ec
+                 ), end;
+                 it != end && !ec;
+                 it.increment(ec)) {
+                if (std::filesystem::is_symlink(it->symlink_status(ec))) {
+                    it.disable_recursion_pending();
+                    ec.clear();
+                    continue;
+                }
+                if (!is_regular_audio_candidate(it->path())) continue;
+                const std::string fname = ascii_to_lower(path_to_u8(it->path().filename()));
+                by_filename_[fname].push_back(it->path());
+            }
+            ec.clear();
+        }
+    }
+
+    const std::vector<std::string> &roots_;
+    bool scanned_ = false;
+    std::map<std::string, std::vector<std::filesystem::path>> by_filename_;
+};
+
+} // namespace
+
+int ContainerHandle::find_track_vec_index_by_number(uint32_t track_number) const noexcept {
+    for (size_t i = 0; i < tracks.size(); ++i) {
+        if (tracks[i].index == track_number) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+const zlaf_album_artwork_info_t *ContainerHandle::find_artwork_info(std::string_view art_id) const noexcept {
+    if (art_id.empty()) return nullptr;
+    for (const auto &a : artworks) {
+        if (art_id == a.id) return &a;
+    }
+    return nullptr;
+}
+
+const std::vector<uint8_t> &ContainerHandle::get_artwork_bytes(
+    std::string_view art_id,
+    std::string *mime_out
+) const {
+    if (mime_out) mime_out->clear();
+    const std::string key = trim_ascii(art_id);
+    if (key.empty() || file_path.empty()) return kEmptyBytes;
+
+    std::lock_guard<std::mutex> lk(art_mutex_);
+    auto it = art_cache_.find(key);
+    if (it != art_cache_.end() && it->second.attempted) {
+        if (mime_out) *mime_out = it->second.mime;
+        return it->second.bytes;
+    }
+
+    CachedArtwork entry;
+    entry.attempted = true;
+    uint8_t *raw_bytes = nullptr;
+    size_t raw_len = 0;
+    char mime_buf[64]{};
+    char err_buf[256]{};
+    const int rc = zlaf_album_extract_artwork_file(
+        file_path.c_str(),
+        key.c_str(),
+        &raw_bytes,
+        &raw_len,
+        mime_buf,
+        sizeof(mime_buf),
+        err_buf,
+        sizeof(err_buf)
+    );
+    if (rc == ZLAF_OK && raw_bytes && raw_len > 0) {
+        entry.bytes.assign(raw_bytes, raw_bytes + raw_len);
+        entry.mime = mime_buf;
+    }
+    if (raw_bytes) {
+        zlaf_free_buffer(raw_bytes);
+    }
+    if (mime_out) *mime_out = entry.mime;
+    auto [ins_it, _] = art_cache_.insert_or_assign(key, std::move(entry));
+    return ins_it->second.bytes;
+}
+
+size_t ContainerHandle::cached_artwork_count() const {
+    std::lock_guard<std::mutex> lk(art_mutex_);
+    size_t count = 0;
+    for (const auto &[_, v] : art_cache_) {
+        if (!v.bytes.empty()) ++count;
+    }
+    return count;
+}
+
+std::string canonical_container_key(std::string_view utf8_path) {
+    const ParsedTrackUri parsed = parse_track_uri(trim_ascii(utf8_path));
+    if (parsed.file_path.empty()) return {};
+
+    std::error_code ec;
+    const auto p = u8_to_path(parsed.file_path);
+    std::filesystem::path resolved;
+    if (std::filesystem::exists(p, ec) && !ec) {
+        resolved = std::filesystem::weakly_canonical(p, ec);
+    }
+    if (resolved.empty() || ec) {
+        ec.clear();
+        const auto abs = std::filesystem::absolute(p, ec);
+        resolved = (ec ? p : abs).lexically_normal();
+    }
+    std::string u8 = normalize_slashes(path_to_u8(resolved));
+    while (u8.size() > 1 && u8.back() == '/') {
+#ifdef _WIN32
+        if (u8.size() == 3 && u8[1] == ':') break;
+#endif
+        u8.pop_back();
+    }
+#ifdef _WIN32
+    return ascii_to_lower(u8);
+#else
+    return u8;
+#endif
+}
+
+std::shared_ptr<const ContainerHandle> load_container_handle(
+    std::string_view utf8_path,
+    std::string *error_out,
+    int *status_out
+) {
+    if (error_out) error_out->clear();
+    if (status_out) *status_out = ZLAF_OK;
+
+    const ParsedTrackUri parsed = parse_track_uri(trim_ascii(utf8_path));
+    if (parsed.file_path.empty()) {
+        if (error_out) *error_out = "Empty container file path";
+        if (status_out) *status_out = ZLAF_ERR_INVALID_ARG;
+        return nullptr;
+    }
+
+    const auto fs_path = u8_to_path(parsed.file_path);
+    std::error_code ec;
+    if (!std::filesystem::exists(fs_path, ec) || ec) {
+        if (error_out) *error_out = "Container file not found";
+        if (status_out) *status_out = ZLAF_ERR_IO;
+        return nullptr;
+    }
+
+    const std::string norm_u8 = clean_abs_u8(fs_path);
+    zlaf_album_probe_t raw_probe{};
+    char err_buf[512]{};
+    int rc = zlaf_album_probe_file(norm_u8.c_str(), &raw_probe, err_buf, sizeof(err_buf));
+    if (rc != ZLAF_OK) {
+        zlaf_album_free_probe(&raw_probe);
+        if (error_out) *error_out = err_buf[0] ? std::string(err_buf) : std::string(zlaf_status_message(rc));
+        if (status_out) *status_out = rc;
+        return nullptr;
+    }
+
+    zlaf_album_track_info_t *raw_tracks = nullptr;
+    uint32_t track_count = 0;
+    zlaf_album_artwork_info_t *raw_arts = nullptr;
+    uint32_t art_count = 0;
+    zlaf_album_metadata_t album_meta{};
+    rc = zlaf_album_get_tracks_file(
+        norm_u8.c_str(),
+        &raw_tracks,
+        &track_count,
+        &raw_arts,
+        &art_count,
+        &album_meta,
+        err_buf,
+        sizeof(err_buf)
+    );
+    if (rc != ZLAF_OK || track_count == 0 || !raw_tracks) {
+        if (raw_tracks) zlaf_free_buffer(raw_tracks);
+        if (raw_arts) zlaf_free_buffer(raw_arts);
+        zlaf_album_free_probe(&raw_probe);
+        if (error_out) {
+            *error_out = err_buf[0] ? std::string(err_buf) : "Failed reading 7ZLAF v6 track manifest";
+        }
+        if (status_out) *status_out = (rc != ZLAF_OK) ? rc : ZLAF_ERR_CORRUPT;
+        return nullptr;
+    }
+
+    auto handle = std::make_shared<ContainerHandle>();
+    handle->file_path = norm_u8;
+    handle->canonical_path = canonical_container_key(norm_u8);
+    if (raw_probe.manifest_json && raw_probe.manifest_json_len > 0) {
+        handle->manifest_json.assign(raw_probe.manifest_json, raw_probe.manifest_json_len);
+    }
+    handle->probe = raw_probe;
+    handle->probe.manifest_json = nullptr;
+    handle->probe.manifest_json_len = handle->manifest_json.size();
+    zlaf_album_free_probe(&raw_probe);
+
+    handle->album_meta = album_meta;
+    handle->tracks.assign(raw_tracks, raw_tracks + track_count);
+    if (raw_arts && art_count > 0) {
+        handle->artworks.assign(raw_arts, raw_arts + art_count);
+    }
+    zlaf_free_buffer(raw_tracks);
+    if (raw_arts) zlaf_free_buffer(raw_arts);
+
+    return handle;
+}
+
+ParsedTrackUri parse_track_uri(std::string_view uri) {
+    ParsedTrackUri out;
+    const std::string_view trimmed = uri;
+    static constexpr std::string_view kTag = "#track=";
+    const size_t pos = trimmed.rfind(kTag);
+    if (pos == std::string_view::npos || pos == 0) {
+        out.file_path = std::string(trimmed);
+        return out;
+    }
+
+    const std::string_view num_part = trimmed.substr(pos + kTag.size());
+    if (num_part.empty()) {
+        out.file_path = std::string(trimmed);
+        return out;
+    }
+    uint64_t acc = 0;
+    for (char c : num_part) {
+        if (c < '0' || c > '9') {
+            out.file_path = std::string(trimmed);
+            return out;
+        }
+        const uint64_t d = static_cast<uint64_t>(c - '0');
+        if (acc > (static_cast<uint64_t>(UINT32_MAX) - d) / 10ULL) {
+            out.file_path = std::string(trimmed);
+            return out;
+        }
+        acc = acc * 10ULL + d;
+    }
+    if (acc == 0) {
+        /* Strictly <positive_int>: #track=0 is not a positive track selector. */
+        out.file_path = std::string(trimmed);
+        return out;
+    }
+
+    out.file_path = std::string(trimmed.substr(0, pos));
+    out.track_number = static_cast<uint32_t>(acc);
+    return out;
+}
+
+std::string format_track_uri(std::string_view file_path, uint32_t track_number) {
+    if (track_number == 0) return std::string(file_path);
+    return std::string(file_path) + "#track=" + std::to_string(track_number);
+}
+
+QueueItem build_container_queue_item(
+    const std::shared_ptr<const ContainerHandle> &handle,
+    uint32_t track_vec_index,
+    bool force_virtual_album_flag
+) {
+    QueueItem qi;
+    if (!handle || track_vec_index >= handle->tracks.size()) return qi;
+
+    const auto &tr = handle->tracks[track_vec_index];
+    const bool multi_or_album = force_virtual_album_flag ||
+                                handle->probe.is_album != 0 ||
+                                handle->tracks.size() > 1;
+
+    qi.is_cd_track = false;
+    qi.is_album_track = multi_or_album;
+    qi.unresolved = false;
+    qi.unresolved_reason = UnresolvedReason::None;
+    qi.file_path = handle->file_path;
+    qi.album_container = handle;
+    qi.album_track_vec_index = track_vec_index;
+    qi.track_number = static_cast<int>(tr.index > 0 ? tr.index : (track_vec_index + 1));
+    qi.start_sample = tr.start_sample;
+    qi.end_sample = tr.end_sample;
+    if (handle->probe.sample_rate > 0 && tr.end_sample >= tr.start_sample) {
+        qi.duration_sec = static_cast<double>(tr.end_sample - tr.start_sample) /
+                          static_cast<double>(handle->probe.sample_rate);
+    }
+    qi.title = trim_ascii(tr.title);
+    if (qi.title.empty()) {
+        if (multi_or_album) {
+            char tbuf[32]{};
+            std::snprintf(tbuf, sizeof(tbuf), "Track %02d", qi.track_number);
+            qi.title = tbuf;
+        } else {
+            qi.title = path_to_u8(u8_to_path(handle->file_path).stem());
+        }
+    }
+    qi.artist = trim_ascii(tr.artist);
+    if (qi.artist.empty()) {
+        qi.artist = trim_ascii(handle->album_meta.album_artist);
+    }
+    qi.album = trim_ascii(handle->album_meta.album);
+    qi.year = extract_year_4(handle->album_meta.release_date);
+    qi.art_id = trim_ascii(tr.art_id);
+
+    if (tr.has_replaygain_track_db) {
+        qi.replaygain_track_db = tr.replaygain_track_db;
+    }
+    if (tr.has_replaygain_track_peak) {
+        qi.replaygain_track_peak = tr.replaygain_track_peak;
+    }
+    if (handle->album_meta.has_replaygain_album_db) {
+        qi.replaygain_album_db = handle->album_meta.replaygain_album_db;
+    }
+    if (handle->album_meta.has_replaygain_album_peak) {
+        qi.replaygain_album_peak = handle->album_meta.replaygain_album_peak;
+    }
+    return qi;
+}
+
+TrackMetadataInfo build_container_track_metadata(
+    const ContainerHandle &handle,
+    uint32_t track_vec_index,
+    bool include_artwork_bytes
+) {
+    TrackMetadataInfo meta;
+    if (track_vec_index >= handle.tracks.size()) return meta;
+
+    const auto &tr = handle.tracks[track_vec_index];
+    const uint16_t sw = static_cast<uint16_t>(std::max<uint16_t>(1, handle.probe.bit_depth / 8));
+    const uint64_t frames = (tr.end_sample >= tr.start_sample) ? (tr.end_sample - tr.start_sample) : 0;
+
+    meta.sample_rate = handle.probe.sample_rate;
+    meta.channels = handle.probe.channels;
+    meta.sample_width = sw;
+    meta.bits_per_sample = handle.probe.bit_depth;
+    meta.num_frames = frames;
+    meta.duration_sec = (handle.probe.sample_rate > 0)
+                            ? (static_cast<double>(frames) / static_cast<double>(handle.probe.sample_rate))
+                            : 0.0;
+    meta.container_version = "v6";
+    meta.container_version_num = 6;
+    meta.encoder_generation = "V6";
+    meta.encoder_backend = trim_ascii(handle.probe.encoder_profile);
+    meta.encoder_mode = (handle.probe.is_album != 0 || handle.tracks.size() > 1)
+                            ? ("Album (" + std::to_string(handle.tracks.size()) + " tracks)")
+                            : "Single v6";
+    meta.mode_label = (handle.probe.is_album != 0 || handle.tracks.size() > 1)
+                          ? ("Album Container (" + std::to_string(handle.tracks.size()) + " tracks)")
+                          : "V6 Container";
+    meta.source_path = handle.file_path;
+
+    std::string title = trim_ascii(tr.title);
+    if (title.empty()) {
+        if (handle.probe.is_album != 0 || handle.tracks.size() > 1) {
+            char tbuf[32]{};
+            std::snprintf(tbuf, sizeof(tbuf), "Track %02u", static_cast<unsigned>(tr.index));
+            title = tbuf;
+        } else {
+            title = path_to_u8(u8_to_path(handle.file_path).stem());
+        }
+    }
+    meta.tags["title"] = title;
+
+    std::string artist = trim_ascii(tr.artist);
+    if (artist.empty()) artist = trim_ascii(handle.album_meta.album_artist);
+    if (!artist.empty()) meta.tags["artist"] = artist;
+    if (handle.album_meta.album_artist[0]) {
+        meta.tags["album_artist"] = trim_ascii(handle.album_meta.album_artist);
+    }
+    if (handle.album_meta.album[0]) {
+        meta.tags["album"] = trim_ascii(handle.album_meta.album);
+    }
+    if (handle.album_meta.release_date[0]) {
+        meta.tags["date"] = trim_ascii(handle.album_meta.release_date);
+        meta.tags["year"] = extract_year_4(handle.album_meta.release_date);
+    }
+    if (handle.album_meta.genre[0]) {
+        meta.tags["genre"] = trim_ascii(handle.album_meta.genre);
+    }
+    if (tr.index > 0) {
+        meta.tags["tracknumber"] = std::to_string(tr.index);
+    }
+    if (tr.isrc[0]) {
+        meta.tags["isrc"] = trim_ascii(tr.isrc);
+    }
+    if (tr.has_replaygain_track_db) {
+        char rg_buf[48]{};
+        std::snprintf(rg_buf, sizeof(rg_buf), "%+.2f dB", tr.replaygain_track_db);
+        meta.tags["replaygain_track_gain"] = rg_buf;
+    }
+    if (tr.has_replaygain_track_peak) {
+        char pk_buf[48]{};
+        std::snprintf(pk_buf, sizeof(pk_buf), "%.6f", tr.replaygain_track_peak);
+        meta.tags["replaygain_track_peak"] = pk_buf;
+    }
+    if (handle.album_meta.has_replaygain_album_db) {
+        char rg_buf[48]{};
+        std::snprintf(rg_buf, sizeof(rg_buf), "%+.2f dB", handle.album_meta.replaygain_album_db);
+        meta.tags["replaygain_album_gain"] = rg_buf;
+    }
+    if (handle.album_meta.has_replaygain_album_peak) {
+        char pk_buf[48]{};
+        std::snprintf(pk_buf, sizeof(pk_buf), "%.6f", handle.album_meta.replaygain_album_peak);
+        meta.tags["replaygain_album_peak"] = pk_buf;
+    }
+
+    if (tr.art_id[0]) {
+        if (const auto *ainfo = handle.find_artwork_info(tr.art_id)) {
+            meta.art_stored_bytes = ainfo->byte_length;
+            meta.art_orig_bytes = ainfo->byte_length;
+            meta.art_codec = ainfo->mime;
+            meta.art_source = "Embedded 7ZLAF v6 (" + std::string(tr.art_id) + ")";
+        }
+        if (include_artwork_bytes) {
+            std::string mime;
+            const auto &bytes = handle.get_artwork_bytes(tr.art_id, &mime);
+            if (!bytes.empty()) {
+                meta.art_bytes = bytes;
+                if (meta.art_codec.empty()) meta.art_codec = mime;
+                if (meta.art_source.empty()) meta.art_source = "Embedded 7ZLAF v6";
+                if (meta.art_stored_bytes == 0) meta.art_stored_bytes = bytes.size();
+                if (meta.art_orig_bytes == 0) meta.art_orig_bytes = bytes.size();
+            }
+        }
+    }
+
+    meta.raw_pcm_bytes = frames * static_cast<uint64_t>(meta.channels) * static_cast<uint64_t>(sw);
+    std::error_code ec;
+    const uint64_t fsz = std::filesystem::file_size(u8_to_path(handle.file_path), ec);
+    if (!ec) {
+        meta.file_total_bytes = fsz;
+    }
+    const uint64_t total_container_audio =
+        (handle.probe.chunk_table_offset > handle.probe.audio_section_offset)
+            ? (handle.probe.chunk_table_offset - handle.probe.audio_section_offset)
+            : 0;
+    if (handle.probe.total_samples > 0 && total_container_audio > 0) {
+        /* Proportional track audio bytes estimate across container */
+        meta.compressed_audio_bytes = static_cast<uint64_t>(std::llround(
+            static_cast<double>(total_container_audio) *
+            (static_cast<double>(frames) / static_cast<double>(handle.probe.total_samples))
+        ));
+    }
+    meta.metadata_art_bytes = handle.probe.manifest_length;
+    finalize_track_derived_metrics(meta);
+    return meta;
+}
+
+std::vector<AlbumMarker> build_album_markers(const ContainerHandle &handle) {
+    std::vector<AlbumMarker> out;
+    if (handle.tracks.empty()) return out;
+    out.reserve(handle.tracks.size());
+
+    uint64_t total_samples = handle.probe.total_samples;
+    if (total_samples == 0) {
+        total_samples = handle.tracks.back().end_sample;
+    }
+    const double total_d = (total_samples > 0) ? static_cast<double>(total_samples) : 1.0;
+    const double sr_d = (handle.probe.sample_rate > 0) ? static_cast<double>(handle.probe.sample_rate) : 44100.0;
+
+    for (size_t i = 0; i < handle.tracks.size(); ++i) {
+        const auto &tr = handle.tracks[i];
+        AlbumMarker m;
+        m.track_vec_index = static_cast<uint32_t>(i);
+        m.track_number = tr.index > 0 ? tr.index : static_cast<uint32_t>(i + 1);
+        m.title = trim_ascii(tr.title);
+        if (m.title.empty()) {
+            char tbuf[32]{};
+            std::snprintf(tbuf, sizeof(tbuf), "Track %02u", static_cast<unsigned>(m.track_number));
+            m.title = tbuf;
+        }
+        m.start_sample = tr.start_sample;
+        m.end_sample = tr.end_sample;
+        m.start_norm = std::clamp(static_cast<double>(tr.start_sample) / total_d, 0.0, 1.0);
+        m.end_norm = std::clamp(static_cast<double>(tr.end_sample) / total_d, m.start_norm, 1.0);
+        m.duration_sec = (tr.end_sample >= tr.start_sample)
+                             ? (static_cast<double>(tr.end_sample - tr.start_sample) / sr_d)
+                             : 0.0;
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
+std::vector<AlbumMarker> build_album_markers(const std::shared_ptr<const ContainerHandle> &handle) {
+    if (!handle) return {};
+    return build_album_markers(*handle);
+}
+
+std::optional<AlbumBarClickTarget> resolve_album_bar_click(const ContainerHandle &handle, double norm_pos) {
+    if (handle.tracks.empty()) return std::nullopt;
+
+    uint64_t total_samples = handle.probe.total_samples;
+    if (total_samples == 0) {
+        total_samples = handle.tracks.back().end_sample;
+    }
+
+    const double clamped = std::clamp(std::isfinite(norm_pos) ? norm_pos : 0.0, 0.0, 1.0);
+    uint64_t target_sample = 0;
+    if (total_samples > 0) {
+        if (clamped >= 1.0) {
+            target_sample = total_samples - 1;
+        } else {
+            target_sample = std::min<uint64_t>(
+                total_samples - 1,
+                static_cast<uint64_t>(std::floor(clamped * static_cast<double>(total_samples)))
+            );
+        }
+    }
+
+    /* O(log N) binary search over non-decreasing track start_sample boundaries */
+    auto it = std::upper_bound(
+        handle.tracks.begin(),
+        handle.tracks.end(),
+        target_sample,
+        [](uint64_t sample, const zlaf_album_track_info_t &tr) {
+            return sample < tr.start_sample;
+        }
+    );
+
+    size_t idx = 0;
+    if (it == handle.tracks.begin()) {
+        idx = 0;
+        target_sample = std::max(target_sample, handle.tracks[0].start_sample);
+    } else {
+        idx = static_cast<size_t>(std::distance(handle.tracks.begin(), it) - 1);
+    }
+
+    const auto &chosen = handle.tracks[idx];
+    uint64_t clamped_in_track = target_sample;
+    if (clamped_in_track < chosen.start_sample) {
+        clamped_in_track = chosen.start_sample;
+    } else if (chosen.end_sample > chosen.start_sample && clamped_in_track >= chosen.end_sample) {
+        clamped_in_track = chosen.end_sample - 1;
+    } else if (chosen.end_sample == chosen.start_sample) {
+        clamped_in_track = chosen.start_sample;
+    }
+
+    AlbumBarClickTarget res;
+    res.track_vec_index = static_cast<uint32_t>(idx);
+    res.track_number = chosen.index > 0 ? chosen.index : static_cast<uint32_t>(idx + 1);
+    res.target_container_sample = clamped_in_track;
+    res.track_relative_sample = clamped_in_track - chosen.start_sample;
+    res.track_relative_seconds = (handle.probe.sample_rate > 0)
+                                     ? (static_cast<double>(res.track_relative_sample) /
+                                        static_cast<double>(handle.probe.sample_rate))
+                                     : 0.0;
+    return res;
+}
+
+std::optional<AlbumBarClickTarget> resolve_album_bar_click(
+    const std::shared_ptr<const ContainerHandle> &handle,
+    double norm_pos
+) {
+    if (!handle) return std::nullopt;
+    return resolve_album_bar_click(*handle, norm_pos);
+}
+
+TrackTransitionKind classify_transition(const QueueItem &current, const QueueItem &next) noexcept {
+    if (current.unresolved || next.unresolved || current.is_cd_track || next.is_cd_track) {
+        return TrackTransitionKind::SwitchContainer;
+    }
+    if (!current.album_container || !next.album_container) {
+        return TrackTransitionKind::SwitchContainer;
+    }
+    const bool same_container =
+        (current.album_container.get() == next.album_container.get()) ||
+        (!current.album_container->canonical_path.empty() &&
+         current.album_container->canonical_path == next.album_container->canonical_path);
+    if (!same_container) {
+        return TrackTransitionKind::SwitchContainer;
+    }
+    if (current.end_sample == next.start_sample && next.end_sample > next.start_sample) {
+        return TrackTransitionKind::ContiguousSameContainer;
+    }
+    return TrackTransitionKind::SeekSameContainer;
+}
+
+const char *unresolved_reason_label(UnresolvedReason reason) noexcept {
+    switch (reason) {
+    case UnresolvedReason::None: return "OK";
+    case UnresolvedReason::FileMissing: return "File missing";
+    case UnresolvedReason::CorruptFile: return "Corrupt file";
+    case UnresolvedReason::TrackMissing: return "Track missing in container";
+    }
+    return "Unresolved";
+}
+
+namespace {
+
+std::string build_relative_playlist_uri(
+    const std::filesystem::path &base_dir,
+    const QueueItem &item
+) {
+    if (item.file_path.empty()) return {};
+    std::error_code ec;
+    const auto target_p = u8_to_path(item.file_path);
+    std::filesystem::path rel;
+    if (!base_dir.empty()) {
+        rel = std::filesystem::proximate(target_p, base_dir, ec);
+    }
+    std::string rel_u8 = (!ec && !rel.empty()) ? normalize_slashes(path_to_u8(rel))
+                                               : normalize_slashes(item.file_path);
+    if (item.is_album_track && item.track_number > 0) {
+        rel_u8 = format_track_uri(rel_u8, static_cast<uint32_t>(item.track_number));
+    }
+    return rel_u8;
+}
+
+std::string build_absolute_playlist_uri(const QueueItem &item) {
+    if (item.file_path.empty()) return {};
+    const std::string abs_u8 = normalize_slashes(clean_abs_u8(u8_to_path(item.file_path)));
+    if (item.is_album_track && item.track_number > 0) {
+        return format_track_uri(abs_u8, static_cast<uint32_t>(item.track_number));
+    }
+    return abs_u8;
+}
+
+bool write_text_file_atomic(
+    const std::filesystem::path &dst,
+    std::string_view content,
+    std::string *error_out
+) {
+    std::error_code ec;
+    if (dst.has_parent_path()) {
+        std::filesystem::create_directories(dst.parent_path(), ec);
+    }
+    auto tmp = dst;
+    tmp += ".tmp";
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        if (!ofs) {
+            if (error_out) *error_out = "Failed opening playlist file for writing: " + path_to_u8(dst);
+            return false;
+        }
+        ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+        ofs.flush();
+        if (!ofs) {
+            if (error_out) *error_out = "I/O error writing playlist file: " + path_to_u8(dst);
+            return false;
+        }
+    }
+    std::filesystem::rename(tmp, dst, ec);
+    if (ec) {
+        std::filesystem::remove(dst, ec);
+        ec.clear();
+        std::filesystem::rename(tmp, dst, ec);
+        if (ec) {
+            std::filesystem::remove(tmp, ec);
+            if (error_out) *error_out = "Failed committing playlist file: " + path_to_u8(dst);
+            return false;
+        }
+    }
+    return true;
+}
+
+QueueItem resolve_playlist_row(
+    const RawPlaylistRow &row,
+    const std::filesystem::path &playlist_dir,
+    std::map<std::string, CachedContainerLoad> &container_cache,
+    std::map<std::string, std::filesystem::path> &relocated_cache,
+    LazySearchRootIndex &lazy_search
+) {
+    const ParsedTrackUri rel_parsed = parse_track_uri(trim_ascii(row.relative_uri));
+    const ParsedTrackUri abs_parsed = parse_track_uri(trim_ascii(row.absolute_uri));
+
+    std::optional<uint32_t> wanted_track;
+    if (rel_parsed.track_number.has_value()) {
+        wanted_track = rel_parsed.track_number;
+    } else if (abs_parsed.track_number.has_value()) {
+        wanted_track = abs_parsed.track_number;
+    } else if (row.is_album_track && row.track_number > 0) {
+        wanted_track = static_cast<uint32_t>(row.track_number);
+    }
+    const bool want_album_track = row.is_album_track || wanted_track.has_value();
+
+    std::filesystem::path rel_candidate;
+    if (!rel_parsed.file_path.empty()) {
+        const auto rp = u8_to_path(rel_parsed.file_path);
+        rel_candidate = rp.is_absolute() ? rp.lexically_normal() : (playlist_dir / rp).lexically_normal();
+    }
+    std::filesystem::path abs_candidate;
+    if (!abs_parsed.file_path.empty()) {
+        abs_candidate = u8_to_path(abs_parsed.file_path).lexically_normal();
+    }
+
+    const std::filesystem::path nominal_missing_path =
+        !abs_candidate.empty() ? abs_candidate : rel_candidate;
+    const std::string missing_origin_key =
+        nominal_missing_path.empty() ? std::string{} : canonical_container_key(path_to_u8(nominal_missing_path));
+
+    /* 3-tier missing-file resolution:
+       Tier 1: relative_uri
+       Tier 2: absolute_uri
+       Tier 3: lazy search_roots filename + album match (cached per moved container) */
+    std::filesystem::path found_path;
+    std::error_code ec;
+    if (!rel_candidate.empty() && std::filesystem::exists(rel_candidate, ec) && !ec) {
+        found_path = rel_candidate;
+    } else {
+        ec.clear();
+        if (!abs_candidate.empty() && std::filesystem::exists(abs_candidate, ec) && !ec) {
+            found_path = abs_candidate;
+        } else {
+            ec.clear();
+            if (!missing_origin_key.empty()) {
+                auto reloc_it = relocated_cache.find(missing_origin_key);
+                if (reloc_it != relocated_cache.end()) {
+                    found_path = reloc_it->second;
+                }
+            }
+            if (found_path.empty() && !nominal_missing_path.empty()) {
+                const std::string wanted_fname = path_to_u8(nominal_missing_path.filename());
+                found_path = lazy_search.find_match(wanted_fname, row.album, want_album_track, container_cache);
+                if (!found_path.empty() && !missing_origin_key.empty()) {
+                    relocated_cache[missing_origin_key] = found_path;
+                }
+            }
+        }
+    }
+
+    auto make_unresolved = [&](const std::filesystem::path &keep_path, UnresolvedReason reason, std::string detail) {
+        QueueItem qi;
+        qi.is_cd_track = false;
+        qi.is_album_track = want_album_track;
+        qi.unresolved = true;
+        qi.unresolved_reason = reason;
+        qi.unresolved_detail = std::move(detail);
+        qi.file_path = keep_path.empty() ? std::string{} : clean_abs_u8(keep_path);
+        qi.track_number = wanted_track.has_value() ? static_cast<int>(*wanted_track) : row.track_number;
+        qi.title = row.title;
+        qi.artist = row.artist;
+        qi.album = row.album;
+        qi.duration_sec = row.duration_sec;
+        return qi;
+    };
+
+    if (found_path.empty()) {
+        return make_unresolved(
+            nominal_missing_path,
+            UnresolvedReason::FileMissing,
+            "Audio file not found on disk"
+        );
+    }
+
+    const std::string found_u8 = clean_abs_u8(found_path);
+    const std::string ckey = canonical_container_key(found_u8);
+    auto &ce = container_cache[ckey];
+    if (!ce.probed) {
+        ce.probed = true;
+        const std::string ext = ascii_to_lower(path_to_u8(found_path.extension()));
+        if (zlaf_album_is_v6_file(found_u8.c_str()) != 0) {
+            ce.is_v6 = true;
+            ce.handle = load_container_handle(found_u8, &ce.error);
+            ce.corrupt = (ce.handle == nullptr);
+        } else if (want_album_track && ext == ".7zlaf") {
+            /* A #track=N reference pointing at a corrupt/truncated .7zlaf file */
+            std::string verr;
+            if (!verify_standalone_file_not_corrupt(found_path, verr)) {
+                ce.corrupt = true;
+                ce.error = std::move(verr);
+            }
+        } else {
+            std::string verr;
+            if (!verify_standalone_file_not_corrupt(found_path, verr)) {
+                ce.corrupt = true;
+                ce.error = std::move(verr);
+            }
+        }
+    }
+
+    if (ce.corrupt) {
+        return make_unresolved(found_path, UnresolvedReason::CorruptFile, ce.error);
+    }
+
+    if (ce.is_v6 && ce.handle) {
+        const uint32_t target_trk = wanted_track.value_or(1u);
+        const int vec_idx = ce.handle->find_track_vec_index_by_number(target_trk);
+        if (vec_idx < 0) {
+            return make_unresolved(
+                found_path,
+                UnresolvedReason::TrackMissing,
+                "Track " + std::to_string(target_trk) + " does not exist in 7ZLAF v6 container"
+            );
+        }
+        return build_container_queue_item(ce.handle, static_cast<uint32_t>(vec_idx), want_album_track);
+    }
+
+    if (wanted_track.has_value()) {
+        /* Requested #track=N against a non-v6 single-track file */
+        if (*wanted_track != 1u) {
+            return make_unresolved(
+                found_path,
+                UnresolvedReason::TrackMissing,
+                "Requested #track=" + std::to_string(*wanted_track) + " on a single-track non-v6 file"
+            );
+        }
+    }
+
+    QueueItem qi;
+    qi.is_cd_track = false;
+    qi.is_album_track = false;
+    qi.unresolved = false;
+    qi.unresolved_reason = UnresolvedReason::None;
+    qi.file_path = found_u8;
+    qi.track_number = row.track_number;
+    qi.title = row.title;
+    qi.artist = row.artist;
+    qi.album = row.album;
+    qi.duration_sec = row.duration_sec;
+    return qi;
+}
+
+bool resolve_raw_playlist_rows(
+    const std::vector<RawPlaylistRow> &rows,
+    const std::filesystem::path &playlist_dir,
+    const std::vector<std::string> &search_roots,
+    std::vector<QueueItem> &out_items
+) {
+    out_items.clear();
+    out_items.reserve(rows.size());
+    std::map<std::string, CachedContainerLoad> container_cache;
+    std::map<std::string, std::filesystem::path> relocated_cache;
+    LazySearchRootIndex lazy_search(search_roots);
+
+    for (const auto &r : rows) {
+        out_items.push_back(resolve_playlist_row(r, playlist_dir, container_cache, relocated_cache, lazy_search));
+    }
+    return true;
+}
+
+} // namespace
+
+bool save_playlist_zlafpl(
+    std::string_view playlist_path,
+    const std::vector<QueueItem> &items,
+    std::string_view playlist_name,
+    std::string *error_out
+) {
+    const auto dst = u8_to_path(trim_ascii(playlist_path));
+    if (dst.empty()) {
+        if (error_out) *error_out = "Empty .zlafpl playlist path";
+        return false;
+    }
+    std::error_code ec;
+    const auto base_dir = std::filesystem::absolute(dst, ec).parent_path();
+
+    JsonArray arr;
+    arr.reserve(items.size());
+    for (const auto &item : items) {
+        if (item.is_cd_track) continue;
+        JsonObject row;
+        row["relative_uri"] = JsonValue(build_relative_playlist_uri(base_dir, item));
+        row["absolute_uri"] = JsonValue(build_absolute_playlist_uri(item));
+        row["is_album_track"] = JsonValue(item.is_album_track);
+        if (item.track_number > 0) row["track_number"] = JsonValue(item.track_number);
+        if (!item.title.empty()) row["title"] = JsonValue(item.title);
+        if (!item.artist.empty()) row["artist"] = JsonValue(item.artist);
+        if (!item.album.empty()) row["album"] = JsonValue(item.album);
+        if (item.duration_sec > 0.0) row["duration_sec"] = JsonValue(item.duration_sec);
+        arr.emplace_back(std::move(row));
+    }
+
+    JsonObject root;
+    root["format"] = JsonValue("zlafpl");
+    root["schema_version"] = JsonValue(1);
+    const std::string nm = trim_ascii(playlist_name).empty()
+                               ? path_to_u8(dst.stem())
+                               : trim_ascii(playlist_name);
+    root["name"] = JsonValue(nm);
+    root["items"] = JsonValue(std::move(arr));
+
+    const std::string json_text = serialize_json(JsonValue(std::move(root)), true);
+    return write_text_file_atomic(dst, json_text, error_out);
+}
+
+bool save_playlist_m3u8(
+    std::string_view playlist_path,
+    const std::vector<QueueItem> &items,
+    std::string *error_out
+) {
+    const auto dst = u8_to_path(trim_ascii(playlist_path));
+    if (dst.empty()) {
+        if (error_out) *error_out = "Empty .m3u8 playlist path";
+        return false;
+    }
+    std::error_code ec;
+    const auto base_dir = std::filesystem::absolute(dst, ec).parent_path();
+
+    std::string out = "#EXTM3U\n";
+    for (const auto &item : items) {
+        if (item.is_cd_track) continue;
+        const std::string rel_uri = build_relative_playlist_uri(base_dir, item);
+        const std::string abs_uri = build_absolute_playlist_uri(item);
+        if (rel_uri.empty() && abs_uri.empty()) continue;
+
+        JsonObject meta;
+        meta["abs"] = JsonValue(abs_uri);
+        meta["is_album"] = JsonValue(item.is_album_track);
+        if (item.track_number > 0) meta["track"] = JsonValue(item.track_number);
+        if (!item.title.empty()) meta["title"] = JsonValue(item.title);
+        if (!item.artist.empty()) meta["artist"] = JsonValue(item.artist);
+        if (!item.album.empty()) meta["album"] = JsonValue(item.album);
+        if (item.duration_sec > 0.0) meta["dur"] = JsonValue(item.duration_sec);
+        out += "#EXTZLAF:" + serialize_json(JsonValue(std::move(meta)), false) + "\n";
+
+        const int dur_sec = item.duration_sec > 0.0 ? static_cast<int>(std::llround(item.duration_sec)) : -1;
+        std::string disp = trim_ascii(item.title);
+        if (disp.empty()) disp = path_to_u8(u8_to_path(item.file_path).stem());
+        if (!trim_ascii(item.artist).empty()) {
+            disp = trim_ascii(item.artist) + " - " + disp;
+        }
+        /* Strip newlines so #EXTINF stays strictly single-line */
+        for (char &c : disp) {
+            if (c == '\r' || c == '\n') c = ' ';
+        }
+        out += "#EXTINF:" + std::to_string(dur_sec) + "," + disp + "\n";
+        out += (rel_uri.empty() ? abs_uri : rel_uri) + "\n";
+    }
+    return write_text_file_atomic(dst, out, error_out);
+}
+
+bool save_playlist_file(
+    std::string_view playlist_path,
+    const std::vector<QueueItem> &items,
+    std::string_view playlist_name,
+    std::string *error_out
+) {
+    const std::string ext = ascii_to_lower(path_to_u8(u8_to_path(trim_ascii(playlist_path)).extension()));
+    if (ext == ".m3u8" || ext == ".m3u") {
+        return save_playlist_m3u8(playlist_path, items, error_out);
+    }
+    return save_playlist_zlafpl(playlist_path, items, playlist_name, error_out);
+}
+
+bool load_playlist_file(
+    std::string_view playlist_path,
+    std::vector<QueueItem> &out_items,
+    const std::vector<std::string> &search_roots,
+    std::string *error_out
+) {
+    out_items.clear();
+    if (error_out) error_out->clear();
+
+    const auto src_path = u8_to_path(trim_ascii(playlist_path));
+    std::error_code ec;
+    if (src_path.empty() || !std::filesystem::exists(src_path, ec) || ec) {
+        if (error_out) *error_out = "Playlist file not found";
+        return false;
+    }
+
+    std::ifstream ifs(src_path, std::ios::binary);
+    if (!ifs) {
+        if (error_out) *error_out = "Failed opening playlist file";
+        return false;
+    }
+    std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    /* Strip UTF-8 BOM if present */
+    if (raw.size() >= 3 &&
+        static_cast<uint8_t>(raw[0]) == 0xEF &&
+        static_cast<uint8_t>(raw[1]) == 0xBB &&
+        static_cast<uint8_t>(raw[2]) == 0xBF) {
+        raw.erase(0, 3);
+    }
+
+    const auto playlist_dir = std::filesystem::absolute(src_path, ec).parent_path();
+    const std::string ext = ascii_to_lower(path_to_u8(src_path.extension()));
+    const std::string trimmed = trim_ascii(raw);
+
+    const bool is_json = (ext == ".zlafpl") || (!trimmed.empty() && trimmed.front() == '{');
+    std::vector<RawPlaylistRow> rows;
+
+    if (is_json) {
+        JsonValue doc;
+        std::string jerr;
+        if (!parse_json(trimmed, doc, &jerr) || !doc.is_object()) {
+            if (error_out) *error_out = jerr.empty() ? "Invalid .zlafpl JSON object" : jerr;
+            return false;
+        }
+        const JsonValue &fmt = doc.field("format");
+        if (!fmt.is_null() && (!fmt.is_string() || fmt.as_string() != "zlafpl")) {
+            if (error_out) *error_out = "Unsupported JSON playlist format";
+            return false;
+        }
+        const JsonValue &sv = doc.field("schema_version");
+        if (!sv.is_null() && sv.as_int(0) != 1) {
+            if (error_out) *error_out = "Unsupported .zlafpl schema_version";
+            return false;
+        }
+        const JsonValue &items_val = doc.field("items");
+        if (!items_val.is_array()) {
+            if (error_out) *error_out = "Missing 'items' array in .zlafpl playlist";
+            return false;
+        }
+        for (const auto &v : items_val.as_array()) {
+            if (!v.is_object()) continue;
+            RawPlaylistRow r;
+            r.relative_uri = trim_ascii(v.field("relative_uri").as_string());
+            r.absolute_uri = trim_ascii(v.field("absolute_uri").as_string());
+            if (r.relative_uri.empty() && r.absolute_uri.empty()) {
+                r.relative_uri = trim_ascii(v.field("uri").as_string());
+            }
+            if (r.relative_uri.empty() && r.absolute_uri.empty()) continue;
+            r.is_album_track = v.field("is_album_track").as_bool(false);
+            r.track_number = v.field("track_number").as_int(0);
+            r.title = trim_ascii(v.field("title").as_string());
+            r.artist = trim_ascii(v.field("artist").as_string());
+            r.album = trim_ascii(v.field("album").as_string());
+            r.duration_sec = std::max(0.0, v.field("duration_sec").as_double(0.0));
+            rows.push_back(std::move(r));
+        }
+    } else {
+        std::istringstream iss(raw);
+        std::string line;
+        std::optional<JsonValue> pending_extzlaf;
+        double pending_extinf_dur = 0.0;
+        std::string pending_extinf_title;
+        std::string pending_extinf_artist;
+
+        while (std::getline(iss, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const std::string t = trim_ascii(line);
+            if (t.empty()) continue;
+            if (ascii_istarts_with(t, "#EXTM3U")) {
+                continue;
+            }
+            if (ascii_istarts_with(t, "#EXTZLAF:")) {
+                JsonValue meta_doc;
+                if (parse_json(t.substr(9), meta_doc) && meta_doc.is_object()) {
+                    pending_extzlaf = std::move(meta_doc);
+                }
+                continue;
+            }
+            if (ascii_istarts_with(t, "#EXTINF:")) {
+                const std::string_view rest = std::string_view(t).substr(8);
+                const size_t comma = rest.find(',');
+                if (comma != std::string_view::npos) {
+                    const std::string dur_s = trim_ascii(rest.substr(0, comma));
+                    const double d = std::strtod(dur_s.c_str(), nullptr);
+                    pending_extinf_dur = (std::isfinite(d) && d > 0.0) ? d : 0.0;
+                    const std::string label = trim_ascii(rest.substr(comma + 1));
+                    const size_t dash = label.find(" - ");
+                    if (dash != std::string::npos) {
+                        pending_extinf_artist = trim_ascii(label.substr(0, dash));
+                        pending_extinf_title = trim_ascii(label.substr(dash + 3));
+                    } else {
+                        pending_extinf_title = label;
+                    }
+                }
+                continue;
+            }
+            if (t.front() == '#') {
+                continue;
+            }
+
+            RawPlaylistRow r;
+            const auto parsed_line = parse_track_uri(t);
+            const auto lp = u8_to_path(parsed_line.file_path);
+            if (lp.is_absolute()) {
+                r.absolute_uri = t;
+            } else {
+                r.relative_uri = t;
+            }
+            r.duration_sec = pending_extinf_dur;
+            r.title = pending_extinf_title;
+            r.artist = pending_extinf_artist;
+
+            if (pending_extzlaf.has_value()) {
+                const JsonValue &m = *pending_extzlaf;
+                const std::string abs_s = trim_ascii(m.field("abs").as_string());
+                if (!abs_s.empty() && r.absolute_uri.empty()) r.absolute_uri = abs_s;
+                r.is_album_track = m.field("is_album").as_bool(false);
+                r.track_number = m.field("track").as_int(0);
+                const std::string mt = trim_ascii(m.field("title").as_string());
+                const std::string ma = trim_ascii(m.field("artist").as_string());
+                const std::string mal = trim_ascii(m.field("album").as_string());
+                if (!mt.empty()) r.title = mt;
+                if (!ma.empty()) r.artist = ma;
+                if (!mal.empty()) r.album = mal;
+                const double md = m.field("dur").as_double(0.0);
+                if (md > 0.0) r.duration_sec = md;
+            }
+
+            rows.push_back(std::move(r));
+            pending_extzlaf.reset();
+            pending_extinf_dur = 0.0;
+            pending_extinf_title.clear();
+            pending_extinf_artist.clear();
+        }
+    }
+
+    return resolve_raw_playlist_rows(rows, playlist_dir, search_roots, out_items);
+}
+
+ReplayGainResolution resolve_replaygain_for_queue_item(
+    std::string_view rg_mode,
+    bool exclusive_mode,
+    bool cd_dsp_bypass,
+    bool shuffle_enabled,
+    const AudioQueue *queue,
+    int queue_index,
+    const QueueItem &item,
+    const TrackMetadataInfo *optional_meta
+) {
+    ReplayGainResolution res;
+    if (should_bypass_all_dsp(exclusive_mode, item.is_cd_track, cd_dsp_bypass)) {
+        return res;
+    }
+
+    const std::string mode = normalize_replaygain_mode(rg_mode);
+    if (mode == "off") {
+        return res;
+    }
+
+    std::optional<double> track_db = item.replaygain_track_db;
+    std::optional<double> track_peak = item.replaygain_track_peak;
+    std::optional<double> album_db = item.replaygain_album_db;
+    std::optional<double> album_peak = item.replaygain_album_peak;
+
+    if (item.album_container) {
+        if (!album_db.has_value() && item.album_container->album_meta.has_replaygain_album_db) {
+            album_db = item.album_container->album_meta.replaygain_album_db;
+        }
+        if (!album_peak.has_value() && item.album_container->album_meta.has_replaygain_album_peak) {
+            album_peak = item.album_container->album_meta.replaygain_album_peak;
+        }
+        if (item.album_track_vec_index < item.album_container->tracks.size()) {
+            const auto &tr = item.album_container->tracks[item.album_track_vec_index];
+            if (!track_db.has_value() && tr.has_replaygain_track_db) {
+                track_db = tr.replaygain_track_db;
+            }
+            if (!track_peak.has_value() && tr.has_replaygain_track_peak) {
+                track_peak = tr.replaygain_track_peak;
+            }
+        }
+    }
+
+    if (optional_meta) {
+        if (!track_db.has_value()) {
+            track_db = parse_rg_db_string(optional_meta->tag_value("replaygain_track_gain"));
+        }
+        if (!track_peak.has_value()) {
+            track_peak = parse_rg_peak_string(optional_meta->tag_value("replaygain_track_peak"));
+        }
+        if (!album_db.has_value()) {
+            album_db = parse_rg_db_string(optional_meta->tag_value("replaygain_album_gain"));
+        }
+        if (!album_peak.has_value()) {
+            album_peak = parse_rg_peak_string(optional_meta->tag_value("replaygain_album_peak"));
+        }
+    }
+
+    bool prefer_album = false;
+    if (mode == "album") {
+        prefer_album = true;
+    } else if (mode == "track") {
+        prefer_album = false;
+    } else if (mode == "auto") {
+        if (shuffle_enabled) {
+            prefer_album = false;
+        } else if (queue && queue_index >= 0 && queue_index < static_cast<int>(queue->items.size())) {
+            const auto &cur = queue->items[static_cast<size_t>(queue_index)];
+            const bool next_seq =
+                (queue_index + 1 < static_cast<int>(queue->items.size())) &&
+                is_sequential_neighbor(cur, queue->items[static_cast<size_t>(queue_index + 1)]);
+            const bool prev_seq =
+                (queue_index > 0) &&
+                is_sequential_neighbor(queue->items[static_cast<size_t>(queue_index - 1)], cur);
+            prefer_album = (next_seq || prev_seq);
+        }
+    }
+
+    if (prefer_album) {
+        if (album_db.has_value()) {
+            res.active = true;
+            res.used_album_gain = true;
+            res.gain_db = *album_db;
+            res.peak_linear = album_peak.value_or(track_peak.value_or(1.0));
+            return res;
+        }
+        if (track_db.has_value()) {
+            res.active = true;
+            res.used_album_gain = false;
+            res.gain_db = *track_db;
+            res.peak_linear = track_peak.value_or(1.0);
+            return res;
+        }
+    } else {
+        if (track_db.has_value()) {
+            res.active = true;
+            res.used_album_gain = false;
+            res.gain_db = *track_db;
+            res.peak_linear = track_peak.value_or(1.0);
+            return res;
+        }
+        if (album_db.has_value()) {
+            res.active = true;
+            res.used_album_gain = true;
+            res.gain_db = *album_db;
+            res.peak_linear = album_peak.value_or(1.0);
+            return res;
+        }
+    }
+    return res;
+}
+
+bool apply_shared_replaygain_and_microfade_pcm(
+    uint8_t *pcm_inout,
+    size_t frame_count,
+    uint32_t sample_rate,
+    uint16_t channels,
+    uint16_t sample_width,
+    bool exclusive_mode,
+    bool is_cd_track,
+    bool cd_dsp_bypass,
+    bool rg_active,
+    double rg_gain_db,
+    bool limiter_enabled,
+    uint32_t &microfade_frame_cursor,
+    uint32_t microfade_total_frames
+) {
+    if (!pcm_inout || frame_count == 0 || channels == 0 || sample_width == 0) {
+        return false;
+    }
+    /* CRITICAL (docs/AI_RULES.md): strict zero-DSP bit-perfect bypass in Exclusive or CD DSP-bypass mode! */
+    if (should_bypass_all_dsp(exclusive_mode, is_cd_track, cd_dsp_bypass)) {
+        return false;
+    }
+
+    const bool need_fade = (microfade_total_frames > 0 && microfade_frame_cursor < microfade_total_frames);
+    const bool need_rg = rg_active && (std::fabs(rg_gain_db) > 1e-6 || limiter_enabled);
+    if (!need_rg && !need_fade) {
+        return false;
+    }
+
+    std::vector<float> f32(frame_count * static_cast<size_t>(channels));
+    for (size_t f = 0; f < frame_count; ++f) {
+        for (uint16_t c = 0; c < channels; ++c) {
+            const size_t idx = f * static_cast<size_t>(channels) + c;
+            f32[idx] = read_pcm_f32(pcm_inout + idx * sample_width, sample_width);
+        }
+    }
+
+    if (need_rg) {
+        if (limiter_enabled) {
+            zlaf_album_rg_apply_limiter_f32(
+                f32.data(),
+                frame_count,
+                sample_rate > 0 ? sample_rate : 44100u,
+                channels,
+                rg_gain_db,
+                -0.3
+            );
+        } else {
+            const float lin = static_cast<float>(std::pow(10.0, rg_gain_db / 20.0));
+            for (float &s : f32) {
+                s *= lin;
+            }
+        }
+    }
+
+    if (need_fade) {
+        const float inv_n = 1.0f / static_cast<float>(microfade_total_frames);
+        for (size_t f = 0; f < frame_count && microfade_frame_cursor < microfade_total_frames; ++f) {
+            const float ramp = static_cast<float>(microfade_frame_cursor + 1u) * inv_n;
+            for (uint16_t c = 0; c < channels; ++c) {
+                f32[f * static_cast<size_t>(channels) + c] *= ramp;
+            }
+            ++microfade_frame_cursor;
+        }
+    }
+
+    for (size_t f = 0; f < frame_count; ++f) {
+        for (uint16_t c = 0; c < channels; ++c) {
+            const size_t idx = f * static_cast<size_t>(channels) + c;
+            write_pcm_f32(pcm_inout + idx * sample_width, sample_width, f32[idx]);
+        }
+    }
+    return true;
+}
+
+} // namespace zlaf::studio
