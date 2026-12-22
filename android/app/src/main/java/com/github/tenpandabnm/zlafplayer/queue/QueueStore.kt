@@ -2,6 +2,7 @@ package com.github.tenpandabnm.zlafplayer.queue
 
 import android.content.Context
 import android.net.Uri
+import com.github.tenpandabnm.zlafplayer.decoder.AlbumManifestParser
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -11,7 +12,124 @@ data class QueueItem(
     val artworkUri: Uri? = null,
     val treeUri: Uri? = null,
     val parentDocumentId: String? = null,
+    val containerUri: String? = null,
+    val trackIndex: Int? = null,
+    val startSample: Long = 0L,
+    val endSample: Long = 0L,
+    val artId: String? = null,
+    val replaygainTrackDb: Double? = null,
+    val replaygainTrackPeak: Double? = null,
+    val replaygainAlbumDb: Double? = null,
+    val replaygainAlbumPeak: Double? = null,
+    val albumTotalSamples: Long = 0L,
+    val albumTitle: String? = null,
+    val trackArtist: String? = null,
+) {
+    val isVirtualAlbumTrack: Boolean get() = trackIndex != null && containerUri != null
+
+    /** Returns the container URI string suitable for SAF `openFileDescriptor` calls. */
+    fun effectiveContainerUriString(): String =
+        containerUri ?: VirtualTrackUri.stripVirtualSuffix(uri.toString())
+
+    /** True when [other] belongs to the exact same `7ZLAF\x06` container. */
+    fun sameContainerAs(other: QueueItem): Boolean =
+        isVirtualAlbumTrack && other.isVirtualAlbumTrack && containerUri == other.containerUri
+}
+
+/** Pure-Kotlin virtual track expansion record (unit-testable without `android.net.Uri`). */
+data class ExpandedTrackRecord(
+    val virtualUriString: String,
+    val containerUriString: String,
+    val displayName: String,
+    val trackIndex: Int,
+    val startSample: Long,
+    val endSample: Long,
+    val artId: String?,
+    val replaygainTrackDb: Double?,
+    val replaygainTrackPeak: Double?,
+    val replaygainAlbumDb: Double?,
+    val replaygainAlbumPeak: Double?,
+    val albumTotalSamples: Long,
+    val albumTitle: String?,
+    val trackArtist: String?,
 )
+
+object AlbumQueueExpander {
+    /**
+     * Expands a parsed `7ZLAF\x06` manifest into virtual `#track=N` entries.
+     * Preserves literal `#` characters in [containerUriString] via [VirtualTrackUri].
+     */
+    fun expand(
+        containerUriString: String,
+        fallbackName: String,
+        manifest: AlbumManifestParser.AlbumManifest,
+    ): List<ExpandedTrackRecord> {
+        val baseUri = VirtualTrackUri.stripVirtualSuffix(containerUriString)
+        val stem = fallbackName.substringBeforeLast('.').ifBlank { fallbackName }
+        val albumMeta = manifest.albumMetadata
+        val totalSamples = manifest.audio.totalSamples
+        val fallbackArtId = manifest.primaryArtwork(null)?.id
+        return manifest.tracks.mapIndexed { pos, track ->
+            val trackTitle = track.title?.takeIf(String::isNotBlank)
+                ?: if (manifest.tracks.size == 1) stem else "$stem — Track ${track.index}"
+            val virtualUri = VirtualTrackUri.format(baseUri, track.index)
+            val resolvedArtId = track.artId?.takeIf(String::isNotBlank) ?: fallbackArtId
+            val effectiveTrackIdx = if (manifest.tracks.isNotEmpty()) track.index else pos
+            ExpandedTrackRecord(
+                virtualUriString = virtualUri,
+                containerUriString = baseUri,
+                displayName = trackTitle,
+                trackIndex = effectiveTrackIdx,
+                startSample = track.startSample,
+                endSample = track.endSample,
+                artId = resolvedArtId,
+                replaygainTrackDb = track.replaygainTrackDb,
+                replaygainTrackPeak = track.replaygainTrackPeak,
+                replaygainAlbumDb = albumMeta.replaygainAlbumDb,
+                replaygainAlbumPeak = albumMeta.replaygainAlbumPeak,
+                albumTotalSamples = totalSamples,
+                albumTitle = albumMeta.album,
+                trackArtist = track.artist ?: albumMeta.albumArtist,
+            )
+        }
+    }
+
+    fun toQueueItems(
+        containerUri: Uri,
+        fallbackName: String,
+        manifest: AlbumManifestParser.AlbumManifest,
+        artworkUri: Uri? = null,
+        treeUri: Uri? = null,
+        parentDocumentId: String? = null,
+    ): List<QueueItem> =
+        expand(containerUri.toString(), fallbackName, manifest).map { rec ->
+            // Encode any literal '#' in the container path ONLY when building the Android Uri so
+            // Uri.parse() preserves the path and places only `#track=N` in fragment.
+            val androidSafeVirtual = VirtualTrackUri.format(
+                VirtualTrackUri.encodeHashesForAndroidUri(rec.containerUriString),
+                rec.trackIndex,
+            )
+            QueueItem(
+                uri = Uri.parse(androidSafeVirtual),
+                name = rec.displayName,
+                artworkUri = artworkUri,
+                treeUri = treeUri,
+                parentDocumentId = parentDocumentId,
+                containerUri = rec.containerUriString,
+                trackIndex = rec.trackIndex,
+                startSample = rec.startSample,
+                endSample = rec.endSample,
+                artId = rec.artId,
+                replaygainTrackDb = rec.replaygainTrackDb,
+                replaygainTrackPeak = rec.replaygainTrackPeak,
+                replaygainAlbumDb = rec.replaygainAlbumDb,
+                replaygainAlbumPeak = rec.replaygainAlbumPeak,
+                albumTotalSamples = rec.albumTotalSamples,
+                albumTitle = rec.albumTitle,
+                trackArtist = rec.trackArtist,
+            )
+        }
+}
 
 class QueueStore(context: Context) {
     private val prefs = context.getSharedPreferences("queue", Context.MODE_PRIVATE)
@@ -50,7 +168,39 @@ class QueueStore(context: Context) {
                         val artworkUri = item.optString("artworkUri").takeIf(String::isNotBlank)?.let(Uri::parse)
                         val treeUri = item.optString("treeUri").takeIf(String::isNotBlank)?.let(Uri::parse)
                         val parentDocumentId = item.optString("parentDocumentId").takeIf(String::isNotBlank)
-                        add(QueueItem(uri, name, artworkUri, treeUri, parentDocumentId))
+                        val containerUri = item.optNullableString("containerUri")
+                        val trackIndex = item.optNullableInt("trackIndex")
+                        val startSample = item.optLong("startSample", 0L)
+                        val endSample = item.optLong("endSample", 0L)
+                        val artId = item.optNullableString("artId")
+                        val rgTrackDb = item.optNullableDouble("replaygainTrackDb")
+                        val rgTrackPeak = item.optNullableDouble("replaygainTrackPeak")
+                        val rgAlbumDb = item.optNullableDouble("replaygainAlbumDb")
+                        val rgAlbumPeak = item.optNullableDouble("replaygainAlbumPeak")
+                        val albumTotalSamples = item.optLong("albumTotalSamples", 0L)
+                        val albumTitle = item.optNullableString("albumTitle")
+                        val trackArtist = item.optNullableString("trackArtist")
+                        add(
+                            QueueItem(
+                                uri = uri,
+                                name = name,
+                                artworkUri = artworkUri,
+                                treeUri = treeUri,
+                                parentDocumentId = parentDocumentId,
+                                containerUri = containerUri,
+                                trackIndex = trackIndex,
+                                startSample = startSample,
+                                endSample = endSample,
+                                artId = artId,
+                                replaygainTrackDb = rgTrackDb,
+                                replaygainTrackPeak = rgTrackPeak,
+                                replaygainAlbumDb = rgAlbumDb,
+                                replaygainAlbumPeak = rgAlbumPeak,
+                                albumTotalSamples = albumTotalSamples,
+                                albumTitle = albumTitle,
+                                trackArtist = trackArtist,
+                            ),
+                        )
                     }
                     is String -> {
                         val uri = Uri.parse(item)
@@ -69,6 +219,18 @@ class QueueStore(context: Context) {
             item.artworkUri?.let { entry.put("artworkUri", it.toString()) }
             item.treeUri?.let { entry.put("treeUri", it.toString()) }
             item.parentDocumentId?.let { entry.put("parentDocumentId", it) }
+            item.containerUri?.let { entry.put("containerUri", it) }
+            item.trackIndex?.let { entry.put("trackIndex", it) }
+            if (item.startSample != 0L) entry.put("startSample", item.startSample)
+            if (item.endSample != 0L) entry.put("endSample", item.endSample)
+            item.artId?.let { entry.put("artId", it) }
+            item.replaygainTrackDb?.takeIf(Double::isFinite)?.let { entry.put("replaygainTrackDb", it) }
+            item.replaygainTrackPeak?.takeIf(Double::isFinite)?.let { entry.put("replaygainTrackPeak", it) }
+            item.replaygainAlbumDb?.takeIf(Double::isFinite)?.let { entry.put("replaygainAlbumDb", it) }
+            item.replaygainAlbumPeak?.takeIf(Double::isFinite)?.let { entry.put("replaygainAlbumPeak", it) }
+            if (item.albumTotalSamples != 0L) entry.put("albumTotalSamples", item.albumTotalSamples)
+            item.albumTitle?.let { entry.put("albumTitle", it) }
+            item.trackArtist?.let { entry.put("trackArtist", it) }
             array.put(entry)
         }
         prefs.edit()
@@ -76,4 +238,13 @@ class QueueStore(context: Context) {
             .putBoolean("queue_initialized", true)
             .apply()
     }
+
+    private fun JSONObject.optNullableString(key: String): String? =
+        if (!has(key) || isNull(key)) null else optString(key).takeIf(String::isNotBlank)
+
+    private fun JSONObject.optNullableInt(key: String): Int? =
+        if (!has(key) || isNull(key)) null else optInt(key)
+
+    private fun JSONObject.optNullableDouble(key: String): Double? =
+        if (!has(key) || isNull(key)) null else optDouble(key).takeIf(Double::isFinite)
 }

@@ -1,6 +1,9 @@
 package com.github.tenpandabnm.zlafplayer.decoder
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Process
+import android.util.LruCache
 import org.tukaani.xz.XZInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
@@ -35,6 +38,29 @@ object SevenZlafDecoder {
     private const val MAX_XZ_BLOB_BYTES = 512L * 1024L * 1024L
     private const val MAX_CHANNELS = 16
     private const val FUSED_BATCH_BLOCKS = 16
+    private const val COVER_ART_CACHE_MAX_BYTES = 16 * 1024 * 1024
+
+    // Lazily allocated so JVM unit tests that don't touch Android Bitmap/LruCache never trigger stub errors.
+    private val coverArtCache: LruCache<String, Bitmap> by lazy {
+        object : LruCache<String, Bitmap>(COVER_ART_CACHE_MAX_BYTES) {
+            override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount.coerceAtLeast(1)
+        }
+    }
+
+    fun coverArtCacheKey(containerUri: String, artId: String): String = "$containerUri\u0000$artId"
+
+    fun getCachedArtworkBitmap(containerUri: String, artId: String): Bitmap? =
+        runCatching { coverArtCache.get(coverArtCacheKey(containerUri, artId)) }.getOrNull()
+
+    fun putCachedArtworkBitmap(containerUri: String, artId: String, bitmap: Bitmap) {
+        if (bitmap.byteCount <= COVER_ART_CACHE_MAX_BYTES) {
+            runCatching { coverArtCache.put(coverArtCacheKey(containerUri, artId), bitmap) }
+        }
+    }
+
+    fun clearArtworkCache() {
+        runCatching { coverArtCache.evictAll() }
+    }
 
     private fun jvmMaxHeapCapBytes(): Long {
         val maxHeap = Runtime.getRuntime().maxMemory()
@@ -752,7 +778,22 @@ object SevenZlafDecoder {
         data: ByteArray,
         cancelled: AtomicBoolean = AtomicBoolean(false),
         cacheDir: File? = null,
+        trackIndex: Int = -1,
     ): DecodedAudio {
+        if (AlbumManifestParser.isV6Magic(data)) {
+            val tmp = File.createTempFile("zlaf-v6-", ".7zlaf", cacheDir)
+            try {
+                tmp.writeBytes(data)
+                return decodeV6TrackFile(
+                    inputFile = tmp,
+                    trackIndex = trackIndex,
+                    cancelled = cancelled,
+                    cacheDir = cacheDir,
+                )
+            } finally {
+                tmp.delete()
+            }
+        }
         val source = ArrayByteSource(data)
         return decodeSource(source, cancelled, cacheDir, progressive = false, closeSourceOnExit = true)
     }
@@ -762,7 +803,16 @@ object SevenZlafDecoder {
         cancelled: AtomicBoolean = AtomicBoolean(false),
         cacheDir: File? = inputFile.parentFile,
         progressive: Boolean = false,
+        trackIndex: Int = -1,
     ): DecodedAudio {
+        if (AlbumManifestParser.isV6File(inputFile)) {
+            return decodeV6TrackFile(
+                inputFile = inputFile,
+                trackIndex = trackIndex,
+                cancelled = cancelled,
+                cacheDir = cacheDir,
+            )
+        }
         val source = MappedFileByteSource.open(inputFile, deleteOnClose = false)
         return decodeSource(source, cancelled, cacheDir, progressive = progressive, closeSourceOnExit = true)
     }
@@ -773,10 +823,321 @@ object SevenZlafDecoder {
         cancelled: AtomicBoolean = AtomicBoolean(false),
         cacheDir: File? = null,
         progressive: Boolean = false,
+        trackIndex: Int = -1,
     ): DecodedAudio {
+        if (AlbumManifestParser.isV6FileDescriptor(fd)) {
+            return decodeV6TrackFileDescriptor(
+                fd = fd,
+                length = length,
+                trackIndex = trackIndex,
+                cancelled = cancelled,
+                cacheDir = cacheDir,
+            )
+        }
         val source = MappedFileByteSource.openDescriptor(fd, length)
         return decodeSource(source, cancelled, cacheDir, progressive = progressive, closeSourceOnExit = true)
     }
+
+    fun decodeV6TrackFile(
+        inputFile: File,
+        trackIndex: Int = -1,
+        cancelled: AtomicBoolean = AtomicBoolean(false),
+        cacheDir: File? = inputFile.parentFile,
+        verifyChunkCrcs: Boolean = true,
+        containerUriKey: String? = null,
+    ): DecodedAudio =
+        RandomAccessFile(inputFile, "r").use { raf ->
+            decodeV6TrackChannel(
+                channel = raf.channel,
+                fileSize = raf.length(),
+                trackIndex = trackIndex,
+                cancelled = cancelled,
+                cacheDir = cacheDir,
+                verifyChunkCrcs = verifyChunkCrcs,
+                containerUriKey = containerUriKey ?: inputFile.absolutePath,
+            )
+        }
+
+    fun decodeV6TrackFileDescriptor(
+        fd: FileDescriptor,
+        length: Long = -1L,
+        trackIndex: Int = -1,
+        cancelled: AtomicBoolean = AtomicBoolean(false),
+        cacheDir: File? = null,
+        verifyChunkCrcs: Boolean = true,
+        containerUriKey: String? = null,
+    ): DecodedAudio {
+        val channel = FileInputStream(fd).channel
+        val effectiveLen = if (length > 0L) length else channel.size()
+        return decodeV6TrackChannel(
+            channel = channel,
+            fileSize = effectiveLen,
+            trackIndex = trackIndex,
+            cancelled = cancelled,
+            cacheDir = cacheDir,
+            verifyChunkCrcs = verifyChunkCrcs,
+            containerUriKey = containerUriKey,
+        )
+    }
+
+    fun decodeV6TrackChannel(
+        channel: FileChannel,
+        fileSize: Long = channel.size(),
+        trackIndex: Int = -1,
+        cancelled: AtomicBoolean = AtomicBoolean(false),
+        cacheDir: File? = null,
+        verifyChunkCrcs: Boolean = true,
+        containerUriKey: String? = null,
+    ): DecodedAudio {
+        if (cancelled.get()) throw DecodeCancelled()
+        val parsed = AlbumManifestParser.parseChannel(channel, fileSize, verifyAllChunkCrcs = false)
+        return decodeV6TrackFromParsed(
+            channel = channel,
+            parsed = parsed,
+            trackIndex = trackIndex,
+            cancelled = cancelled,
+            cacheDir = cacheDir,
+            verifyChunkCrcs = verifyChunkCrcs,
+            containerUriKey = containerUriKey,
+        )
+    }
+
+    private fun decodeV6TrackFromParsed(
+        channel: FileChannel,
+        parsed: AlbumManifestParser.ParsedContainer,
+        trackIndex: Int,
+        cancelled: AtomicBoolean,
+        cacheDir: File?,
+        verifyChunkCrcs: Boolean,
+        containerUriKey: String?,
+    ): DecodedAudio {
+        val manifest = parsed.manifest
+        val tracks = manifest.tracks
+        if (tracks.isEmpty()) {
+            throw IllegalArgumentException("7ZLAF v6 container contains no tracks")
+        }
+        val track = if (trackIndex < 0) {
+            tracks.first()
+        } else {
+            tracks.firstOrNull { it.index == trackIndex }
+                ?: tracks.getOrNull(trackIndex)
+                ?: throw IllegalArgumentException("Track index $trackIndex not found in 7ZLAF v6 container")
+        }
+
+        val ch = manifest.audio.channels
+        val sr = manifest.audio.sampleRate
+        val sw = manifest.audio.sampleWidth
+        val totalFrames = validateAndCheckHeapBudget(ch, sw, track.frameCount, cacheDir)
+        val frameSize = ch * sw
+
+        val artBlob = manifest.primaryArtwork(track.artId)
+        val artBytes = if (artBlob != null) {
+            val cached = if (containerUriKey != null) getCachedArtworkBitmap(containerUriKey, artBlob.id) else null
+            val raw = AlbumManifestParser.readArtworkBytes(channel, parsed.header, artBlob)
+            if (cached == null && containerUriKey != null && raw.isNotEmpty()) {
+                runCatching {
+                    val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
+                    if (bmp != null) putCachedArtworkBitmap(containerUriKey, artBlob.id, bmp)
+                }
+            }
+            raw
+        } else {
+            null
+        }
+
+        val tags = buildMap<String, String> {
+            track.title?.let { put("title", it) }
+            (track.artist ?: manifest.albumMetadata.albumArtist)?.let { put("artist", it) }
+            manifest.albumMetadata.album?.let { put("album", it) }
+            manifest.albumMetadata.releaseDate?.let { put("date", it) }
+            manifest.albumMetadata.genre?.let { put("genre", it) }
+            put("tracknumber", track.index.toString())
+            track.isrc?.let { put("isrc", it) }
+            track.replaygainTrackDb?.let { put("replaygain_track_gain", "%.2f dB".format(it)) }
+            track.replaygainTrackPeak?.let { put("replaygain_track_peak", "%.6f".format(it)) }
+            manifest.albumMetadata.replaygainAlbumDb?.let { put("replaygain_album_gain", "%.2f dB".format(it)) }
+            manifest.albumMetadata.replaygainAlbumPeak?.let { put("replaygain_album_peak", "%.6f".format(it)) }
+        }
+
+        val metadata = buildMap<String, Any?> {
+            put("version", 6)
+            put("container_mode", manifest.containerMode)
+            put("tags", tags)
+            if (artBytes != null && artBytes.isNotEmpty()) {
+                put("art_bytes", artBytes)
+                put("art_id", artBlob?.id)
+                put("art_mime", artBlob?.mime)
+            }
+            if (manifest.encoder.name.isNotBlank()) {
+                put("encoder_generation", "V6")
+                put("encoder_backend", manifest.encoder.name)
+                manifest.encoder.profile?.let { put("encoder_mode", it) }
+            }
+            put("track_index", track.index)
+            put("start_sample", track.startSample)
+            put("end_sample", track.endSample)
+            put("album_total_samples", manifest.audio.totalSamples)
+            put("replaygain_track_db", track.replaygainTrackDb)
+            put("replaygain_track_peak", track.replaygainTrackPeak)
+            put("replaygain_album_db", manifest.albumMetadata.replaygainAlbumDb)
+            put("replaygain_album_peak", manifest.albumMetadata.replaygainAlbumPeak)
+        }
+
+        if (totalFrames == 0) {
+            return DecodedAudio(metadata, ch, sw, sr, 0, ByteArray(0), null, null)
+        }
+
+        val streamingToDisk = cacheDir != null
+        val outFile: File? = if (streamingToDisk) File.createTempFile("zlaf-audio-", ".pcm", cacheDir) else null
+        val memOut: ByteArray? = if (!streamingToDisk) ByteArray(Math.toIntExact(totalFrames.toLong() * frameSize.toLong())) else null
+        var succeeded = false
+        try {
+            val fileOut: OutputStream? = outFile?.let { BufferedOutputStream(it.outputStream(), 65536) }
+            try {
+                var writtenFrames = 0
+                var chunkIdx = track.firstChunkIndex
+                var skipInChunk = track.chunkSampleOffset
+
+                while (writtenFrames < totalFrames) {
+                    if (cancelled.get()) throw DecodeCancelled()
+                    if (chunkIdx !in parsed.chunks.indices) {
+                        throw IllegalArgumentException(
+                            "7ZLAF v6 track ${track.index} ran past chunk table (chunk=$chunkIdx, written=$writtenFrames/$totalFrames)",
+                        )
+                    }
+                    val entry = parsed.chunks[chunkIdx]
+                    val chunkBytes = AlbumManifestParser.readChunkBytes(
+                        channel = channel,
+                        header = parsed.header,
+                        entry = entry,
+                        verifyCrc = verifyChunkCrcs,
+                    )
+                    val remainingFrames = totalFrames - writtenFrames
+
+                    if (isV5TrackFrameMagic(chunkBytes)) {
+                        val v5 = decodeSource(
+                            data = ArrayByteSource(chunkBytes),
+                            cancelled = cancelled,
+                            cacheDir = cacheDir,
+                            progressive = false,
+                            closeSourceOnExit = true,
+                        )
+                        try {
+                            if (v5.channels != ch || v5.sampleWidth != sw || v5.sampleRate != sr) {
+                                throw IllegalArgumentException(
+                                    "7ZLAF v6 wrapped v5 chunk $chunkIdx format mismatch " +
+                                        "(got ${v5.sampleRate}Hz/${v5.channels}ch/${v5.sampleWidth * 8}bit, " +
+                                        "expected ${sr}Hz/${ch}ch/${sw * 8}bit)",
+                                )
+                            }
+                            if (skipInChunk >= v5.numFrames.toLong()) {
+                                skipInChunk -= v5.numFrames.toLong()
+                                chunkIdx++
+                                continue
+                            }
+                            val skipFrames = skipInChunk.toInt()
+                            val takeFrames = minOf(v5.numFrames - skipFrames, remainingFrames)
+                            val byteStart = skipFrames.toLong() * frameSize.toLong()
+                            val byteCount = takeFrames.toLong() * frameSize.toLong()
+                            if (v5.pcmFile != null) {
+                                RandomAccessFile(v5.pcmFile, "r").use { v5Raf ->
+                                    v5Raf.seek(byteStart)
+                                    val copyBuf = ByteArray(65536)
+                                    var left = byteCount
+                                    var dstOffset = writtenFrames * frameSize
+                                    while (left > 0L) {
+                                        if (cancelled.get()) throw DecodeCancelled()
+                                        val want = minOf(copyBuf.size.toLong(), left).toInt()
+                                        v5Raf.readFully(copyBuf, 0, want)
+                                        if (fileOut != null) {
+                                            fileOut.write(copyBuf, 0, want)
+                                        } else {
+                                            System.arraycopy(copyBuf, 0, memOut!!, dstOffset, want)
+                                            dstOffset += want
+                                        }
+                                        left -= want.toLong()
+                                    }
+                                }
+                            } else {
+                                val srcOff = byteStart.toInt()
+                                val srcLen = byteCount.toInt()
+                                if (fileOut != null) {
+                                    fileOut.write(v5.pcm, srcOff, srcLen)
+                                } else {
+                                    System.arraycopy(v5.pcm, srcOff, memOut!!, writtenFrames * frameSize, srcLen)
+                                }
+                            }
+                            writtenFrames += takeFrames
+                            skipInChunk = 0L
+                        } finally {
+                            v5.pcmFile?.delete()
+                        }
+                    } else if (ZckV6ChunkDecoder.isZckMagic(chunkBytes)) {
+                        val decodedChunk = ZckV6ChunkDecoder.decodeChunk(chunkBytes)
+                        if (decodedChunk.header.channels != ch || decodedChunk.header.sampleWidth != sw) {
+                            throw IllegalArgumentException(
+                                "ZCK6 chunk $chunkIdx format mismatch " +
+                                    "(got ${decodedChunk.header.channels}ch/${decodedChunk.header.bitDepth}bit, " +
+                                    "expected ${ch}ch/${sw * 8}bit)",
+                            )
+                        }
+                        if (decodedChunk.header.frameCount != entry.frameCount) {
+                            throw IllegalArgumentException(
+                                "ZCK6 chunk $chunkIdx frame_count mismatch " +
+                                    "(chunk=${decodedChunk.header.frameCount}, table=${entry.frameCount})",
+                            )
+                        }
+                        if (skipInChunk >= decodedChunk.header.frameCount.toLong()) {
+                            skipInChunk -= decodedChunk.header.frameCount.toLong()
+                            chunkIdx++
+                            continue
+                        }
+                        val skipFrames = skipInChunk.toInt()
+                        val takeFrames = minOf(decodedChunk.header.frameCount - skipFrames, remainingFrames)
+                        val chunkChannels = if (skipFrames == 0) {
+                            decodedChunk.channels
+                        } else {
+                            Array(ch) { c -> decodedChunk.channels[c].copyOfRange(skipFrames, skipFrames + takeFrames) }
+                        }
+                        if (fileOut != null) {
+                            val pcmBuf = ByteArray(takeFrames * frameSize)
+                            PcmCodec.writeInterleavedPcm(chunkChannels, takeFrames, sw, pcmBuf, 0)
+                            fileOut.write(pcmBuf)
+                        } else {
+                            PcmCodec.writeInterleavedPcm(chunkChannels, takeFrames, sw, memOut!!, writtenFrames)
+                        }
+                        writtenFrames += takeFrames
+                        skipInChunk = 0L
+                    } else {
+                        throw IllegalArgumentException("Unrecognized chunk format at chunk index $chunkIdx")
+                    }
+                    chunkIdx++
+                }
+                fileOut?.flush()
+            } finally {
+                fileOut?.close()
+            }
+            succeeded = true
+            return if (outFile != null) {
+                DecodedAudio(metadata, ch, sw, sr, totalFrames, ByteArray(0), outFile, null)
+            } else {
+                DecodedAudio(metadata, ch, sw, sr, totalFrames, memOut!!, null, null)
+            }
+        } finally {
+            if (!succeeded) {
+                outFile?.delete()
+            }
+        }
+    }
+
+    private fun isV5TrackFrameMagic(data: ByteArray): Boolean =
+        data.size >= 6 &&
+            data[0] == 0x37.toByte() &&
+            data[1] == 0x5A.toByte() &&
+            data[2] == 0x4C.toByte() &&
+            data[3] == 0x41.toByte() &&
+            data[4] == 0x46.toByte() &&
+            data[5] == 0x05.toByte()
 
     private fun decodeSource(
         data: ByteSource,

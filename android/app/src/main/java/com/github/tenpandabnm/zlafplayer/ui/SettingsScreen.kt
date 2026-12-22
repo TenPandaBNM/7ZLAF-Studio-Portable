@@ -82,6 +82,7 @@ import com.github.tenpandabnm.zlafplayer.BuildConfig
 import com.github.tenpandabnm.zlafplayer.R
 import com.github.tenpandabnm.zlafplayer.player.EqBands
 import com.github.tenpandabnm.zlafplayer.player.EqPreset
+import com.github.tenpandabnm.zlafplayer.player.ReplayGainMode
 import com.github.tenpandabnm.zlafplayer.queue.LoopMode
 
 private enum class SettingsPage {
@@ -119,6 +120,8 @@ fun SettingsScreen(
     eqEnabled: Boolean,
     eqPreset: EqPreset,
     eqGains: FloatArray,
+    replayGainMode: ReplayGainMode,
+    replayGainPreventClipping: Boolean,
     onlineLookupEnabled: Boolean,
     onBack: () -> Unit,
     onDesignSchemeChange: (AndroidDesignScheme) -> Unit,
@@ -129,6 +132,8 @@ fun SettingsScreen(
     onEqEnabledChange: (Boolean) -> Unit,
     onEqPresetChange: (EqPreset) -> Unit,
     onEqGainsChange: (FloatArray) -> Unit,
+    onReplayGainModeChange: (ReplayGainMode) -> Unit,
+    onReplayGainPreventClippingChange: (Boolean) -> Unit,
     onOnlineLookupChange: (Boolean) -> Unit,
 ) {
     var page by remember { mutableStateOf(SettingsPage.ROOT) }
@@ -267,8 +272,8 @@ fun SettingsScreen(
                         RootCategoryItem(
                             page = SettingsPage.AUDIO_DSP,
                             title = "Audio & equalizer",
-                            subtitle = "10-band EQ ${if (eqEnabled) "on" else "off"} • ${eqPreset.label}",
-                            keywords = "audio dsp eq equalizer bass treble preset bands gain sound",
+                            subtitle = "10-band EQ ${if (eqEnabled) "on" else "off"} • ReplayGain: ${replayGainMode.label}",
+                            keywords = "audio dsp eq equalizer bass treble preset bands gain sound replaygain loudness normalize peak limiter",
                             icon = Icons.Outlined.Equalizer,
                             badgeBg = Color(0xFFE0943A),
                         ),
@@ -645,6 +650,48 @@ fun SettingsScreen(
                             modifier = Modifier.semantics { contentDescription = "10-band EQ" },
                         )
                     }
+                }
+
+                SectionLabel("ReplayGain 2.0")
+                GroupContainer(metrics = metrics, border = cardBorder) {
+                    Surface(
+                        shape = metrics.groupItemShape(0, 2),
+                        color = cardColor,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp)) {
+                            Text("Normalization mode", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Auto uses album gain inside multi-track 7ZLAF v6 albums (sequential) and track gain otherwise",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                ReplayGainMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = replayGainMode == mode,
+                                        onClick = { onReplayGainModeChange(mode) },
+                                        label = { Text(mode.label, maxLines = 1) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (!metrics.useSegmentedGroups) GroupDivider()
+                    SegmentedSwitchTile(
+                        shape = metrics.groupItemShape(1, 2),
+                        containerColor = cardColor,
+                        border = null,
+                        icon = Icons.Outlined.GraphicEq,
+                        title = "Prevent clipping",
+                        subtitle = "Clamp ReplayGain boost using stored track/album peak value",
+                        checked = replayGainPreventClipping,
+                        onCheckedChange = onReplayGainPreventClippingChange,
+                    )
                 }
 
                 SectionLabel("Equalizer preset")

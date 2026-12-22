@@ -30,6 +30,7 @@ import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.github.tenpandabnm.zlafplayer.R
+import com.github.tenpandabnm.zlafplayer.decoder.AlbumManifestParser
 import com.github.tenpandabnm.zlafplayer.decoder.ArtworkDecoder
 import com.github.tenpandabnm.zlafplayer.decoder.DecodeCancelled
 import com.github.tenpandabnm.zlafplayer.decoder.DecodeOutOfMemory
@@ -87,6 +88,9 @@ data class PlaybackUiState(
     val muted: Boolean = false,
     val eqEnabled: Boolean = false,
     val spectrumEnabled: Boolean = true,
+    val replayGainMode: ReplayGainMode = ReplayGainMode.OFF,
+    val replayGainPreventClipping: Boolean = true,
+    val activeReplayGainDb: Double? = null,
     val taggableV5: Boolean = false,
     val error: String? = null,
 )
@@ -131,6 +135,8 @@ class ZlafMediaSessionService : MediaSessionService() {
     private var prefetchJob: Deferred<DecodedAudio>? = null
     private var prefetchIndex = -1
     private var prefetchCancellation: AtomicBoolean? = null
+    private var gaplessEnqueuedIndex = -1
+    private var gaplessEnqueuedAudio: DecodedAudio? = null
     private var playWhenReady = false
     private var pausedSeekPending = false
     private var requestedPositionFrames = 0
@@ -233,7 +239,10 @@ class ZlafMediaSessionService : MediaSessionService() {
             muted = preferences.muted,
             eqEnabled = preferences.eqEnabled,
             spectrumEnabled = preferences.spectrumEnabled,
+            replayGainMode = preferences.replayGainMode,
+            replayGainPreventClipping = preferences.replayGainPreventClipping,
         )
+        updateActiveReplayGain()
         playOrder.setShuffle(shuffleEnabled, queue.size, uiState.currentIndex)
         refreshPlayer()
         publishState()
@@ -305,6 +314,42 @@ class ZlafMediaSessionService : MediaSessionService() {
         publishState()
     }
 
+    fun setReplayGainMode(mode: ReplayGainMode) {
+        preferences.replayGainMode = mode
+        uiState = uiState.copy(replayGainMode = mode)
+        updateActiveReplayGain()
+        publishState()
+    }
+
+    fun setReplayGainPreventClipping(enabled: Boolean) {
+        preferences.replayGainPreventClipping = enabled
+        uiState = uiState.copy(replayGainPreventClipping = enabled)
+        updateActiveReplayGain()
+        publishState()
+    }
+
+    private fun resolveReplayGain(item: QueueItem?, metadata: Map<String, Any?>? = null): Pair<Double?, Float> {
+        val mode = preferences.replayGainMode
+        val preventClip = preferences.replayGainPreventClipping
+        if (mode == ReplayGainMode.OFF || item == null) return null to 1f
+        val trackDb = item.replaygainTrackDb ?: (metadata?.get("replaygain_track_db") as? Double)
+        val trackPeak = item.replaygainTrackPeak ?: (metadata?.get("replaygain_track_peak") as? Double)
+        val albumDb = item.replaygainAlbumDb ?: (metadata?.get("replaygain_album_db") as? Double)
+        val albumPeak = item.replaygainAlbumPeak ?: (metadata?.get("replaygain_album_peak") as? Double)
+        val useAlbumWhenAuto = !shuffleEnabled && item.isVirtualAlbumTrack
+        val selected = ReplayGain.selectGain(mode, useAlbumWhenAuto, trackDb, trackPeak, albumDb, albumPeak)
+            ?: return null to 1f
+        val linear = ReplayGain.computeLinearGain(selected.first, selected.second, preventClipping = preventClip)
+        return selected.first to linear
+    }
+
+    private fun updateActiveReplayGain() {
+        val item = queue.getOrNull(uiState.currentIndex)
+        val (db, linear) = resolveReplayGain(item)
+        audioEngine.replayGainLinear = linear
+        uiState = uiState.copy(activeReplayGainDb = db)
+    }
+
     fun spectrumTap(): SpectrumTap = audioEngine.spectrumTap
 
     fun currentQueue(): List<QueueItem> = queue.toList()
@@ -366,6 +411,15 @@ class ZlafMediaSessionService : MediaSessionService() {
         } else if (queue.isNotEmpty()) {
             val start = playOrder.indices.firstOrNull() ?: 0
             selectTrack(start, 0)
+        }
+    }
+
+    fun seekToQueueItem(index: Int, frame: Int) {
+        if (index !in queue.indices) return
+        if (index == uiState.currentIndex && currentAudio != null) {
+            seekToFrame(frame)
+        } else {
+            selectTrack(index, frame)
         }
     }
 
@@ -479,9 +533,9 @@ class ZlafMediaSessionService : MediaSessionService() {
         if (index !in queue.indices) return
         val item = queue[index]
         val pendingPrefetch = prefetchJob.takeIf { prefetchIndex == index }
+        audioEngine.stop()
         if (pendingPrefetch == null) cancelPrefetch()
         cancelCurrentDecode()
-        audioEngine.stop()
         releaseCurrentAudio()
         playWhenReady = true
         pausedSeekPending = false
@@ -516,6 +570,8 @@ class ZlafMediaSessionService : MediaSessionService() {
                     return@launch
                 }
                 val meta = metadataFrom(decoded, item, cancellation)
+                val (rgDb, rgLinear) = resolveReplayGain(item, decoded.metadata)
+                audioEngine.replayGainLinear = rgLinear
                 val slimDecoded = decoded.copy(metadata = emptyMap())
                 currentAudio = slimDecoded
                 requestedPositionFrames = startFrame.coerceIn(0, slimDecoded.numFrames)
@@ -540,6 +596,7 @@ class ZlafMediaSessionService : MediaSessionService() {
                     playing = playWhenReady,
                     loading = false,
                     currentIndex = index,
+                    activeReplayGainDb = rgDb,
                     taggableV5 = meta.taggableV5,
                 )
                 val playbackReadyMs = android.os.SystemClock.elapsedRealtime() - decodeStartedMs
@@ -678,23 +735,112 @@ class ZlafMediaSessionService : MediaSessionService() {
         if (!HardwareCapabilities.snapshot().canBackgroundPrefetch()) return
         val nextIndex = playOrder.peekNext(uiState.currentIndex, wrap = loopMode != LoopMode.OFF)
             ?: return
-        if (nextIndex == uiState.currentIndex || nextIndex == prefetchIndex) return
+        if (nextIndex == uiState.currentIndex || nextIndex == prefetchIndex || nextIndex == gaplessEnqueuedIndex) return
         cancelPrefetch()
+        val currentItem = queue[uiState.currentIndex]
         val item = queue[nextIndex]
-        if (!item.name.endsWith(".7zlaf", ignoreCase = true) && item.uri.scheme != "android.resource") return
+        val isZlaf = item.isVirtualAlbumTrack ||
+            item.name.endsWith(".7zlaf", ignoreCase = true) ||
+            item.uri.scheme == "android.resource"
+        if (!isZlaf) return
         val cancellation = AtomicBoolean(false)
         prefetchIndex = nextIndex
         prefetchCancellation = cancellation
+        val activeSnap = currentAudio
+        val shouldChainGapless = activeSnap != null &&
+            item.sameContainerAs(currentItem) &&
+            loopMode != LoopMode.ONE
         val job = serviceScope.async(Dispatchers.IO) {
             decodeAudio(item, cancellation, progressive = false)
         }
-        job.invokeOnCompletion {
-            if (cancellation.get() && !job.isCancelled) {
+        job.invokeOnCompletion { error ->
+            if (error != null) return@invokeOnCompletion
+            if (cancellation.get() || job.isCancelled) {
                 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
                 runCatching { releaseAudioFile(job.getCompleted()) }
+                return@invokeOnCompletion
+            }
+            if (!shouldChainGapless) return@invokeOnCompletion
+            serviceScope.launch {
+                if (cancellation.get() || prefetchIndex != nextIndex || !playWhenReady) return@launch
+                @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+                val nextDecoded = runCatching { job.getCompleted() }.getOrNull() ?: return@launch
+                val nowAudio = currentAudio ?: return@launch
+                if (nextDecoded.sampleRate != nowAudio.sampleRate ||
+                    nextDecoded.channels != nowAudio.channels ||
+                    nextDecoded.sampleWidth != nowAudio.sampleWidth
+                ) {
+                    return@launch
+                }
+                val nextMeta = metadataFrom(nextDecoded, item, cancellation)
+                val (nextRgDb, nextRgLinear) = resolveReplayGain(item, nextDecoded.metadata)
+                val slimNext = nextDecoded.copy(metadata = emptyMap())
+                if (cancellation.get() || prefetchIndex != nextIndex || !playWhenReady) {
+                    releaseAudioFile(slimNext)
+                    return@launch
+                }
+                // Hand ownership from prefetchJob to AudioEngine gapless queue.
+                prefetchJob = null
+                prefetchIndex = -1
+                prefetchCancellation = null
+                gaplessEnqueuedIndex = nextIndex
+                gaplessEnqueuedAudio = slimNext
+                audioEngine.enqueueGaplessNext(slimNext, nextRgLinear) {
+                    handleGaplessTransition(nextIndex, nextMeta, slimNext, nextRgDb)
+                }
             }
         }
         prefetchJob = job
+    }
+
+    private fun handleGaplessTransition(
+        nextIndex: Int,
+        meta: TrackMeta,
+        slimNext: DecodedAudio,
+        rgDb: Double?,
+    ) {
+        if (gaplessEnqueuedIndex == nextIndex) {
+            gaplessEnqueuedIndex = -1
+            gaplessEnqueuedAudio = null
+        }
+        if (nextIndex !in queue.indices) {
+            releaseAudioFile(slimNext)
+            return
+        }
+        val prevAudio = currentAudio
+        if (prevAudio != null && prevAudio !== slimNext) {
+            releaseAudioFile(prevAudio)
+        }
+        currentAudio = slimNext
+        requestedPositionFrames = 0
+        playOrder.sync(queue.size, nextIndex)
+        uiState = uiState.copy(
+            title = meta.title,
+            rawTitle = meta.rawTitle,
+            artist = meta.artist,
+            album = meta.album,
+            year = meta.year,
+            genre = meta.genre,
+            trackNumber = meta.trackNumber,
+            comment = meta.comment,
+            hasEmbeddedArtwork = meta.hasEmbeddedArtwork,
+            encoderGeneration = meta.encoderGeneration,
+            encoderBackend = meta.encoderBackend,
+            encoderMode = meta.encoderMode,
+            artwork = meta.artwork,
+            positionFrames = 0,
+            durationFrames = slimNext.numFrames,
+            sampleRate = slimNext.sampleRate,
+            bitDepth = slimNext.sampleWidth * 8,
+            playing = playWhenReady,
+            loading = false,
+            currentIndex = nextIndex,
+            activeReplayGainDb = rgDb,
+            taggableV5 = meta.taggableV5,
+        )
+        refreshPlayer()
+        publishState()
+        startPrefetch()
     }
 
     private suspend fun decodeAudio(
@@ -702,10 +848,18 @@ class ZlafMediaSessionService : MediaSessionService() {
         cancellation: AtomicBoolean,
         progressive: Boolean = false,
     ): DecodedAudio =
-        if (item.name.endsWith(".7zlaf", ignoreCase = true) ||
+        if (item.isVirtualAlbumTrack) {
+            val containerUri = Uri.parse(item.effectiveContainerUriString())
+            decodeSevenZlafUri(
+                uri = containerUri,
+                cancellation = cancellation,
+                progressive = false,
+                trackIndex = item.trackIndex ?: -1,
+            )
+        } else if (item.name.endsWith(".7zlaf", ignoreCase = true) ||
             item.uri.scheme == "android.resource" || hasSevenZlafHeader(item.uri)
         ) {
-            decodeSevenZlafUri(item.uri, cancellation, progressive = progressive)
+            decodeSevenZlafUri(item.uri, cancellation, progressive = progressive, trackIndex = -1)
         } else {
             standardAudioDecoder.decode(item.uri)
         }
@@ -714,6 +868,7 @@ class ZlafMediaSessionService : MediaSessionService() {
         uri: Uri,
         cancellation: AtomicBoolean,
         progressive: Boolean,
+        trackIndex: Int = -1,
     ): DecodedAudio {
         if (uri.scheme == "file") {
             val directFile = uri.path?.let(::File)?.takeIf { it.isFile && it.canRead() }
@@ -723,22 +878,23 @@ class ZlafMediaSessionService : MediaSessionService() {
                     cancelled = cancellation,
                     cacheDir = cacheDir,
                     progressive = progressive,
+                    trackIndex = trackIndex,
                 )
             }
         }
-        // Fast path: zero-copy read-only mmap directly on the SAF / MediaProvider ParcelFileDescriptor
-        // (saves copying 30-150+ MiB through InputStream -> cacheDir before decoding even begins!).
+        // Fast path: zero-copy read-only mmap (v1..v5) or positional FileChannel (v6) directly on SAF ParcelFileDescriptor.
         if (uri.scheme == "content") {
             val directMapped = try {
                 contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
                     val len = pfd.statSize
-                    if (len in 22L..Int.MAX_VALUE.toLong()) {
+                    if (len in 22L..Long.MAX_VALUE) {
                         SevenZlafDecoder.decodeFileDescriptor(
                             fd = pfd.fileDescriptor,
                             length = len,
                             cancelled = cancellation,
                             cacheDir = cacheDir,
                             progressive = progressive,
+                            trackIndex = trackIndex,
                         )
                     } else {
                         null
@@ -778,6 +934,7 @@ class ZlafMediaSessionService : MediaSessionService() {
                 cancelled = cancellation,
                 cacheDir = cacheDir,
                 progressive = progressive,
+                trackIndex = trackIndex,
             )
         } finally {
             staged.delete()
@@ -877,6 +1034,13 @@ class ZlafMediaSessionService : MediaSessionService() {
         prefetchCancellation = null
         prefetchJob = null
         prefetchIndex = -1
+        val clearedUnconsumed = audioEngine.clearGaplessNext()
+        val enqueued = gaplessEnqueuedAudio
+        if (enqueued != null && enqueued !== currentAudio && (clearedUnconsumed || !audioEngine.hasActiveTrack())) {
+            releaseAudioFile(enqueued)
+        }
+        gaplessEnqueuedAudio = null
+        gaplessEnqueuedIndex = -1
     }
 
     private suspend fun resolveArtFileFromTags(

@@ -37,13 +37,16 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.github.tenpandabnm.zlafplayer.decoder.AlbumManifestParser
 import com.github.tenpandabnm.zlafplayer.decoder.SevenZlafV5TagWriter
 import com.github.tenpandabnm.zlafplayer.decoder.ZlafV5TagSave
 import com.github.tenpandabnm.zlafplayer.decoder.isSupportedAudioFile
 import com.github.tenpandabnm.zlafplayer.network.MetadataLookup
 import com.github.tenpandabnm.zlafplayer.player.PlaybackUiState
+import com.github.tenpandabnm.zlafplayer.player.ReplayGainMode
 import com.github.tenpandabnm.zlafplayer.player.ZlafMediaSessionService
 import com.github.tenpandabnm.zlafplayer.prefs.PlayerPreferences
+import com.github.tenpandabnm.zlafplayer.queue.AlbumQueueExpander
 import com.github.tenpandabnm.zlafplayer.queue.FolderFile
 import com.github.tenpandabnm.zlafplayer.queue.QueueItem
 import com.github.tenpandabnm.zlafplayer.queue.QueueStore
@@ -126,11 +129,16 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) {
                 uris.forEach(::tryPersistReadPermission)
-                appendToQueue(
-                    uris.map { uri ->
-                        QueueItem(uri, getName(uri))
-                    },
-                )
+                lifecycleScope.launch {
+                    try {
+                        val expanded = withContext(Dispatchers.IO) {
+                            uris.flatMap { uri -> expandIfV6Album(uri, getName(uri)) }
+                        }
+                        appendToQueue(expanded)
+                    } catch (error: Exception) {
+                        showError(error.message ?: "Unable to open selected file")
+                    }
+                }
             }
         }
 
@@ -266,6 +274,8 @@ class MainActivity : ComponentActivity() {
             var eqEnabledPref by remember { mutableStateOf(preferences.eqEnabled) }
             var eqPresetPref by remember { mutableStateOf(preferences.eqPreset) }
             var eqGains by remember { mutableStateOf(preferences.effectiveEqGains()) }
+            var replayGainModePref by remember { mutableStateOf(preferences.replayGainMode) }
+            var replayGainPreventClipPref by remember { mutableStateOf(preferences.replayGainPreventClipping) }
             var onlineLookupPref by remember { mutableStateOf(preferences.onlineLookupEnabled) }
 
             val systemDark = isSystemInDarkTheme()
@@ -298,6 +308,8 @@ class MainActivity : ComponentActivity() {
                             eqEnabled = eqEnabledPref,
                             eqPreset = eqPresetPref,
                             eqGains = eqGains,
+                            replayGainMode = replayGainModePref,
+                            replayGainPreventClipping = replayGainPreventClipPref,
                             onlineLookupEnabled = onlineLookupPref,
                             onBack = { showSettings = false },
                             onDesignSchemeChange = {
@@ -337,6 +349,16 @@ class MainActivity : ComponentActivity() {
                                 eqPresetPref = com.github.tenpandabnm.zlafplayer.player.EqPreset.CUSTOM
                                 eqGains = it
                                 playerService?.setEqGains(it)
+                            },
+                            onReplayGainModeChange = {
+                                replayGainModePref = it
+                                preferences.replayGainMode = it
+                                playerService?.setReplayGainMode(it)
+                            },
+                            onReplayGainPreventClippingChange = {
+                                replayGainPreventClipPref = it
+                                preferences.replayGainPreventClipping = it
+                                playerService?.setReplayGainPreventClipping(it)
                             },
                             onOnlineLookupChange = {
                                 onlineLookupPref = it
@@ -398,6 +420,7 @@ class MainActivity : ComponentActivity() {
                             onPrevious = { playerService?.skipPrevious() },
                             onNext = { playerService?.skipNext() },
                             onSeek = { playerService?.seekToFrame(it) },
+                            onAlbumSeek = { qIdx, frame -> playerService?.seekToQueueItem(qIdx, frame) },
                             onSelect = { playerService?.playAt(it) },
                         )
                     }
@@ -488,16 +511,66 @@ class MainActivity : ComponentActivity() {
         if (intent?.action != Intent.ACTION_VIEW) return
         val uri = intent.data ?: return
         tryPersistReadPermission(uri)
-        val item = QueueItem(uri, getName(uri))
-        val service = playerService
-        if (service != null) {
-            val firstNewIndex = queue.size
-            queue.add(item)
-            service.setQueue(queue.toList())
-            service.playAt(firstNewIndex)
-        } else {
-            pendingViewItems.add(item)
+        val fallbackName = getName(uri)
+        lifecycleScope.launch {
+            val items = try {
+                withContext(Dispatchers.IO) { expandIfV6Album(uri, fallbackName) }
+            } catch (error: Exception) {
+                showError(error.message ?: "Unable to open selected file")
+                return@launch
+            }
+            val service = playerService
+            if (service != null) {
+                val firstNewIndex = queue.size
+                queue.addAll(items)
+                queueStore.save(queue.toList())
+                service.setQueue(queue.toList())
+                service.playAt(firstNewIndex)
+            } else {
+                pendingViewItems.addAll(items)
+            }
         }
+    }
+
+    private fun expandIfV6Album(
+        uri: Uri,
+        fallbackName: String,
+        artworkUri: Uri? = null,
+        treeUri: Uri? = null,
+        parentDocumentId: String? = null,
+    ): List<QueueItem> {
+        val manifest = tryReadV6Manifest(uri)
+        if (manifest != null && manifest.tracks.isNotEmpty()) {
+            return AlbumQueueExpander.toQueueItems(
+                containerUri = uri,
+                fallbackName = fallbackName,
+                manifest = manifest,
+                artworkUri = artworkUri,
+                treeUri = treeUri,
+                parentDocumentId = parentDocumentId,
+            )
+        }
+        return listOf(QueueItem(uri, fallbackName, artworkUri, treeUri, parentDocumentId))
+    }
+
+    private fun tryReadV6Manifest(uri: Uri): AlbumManifestParser.AlbumManifest? {
+        if (uri.scheme == "file") {
+            val direct = uri.path?.let { java.io.File(it) }?.takeIf { it.isFile && it.canRead() }
+            if (direct != null && AlbumManifestParser.isV6File(direct)) {
+                return AlbumManifestParser.parseFile(direct).manifest
+            }
+            return null
+        }
+        if (uri.scheme == "content") {
+            return contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                if (!AlbumManifestParser.isV6FileDescriptor(pfd.fileDescriptor)) {
+                    null
+                } else {
+                    AlbumManifestParser.parseFileDescriptor(pfd.fileDescriptor, pfd.statSize).manifest
+                }
+            }
+        }
+        return null
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -613,12 +686,14 @@ class MainActivity : ComponentActivity() {
             }
             for (file in files.filter { isSupportedAudioFile(it.name) }) {
                 val artwork = findFolderArtwork(file.name, files)
-                result += QueueItem(
-                    DocumentsContract.buildDocumentUriUsingTree(tree, file.id),
-                    file.name,
-                    artwork?.let { DocumentsContract.buildDocumentUriUsingTree(tree, it.id) },
-                    tree,
-                    directoryId,
+                val docUri = DocumentsContract.buildDocumentUriUsingTree(tree, file.id)
+                val artUri = artwork?.let { DocumentsContract.buildDocumentUriUsingTree(tree, it.id) }
+                result += expandIfV6Album(
+                    uri = docUri,
+                    fallbackName = file.name,
+                    artworkUri = artUri,
+                    treeUri = tree,
+                    parentDocumentId = directoryId,
                 )
             }
         }

@@ -10,6 +10,16 @@ internal object AboutChangelog {
 
     val RELEASES: List<ReleaseEntry> = listOf(
         ReleaseEntry(
+            version = "0.0.0.6-a",
+            title = "7ZLAF v6 Album Containers, Gapless Playback & ReplayGain 2.0",
+            highlights = listOf(
+                "Added pure-Kotlin 7ZLAF\\x06 Album container support with positional FileChannel reads, IEEE CRC-32 header and chunk validation, and schema_version=1 JSON manifest parsing (zero full-file heap load).",
+                "Added streaming per-track decoding for both wrapped 7ZLAF\\x05 track frames and native 'Z','C','K',0x06 V6 chunks (Constant, BytePlanes, and LPC+LMS+Rice with raw or XZ payloads and L/S, R/S, M/S stereo decorrelation), plus LRU-cached deduplicated cover art.",
+                "Expanded multi-track Album containers into persistent virtual #track=N queue entries with safe handling for '#' in filenames and seamless gapless AudioTrack transitions + live Media3 metadata/artwork updates across adjacent tracks.",
+                "Added opt-in ReplayGain 2.0 (Off / Auto / Track / Album) with peak-based clip prevention and a compact-touch Track | Album segmented scrubber toggle with boundary tick marks.",
+            ),
+        ),
+        ReleaseEntry(
             version = "0.0.0.5-a",
             title = "Universal Hardware-Aware Decode, Android 8+–16+ Design Schemes & Hi-Res Hardening",
             highlights = listOf(
