@@ -71,6 +71,24 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.6.2~b2" date="2026-12-22" type="development">
+      <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.2-b2</url>
+      <description>
+        <p>
+          0.0.6.2-b2 Now Playing codec provenance, exact chunk byte accounting,
+          and live 6-stage encoding pipeline stepper: adds codec and
+          encoder-provenance details plus start-to-finish compression-metrics
+          lines (Audio: PCM -&gt; compressed (-XX.X%) | Art [...] | kbps) backed
+          by exact per-track ZCK v6 and wrapped-v5 chunk byte accounting via
+          zlaf_album_get_chunks_file(), introduces a live 6-stage encoding
+          pipeline stepper with real-time granular ZLAF_PHASE_* stage progress
+          events across Single track, Batch converter, 7ZLAF v6 Album
+          Pack/Merge/Unpack wizard, and CD ripper plus synchronous completion
+          log draining, and synchronises desktop identity (Windows MSI
+          ProductVersion 0.6.20, companion Android Player 0.0.0.6-a).
+        </p>
+      </description>
+    </release>
     <release version="0.0.6.2~b1" date="2026-12-22" type="development">
       <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.2-b1</url>
       <description>

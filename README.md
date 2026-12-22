@@ -6,9 +6,15 @@
 
 7ZLAF Studio is a desktop music player, audio CD ripper, and lossless audio encoder built around the custom `.7ZLAF` format. It combines a play queue, spectrum visualiser, 10-band equaliser, album-art and tag tools, hardware C2 optical ripping, and single-track, batch, or single-file album conversion in a native **C11/C++23** application.
 
-The latest **published** GitHub Release is **[v0.0.6.1](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1)** (with Android **`0.0.0.5-a`**). On `master`, this repository currently stages **`0.0.6.2-b1`** (Windows MSI `ProductVersion` **`0.6.19`**) alongside companion Android player **`0.0.0.6-a`** — not yet published as a GitHub Release. It is powered by the toolkit-free `zlaf_studio_logic` + `lib7zlaf` engine and the **Slint** (`Royalty-Free Desktop 2.0`, `AboutSlint`) desktop UI — keeping first-party code MIT-licensed (see [ADR-002](docs/adr/ADR-002-slint-desktop-ui.md)) and packaging Windows strictly as **MSI only**. The legacy Python-era **v0.0.5.37** archive remains available on [GitHub Releases](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.5.37-r2).
+The latest **published** GitHub Release is **[v0.0.6.1](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1)** (with Android **`0.0.0.5-a`**). On `master`, this repository currently stages **`0.0.6.2-b2`** (Windows MSI `ProductVersion` **`0.6.20`**) alongside companion Android player **`0.0.0.6-a`** — not yet published as a GitHub Release. It is powered by the toolkit-free `zlaf_studio_logic` + `lib7zlaf` engine and the **Slint** (`Royalty-Free Desktop 2.0`, `AboutSlint`) desktop UI — keeping first-party code MIT-licensed (see [ADR-002](docs/adr/ADR-002-slint-desktop-ui.md)) and packaging Windows strictly as **MSI only**. The legacy Python-era **v0.0.5.37** archive remains available on [GitHub Releases](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.5.37-r2).
 
-### `0.0.6.2-b1` highlights *(staged on `master` — not yet published)*
+### `0.0.6.2-b2` highlights *(staged on `master` — not yet published)*
+
+- **Now Playing codec provenance & compression metrics:** The Slint Music player surfaces live codec and encoder-provenance details alongside start-to-finish compression-metrics lines (`Audio: PCM -> compressed (-XX.X%) | Art [...] | kbps`) backed by exact per-track `ZCK\x06` and wrapped-v5 chunk byte accounting via `zlaf_album_get_chunks_file()`.
+- **Live 6-stage encoding pipeline stepper & granular progress telemetry:** Displays real-time monotonic `ZLAF_PHASE_*` stage progress events across Single track, Batch converter, `7ZLAF\x06` Album Pack/Merge/Unpack wizard, and CD ripper, with synchronous completion log draining.
+- **Synchronised `0.0.6.2-b2` desktop identity:** Synchronises desktop application, `lib7zlaf`, benchmark, MusicBrainz User-Agent, and Windows PE version identity to `0.0.6.2-b2` (Windows MSI `ProductVersion` `0.6.20`, Linux AppStream `0.0.6.2~b2`, companion Android Player `0.0.0.6-a`).
+
+### `0.0.6.2-b1` highlights *(staged history — not yet published)*
 
 - **Single-file Album `.7ZLAF` v6 containers (`7ZLAF\x06`) & random-access `ZCK\x06` chunks:** Packs multi-track albums into one seekable container with a CRC-32–protected 64-byte header, 20-byte chunk seek table (`65,536`-frame default, `16..262,144`-frame range, `16 MiB` inner-payload cap), content-addressed deduplicated cover-art blobs (FNV-1a 64-bit hash + byte comparison), non-throwing JSON manifest validation, per-chunk IEEE CRC-32 verification (`7zlaf-cli verify --quick` for header + manifest only), and SHA-256 PCM digests on decoded virtual tracks.
 - **Zero-seek gapless playback & `Track | Album` scrubber:** Ring-buffered contiguous decoding drives sample-accurate audible boundary transitions across the play queue row, Now Playing metadata, shared `512 px` blurred cover-art backdrop, Windows SMTC, and Linux MPRIS2 (`org.mpris.MediaPlayer2.zlaf_studio`). The bottom transport dock adds a toggleable **`Track | Album`** scrubber with clickable chapter markers and hover tooltips (up to 24 marker hitboxes on wider windows).
@@ -23,7 +29,7 @@ The latest **published** GitHub Release is **[v0.0.6.1](https://github.com/TenPa
 
 - **In-process C11/C++23 `lib7zlaf` engine (`include/`, `src/`, `apps/`):** Runs `.7ZLAF` v1–v5 multi-threaded decode, V6 CPU/RAM-bounded parallel encode (`v6_standard`, `v6_potato`, `v6_high`, `v6_experimental`, and `classic`), deterministic 1–10 local encoder benchmark, Cooley-Tukey/Bluestein FFT spectrum analyser, 10-band RBJ peaking biquad EQ, lock-free SPSC WASAPI Exclusive / Direct ALSA `hw:` bit-perfect audio engine, first-party multi-format tagger, strict-TLS WinHTTP/`libcurl` metadata lookup, and Win32 SPTD / Linux `SG_IO` hardware C2 optical ripping with zero Python or GPL runtime dependencies.
 - **Bit-exact `7ZART` v1/v2/v3 cover art & dynamic theming:** Restores embedded `7ZART\x03` Baseline/Progressive JPEGs bit-for-bit, `7ZART\x02` planar art, `7ZART\x01` raw art, and sibling `cover.jpg`/`folder.jpg` images, driving shared `512 px` soft-blur backdrops across main and Full Screen views and dual-hue album-art visualiser re-colouring.
-- **Full-featured Windows MSI wizard & Linux setup:** The Windows WiX v5 MSI (`0.6.18` in published `v0.0.6.1`; `0.6.19` in staged `0.0.6.2-b1`, upgrading `0.6.x` installs cleanly) lets users configure install and default output folders, shortcuts, `.7ZLAF` file associations, File Explorer folder context-menu integration, `7zlaf-cli.exe` (`PATH`), and initial theme/V6/CD defaults. On Linux (Wayland/X11), a fresh-install setup dialog configures output folders, translucency, PipeWire vs direct ALSA routing, and `~/.local/share` desktop integration without touching existing configs.
+- **Full-featured Windows MSI wizard & Linux setup:** The Windows WiX v5 MSI (`0.6.18` in published `v0.0.6.1`; `0.6.19` in staged `0.0.6.2-b1`; `0.6.20` in staged `0.0.6.2-b2`, upgrading `0.6.x` installs cleanly) lets users configure install and default output folders, shortcuts, `.7ZLAF` file associations, File Explorer folder context-menu integration, `7zlaf-cli.exe` (`PATH`), and initial theme/V6/CD defaults. On Linux (Wayland/X11), a fresh-install setup dialog configures output folders, translucency, PipeWire vs direct ALSA routing, and `~/.local/share` desktop integration without touching existing configs.
 - **Android `0.0.0.5-a` companion player (`android/`):** Scales progressive `.7ZLAF` decode with pipelined LZMA2 + Rice early-start and zero-copy SAF `mmap`, streams Hi-Res PCM via `URGENT_AUDIO` `AudioTrack`, and supports Android 8–16+ themes (`Material 3 Expressive`, `Material You`, `Holo Classic`, and more).
 
 ## Screenshots
@@ -114,13 +120,13 @@ Captured from the v0.0.6.1 native C++23 Slint app on Windows 11 (maximised on a 
 
 ## Install and run
 
-Pre-built download links below point to **[v0.0.6.1](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1)**, the latest **published** GitHub Release (`0.0.6.2-b1` is staged on `master` and not yet published).
+Pre-built download links below point to **[v0.0.6.1](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1)**, the latest **published** GitHub Release (`0.0.6.2-b2` is staged on `master` and not yet published).
 
 ### Windows x64
 
 1. Ensure the **Microsoft Visual C++ 2015–2022 Redistributable (x64) 14.44+** is installed (standard on updated Windows 10/11 systems; the MSI checks `msvcp140.dll >= 14.44.35207.0` up front on clean systems).
 2. Download `7ZLAF-Studio-0.0.6.1-x64.msi` from the [v0.0.6.1 release page](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1).
-3. Run the MSI to install for the current Windows user, then launch **7ZLAF Studio** from the Start menu (published `v0.0.6.1` uses MSI `ProductVersion` `0.6.18`, upgrading `0.6.x` installs; staged `0.0.6.2-b1` bumps this to `0.6.19`).
+3. Run the MSI to install for the current Windows user, then launch **7ZLAF Studio** from the Start menu (published `v0.0.6.1` uses MSI `ProductVersion` `0.6.18`, upgrading `0.6.x` installs; staged `0.0.6.2-b2` bumps this to `0.6.20`, after `0.6.19` in `0.0.6.2-b1`).
 4. Uninstall via Windows Settings, or download `7ZLAF-Studio-Uninstall.ps1` from the release page and run `powershell -NoProfile -ExecutionPolicy Bypass -File .\7ZLAF-Studio-Uninstall.ps1` (opens an interactive DOS-style keyboard menu when run in a terminal without `-Yes` / `-DryRun` / `-NoUI`, or pass `-Purge` to remove leftover settings) to remove leftover installations cleanly; see [docs/INSTALLERS.md](docs/INSTALLERS.md).
 
 ### Linux x86_64 Flatpak & AppImage (Wayland / X11)
@@ -206,8 +212,8 @@ Frozen golden fixtures live under `tests/parity/fixtures/legacy_v0/`.
 └── docs/                 # HOW_IT_WORKS.md, INSTALLERS.md, AI_DISCLOSURE.md, screenshots/, licensing/, audits/
 ```
 
-- **Native C11/C++23 Desktop Build (`0.0.6.2-b1` staged on `master`):** requires CMake >= 3.22, Ninja, a C11/C++23 compiler, and Rust (or an installed Slint package). Build and run CTest with `python scripts/build.py --ui slint --test` (`auto` requires Slint; `--ui qt` / `win32` remain optional source-only tracks).
-- **Windows MSI & Linux Packaging:** package the Windows MSI (`packaging\windows\dist\7ZLAF-Studio-0.0.6.2-b1-x64.msi`, `ProductVersion` `0.6.19`) with WiX CLI 5.0.2 and `packaging\windows\build_msi.ps1`. See [packaging/windows/WINDOWS_BUILD.md](packaging/windows/WINDOWS_BUILD.md) and [docs/INSTALLERS.md](docs/INSTALLERS.md).
+- **Native C11/C++23 Desktop Build (`0.0.6.2-b2` staged on `master`):** requires CMake >= 3.22, Ninja, a C11/C++23 compiler, and Rust (or an installed Slint package). Build and run CTest with `python scripts/build.py --ui slint --test` (`auto` requires Slint; `--ui qt` / `win32` remain optional source-only tracks).
+- **Windows MSI & Linux Packaging:** package the Windows MSI (`packaging\windows\dist\7ZLAF-Studio-0.0.6.2-b2-x64.msi`, `ProductVersion` `0.6.20`) with WiX CLI 5.0.2 and `packaging\windows\build_msi.ps1`. See [packaging/windows/WINDOWS_BUILD.md](packaging/windows/WINDOWS_BUILD.md) and [docs/INSTALLERS.md](docs/INSTALLERS.md).
 - **Android Build (`android/`, `0.0.0.6-a`):** run `./gradlew :app:copyNamedDebugApk` inside `android/` (outputs `dist/7ZLAF-Player-V0.0.0.6-a.apk`). See [android/README.md](android/README.md).
 
 For full architecture and implementation details across `lib7zlaf`, `7ZART` cover-art restoration, WASAPI/ALSA bit-perfect audio, C2 + CTDB ripping, the Slint Studio UI, Android, and packaging, see [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md).

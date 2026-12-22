@@ -1,4 +1,4 @@
-# Third-party licence inventory (`0.0.6.2-b1` & Android `0.0.0.6-a`)
+# Third-party licence inventory (`0.0.6.2-b2` & Android `0.0.0.6-a`)
 
 Updated 2026-12-22: sole default ship UI is **Slint Royalty-Free Desktop 2.0** ([ADR-002](../adr/ADR-002-slint-desktop-ui.md); AboutSlint required; app stays MIT). Ultimate++ is retired/removed; optional Qt 6 (`-DZLAF_STUDIO_UI=qt`) dual-track remains ([ADR-001](../adr/ADR-001-desktop-ui-toolkit.md) historical). Complete upstream texts and SPDX manifests are staged by `scripts/build.py`, `packaging/windows/build_msi.ps1`, `packaging/linux/build_linux_{flatpak,appimage}.sh`, and `android/app/src/main/assets/OPEN_SOURCE_LICENSES.txt`.
 

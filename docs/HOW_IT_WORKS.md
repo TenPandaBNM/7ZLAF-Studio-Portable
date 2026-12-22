@@ -1,17 +1,17 @@
-# 7ZLAF Studio (`0.0.6.2-b1`) — How It Works
+# 7ZLAF Studio (`0.0.6.2-b2`) — How It Works
 
 7ZLAF Studio is a lossless audio compressor, desktop and mobile music player, real-time spectrum visualiser, 10-band equaliser, multi-format metadata/artwork editor, and Audio CD player/ripper built around the custom **`.7ZLAF`** (7-Zip Lossless Audio Format) single-track (`v1–v5`) and single-file multi-track album (`v6`) containers.
 
-**Current Desktop Architecture (`0.0.6.2-b1`, staged on `master`):**
+**Current Desktop Architecture (`0.0.6.2-b2`, staged on `master`):**
 The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studio` on Linux x86_64) is a **100% native C11/C++23 application** (`apps/studio/`) built over toolkit-free **`zlaf_studio_logic`** + **`zlaf_studio_platform`** and linked in-process against **`lib7zlaf`**. The **sole default ship UI on both Windows and Linux is Slint** under Royalty-Free Desktop 2.0 with `AboutSlint` attribution (first-party code stays MIT; see [ADR-002](adr/ADR-002-slint-desktop-ui.md)). Ultimate++ is retired/removed; optional `-DZLAF_STUDIO_UI=qt` / `win32` source builds remain reference-only ([ADR-001](adr/ADR-001-desktop-ui-toolkit.md) historical). Preferences migrate from legacy `QSettings` into atomic `settings.json`. *(The latest **published** GitHub Release remains `v0.0.6.1`.)*
 
 ---
 
 ## 1. Repository & Project Structure
 
-- **`CMakeLists.txt`, `include/`, `src/`, `apps/` — Primary C11/C++23 Core Library (`lib7zlaf`), CLI & Slint Desktop Application (`0.0.6.2-b1`)**
+- **`CMakeLists.txt`, `include/`, `src/`, `apps/` — Primary C11/C++23 Core Library (`lib7zlaf`), CLI & Slint Desktop Application (`0.0.6.2-b2`)**
   - `include/zlaf/zlaf_core.h`: Pure C11 ABI boundary (**88** `ZLAF_API` exports) exported by `7zlaf_core` (`7zlaf_core.dll` / `lib7zlaf_core.so`) with explicit `zlaf_free_*` ownership functions so `/MD` frontends and `/MT` static hardware libraries interoperate cleanly without CRT heap mismatches.
-  - `include/zlaf/zlaf_album.h`: Pure C11 ABI header (**29** `ZLAF_API` exports) defining the frozen `.7ZLAF` v6 container constants, POD ABI structs, IEEE CRC-32 helpers, probe/verify APIs, `ZCK\x06` chunk codec, pack/merge/unpack/export, two-tier in-place editing, ReplayGain 2.0 & limiter, streaming positional reader, RFC 9639 FLAC slice decoder, Red Book `.cue` parser, and image header sniffer.
+  - `include/zlaf/zlaf_album.h`: Pure C11 ABI header (**30** `ZLAF_API` exports) defining the frozen `.7ZLAF` v6 container constants, POD ABI structs, IEEE CRC-32 helpers, probe/verify APIs, `zlaf_album_get_chunks_file()` chunk inspection API, `ZCK\x06` chunk codec, pack/merge/unpack/export, two-tier in-place editing, ReplayGain 2.0 & limiter, streaming positional reader, RFC 9639 FLAC slice decoder, Red Book `.cue` parser, and image header sniffer.
   - `src/zlaf_encoder.cpp`: Multi-threaded C++23 `.7ZLAF` v5 & V6 (`v6_standard`, `v6_potato`, `v6_high`, `v6_experimental`, `classic`) lossless encoder with mandatory post-encode SHA-256 round-trip verification.
   - `src/zlaf_decoder.cpp`: Unified `.7ZLAF` v1–v5 multi-threaded decoder, bit-exact `7ZART` v1/v2/v3 lossless cover-art restorer, rich `Cov-LPC (...) [C-SIMD]` mode-label formatter, and zero-re-encode `.7ZLAF` v5 metadata/artwork updater.
   - `src/zlaf_v6_chunk.{hpp,cpp}`: Random-access `ZCK\x06` chunk codec (`16`-byte header, `1..262,144` frames per chunk, `65,536` default, `16 MiB` max inner payload, `1..8` channels, `8/16/24/32`-bit integer PCM) with stereo decorrelation (`Independent`, `Left/Side`, `Right/Side`, `Mid/Side`), `Constant` / `Byte-Planes` / `LPC+LMS+Rice` sub-modes, and raw or `.xz` LZMA2 compression.
@@ -25,8 +25,8 @@ The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studi
   - `src/audio_backend.cpp` & `src/audio_ring.cpp`: Lock-free single-producer/single-consumer (SPSC) ring-buffer audio engine driving Windows WASAPI (shared & strict bit-perfect exclusive) and Linux ALSA (`libasound.so.2` direct `hw:CARD=...,DEV=...` bit-perfect & shared), bypassing all software DSP in exclusive and direct CD DSP-bypass modes.
   - `src/spectrum.cpp`: Dependency-free Cooley-Tukey radix-2 + Bluestein chirp-Z FFT spectrum analyser producing 15 logarithmic stereo-preserving bands (20 Hz – 20 kHz, Hann window, -72 to 0 dBFS).
   - `src/cd_optical.cpp` & `src/ctdb_verify.cpp`: Native Win32 (`IOCTL_CDROM_READ_TOC_EX`, `IOCTL_CDROM_RAW_READ`, `IOCTL_SCSI_PASS_THROUGH_DIRECT` `READ CD` `0xBE`, `IOCTL_STORAGE_LOAD_MEDIA` / `EJECT_MEDIA`) and Linux (`CDROMREADTOCHDR`/`ENTRY`, `CDROMREADAUDIO`, `SG_IO`, `CDROMEJECT`/`CDROMCLOSETRAY`) optical drive engine, Enhanced-CD session clamping, MusicBrainz SHA-1 DiscID calculator, multi-pass C2 pointer byte stitcher, and native CUETools DB (`https://db.cue.tools`; parity via `https://s3.amazonaws.com/p.cuetools.net/<id>`) whole-disc CRC32 verification + `GF(2^16)` Reed-Solomon parity repair.
-  - `src/online_lookup.cpp`: Strict TLS-verified HTTPS client (Windows WinHTTP + Schannel; Linux `libcurl` with `CURLOPT_SSL_VERIFYPEER=1` and `VERIFYHOST=2`, refusing cleartext `http://` fallback) with `User-Agent: 7ZLAF-Studio/0.0.6.2-b1 ( https://github.com/TenPandaBNM )`.
-  - `src/system_hwinfo.cpp` & `src/budget.cpp`: In-process `MIT` `lfreist/hwinfo` (2.0.0) + OS DXGI/sysfs hardware inventory and CPU/affinity/RAM-clamped V6 worker budget resolver (`zlaf_version_string()` returns `"0.0.6.2-b1"`).
+  - `src/online_lookup.cpp`: Strict TLS-verified HTTPS client (Windows WinHTTP + Schannel; Linux `libcurl` with `CURLOPT_SSL_VERIFYPEER=1` and `VERIFYHOST=2`, refusing cleartext `http://` fallback) with `User-Agent: 7ZLAF-Studio/0.0.6.2-b2 ( https://github.com/TenPandaBNM )`.
+  - `src/system_hwinfo.cpp` & `src/budget.cpp`: In-process `MIT` `lfreist/hwinfo` (2.0.0) + OS DXGI/sysfs hardware inventory and CPU/affinity/RAM-clamped V6 worker budget resolver (`zlaf_version_string()` returns `"0.0.6.2-b2"`).
   - `src/encoder_benchmark.cpp`: Deterministic local 1–10 `.7ZLAF` encoder benchmark (60% throughput vs `1.25 MiB/s`, 40% compression ratio vs `1.38x`, zero network uploads).
   - `apps/studio/logic/` (`zlaf_studio_logic`): Zero-UI-header C++23 desktop engine (`PlayerController`, `SettingsStore` with lossless `QSettings` Registry/INI importer, `AudioDevicePoller`, `MetadataHydrator`, `EncoderLogBuffer`, `AeroBackdropRenderer`, `UiDispatcher`, `AtomicSpectrumSnapshot`, plus `studio_album.{hpp,cpp}` implementing immutable `ContainerHandle` caching, trailing `#track=N` URI parsing, `O(log N)` album marker/click resolution, `.zlafpl` / `#EXTZLAF:` `.m3u8` mixed-mode playlists, ReplayGain 2.0 DSP/bypass gating, `hot_swap_container_handle()`, and `relink_unresolved_container()`).
   - `apps/studio/platform/` (`zlaf_studio_platform`): Pure Win32/WinRT `WinPlatformBridge` (`ISystemMediaTransportControls` + `ITaskbarList3` thumbnail buttons/progress + DWM Mica/Dark/Alpha + COM `IFileOpenDialog` + WIC image decoding), `linux_platform_bridge` (XDG `.desktop`/MIME integration & portal/dialog pickers), and `linux_mpris.{hpp,cpp}` (non-blocking `org.mpris.MediaPlayer2.zlaf_studio` D-Bus service over `gio-2.0` when `ZLAF_HAS_GIO` is enabled, with deduplicated artwork staging under `$XDG_RUNTIME_DIR/7zlaf-studio-<pid>/`).
@@ -51,7 +51,7 @@ The primary desktop application (`7ZLAF-Studio.exe` on Windows x64, `7zlaf-studi
   - `tests/parity/`: `native_core.py` `ctypes` binding + `test_native_c_major.py` (frozen `fixtures/legacy_v0/`), `test_album_cli.py`, `test_cli_usability.py`, `test_verify_cli.py`, `test_virustotal_gate.py`, `test_audit_artifacts.py`, `test_sync_changelog.py`, and `test_installer.py`.
   - `tests/playback_harness/`: Native `7zlaf-cli --headless-playback-test` null/default sink verification.
 - **`packaging/` — Platform Installers & Interactive Uninstallers**
-  - `packaging/windows/`: WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`) outputting `packaging\windows\dist\7ZLAF-Studio-0.0.6.2-b1-x64.msi` (numeric MSI `ProductVersion` `0.6.19`, upgrading `0.6.18` and earlier `0.6.x` installs). Includes `uninstall/7ZLAF-Studio-Uninstall.ps1` with an interactive DOS-style keyboard menu.
+  - `packaging/windows/`: WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`) outputting `packaging\windows\dist\7ZLAF-Studio-0.0.6.2-b2-x64.msi` (numeric MSI `ProductVersion` `0.6.20`, upgrading `0.6.19` and earlier `0.6.x` installs; `0.0.6.2-b1` used `0.6.19` and `0.0.6.1` used `0.6.18`). Includes `uninstall/7ZLAF-Studio-Uninstall.ps1` with an interactive DOS-style keyboard menu.
   - `packaging/linux/`: Slint Flatpak (`org.freedesktop.Platform//25.08` runtime + `org.freedesktop.Sdk//25.08` + `org.freedesktop.Sdk.Extension.rust-stable`, pre-staged `xz` `v5.8.5`, `slint`, `corrosion`, and `lfreist-hwinfo`) & AppImage scripts (`build_linux_flatpak.sh`, `build_linux_appimage.sh`, `linux-flatpak.yaml`), plus `uninstall/7ZLAF-Studio-Uninstall.sh` with an interactive DOS-style menu.
 - **`android/` — Android Player (`0.0.0.6-a`, Kotlin + Jetpack Compose)**
   - Self-contained Gradle project (`versionCode = 6`, `versionName = "0.0.0.6-a"`, `android/gradle/libs.versions.toml`) featuring pure-Kotlin `.7ZLAF` v1–v5 & `7ZART` decoders, `AlbumManifestParser.kt` & `ZckV6ChunkDecoder.kt` (`.7ZLAF` v6 album container support), `VirtualTrackUri.kt`, `ReplayGain.kt` (ReplayGain 2.0 mode selection & soft-clipping gain DSP), `ScrubberMath.kt`, `UncompressedAudioReader.kt` (WAV/AIFF/CAF), and Android OS `MediaExtractor`/`MediaCodec` standard audio decoding (`0BSD` `org.tukaani:xz` + `Apache-2.0` AndroidX/Media3/Kotlin; zero FFmpegKit or copyleft native libraries).
@@ -172,9 +172,9 @@ Worker budgets query in-process `lfreist/hwinfo` logical CPUs (with OS fallback)
 
 ---
 
-## 7. Licensing Profile of the Native C++23 Build (`0.0.6.2-b1`)
+## 7. Licensing Profile of the Native C++23 Build (`0.0.6.2-b2`)
 
-| Component | Licence | Linkage in `7ZLAF-Studio` (`0.0.6.2-b1`) |
+| Component | Licence | Linkage in `7ZLAF-Studio` (`0.0.6.2-b2`) |
 |---|---|---|
 | `lib7zlaf` + `zlaf_studio_logic` + `zlaf_studio_platform` | `MIT` (first-party `LICENSE`; caveats in `NOTICE`) | In-process C11/C++23 (`7zlaf_core.dll` / `7zlaf_static`) |
 | Slint `1.x` (C++ API) | Royalty-Free Desktop 2.0 (AboutSlint required; app stays MIT) | Default shipped Studio UI on Windows & Linux (`-DZLAF_STUDIO_UI=slint` / `auto`; may ship `slint*.dll` on Windows) |
@@ -202,8 +202,8 @@ ctest --test-dir build -R test_album_container --output-on-failure --verbose
 # Native parity, album CLI, usability, verify CLI, VirusTotal gate, audit & installer tests
 .\.windows-build-venv\Scripts\python.exe -m unittest discover -s tests/parity -p "test_*.py" -v
 
-# Package Windows x64 MSI (7ZLAF-Studio-0.0.6.2-b1-x64.msi, numeric ProductVersion 0.6.19)
+# Package Windows x64 MSI (7ZLAF-Studio-0.0.6.2-b2-x64.msi, numeric ProductVersion 0.6.20)
 cd packaging\windows
 .\build_msi.ps1
-.\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.2-b1-x64.msi
+.\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.2-b2-x64.msi
 ```
