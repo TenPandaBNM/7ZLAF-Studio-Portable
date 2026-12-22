@@ -284,6 +284,8 @@ class MainActivity : ComponentActivity() {
             var replayGainModePref by remember { mutableStateOf(preferences.replayGainMode) }
             var replayGainPreventClipPref by remember { mutableStateOf(preferences.replayGainPreventClipping) }
             var onlineLookupPref by remember { mutableStateOf(preferences.onlineLookupEnabled) }
+            var devUnlockedPref by remember { mutableStateOf(preferences.developerOptionsUnlocked) }
+            var oledBlackPref by remember { mutableStateOf(preferences.oledBlackEnabled) }
 
             val systemDark = isSystemInDarkTheme()
             val resolvedDark = themeModePref.resolveIsDark(systemDark)
@@ -291,7 +293,7 @@ class MainActivity : ComponentActivity() {
             val expressiveMotion = styleMetrics.useExpressiveMotion
             var showSettings by remember { mutableStateOf(false) }
 
-            PlayerTheme(designScheme = designSchemePref, isDark = resolvedDark) {
+            PlayerTheme(designScheme = designSchemePref, isDark = resolvedDark, oledBlack = oledBlackPref) {
                 val barBgArgb = MaterialTheme.colorScheme.background.toArgb()
                 val lightSystemBars = !resolvedDark
                 SideEffect {
@@ -318,6 +320,8 @@ class MainActivity : ComponentActivity() {
                             replayGainMode = replayGainModePref,
                             replayGainPreventClipping = replayGainPreventClipPref,
                             onlineLookupEnabled = onlineLookupPref,
+                            developerOptionsUnlocked = devUnlockedPref,
+                            oledBlackEnabled = oledBlackPref,
                             onBack = { showSettings = false },
                             onDesignSchemeChange = {
                                 designSchemePref = it
@@ -370,6 +374,18 @@ class MainActivity : ComponentActivity() {
                             onOnlineLookupChange = {
                                 onlineLookupPref = it
                                 preferences.onlineLookupEnabled = it
+                            },
+                            onDeveloperOptionsUnlockedChange = {
+                                devUnlockedPref = it
+                                preferences.developerOptionsUnlocked = it
+                            },
+                            onOledBlackChange = { enabled ->
+                                oledBlackPref = enabled
+                                preferences.oledBlackEnabled = enabled
+                                if (enabled && !resolvedDark) {
+                                    themeModePref = AndroidThemeMode.DARK
+                                    preferences.themeMode = AndroidThemeMode.DARK
+                                }
                             },
                         )
                         else -> PlayerScreen(
@@ -750,11 +766,12 @@ internal fun supportsExpressiveUi(sdkInt: Int): Boolean = sdkInt >= Build.VERSIO
 private fun PlayerTheme(
     designScheme: AndroidDesignScheme,
     isDark: Boolean,
+    oledBlack: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
     val sdkInt = Build.VERSION.SDK_INT
-    val colors = AndroidDesignPalettes.colorSchemeFor(designScheme, isDark, context, sdkInt)
+    val colors = AndroidDesignPalettes.colorSchemeFor(designScheme, isDark, context, sdkInt, oledBlack = oledBlack)
     val shapes = AndroidDesignPalettes.shapesFor(designScheme, sdkInt)
     val metrics = AndroidDesignPalettes.metricsFor(designScheme, sdkInt)
     if (metrics.useExpressiveMotion) {

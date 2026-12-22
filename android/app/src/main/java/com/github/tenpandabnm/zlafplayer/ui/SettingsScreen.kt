@@ -1,10 +1,13 @@
 package com.github.tenpandabnm.zlafplayer.ui
 
 import android.os.Build
+import android.os.SystemClock
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +34,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.BrightnessAuto
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DarkMode
@@ -95,6 +99,47 @@ private enum class SettingsPage {
     ABOUT,
     CHANGELOG,
     LICENSES,
+    DEVELOPER,
+}
+
+internal class VersionTapUnlocker(
+    private val requiredTaps: Int = 4,
+    private val tapWindowMs: Long = 2_500L,
+) {
+    sealed interface TapResult {
+        data object FirstTap : TapResult
+        data class Countdown(val remaining: Int) : TapResult
+        data object UnlockedNow : TapResult
+        data object AlreadyUnlocked : TapResult
+    }
+
+    private var streak = 0
+    private var lastTapElapsedMs = 0L
+
+    fun onTap(nowElapsedMs: Long, alreadyUnlocked: Boolean): TapResult {
+        if (streak == 0 || nowElapsedMs - lastTapElapsedMs > tapWindowMs) {
+            streak = 1
+        } else {
+            streak++
+        }
+        lastTapElapsedMs = nowElapsedMs
+        if (alreadyUnlocked) {
+            return if (streak >= requiredTaps) {
+                streak = 0
+                TapResult.AlreadyUnlocked
+            } else {
+                TapResult.FirstTap
+            }
+        }
+        return when {
+            streak >= requiredTaps -> {
+                streak = 0
+                TapResult.UnlockedNow
+            }
+            streak == 1 -> TapResult.FirstTap
+            else -> TapResult.Countdown(requiredTaps - streak)
+        }
+    }
 }
 
 private data class RootCategoryItem(
@@ -124,6 +169,8 @@ fun SettingsScreen(
     replayGainMode: ReplayGainMode,
     replayGainPreventClipping: Boolean,
     onlineLookupEnabled: Boolean,
+    developerOptionsUnlocked: Boolean = false,
+    oledBlackEnabled: Boolean = false,
     onBack: () -> Unit,
     onDesignSchemeChange: (AndroidDesignScheme) -> Unit,
     onThemeModeChange: (AndroidThemeMode) -> Unit,
@@ -136,6 +183,8 @@ fun SettingsScreen(
     onReplayGainModeChange: (ReplayGainMode) -> Unit,
     onReplayGainPreventClippingChange: (Boolean) -> Unit,
     onOnlineLookupChange: (Boolean) -> Unit,
+    onDeveloperOptionsUnlockedChange: (Boolean) -> Unit = {},
+    onOledBlackChange: (Boolean) -> Unit = {},
 ) {
     var page by remember { mutableStateOf(SettingsPage.ROOT) }
     var subpageParent by remember { mutableStateOf(SettingsPage.ROOT) }
@@ -145,7 +194,8 @@ fun SettingsScreen(
         when (page) {
             SettingsPage.ROOT -> onBack()
             SettingsPage.CHANGELOG,
-            SettingsPage.LICENSES -> page = subpageParent
+            SettingsPage.LICENSES,
+            SettingsPage.DEVELOPER -> page = subpageParent
             else -> page = SettingsPage.ROOT
         }
     }
@@ -158,17 +208,19 @@ fun SettingsScreen(
 
     val metrics = AndroidDesignPalettes.metricsFor(designScheme, sdkInt)
     val resolvedScheme = designScheme.resolve(sdkInt)
-    val cardColor = if (resolvedIsDark) {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (metrics.useSegmentedGroups) 0.55f else 0.85f)
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant
+    val isOledDark = resolvedIsDark && oledBlackEnabled
+    val cardColor = when {
+        isOledDark -> MaterialTheme.colorScheme.surfaceVariant
+        resolvedIsDark -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (metrics.useSegmentedGroups) 0.55f else 0.85f)
+        else -> MaterialTheme.colorScheme.surfaceVariant
     }
     val borderAlpha = if (resolvedIsDark) metrics.cardBorderAlphaDark else metrics.cardBorderAlphaLight
-    val cardBorder = if (borderAlpha > 0.01f) {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = borderAlpha))
-    } else {
-        null
+    val cardBorder = when {
+        isOledDark -> BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        borderAlpha > 0.01f -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = borderAlpha))
+        else -> null
     }
+    val segmentedRowBorder = if (isOledDark && metrics.useSegmentedGroups) cardBorder else null
     val groupSpacing = if (metrics.useSegmentedGroups) 2.dp else 0.dp
     val singleCardShape = RoundedCornerShape(metrics.groupOuterRadiusDp.dp)
     val pillShape = RoundedCornerShape(metrics.pillRadiusDp.dp)
@@ -182,6 +234,7 @@ fun SettingsScreen(
         SettingsPage.ABOUT -> "About 7ZLAF Player"
         SettingsPage.CHANGELOG -> "Software changelog"
         SettingsPage.LICENSES -> "Open-source licences"
+        SettingsPage.DEVELOPER -> "Developer options"
     }
 
     Column(
@@ -251,63 +304,88 @@ fun SettingsScreen(
         when (page) {
             SettingsPage.ROOT -> {
                 val loopLabel = loopMode.name.lowercase().replaceFirstChar { it.uppercase() }
-                val modeLabel = "${themeMode.label} (${if (resolvedIsDark) "Dark" else "Light"})"
-                val groups = listOf(
-                    listOf(
-                        RootCategoryItem(
-                            page = SettingsPage.APPEARANCE,
-                            title = "Display & appearance",
-                            subtitle = "${resolvedScheme.title} • $modeLabel",
-                            keywords = "theme dark light system expressive material you holo oreo pie lollipop design scheme preview spectrum visualizer colour color",
-                            icon = Icons.Outlined.Palette,
-                            badgeBg = Color(0xFF4A73E8),
+                val activeToneLabel = when {
+                    isOledDark -> "OLED Black"
+                    resolvedIsDark -> "Dark"
+                    else -> "Light"
+                }
+                val modeLabel = "${themeMode.label} ($activeToneLabel)"
+                val groups = buildList {
+                    add(
+                        listOf(
+                            RootCategoryItem(
+                                page = SettingsPage.APPEARANCE,
+                                title = "Display & appearance",
+                                subtitle = "${resolvedScheme.title} • $modeLabel",
+                                keywords = "theme dark light system expressive material you holo oreo pie lollipop design scheme preview spectrum visualizer colour color",
+                                icon = Icons.Outlined.Palette,
+                                badgeBg = Color(0xFF4A73E8),
+                            ),
+                            RootCategoryItem(
+                                page = SettingsPage.PLAYBACK,
+                                title = "Playback",
+                                subtitle = "Loop: $loopLabel • Shuffle ${if (shuffleDefault) "on" else "off"}",
+                                keywords = "loop repeat all one off shuffle queue order playback",
+                                icon = Icons.Outlined.Repeat,
+                                badgeBg = Color(0xFF2E9E6B),
+                            ),
+                            RootCategoryItem(
+                                page = SettingsPage.AUDIO_DSP,
+                                title = "Audio & equalizer",
+                                subtitle = "10-band EQ ${if (eqEnabled) "on" else "off"} • ReplayGain: ${replayGainMode.label}",
+                                keywords = "audio dsp eq equalizer bass treble preset bands gain sound replaygain loudness normalize peak limiter",
+                                icon = Icons.Outlined.Equalizer,
+                                badgeBg = Color(0xFFE0943A),
+                            ),
                         ),
-                        RootCategoryItem(
-                            page = SettingsPage.PLAYBACK,
-                            title = "Playback",
-                            subtitle = "Loop: $loopLabel • Shuffle ${if (shuffleDefault) "on" else "off"}",
-                            keywords = "loop repeat all one off shuffle queue order playback",
-                            icon = Icons.Outlined.Repeat,
-                            badgeBg = Color(0xFF2E9E6B),
+                    )
+                    add(
+                        listOf(
+                            RootCategoryItem(
+                                page = SettingsPage.PRIVACY,
+                                title = "Security & privacy",
+                                subtitle = "Online metadata lookup (${if (onlineLookupEnabled) "enabled" else "off"}) • Permissions",
+                                keywords = "privacy network internet https lookup musicbrainz itunes cover art metadata",
+                                icon = Icons.Outlined.Security,
+                                badgeBg = Color(0xFF3CA39C),
+                            ),
                         ),
-                        RootCategoryItem(
-                            page = SettingsPage.AUDIO_DSP,
-                            title = "Audio & equalizer",
-                            subtitle = "10-band EQ ${if (eqEnabled) "on" else "off"} • ReplayGain: ${replayGainMode.label}",
-                            keywords = "audio dsp eq equalizer bass treble preset bands gain sound replaygain loudness normalize peak limiter",
-                            icon = Icons.Outlined.Equalizer,
-                            badgeBg = Color(0xFFE0943A),
+                    )
+                    add(
+                        listOf(
+                            RootCategoryItem(
+                                page = SettingsPage.CHANGELOG,
+                                title = "Software changelog",
+                                subtitle = "What's new in v${AboutChangelog.latest().version} • Release history",
+                                keywords = "changelog what's new updates version release history notes",
+                                icon = Icons.Outlined.SystemUpdate,
+                                badgeBg = Color(0xFF7B61FF),
+                            ),
+                            RootCategoryItem(
+                                page = SettingsPage.ABOUT,
+                                title = "About 7ZLAF Player",
+                                subtitle = "v${BuildConfig.VERSION_NAME} • Open-source licences • GitHub",
+                                keywords = "about version licences licenses mit 0bsd apache github copyright contributors",
+                                icon = Icons.Outlined.PhoneAndroid,
+                                badgeBg = Color(0xFF5F7D95),
+                            ),
                         ),
-                    ),
-                    listOf(
-                        RootCategoryItem(
-                            page = SettingsPage.PRIVACY,
-                            title = "Security & privacy",
-                            subtitle = "Online metadata lookup (${if (onlineLookupEnabled) "enabled" else "off"}) • Permissions",
-                            keywords = "privacy network internet https lookup musicbrainz itunes cover art metadata",
-                            icon = Icons.Outlined.Security,
-                            badgeBg = Color(0xFF3CA39C),
-                        ),
-                    ),
-                    listOf(
-                        RootCategoryItem(
-                            page = SettingsPage.CHANGELOG,
-                            title = "Software changelog",
-                            subtitle = "What's new in v${AboutChangelog.latest().version} • Release history",
-                            keywords = "changelog what's new updates version release history notes",
-                            icon = Icons.Outlined.SystemUpdate,
-                            badgeBg = Color(0xFF7B61FF),
-                        ),
-                        RootCategoryItem(
-                            page = SettingsPage.ABOUT,
-                            title = "About 7ZLAF Player",
-                            subtitle = "v${BuildConfig.VERSION_NAME} • Open-source licences • GitHub",
-                            keywords = "about version licences licenses mit 0bsd apache github copyright contributors",
-                            icon = Icons.Outlined.PhoneAndroid,
-                            badgeBg = Color(0xFF5F7D95),
-                        ),
-                    ),
-                )
+                    )
+                    if (developerOptionsUnlocked) {
+                        add(
+                            listOf(
+                                RootCategoryItem(
+                                    page = SettingsPage.DEVELOPER,
+                                    title = "Developer options",
+                                    subtitle = "OLED Black mode ${if (oledBlackEnabled) "on" else "off"} • Experimental controls",
+                                    keywords = "developer options oled amoled pure black pitch dark experimental debug",
+                                    icon = Icons.Outlined.Build,
+                                    badgeBg = Color(0xFF26A69A),
+                                ),
+                            ),
+                        )
+                    }
+                }
 
                 val needle = searchQuery.trim().lowercase()
                 val filteredGroups = if (needle.isEmpty()) {
@@ -408,6 +486,7 @@ fun SettingsScreen(
                                         item = item,
                                         shape = metrics.groupItemShape(idx, grp.size),
                                         containerColor = cardColor,
+                                        border = segmentedRowBorder,
                                         badgeShape = if (metrics.groupOuterRadiusDp <= 4) {
                                             RoundedCornerShape(metrics.groupOuterRadiusDp.dp)
                                         } else {
@@ -503,7 +582,11 @@ fun SettingsScreen(
                         }
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "Active mode: ${if (resolvedIsDark) "Dark" else "Light"} • Tap any Android version preview card below to apply its design scheme.",
+                            "Active mode: ${when {
+                                isOledDark -> "OLED Black"
+                                resolvedIsDark -> "Dark"
+                                else -> "Light"
+                            }} • Tap any Android version preview card below to apply its design scheme.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -529,6 +612,7 @@ fun SettingsScreen(
                             scheme = candidate,
                             selected = designScheme == candidate,
                             resolvedIsDark = resolvedIsDark,
+                            oledBlackEnabled = oledBlackEnabled,
                             sdkInt = sdkInt,
                             onClick = { onDesignSchemeChange(candidate) },
                         )
@@ -784,6 +868,36 @@ fun SettingsScreen(
 
             SettingsPage.ABOUT -> {
                 val latest = AboutChangelog.latest()
+                val unlocker = remember { VersionTapUnlocker() }
+                var tapHint by remember { mutableStateOf<String?>(null) }
+                var activeToast by remember { mutableStateOf<Toast?>(null) }
+                val handleVersionTap = {
+                    when (val result = unlocker.onTap(SystemClock.elapsedRealtime(), developerOptionsUnlocked)) {
+                        VersionTapUnlocker.TapResult.FirstTap -> Unit
+                        is VersionTapUnlocker.TapResult.Countdown -> {
+                            val msg = if (result.remaining == 1) {
+                                "1 more tap to unlock Developer options"
+                            } else {
+                                "${result.remaining} more taps to unlock Developer options"
+                            }
+                            tapHint = msg
+                            activeToast?.cancel()
+                            activeToast = Toast.makeText(context, msg, Toast.LENGTH_SHORT).also { it.show() }
+                        }
+                        VersionTapUnlocker.TapResult.UnlockedNow -> {
+                            onDeveloperOptionsUnlockedChange(true)
+                            tapHint = "Developer options unlocked"
+                            activeToast?.cancel()
+                            activeToast = Toast.makeText(context, "Developer options unlocked!", Toast.LENGTH_SHORT).also { it.show() }
+                        }
+                        VersionTapUnlocker.TapResult.AlreadyUnlocked -> {
+                            val msg = "Developer options are already enabled"
+                            tapHint = msg
+                            activeToast?.cancel()
+                            activeToast = Toast.makeText(context, msg, Toast.LENGTH_SHORT).also { it.show() }
+                        }
+                    }
+                }
                 Column(
                     Modifier
                         .fillMaxSize()
@@ -793,6 +907,7 @@ fun SettingsScreen(
                 ) {
                     Spacer(Modifier.height(2.dp))
                     Surface(
+                        onClick = handleVersionTap,
                         shape = singleCardShape,
                         color = cardColor,
                         border = cardBorder,
@@ -814,7 +929,11 @@ fun SettingsScreen(
                                 )
                             }
                             Spacer(Modifier.width(16.dp))
-                            Column(Modifier.weight(1f)) {
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .semantics { contentDescription = "App version ${BuildConfig.VERSION_NAME}" },
+                            ) {
                                 Text("7ZLAF Player", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text(
                                     "Version ${BuildConfig.VERSION_NAME}",
@@ -826,7 +945,33 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                tapHint?.let { hint ->
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        hint,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
                             }
+                        }
+                    }
+
+                    if (developerOptionsUnlocked) {
+                        GroupContainer(metrics = metrics, border = cardBorder) {
+                            SegmentedNavTile(
+                                shape = singleCardShape,
+                                containerColor = cardColor,
+                                border = segmentedRowBorder,
+                                icon = Icons.Outlined.Build,
+                                title = "Developer options",
+                                subtitle = "OLED Black mode (${if (oledBlackEnabled) "on" else "off"})",
+                                onClick = {
+                                    subpageParent = SettingsPage.ABOUT
+                                    page = SettingsPage.DEVELOPER
+                                },
+                            )
                         }
                     }
 
@@ -835,6 +980,7 @@ fun SettingsScreen(
                         SegmentedNavTile(
                             shape = metrics.groupItemShape(0, 3),
                             containerColor = cardColor,
+                            border = segmentedRowBorder,
                             icon = Icons.Outlined.History,
                             title = "Software changelog",
                             subtitle = "v${latest.version} — ${latest.title}",
@@ -847,6 +993,7 @@ fun SettingsScreen(
                         SegmentedNavTile(
                             shape = metrics.groupItemShape(1, 3),
                             containerColor = cardColor,
+                            border = segmentedRowBorder,
                             icon = Icons.Outlined.Description,
                             title = "Open-source licences",
                             subtitle = "View full bundled ${AboutLicenses.ASSET_NAME}",
@@ -859,6 +1006,7 @@ fun SettingsScreen(
                         SegmentedNavTile(
                             shape = metrics.groupItemShape(2, 3),
                             containerColor = cardColor,
+                            border = segmentedRowBorder,
                             icon = Icons.AutoMirrored.Outlined.OpenInNew,
                             title = "GitHub repository",
                             subtitle = "github.com/TenPandaBNM/7ZLAF-Studio-Portable",
@@ -948,6 +1096,42 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(20.dp))
             }
+
+            SettingsPage.DEVELOPER -> Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SectionLabel("Display")
+                SegmentedSwitchTile(
+                    shape = singleCardShape,
+                    containerColor = cardColor,
+                    border = cardBorder,
+                    icon = Icons.Outlined.DarkMode,
+                    title = "OLED Black mode",
+                    subtitle = "Use pure #000000 pixel-off black surfaces across the player, queue, and settings in dark mode",
+                    checked = oledBlackEnabled,
+                    onCheckedChange = onOledBlackChange,
+                )
+
+                SectionLabel("Developer menu")
+                SegmentedNavTile(
+                    shape = singleCardShape,
+                    containerColor = cardColor,
+                    border = cardBorder,
+                    icon = Icons.Outlined.Close,
+                    title = "Hide Developer options",
+                    subtitle = "Turn off OLED Black mode and lock Developer options until unlocked again in About",
+                    onClick = {
+                        onOledBlackChange(false)
+                        onDeveloperOptionsUnlockedChange(false)
+                        page = SettingsPage.ROOT
+                    },
+                )
+                Spacer(Modifier.height(20.dp))
+            }
         }
     }
 }
@@ -961,14 +1145,27 @@ private fun DesignSchemePreviewCard(
     scheme: AndroidDesignScheme,
     selected: Boolean,
     resolvedIsDark: Boolean,
+    oledBlackEnabled: Boolean = false,
     sdkInt: Int,
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
     val resolvedTarget = scheme.resolve(sdkInt)
     val itemMetrics = AndroidDesignPalettes.metricsFor(resolvedTarget, sdkInt)
-    val activeColors = AndroidDesignPalettes.colorSchemeFor(resolvedTarget, resolvedIsDark, context, sdkInt)
-    val pairedColors = AndroidDesignPalettes.colorSchemeFor(resolvedTarget, !resolvedIsDark, context, sdkInt)
+    val activeColors = AndroidDesignPalettes.colorSchemeFor(
+        resolvedTarget,
+        resolvedIsDark,
+        context,
+        sdkInt,
+        oledBlack = oledBlackEnabled,
+    )
+    val pairedColors = AndroidDesignPalettes.colorSchemeFor(
+        resolvedTarget,
+        !resolvedIsDark,
+        context,
+        sdkInt,
+        oledBlack = oledBlackEnabled,
+    )
 
     val outerRadius = itemMetrics.groupOuterRadiusDp.coerceAtLeast(2).dp
     val cardShape = RoundedCornerShape(outerRadius)
@@ -1357,6 +1554,7 @@ private fun RootCategoryRow(
     item: RootCategoryItem,
     shape: Shape,
     containerColor: Color,
+    border: BorderStroke? = null,
     badgeShape: Shape,
     onClick: () -> Unit,
 ) {
@@ -1364,6 +1562,7 @@ private fun RootCategoryRow(
         onClick = onClick,
         shape = shape,
         color = containerColor,
+        border = border,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -1466,6 +1665,7 @@ private fun SegmentedSwitchTile(
 private fun SegmentedNavTile(
     shape: Shape,
     containerColor: Color,
+    border: BorderStroke? = null,
     icon: ImageVector,
     title: String,
     subtitle: String? = null,
@@ -1476,6 +1676,7 @@ private fun SegmentedNavTile(
         onClick = onClick,
         shape = shape,
         color = containerColor,
+        border = border,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(

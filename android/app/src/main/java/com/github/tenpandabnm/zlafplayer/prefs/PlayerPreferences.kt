@@ -50,6 +50,14 @@ class PlayerPreferences(context: Context) {
             appearance.edit().putString(KEY_THEME_MODE, value.name).apply()
         }
 
+    var developerOptionsUnlocked: Boolean
+        get() = appearance.getBoolean(KEY_DEV_OPTIONS_UNLOCKED, false)
+        set(value) = appearance.edit().putBoolean(KEY_DEV_OPTIONS_UNLOCKED, value).apply()
+
+    var oledBlackEnabled: Boolean
+        get() = appearance.getBoolean(KEY_OLED_BLACK, false)
+        set(value) = appearance.edit().putBoolean(KEY_OLED_BLACK, value).apply()
+
     var spectrumEnabled: Boolean
         get() = prefs.getBoolean(KEY_SPECTRUM, true)
         set(value) = prefs.edit().putBoolean(KEY_SPECTRUM, value).apply()
@@ -120,5 +128,7 @@ class PlayerPreferences(context: Context) {
         private const val KEY_REPLAYGAIN_PREVENT_CLIPPING = "replaygain_prevent_clipping"
         private const val KEY_DESIGN_SCHEME = "design_scheme"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_DEV_OPTIONS_UNLOCKED = "developer_options_unlocked"
+        private const val KEY_OLED_BLACK = "oled_black_enabled"
     }
 }

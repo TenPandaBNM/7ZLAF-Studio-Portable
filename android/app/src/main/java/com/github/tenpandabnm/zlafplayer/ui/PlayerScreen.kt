@@ -1448,8 +1448,11 @@ private fun QueuePanel(
             modifier = Modifier.fillMaxSize(),
             shape = panelShape,
             color = panelColor,
-            border = if (!twoPane && !expanded && !isDarkTheme) {
-                BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            border = if (!twoPane && !expanded) {
+                BorderStroke(
+                    if (isDarkTheme) 1.dp else 0.5.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDarkTheme) 0.36f else 0.45f),
+                )
             } else {
                 null
             },

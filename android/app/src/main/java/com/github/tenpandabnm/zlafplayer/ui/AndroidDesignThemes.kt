@@ -251,15 +251,30 @@ object AndroidDesignPalettes {
      * and [ANDROID_12_MATERIAL_YOU], falling back cleanly to their authentic static tonal palettes
      * on Android 8.0–11 (API 26–30) or in unit tests where [context] is null.
      */
+    fun applyOledBlack(base: ColorScheme): ColorScheme = base.copy(
+        background = Color.Black,
+        surface = Color.Black,
+        surfaceDim = Color.Black,
+        surfaceBright = Color(0xFF1E1E24),
+        surfaceContainerLowest = Color.Black,
+        surfaceContainerLow = Color.Black,
+        surfaceContainer = Color(0xFF0A0A0E),
+        surfaceContainerHigh = Color(0xFF131318),
+        surfaceContainerHighest = Color(0xFF1B1B22),
+        surfaceVariant = Color(0xFF111116),
+        scrim = Color.Black,
+    )
+
     fun colorSchemeFor(
         scheme: AndroidDesignScheme,
         isDark: Boolean,
         context: Context? = null,
         sdkInt: Int = Build.VERSION.SDK_INT,
+        oledBlack: Boolean = false,
     ): ColorScheme {
         val resolved = scheme.resolve(sdkInt)
         val canUseWallpaper = context != null && supportsDynamicWallpaperColors(sdkInt)
-        return when (resolved) {
+        val base = when (resolved) {
             AndroidDesignScheme.ANDROID_16_EXPRESSIVE -> {
                 if (canUseWallpaper) {
                     if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -291,6 +306,7 @@ object AndroidDesignPalettes {
                 if (isDark) HoloDark else HoloLight
             }
         }
+        return if (isDark && oledBlack) applyOledBlack(base) else base
     }
 
     // --- 1. Android 16+ Material 3 Expressive (static fallback when API < 31) ---
