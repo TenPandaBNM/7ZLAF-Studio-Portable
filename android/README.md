@@ -8,10 +8,24 @@ in `gradle/libs.versions.toml`.
 ./gradlew :app:copyNamedDebugApk
 ```
 
-The command writes a debug-signed APK to `dist/7ZLAF-Player-V0.0.0.5-a.apk`
-with version `0.0.0.5-a`.
+The command writes a debug-signed APK to `dist/7ZLAF-Player-V0.0.0.6-a.apk`
+with version `0.0.0.6-a`.
 
 ## Playback
+
+Single-File Album `.7ZLAF` (`7ZLAF\x06`) containers open via positional
+`FileChannel` reads (zero full-file heap load) with IEEE CRC-32 header/chunk
+validation and `schema_version=1` JSON manifest parsing, expanding multi-track
+containers into persistent virtual `#track=N` queue entries (with safe handling
+for `#` in filenames). Per-track streaming supports both wrapped `7ZLAF\x05`
+track frames and random-access `ZCK\x06` (`'Z','C','K',0x06`) V6 chunks
+(Constant, BytePlanes, and LPC+LMS+Rice with raw or XZ payloads and L/S, R/S,
+M/S stereo decorrelation) plus LRU-cached deduplicated cover art.
+
+Adjacent tracks in an album container transition seamlessly via gapless
+`AudioTrack` enqueueing with live `Media3` metadata and artwork updates. When
+playing an album container, `PlayerScreen` shows a toggleable `Track | Album`
+segmented scrubber with visual track-boundary tick marks along the rail.
 
 Loop modes (Off / All / One), Fisher-Yates shuffle, volume and mute, and
 lock-screen MediaSession controls stay in sync with in-app transport. The queue
@@ -23,15 +37,21 @@ provenance (when present), and decoded sample rate / bit depth.
 ## DSP
 
 A 10-band RBJ peaking EQ (Studio band layout) runs in `AudioEngine` with a
-zero-cost bypass when disabled or flat. `PlayerScreen` shows a 15-band
-log-frequency spectrum driven by post-EQ mono samples (toggle in Settings).
+zero-cost bypass when disabled or flat. **Settings → Audio & equalizer** also
+provides opt-in **ReplayGain 2.0** loudness normalisation (`Off` / `Auto` /
+`Track` / `Album`; `Auto` uses album gain sequentially inside multi-track
+`7ZLAF\x06` albums and track gain otherwise) with peak-based clip prevention
+(`Prevent clipping`) and smooth `tanh` soft peak limiting above `0.95 FS`
+(`RbjPeakingEqualizer.softClip`), keeping a bit-exact bypass when unity or off.
+`PlayerScreen` shows a 15-band log-frequency spectrum visualiser driven by
+post-EQ mono samples (toggle in Settings).
 
 ## Tags
 
 `.7ZLAF` v5 metadata and `7ZART` artwork can be edited and saved as a **new**
 SAF document (`Save tagged copy`); the LZMA audio stream is never re-encoded.
 Online lookup (opt-in) queries MusicBrainz, Cover Art Archive, and iTunes over
-HTTPS only, with `User-Agent: 7ZLAF-Player/0.0.0.5-a` and ≥ 1100 ms spacing.
+HTTPS only, with `User-Agent: 7ZLAF-Player/0.0.0.6-a` and ≥ 1100 ms spacing.
 
 ## Appearance
 
@@ -85,10 +105,23 @@ fails closed with a warning log and no cover image.
 
 ## Changelog
 
-The full offline Android release history (`0.0.0.1-a` through `0.0.0.5-a`) is
+The full offline Android release history (`0.0.0.1-a` through `0.0.0.6-a`) is
 bundled in `AboutChangelog.kt` and accessible directly in-app via **Settings
 (`⚙️`) → Software changelog** (or **Settings → About 7ZLAF Player**):
 
+- **`0.0.0.6-a`**: Pure-Kotlin `.7ZLAF` v6 (`7ZLAF\x06`) Album container
+  support with positional `FileChannel` reads, IEEE CRC-32 header and chunk
+  validation, and `schema_version=1` JSON manifest parsing (zero full-file heap
+  load); streaming per-track decoding for both wrapped `7ZLAF\x05` track frames
+  and native `'Z','C','K',0x06` (`ZCK\x06`) V6 chunks (Constant, BytePlanes, and
+  LPC+LMS+Rice with raw or XZ payloads and L/S, R/S, M/S stereo decorrelation)
+  plus LRU-cached deduplicated cover art; persistent virtual `#track=N` queue
+  entries (safe handling for `#` in filenames) with seamless gapless
+  `AudioTrack` cross-track transitions and live `Media3` metadata/artwork
+  updates; opt-in ReplayGain 2.0 (`Off` / `Auto` / `Track` / `Album`) with
+  peak-based clip prevention (`Prevent clipping`) and soft peak limiting above
+  `0.95 FS` in **Settings → Audio & equalizer**; and a compact-touch
+  `Track | Album` segmented scrubber toggle with boundary tick marks.
 - **`0.0.0.5-a`**: Universal hardware-aware progressive `.7ZLAF` decode pipeline
   (`1..128+` homogeneous, 4-core, and big.LITTLE / Prime+Mid+Little SoCs),
   pipelined streaming LZMA2 + Rice early-start, zero-copy SAF `mmap`,
@@ -104,7 +137,7 @@ bundled in `AboutChangelog.kt` and accessible directly in-app via **Settings
   paused-seek retention, started-service rotation survival, responsive
   compact-DAP & tablet layouts, and R8 release minification.
 - **`0.0.0.4-a`**: Loop/shuffle/volume/mute, 10-band RBJ peaking EQ, 15-band
-  post-EQ spectrum visualizer, Settings screen, non-destructive `.7ZLAF` v5 SAF
+  post-EQ spectrum visualiser, Settings screen, non-destructive `.7ZLAF` v5 SAF
   tag & `7ZART` writer, `art_file` / `.7zart` folder sidecars, V6 provenance
   badges, RAM budget guards, and opt-in HTTPS metadata lookup.
 - **`0.0.0.3-a`**: Zero-copyleft platform `MediaExtractor` + `MediaCodec` +
