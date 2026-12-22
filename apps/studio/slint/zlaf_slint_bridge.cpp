@@ -534,7 +534,8 @@ void VisualiserBridge::set_visualizer_wanted(bool wanted) noexcept {
     }
 }
 
-bool VisualiserBridge::tick() {
+bool VisualiserBridge::tick(bool album_mode) {
+    last_album_mode_ = album_mode;
     player_.poll_playback_tick();
 
     if (!wanted_ || !is_active()) {
@@ -563,14 +564,13 @@ uint64_t VisualiserBridge::audible_frame_position() const noexcept {
     return player_.get_audible_frame_position();
 }
 
+double VisualiserBridge::audible_position_seconds(bool album_mode) const noexcept {
+    const auto snap = player_.audible_position_snapshot();
+    return album_mode ? snap.album_seconds : snap.track_seconds;
+}
+
 double VisualiserBridge::audible_position_seconds() const noexcept {
-    const auto &meta = player_.current_meta();
-    if (meta.sample_rate == 0) {
-        return 0.0;
-    }
-    const double sec =
-        static_cast<double>(audible_frame_position()) / static_cast<double>(meta.sample_rate);
-    return std::min(meta.duration_sec, std::max(0.0, sec));
+    return audible_position_seconds(last_album_mode_);
 }
 
 double VisualiserBridge::written_position_seconds() const noexcept {

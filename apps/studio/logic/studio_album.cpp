@@ -562,6 +562,81 @@ std::string format_track_uri(std::string_view file_path, uint32_t track_number) 
     return std::string(file_path) + "#track=" + std::to_string(track_number);
 }
 
+TrackAudioFormat resolve_container_track_format(
+    const ContainerHandle &handle,
+    const zlaf_album_track_info_t &track
+) noexcept {
+    TrackAudioFormat fmt;
+    fmt.sample_rate = (track.sample_rate > 0) ? track.sample_rate : handle.probe.sample_rate;
+    fmt.channels = (track.channels > 0) ? track.channels : handle.probe.channels;
+    fmt.bit_depth = (track.bit_depth > 0) ? track.bit_depth : handle.probe.bit_depth;
+    return fmt;
+}
+
+TrackAudioFormat resolve_container_track_format(
+    const ContainerHandle &handle,
+    uint32_t track_vec_index
+) noexcept {
+    if (track_vec_index < handle.tracks.size()) {
+        return resolve_container_track_format(handle, handle.tracks[track_vec_index]);
+    }
+    return TrackAudioFormat{
+        handle.probe.sample_rate,
+        handle.probe.channels,
+        handle.probe.bit_depth
+    };
+}
+
+bool container_has_heterogeneous_tracks(const ContainerHandle &handle) noexcept {
+    if (handle.tracks.size() <= 1) {
+        return false;
+    }
+    const TrackAudioFormat first = resolve_container_track_format(handle, handle.tracks[0]);
+    for (size_t i = 1; i < handle.tracks.size(); ++i) {
+        if (resolve_container_track_format(handle, handle.tracks[i]) != first) {
+            return true;
+        }
+    }
+    return false;
+}
+
+double compute_container_duration_seconds(const ContainerHandle &handle) noexcept {
+    if (handle.tracks.empty()) {
+        return (handle.probe.sample_rate > 0)
+                   ? (static_cast<double>(handle.probe.total_samples) /
+                      static_cast<double>(handle.probe.sample_rate))
+                   : 0.0;
+    }
+    double total = 0.0;
+    for (const auto &tr : handle.tracks) {
+        if (tr.end_sample <= tr.start_sample) continue;
+        const auto fmt = resolve_container_track_format(handle, tr);
+        if (fmt.sample_rate > 0) {
+            total += static_cast<double>(tr.end_sample - tr.start_sample) /
+                     static_cast<double>(fmt.sample_rate);
+        }
+    }
+    return total;
+}
+
+double compute_track_preceding_duration_seconds(
+    const ContainerHandle &handle,
+    uint32_t track_vec_index
+) noexcept {
+    const size_t limit = std::min<size_t>(track_vec_index, handle.tracks.size());
+    double preceding = 0.0;
+    for (size_t i = 0; i < limit; ++i) {
+        const auto &tr = handle.tracks[i];
+        if (tr.end_sample <= tr.start_sample) continue;
+        const auto fmt = resolve_container_track_format(handle, tr);
+        if (fmt.sample_rate > 0) {
+            preceding += static_cast<double>(tr.end_sample - tr.start_sample) /
+                         static_cast<double>(fmt.sample_rate);
+        }
+    }
+    return preceding;
+}
+
 QueueItem build_container_queue_item(
     const std::shared_ptr<const ContainerHandle> &handle,
     uint32_t track_vec_index,
@@ -571,6 +646,7 @@ QueueItem build_container_queue_item(
     if (!handle || track_vec_index >= handle->tracks.size()) return qi;
 
     const auto &tr = handle->tracks[track_vec_index];
+    const TrackAudioFormat fmt = resolve_container_track_format(*handle, tr);
     const bool multi_or_album = force_virtual_album_flag ||
                                 handle->probe.is_album != 0 ||
                                 handle->tracks.size() > 1;
@@ -585,9 +661,9 @@ QueueItem build_container_queue_item(
     qi.track_number = static_cast<int>(tr.index > 0 ? tr.index : (track_vec_index + 1));
     qi.start_sample = tr.start_sample;
     qi.end_sample = tr.end_sample;
-    if (handle->probe.sample_rate > 0 && tr.end_sample >= tr.start_sample) {
+    if (fmt.sample_rate > 0 && tr.end_sample >= tr.start_sample) {
         qi.duration_sec = static_cast<double>(tr.end_sample - tr.start_sample) /
-                          static_cast<double>(handle->probe.sample_rate);
+                          static_cast<double>(fmt.sample_rate);
     }
     qi.title = trim_ascii(tr.title);
     if (qi.title.empty()) {
@@ -631,16 +707,17 @@ TrackMetadataInfo build_container_track_metadata(
     if (track_vec_index >= handle.tracks.size()) return meta;
 
     const auto &tr = handle.tracks[track_vec_index];
-    const uint16_t sw = static_cast<uint16_t>(std::max<uint16_t>(1, handle.probe.bit_depth / 8));
+    const TrackAudioFormat fmt = resolve_container_track_format(handle, tr);
+    const uint16_t sw = static_cast<uint16_t>(std::max<uint16_t>(1, fmt.bit_depth / 8));
     const uint64_t frames = (tr.end_sample >= tr.start_sample) ? (tr.end_sample - tr.start_sample) : 0;
 
-    meta.sample_rate = handle.probe.sample_rate;
-    meta.channels = handle.probe.channels;
+    meta.sample_rate = fmt.sample_rate;
+    meta.channels = fmt.channels;
     meta.sample_width = sw;
-    meta.bits_per_sample = handle.probe.bit_depth;
+    meta.bits_per_sample = fmt.bit_depth;
     meta.num_frames = frames;
-    meta.duration_sec = (handle.probe.sample_rate > 0)
-                            ? (static_cast<double>(frames) / static_cast<double>(handle.probe.sample_rate))
+    meta.duration_sec = (fmt.sample_rate > 0)
+                            ? (static_cast<double>(frames) / static_cast<double>(fmt.sample_rate))
                             : 0.0;
     meta.container_version = "v6";
     meta.container_version_num = 6;
@@ -890,15 +967,29 @@ std::vector<AlbumMarker> build_album_markers(const ContainerHandle &handle) {
     if (handle.tracks.empty()) return out;
     out.reserve(handle.tracks.size());
 
+    std::vector<double> durations;
+    durations.reserve(handle.tracks.size());
+    double total_sec = 0.0;
+    for (const auto &tr : handle.tracks) {
+        const auto fmt = resolve_container_track_format(handle, tr);
+        const double sr_d = (fmt.sample_rate > 0) ? static_cast<double>(fmt.sample_rate) : 0.0;
+        const double dur = (sr_d > 0.0 && tr.end_sample >= tr.start_sample)
+                               ? (static_cast<double>(tr.end_sample - tr.start_sample) / sr_d)
+                               : 0.0;
+        durations.push_back(dur);
+        total_sec += dur;
+    }
+
     uint64_t total_samples = handle.probe.total_samples;
     if (total_samples == 0) {
         total_samples = handle.tracks.back().end_sample;
     }
-    const double total_d = (total_samples > 0) ? static_cast<double>(total_samples) : 1.0;
-    const double sr_d = (handle.probe.sample_rate > 0) ? static_cast<double>(handle.probe.sample_rate) : 44100.0;
+    const double total_samples_d = (total_samples > 0) ? static_cast<double>(total_samples) : 1.0;
 
+    double cum_sec = 0.0;
     for (size_t i = 0; i < handle.tracks.size(); ++i) {
         const auto &tr = handle.tracks[i];
+        const double dur = durations[i];
         AlbumMarker m;
         m.track_vec_index = static_cast<uint32_t>(i);
         m.track_number = tr.index > 0 ? tr.index : static_cast<uint32_t>(i + 1);
@@ -910,11 +1001,17 @@ std::vector<AlbumMarker> build_album_markers(const ContainerHandle &handle) {
         }
         m.start_sample = tr.start_sample;
         m.end_sample = tr.end_sample;
-        m.start_norm = std::clamp(static_cast<double>(tr.start_sample) / total_d, 0.0, 1.0);
-        m.end_norm = std::clamp(static_cast<double>(tr.end_sample) / total_d, m.start_norm, 1.0);
-        m.duration_sec = (tr.end_sample >= tr.start_sample)
-                             ? (static_cast<double>(tr.end_sample - tr.start_sample) / sr_d)
-                             : 0.0;
+        if (total_sec > 0.0) {
+            m.start_norm = std::clamp(cum_sec / total_sec, 0.0, 1.0);
+            cum_sec += dur;
+            m.end_norm = (i + 1 == handle.tracks.size())
+                             ? 1.0
+                             : std::clamp(cum_sec / total_sec, m.start_norm, 1.0);
+        } else {
+            m.start_norm = std::clamp(static_cast<double>(tr.start_sample) / total_samples_d, 0.0, 1.0);
+            m.end_norm = std::clamp(static_cast<double>(tr.end_sample) / total_samples_d, m.start_norm, 1.0);
+        }
+        m.duration_sec = dur;
         out.push_back(std::move(m));
     }
     return out;
@@ -928,60 +1025,94 @@ std::vector<AlbumMarker> build_album_markers(const std::shared_ptr<const Contain
 std::optional<AlbumBarClickTarget> resolve_album_bar_click(const ContainerHandle &handle, double norm_pos) {
     if (handle.tracks.empty()) return std::nullopt;
 
-    uint64_t total_samples = handle.probe.total_samples;
-    if (total_samples == 0) {
-        total_samples = handle.tracks.back().end_sample;
-    }
-
     const double clamped = std::clamp(std::isfinite(norm_pos) ? norm_pos : 0.0, 0.0, 1.0);
-    uint64_t target_sample = 0;
-    if (total_samples > 0) {
-        if (clamped >= 1.0) {
-            target_sample = total_samples - 1;
-        } else {
-            target_sample = std::min<uint64_t>(
-                total_samples - 1,
-                static_cast<uint64_t>(std::floor(clamped * static_cast<double>(total_samples)))
-            );
-        }
-    }
 
-    /* O(log N) binary search over non-decreasing track start_sample boundaries */
-    auto it = std::upper_bound(
-        handle.tracks.begin(),
-        handle.tracks.end(),
-        target_sample,
-        [](uint64_t sample, const zlaf_album_track_info_t &tr) {
-            return sample < tr.start_sample;
-        }
-    );
+    std::vector<double> cum_ends;
+    cum_ends.reserve(handle.tracks.size());
+    double total_sec = 0.0;
+    for (const auto &tr : handle.tracks) {
+        const auto fmt = resolve_container_track_format(handle, tr);
+        const double sr_d = (fmt.sample_rate > 0) ? static_cast<double>(fmt.sample_rate) : 0.0;
+        const double dur = (sr_d > 0.0 && tr.end_sample >= tr.start_sample)
+                               ? (static_cast<double>(tr.end_sample - tr.start_sample) / sr_d)
+                               : 0.0;
+        total_sec += dur;
+        cum_ends.push_back(total_sec);
+    }
 
     size_t idx = 0;
-    if (it == handle.tracks.begin()) {
-        idx = 0;
-        target_sample = std::max(target_sample, handle.tracks[0].start_sample);
+    uint64_t rel_sample = 0;
+    if (total_sec > 0.0) {
+        const double target_sec = clamped * total_sec;
+        auto it = std::upper_bound(cum_ends.begin(), cum_ends.end(), target_sec);
+        idx = (it == cum_ends.end())
+                  ? (handle.tracks.size() - 1)
+                  : static_cast<size_t>(std::distance(cum_ends.begin(), it));
+        const auto &chosen = handle.tracks[idx];
+        const auto fmt = resolve_container_track_format(handle, chosen);
+        const uint64_t frames = (chosen.end_sample >= chosen.start_sample)
+                                    ? (chosen.end_sample - chosen.start_sample)
+                                    : 0ULL;
+        const double track_start_sec = (idx > 0) ? cum_ends[idx - 1] : 0.0;
+        const double track_dur_sec = std::max(0.0, cum_ends[idx] - track_start_sec);
+        const double rel_sec = std::clamp(target_sec - track_start_sec, 0.0, track_dur_sec);
+
+        if (frames == 0) {
+            rel_sample = 0;
+        } else if (clamped >= 1.0) {
+            rel_sample = frames - 1;
+        } else if (fmt.sample_rate > 0) {
+            rel_sample = std::min<uint64_t>(
+                frames - 1,
+                static_cast<uint64_t>(std::floor(rel_sec * static_cast<double>(fmt.sample_rate)))
+            );
+        }
     } else {
-        idx = static_cast<size_t>(std::distance(handle.tracks.begin(), it) - 1);
+        uint64_t total_samples = handle.probe.total_samples;
+        if (total_samples == 0) {
+            total_samples = handle.tracks.back().end_sample;
+        }
+        uint64_t target_sample = 0;
+        if (total_samples > 0) {
+            target_sample = (clamped >= 1.0)
+                                ? (total_samples - 1)
+                                : std::min<uint64_t>(
+                                      total_samples - 1,
+                                      static_cast<uint64_t>(std::floor(clamped * static_cast<double>(total_samples)))
+                                  );
+        }
+        auto it = std::upper_bound(
+            handle.tracks.begin(),
+            handle.tracks.end(),
+            target_sample,
+            [](uint64_t sample, const zlaf_album_track_info_t &tr) {
+                return sample < tr.start_sample;
+            }
+        );
+        if (it == handle.tracks.begin()) {
+            idx = 0;
+            target_sample = std::max(target_sample, handle.tracks[0].start_sample);
+        } else {
+            idx = static_cast<size_t>(std::distance(handle.tracks.begin(), it) - 1);
+        }
+        const auto &chosen = handle.tracks[idx];
+        const uint64_t clamped_in_track = (chosen.end_sample > chosen.start_sample)
+                                              ? std::clamp(target_sample, chosen.start_sample, chosen.end_sample - 1)
+                                              : chosen.start_sample;
+        rel_sample = clamped_in_track - chosen.start_sample;
     }
 
     const auto &chosen = handle.tracks[idx];
-    uint64_t clamped_in_track = target_sample;
-    if (clamped_in_track < chosen.start_sample) {
-        clamped_in_track = chosen.start_sample;
-    } else if (chosen.end_sample > chosen.start_sample && clamped_in_track >= chosen.end_sample) {
-        clamped_in_track = chosen.end_sample - 1;
-    } else if (chosen.end_sample == chosen.start_sample) {
-        clamped_in_track = chosen.start_sample;
-    }
+    const auto chosen_fmt = resolve_container_track_format(handle, chosen);
 
     AlbumBarClickTarget res;
     res.track_vec_index = static_cast<uint32_t>(idx);
     res.track_number = chosen.index > 0 ? chosen.index : static_cast<uint32_t>(idx + 1);
-    res.target_container_sample = clamped_in_track;
-    res.track_relative_sample = clamped_in_track - chosen.start_sample;
-    res.track_relative_seconds = (handle.probe.sample_rate > 0)
-                                     ? (static_cast<double>(res.track_relative_sample) /
-                                        static_cast<double>(handle.probe.sample_rate))
+    res.target_container_sample = chosen.start_sample + rel_sample;
+    res.track_relative_sample = rel_sample;
+    res.track_relative_seconds = (chosen_fmt.sample_rate > 0)
+                                     ? (static_cast<double>(rel_sample) /
+                                        static_cast<double>(chosen_fmt.sample_rate))
                                      : 0.0;
     return res;
 }
@@ -1006,6 +1137,12 @@ TrackTransitionKind classify_transition(const QueueItem &current, const QueueIte
         (!current.album_container->canonical_path.empty() &&
          current.album_container->canonical_path == next.album_container->canonical_path);
     if (!same_container) {
+        return TrackTransitionKind::SwitchContainer;
+    }
+    /* Strict native-format hardware reopen across heterogeneous v6 tracks (never silently resample). */
+    const TrackAudioFormat cur_fmt = resolve_container_track_format(*current.album_container, current.album_track_vec_index);
+    const TrackAudioFormat next_fmt = resolve_container_track_format(*next.album_container, next.album_track_vec_index);
+    if (cur_fmt != next_fmt) {
         return TrackTransitionKind::SwitchContainer;
     }
     if (current.end_sample == next.start_sample && next.end_sample > next.start_sample) {

@@ -813,7 +813,7 @@ void push_spectrum_to_ui(
     ui.set_waveform_rms_l(viz.waveform_rms_l());
     ui.set_waveform_rms_r(viz.waveform_rms_r());
     ui.set_audible_position_label(slint::SharedString(
-        "Audible: " + format_mm_ss(viz.audible_position_seconds())
+        "Audible: " + format_mm_ss(viz.audible_position_seconds(ui.get_scrubber_album_mode()))
     ));
 }
 
@@ -1866,13 +1866,7 @@ void push_transport_readout(
         format_mm_ss(has ? pos : 0.0) + " / " + format_mm_ss(has ? dur : 0.0)
     ));
     if (!seek_dragging && has) {
-        if (album_mode) {
-            const uint64_t tot = player.container_total_samples();
-            const double norm = (tot > 0)
-                ? (static_cast<double>(player.audible_container_sample()) / static_cast<double>(tot))
-                : 0.0;
-            ui.set_seek_position(static_cast<float>(std::clamp(norm * 1000.0, 0.0, 1000.0)));
-        } else if (dur > 0.0) {
+        if (dur > 0.0) {
             ui.set_seek_position(static_cast<float>(std::clamp((pos / dur) * 1000.0, 0.0, 1000.0)));
         } else {
             ui.set_seek_position(0.0f);
@@ -3577,6 +3571,7 @@ AlbumToolsInspection inspect_album_tools_pack(std::string_view raw_input, bool r
     }
 
     bool all_v6_single = true;
+    bool has_mixed_formats = false;
     uint32_t common_sr = 0;
     uint16_t common_ch = 0;
     uint16_t common_bd = 0;
@@ -3595,14 +3590,15 @@ AlbumToolsInspection inspect_album_tools_pack(std::string_view raw_input, bool r
                 all_v6_single = false;
             }
             if (h) {
+                const auto tfmt = zlaf::studio::resolve_container_track_format(*h, 0u);
                 if (common_sr == 0) {
-                    common_sr = h->probe.sample_rate;
-                    common_ch = h->probe.channels;
-                    common_bd = h->probe.bit_depth;
-                } else if (h->probe.sample_rate != common_sr ||
-                           h->probe.channels != common_ch ||
-                           h->probe.bit_depth != common_bd) {
-                    all_v6_single = false;
+                    common_sr = tfmt.sample_rate;
+                    common_ch = tfmt.channels;
+                    common_bd = tfmt.bit_depth;
+                } else if (tfmt.sample_rate != common_sr ||
+                           tfmt.channels != common_ch ||
+                           tfmt.bit_depth != common_bd) {
+                    has_mixed_formats = true;
                 }
                 if (out.suggested_album.empty() && h->album_meta.album[0]) {
                     out.suggested_album = h->album_meta.album;
@@ -3628,8 +3624,8 @@ AlbumToolsInspection inspect_album_tools_pack(std::string_view raw_input, bool r
                     }
                 }
                 const auto &t0 = h->tracks.front();
-                const double dur = (h->probe.sample_rate > 0 && t0.end_sample > t0.start_sample)
-                    ? static_cast<double>(t0.end_sample - t0.start_sample) / static_cast<double>(h->probe.sample_rate)
+                const double dur = (tfmt.sample_rate > 0 && t0.end_sample > t0.start_sample)
+                    ? static_cast<double>(t0.end_sample - t0.start_sample) / static_cast<double>(tfmt.sample_rate)
                     : 0.0;
                 char line[640];
                 std::snprintf(
@@ -3639,8 +3635,8 @@ AlbumToolsInspection inspect_album_tools_pack(std::string_view raw_input, bool r
                     i + 1,
                     t0.title[0] ? t0.title : zlaf::studio::path_to_u8(candidates[i].stem()).c_str(),
                     t0.artist[0] ? t0.artist : (h->album_meta.album_artist[0] ? h->album_meta.album_artist : "-"),
-                    h->probe.sample_rate,
-                    static_cast<unsigned>(h->probe.bit_depth),
+                    tfmt.sample_rate,
+                    static_cast<unsigned>(tfmt.bit_depth),
                     format_mm_ss_padded(dur).c_str()
                 );
                 out.track_rows.emplace_back(line);
@@ -3689,9 +3685,14 @@ AlbumToolsInspection inspect_album_tools_pack(std::string_view raw_input, bool r
     out.suggested_output = zlaf::studio::path_to_u8(dir.parent_path() / (safe_stem + "_Album.7ZLAF"));
 
     if (out.fast_v6_merge) {
-        out.headline = "Found " + std::to_string(out.input_files.size()) + " compatible 7ZLAF v6 tracks (" +
-                       std::to_string(common_sr) + " Hz / " + std::to_string(common_bd) + "-bit, " +
-                       std::to_string(common_ch) + " ch) — eligible for direct zero-reencode chunk concatenation!";
+        if (has_mixed_formats) {
+            out.headline = "Found " + std::to_string(out.input_files.size()) +
+                           " 7ZLAF v6 tracks (mixed formats) — eligible for direct zero-reencode chunk concatenation!";
+        } else {
+            out.headline = "Found " + std::to_string(out.input_files.size()) + " compatible 7ZLAF v6 tracks (" +
+                           std::to_string(common_sr) + " Hz / " + std::to_string(common_bd) + "-bit, " +
+                           std::to_string(common_ch) + " ch) — eligible for direct zero-reencode chunk concatenation!";
+        }
     } else {
         out.headline = "Found " + std::to_string(out.input_files.size()) +
                        " audio tracks — will encode & pack into a single-file 7ZLAF v6 Album container.";
@@ -3741,9 +3742,12 @@ AlbumToolsInspection inspect_album_tools_unpack(std::string_view raw_album_path)
     const fs::path p = zlaf::studio::u8_to_path(trimmed);
     out.suggested_output = zlaf::studio::path_to_u8(p.parent_path() / (zlaf::studio::path_to_u8(p.stem()) + "_Unpacked"));
     const bool chunk_aligned = (handle->probe.flags & ZLAF_V6_FLAG_CHUNK_ALIGNED_TRACKS) != 0;
+    const bool mixed_formats = zlaf::studio::container_has_heterogeneous_tracks(*handle);
+    const std::string fmt_summary = mixed_formats
+        ? "mixed formats"
+        : (std::to_string(handle->probe.sample_rate) + " Hz / " + std::to_string(handle->probe.bit_depth) + "-bit");
     out.headline = "7ZLAF v6 Album container: " + std::to_string(handle->tracks.size()) + " virtual tracks (" +
-                   std::to_string(handle->probe.sample_rate) + " Hz / " +
-                   std::to_string(handle->probe.bit_depth) + "-bit, " +
+                   fmt_summary + ", " +
                    std::to_string(handle->probe.chunk_count) + " audio chunks, " +
                    (chunk_aligned ? "100% chunk-aligned zero-reencode split" : "hybrid boundary chunk split") + ").";
     if (!handle->artworks.empty()) {
@@ -3754,21 +3758,37 @@ AlbumToolsInspection inspect_album_tools_unpack(std::string_view raw_album_path)
                            "); each unpacked track receives its resolved cover art.";
     }
     for (const auto &tr : handle->tracks) {
-        const double dur = (handle->probe.sample_rate > 0 && tr.end_sample > tr.start_sample)
-            ? static_cast<double>(tr.end_sample - tr.start_sample) / static_cast<double>(handle->probe.sample_rate)
+        const auto tfmt = zlaf::studio::resolve_container_track_format(*handle, tr);
+        const double dur = (tfmt.sample_rate > 0 && tr.end_sample > tr.start_sample)
+            ? static_cast<double>(tr.end_sample - tr.start_sample) / static_cast<double>(tfmt.sample_rate)
             : 0.0;
         const std::string rg = tr.has_replaygain_track_db ? format_rg_db(tr.replaygain_track_db) : "no RG";
         char line[640];
-        std::snprintf(
-            line,
-            sizeof(line),
-            "%02u  %-32s  %-20s  [%s · %s]",
-            tr.index,
-            tr.title[0] ? tr.title : "Untitled",
-            tr.artist[0] ? tr.artist : (handle->album_meta.album_artist[0] ? handle->album_meta.album_artist : "-"),
-            format_mm_ss_padded(dur).c_str(),
-            rg.c_str()
-        );
+        if (mixed_formats) {
+            std::snprintf(
+                line,
+                sizeof(line),
+                "%02u  %-32s  %-20s  [%u Hz / %u-bit, %s · %s]",
+                tr.index,
+                tr.title[0] ? tr.title : "Untitled",
+                tr.artist[0] ? tr.artist : (handle->album_meta.album_artist[0] ? handle->album_meta.album_artist : "-"),
+                tfmt.sample_rate,
+                static_cast<unsigned>(tfmt.bit_depth),
+                format_mm_ss_padded(dur).c_str(),
+                rg.c_str()
+            );
+        } else {
+            std::snprintf(
+                line,
+                sizeof(line),
+                "%02u  %-32s  %-20s  [%s · %s]",
+                tr.index,
+                tr.title[0] ? tr.title : "Untitled",
+                tr.artist[0] ? tr.artist : (handle->album_meta.album_artist[0] ? handle->album_meta.album_artist : "-"),
+                format_mm_ss_padded(dur).c_str(),
+                rg.c_str()
+            );
+        }
         out.track_rows.emplace_back(line);
     }
     return out;
@@ -3874,18 +3894,30 @@ struct AlbumMetaEditorState {
         container_path = handle->file_path;
         ui.set_album_meta_path(slint::SharedString(container_path));
 
+        const bool mixed_formats = zlaf::studio::container_has_heterogeneous_tracks(*handle);
         char sum[512];
-        std::snprintf(
-            sum,
-            sizeof(sum),
-            "%s  ·  %u tracks  ·  %u Hz / %u-bit / %u ch  ·  %u chunks",
-            zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(container_path).filename()).c_str(),
-            static_cast<unsigned>(handle->tracks.size()),
-            handle->probe.sample_rate,
-            static_cast<unsigned>(handle->probe.bit_depth),
-            static_cast<unsigned>(handle->probe.channels),
-            handle->probe.chunk_count
-        );
+        if (mixed_formats) {
+            std::snprintf(
+                sum,
+                sizeof(sum),
+                "%s  ·  %u tracks  ·  mixed formats  ·  %u chunks",
+                zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(container_path).filename()).c_str(),
+                static_cast<unsigned>(handle->tracks.size()),
+                handle->probe.chunk_count
+            );
+        } else {
+            std::snprintf(
+                sum,
+                sizeof(sum),
+                "%s  ·  %u tracks  ·  %u Hz / %u-bit / %u ch  ·  %u chunks",
+                zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(container_path).filename()).c_str(),
+                static_cast<unsigned>(handle->tracks.size()),
+                handle->probe.sample_rate,
+                static_cast<unsigned>(handle->probe.bit_depth),
+                static_cast<unsigned>(handle->probe.channels),
+                handle->probe.chunk_count
+            );
+        }
         ui.set_album_meta_summary(slint::SharedString(sum));
 
         if (!preserve_typed_text) {
@@ -3950,10 +3982,11 @@ struct AlbumMetaEditorState {
         next_tracks.reserve(handle->tracks.size());
         for (size_t i = 0; i < handle->tracks.size(); ++i) {
             const auto &src = handle->tracks[i];
+            const auto tfmt = zlaf::studio::resolve_container_track_format(*handle, src);
             TrackEdit te;
             te.track_number = src.index > 0 ? src.index : static_cast<uint32_t>(i + 1);
-            te.duration_sec = (handle->probe.sample_rate > 0 && src.end_sample > src.start_sample)
-                ? static_cast<double>(src.end_sample - src.start_sample) / static_cast<double>(handle->probe.sample_rate)
+            te.duration_sec = (tfmt.sample_rate > 0 && src.end_sample > src.start_sample)
+                ? static_cast<double>(src.end_sample - src.start_sample) / static_cast<double>(tfmt.sample_rate)
                 : 0.0;
             te.rg_label = src.has_replaygain_track_db ? format_rg_db(src.replaygain_track_db) : "-- dB";
             if (preserve_typed_text && i < tracks.size()) {
@@ -9376,6 +9409,9 @@ int run_interactive(int argc, char **argv) {
         ui->set_scrubber_album_mode(album_mode);
         push_album_scrubber_state(*ui, player);
         push_transport_readout(*ui, player, ui->get_seek_dragging());
+        ui->set_audible_position_label(slint::SharedString(
+            "Audible: " + format_mm_ss(viz.audible_position_seconds(album_mode))
+        ));
         ui->set_status_text(slint::SharedString(
             album_mode ? "Scrubber: Whole-album gapless timeline" : "Scrubber: Single virtual track timeline"
         ));
@@ -11098,12 +11134,13 @@ int run_interactive(int argc, char **argv) {
                 ui->set_diagnostics_log_text(slint::SharedString(diagnostics.text(400)));
             }
         }
-        const bool viz_changed = viz.tick();
+        const bool album_mode = ui->get_scrubber_album_mode();
+        const bool viz_changed = viz.tick(album_mode);
         if (viz_changed) {
             push_spectrum_to_ui(*ui, viz);
         } else if (ui->get_current_page() == 0) {
             ui->set_audible_position_label(slint::SharedString(
-                "Audible: " + format_mm_ss(viz.audible_position_seconds())
+                "Audible: " + format_mm_ss(viz.audible_position_seconds(album_mode))
             ));
         }
         push_transport_readout(*ui, player, ui->get_seek_dragging());
@@ -11346,9 +11383,8 @@ int run_interactive(int argc, char **argv) {
                     if (!ui->get_is_album_container() && !queue.items.empty() && queue.items[static_cast<size_t>(target_idx)].album_container) {
                         const auto &hc = queue.items[static_cast<size_t>(target_idx)].album_container;
                         const auto markers = zlaf::studio::build_album_markers(hc);
-                        const double tot_dur = hc->probe.sample_rate > 0
-                            ? static_cast<double>(hc->probe.total_samples) / static_cast<double>(hc->probe.sample_rate)
-                            : 27.0;
+                        const double tot_dur = zlaf::studio::compute_container_duration_seconds(*hc);
+                        const double eff_tot_dur = tot_dur > 0.0 ? tot_dur : 27.0;
                         std::vector<zlaf::slint_ui::AlbumScrubberMarker> uim;
                         for (const auto &m : markers) {
                             zlaf::slint_ui::AlbumScrubberMarker row{};
@@ -11357,7 +11393,7 @@ int run_interactive(int argc, char **argv) {
                             row.title = slint::SharedString(m.title);
                             row.start_norm = static_cast<float>(m.start_norm);
                             row.end_norm = static_cast<float>(m.end_norm);
-                            const std::string tl = format_mm_ss_padded(tot_dur * m.start_norm);
+                            const std::string tl = format_mm_ss_padded(eff_tot_dur * m.start_norm);
                             row.start_time_label = slint::SharedString(tl);
                             row.tooltip_label = slint::SharedString(
                                 std::to_string(m.track_number) + ". " + m.title + " (" + tl + ")"

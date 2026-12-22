@@ -72,6 +72,37 @@ struct ParsedTrackUri {
 ParsedTrackUri parse_track_uri(std::string_view uri);
 std::string format_track_uri(std::string_view file_path, uint32_t track_number);
 
+struct TrackAudioFormat {
+    uint32_t sample_rate = 0;
+    uint16_t channels = 0;
+    uint16_t bit_depth = 0;
+
+    bool operator==(const TrackAudioFormat &) const noexcept = default;
+};
+
+/** Resolve per-track (sample_rate, channels, bit_depth), falling back to handle.probe.* if 0. */
+TrackAudioFormat resolve_container_track_format(
+    const ContainerHandle &handle,
+    const zlaf_album_track_info_t &track
+) noexcept;
+
+TrackAudioFormat resolve_container_track_format(
+    const ContainerHandle &handle,
+    uint32_t track_vec_index
+) noexcept;
+
+/** True if two or more tracks in `handle` have differing resolved (sample_rate, channels, bit_depth). */
+bool container_has_heterogeneous_tracks(const ContainerHandle &handle) noexcept;
+
+/** Total wall-clock duration in seconds summed across each virtual track at its native sample rate. */
+double compute_container_duration_seconds(const ContainerHandle &handle) noexcept;
+
+/** Wall-clock duration in seconds preceding `track_vec_index` at each track's native sample rate. */
+double compute_track_preceding_duration_seconds(
+    const ContainerHandle &handle,
+    uint32_t track_vec_index
+) noexcept;
+
 QueueItem build_container_queue_item(
     const std::shared_ptr<const ContainerHandle> &handle,
     uint32_t track_vec_index,

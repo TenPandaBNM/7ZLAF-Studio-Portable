@@ -213,12 +213,17 @@ public:
      * UI-thread tick (~16 ms): poll transport EOF, sample spectrum at the audible
      * playhead, and refresh band/RMS caches. Returns true if spectrum bands changed.
      */
-    bool tick();
+    bool tick(bool album_mode = false);
 
     /** Source-rate frames at the audible (device-compensated) playhead — not written cursor. */
     uint64_t audible_frame_position() const noexcept;
 
-    /** Audible playhead in seconds (clamped to track duration). Prefer for viz sync labels. */
+    /**
+     * Audible playhead in seconds locked to the transport scrubber in both Track and Album
+     * modes (subtracts active track stream offset on gapless v6 playback; never clamps album
+     * cumulative time to Track 1's duration).
+     */
+    double audible_position_seconds(bool album_mode) const noexcept;
     double audible_position_seconds() const noexcept;
 
     /** Written/feeder cursor seconds — transport seek UI; do not use for spectrum/waveform. */
@@ -236,6 +241,7 @@ private:
     float rms_l_ = 0.0f;
     float rms_r_ = 0.0f;
     bool wanted_ = false;
+    bool last_album_mode_ = false;
 
     void clear_levels() noexcept;
 };

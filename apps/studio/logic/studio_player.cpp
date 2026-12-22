@@ -107,7 +107,74 @@ uint64_t steady_micros() noexcept {
 constexpr double kVizHistorySeconds = 8.0;
 constexpr uint64_t kAudibleInterpClampMs = 40;
 
+TrackAudioFormat meta_audio_format(const TrackMetadataInfo &meta) noexcept {
+    return TrackAudioFormat{
+        meta.sample_rate,
+        meta.channels,
+        meta.bits_per_sample > 0
+            ? meta.bits_per_sample
+            : static_cast<uint16_t>(meta.sample_width * 8u)
+    };
+}
+
 } // namespace
+
+AudiblePositionSnapshot compute_audible_position_snapshot(
+    uint64_t audible_stream_frame,
+    uint64_t active_track_stream_start_frame,
+    uint32_t active_track_sample_rate,
+    double active_track_duration_sec,
+    double preceding_tracks_duration_sec,
+    double album_total_duration_sec
+) noexcept {
+    AudiblePositionSnapshot snap;
+    snap.audible_stream_frame = audible_stream_frame;
+    snap.track_relative_frames = (audible_stream_frame > active_track_stream_start_frame)
+                                     ? (audible_stream_frame - active_track_stream_start_frame)
+                                     : 0ULL;
+    snap.track_duration_seconds = std::max(0.0, active_track_duration_sec);
+    snap.album_duration_seconds = (album_total_duration_sec > 0.0)
+                                      ? album_total_duration_sec
+                                      : std::max(0.0, preceding_tracks_duration_sec + snap.track_duration_seconds);
+
+    if (active_track_sample_rate > 0) {
+        const double raw_track_sec = static_cast<double>(snap.track_relative_frames) /
+                                     static_cast<double>(active_track_sample_rate);
+        snap.track_seconds = (snap.track_duration_seconds > 0.0)
+                                 ? std::min(snap.track_duration_seconds, std::max(0.0, raw_track_sec))
+                                 : std::max(0.0, raw_track_sec);
+    }
+
+    const double raw_album_sec = std::max(0.0, preceding_tracks_duration_sec) + snap.track_seconds;
+    snap.album_seconds = (snap.album_duration_seconds > 0.0)
+                             ? std::min(snap.album_duration_seconds, raw_album_sec)
+                             : raw_album_sec;
+    return snap;
+}
+
+void PlayerController::set_active_track_audible_state(
+    bool is_v6,
+    uint64_t stream_start_frame,
+    uint64_t container_start_sample,
+    uint64_t container_end_sample,
+    uint32_t track_sample_rate,
+    double track_duration_sec,
+    double preceding_duration_sec,
+    double album_duration_sec
+) noexcept {
+    std::lock_guard<std::mutex> lk(audible_meta_mutex_);
+    audible_is_v6_stream_ = is_v6;
+    audible_track_stream_start_frame_ = stream_start_frame;
+    audible_track_container_start_sample_ = container_start_sample;
+    audible_track_container_end_sample_ = container_end_sample;
+    audible_track_sample_rate_ = track_sample_rate;
+    audible_track_duration_sec_ = std::max(0.0, track_duration_sec);
+    audible_preceding_duration_sec_ = std::max(0.0, preceding_duration_sec);
+    audible_album_duration_sec_ = std::max(0.0, album_duration_sec);
+    active_track_stream_start_frame_.store(stream_start_frame, std::memory_order_relaxed);
+    active_track_container_start_sample_.store(container_start_sample, std::memory_order_relaxed);
+    active_track_container_end_sample_.store(container_end_sample, std::memory_order_relaxed);
+}
 
 struct PlayerController::PrimedCdStream {
     std::string claimed_device;
@@ -499,9 +566,7 @@ void PlayerController::stop_playback_stream() {
     }
     is_v6_stream_ = false;
     active_v6_container_.reset();
-    active_track_stream_start_frame_.store(0, std::memory_order_relaxed);
-    active_track_container_start_sample_.store(0, std::memory_order_relaxed);
-    active_track_container_end_sample_.store(0, std::memory_order_relaxed);
+    set_active_track_audible_state(false, 0, 0, 0, 0, 0.0, 0.0, 0.0);
     {
         std::lock_guard<std::mutex> lk(boundary_mutex_);
         pending_boundaries_.clear();
@@ -533,7 +598,7 @@ void PlayerController::play_index(int index) {
         return;
     }
 
-    /* Zero-reopen instant seek when switching tracks inside the already-open 7ZLAF\x06 container */
+    /* Zero-reopen instant seek when switching same-format tracks inside the already-open 7ZLAF\x06 container */
     if (!item.is_cd_track &&
         audio_stream_ != nullptr &&
         is_v6_stream_ &&
@@ -541,7 +606,9 @@ void PlayerController::play_index(int index) {
         item.album_container != nullptr &&
         (active_v6_container_.get() == item.album_container.get() ||
          (!active_v6_container_->canonical_path.empty() &&
-          active_v6_container_->canonical_path == item.album_container->canonical_path))) {
+          active_v6_container_->canonical_path == item.album_container->canonical_path)) &&
+        resolve_container_track_format(*item.album_container, item.album_track_vec_index) ==
+            meta_audio_format(current_meta_)) {
         cancel_job("DecodeTrack");
         stop_requested_.store(false);
         playback_generation_.fetch_add(1);
@@ -950,6 +1017,7 @@ bool PlayerController::start_pcm_stream(
     }
 
     seek_generation_.fetch_add(1, std::memory_order_acq_rel);
+    set_active_track_audible_state(false, 0, 0, 0, meta.sample_rate, meta.duration_sec, 0.0, meta.duration_sec);
     played_frames_.store(0);
     seek_target_frame_.store(-1);
     reset_audible_cursor(0);
@@ -1183,10 +1251,24 @@ bool PlayerController::perform_in_stream_v6_seek(
         pending_v6_seek_ = std::move(cmd);
     }
 
+    const double preceding_sec = active_v6_container_
+                                     ? compute_track_preceding_duration_seconds(*active_v6_container_, new_item.album_track_vec_index)
+                                     : 0.0;
+    const double album_dur_sec = active_v6_container_
+                                     ? compute_container_duration_seconds(*active_v6_container_)
+                                     : new_meta.duration_sec;
+
     seek_generation_.fetch_add(1, std::memory_order_acq_rel);
-    active_track_stream_start_frame_.store(0, std::memory_order_relaxed);
-    active_track_container_start_sample_.store(new_item.start_sample, std::memory_order_relaxed);
-    active_track_container_end_sample_.store(new_item.end_sample, std::memory_order_relaxed);
+    set_active_track_audible_state(
+        true,
+        0,
+        new_item.start_sample,
+        new_item.end_sample,
+        new_meta.sample_rate,
+        new_meta.duration_sec,
+        preceding_sec,
+        album_dur_sec
+    );
     played_frames_.store(rel_frames, std::memory_order_release);
     reset_audible_cursor(rel_frames);
 
@@ -1288,11 +1370,21 @@ bool PlayerController::start_v6_container_stream(
     zlaf_album_reader_seek(raw_reader, clamped_init);
     const uint64_t init_rel = clamped_init - item.start_sample;
 
+    const double preceding_sec = compute_track_preceding_duration_seconds(*container, item.album_track_vec_index);
+    const double album_dur_sec = compute_container_duration_seconds(*container);
+
     is_v6_stream_ = true;
     active_v6_container_ = container;
-    active_track_stream_start_frame_.store(0, std::memory_order_relaxed);
-    active_track_container_start_sample_.store(item.start_sample, std::memory_order_relaxed);
-    active_track_container_end_sample_.store(item.end_sample, std::memory_order_relaxed);
+    set_active_track_audible_state(
+        true,
+        0,
+        item.start_sample,
+        item.end_sample,
+        meta.sample_rate,
+        meta.duration_sec,
+        preceding_sec,
+        album_dur_sec
+    );
 
     {
         std::lock_guard<std::mutex> lk(boundary_mutex_);
@@ -1732,6 +1824,7 @@ bool PlayerController::start_primed_cd_stream(
     }
 
     seek_generation_.fetch_add(1, std::memory_order_acq_rel);
+    set_active_track_audible_state(false, 0, 0, 0, 44100u, meta_out.duration_sec, 0.0, meta_out.duration_sec);
     played_frames_.store(0);
     seek_target_frame_.store(-1);
     reset_audible_cursor(0);
@@ -2127,7 +2220,8 @@ void PlayerController::seek_album_normalized(float norm_01) {
 
     TrackMetadataInfo target_meta = build_container_track_metadata(*container, hit->track_vec_index, true);
     if (audio_stream_ && is_v6_stream_ && active_v6_container_ &&
-        active_v6_container_->canonical_path == container->canonical_path) {
+        active_v6_container_->canonical_path == container->canonical_path &&
+        meta_audio_format(target_meta) == meta_audio_format(current_meta_)) {
         perform_in_stream_v6_seek(target_q_idx, target_item, target_meta, hit->target_container_sample, true);
         emit_changed();
         return;
@@ -2181,7 +2275,8 @@ void PlayerController::jump_to_album_track(uint32_t track_vec_idx) {
 
     TrackMetadataInfo target_meta = build_container_track_metadata(*container, track_vec_idx, true);
     if (audio_stream_ && is_v6_stream_ && active_v6_container_ &&
-        active_v6_container_->canonical_path == container->canonical_path) {
+        active_v6_container_->canonical_path == container->canonical_path &&
+        meta_audio_format(target_meta) == meta_audio_format(current_meta_)) {
         perform_in_stream_v6_seek(target_q_idx, target_item, target_meta, target_item.start_sample, true);
         if (paused_.load()) {
             paused_.store(false);
@@ -2367,6 +2462,15 @@ void PlayerController::queue_changed() {
                 current_meta_ = build_container_track_metadata(
                     *updated.album_container, updated.album_track_vec_index, true
                 );
+                if (is_v6_stream_) {
+                    std::lock_guard<std::mutex> lk(audible_meta_mutex_);
+                    audible_track_sample_rate_ = current_meta_.sample_rate;
+                    audible_track_duration_sec_ = std::max(0.0, current_meta_.duration_sec);
+                    audible_preceding_duration_sec_ = compute_track_preceding_duration_seconds(
+                        *updated.album_container, updated.album_track_vec_index
+                    );
+                    audible_album_duration_sec_ = compute_container_duration_seconds(*updated.album_container);
+                }
                 emit_track_loaded(current_item_, current_meta_);
             }
         }
@@ -2374,13 +2478,64 @@ void PlayerController::queue_changed() {
     emit_changed();
 }
 
+AudiblePositionSnapshot PlayerController::audible_position_snapshot() const noexcept {
+    if (!has_current_) {
+        return AudiblePositionSnapshot{};
+    }
+    const uint64_t audible_frame = get_audible_frame_position();
+
+    bool is_v6 = false;
+    uint64_t t_start = 0;
+    uint32_t sr = 0;
+    double track_dur = 0.0;
+    double preceding_dur = 0.0;
+    double album_dur = 0.0;
+    {
+        std::lock_guard<std::mutex> lk(audible_meta_mutex_);
+        is_v6 = audible_is_v6_stream_;
+        t_start = audible_track_stream_start_frame_;
+        sr = audible_track_sample_rate_;
+        track_dur = audible_track_duration_sec_;
+        preceding_dur = audible_preceding_duration_sec_;
+        album_dur = audible_album_duration_sec_;
+    }
+
+    if (sr == 0) {
+        sr = current_meta_.sample_rate;
+    }
+    if (track_dur <= 0.0) {
+        track_dur = current_meta_.duration_sec;
+    }
+    if (!is_v6) {
+        t_start = 0;
+        if (current_item_.album_container) {
+            preceding_dur = compute_track_preceding_duration_seconds(
+                *current_item_.album_container, current_item_.album_track_vec_index
+            );
+            album_dur = compute_container_duration_seconds(*current_item_.album_container);
+        } else {
+            preceding_dur = 0.0;
+            album_dur = track_dur;
+        }
+    }
+    return compute_audible_position_snapshot(
+        audible_frame, t_start, sr, track_dur, preceding_dur, album_dur
+    );
+}
+
 uint64_t PlayerController::audible_container_sample() const noexcept {
     if (!has_current_) return 0;
     if (is_v6_stream_ && audio_stream_ != nullptr) {
         const uint64_t aud = get_audible_frame_position();
-        const uint64_t t_start = active_track_stream_start_frame_.load(std::memory_order_relaxed);
-        const uint64_t c_start = active_track_container_start_sample_.load(std::memory_order_relaxed);
-        const uint64_t c_end = active_track_container_end_sample_.load(std::memory_order_relaxed);
+        uint64_t t_start = 0;
+        uint64_t c_start = 0;
+        uint64_t c_end = 0;
+        {
+            std::lock_guard<std::mutex> lk(audible_meta_mutex_);
+            t_start = audible_track_stream_start_frame_;
+            c_start = audible_track_container_start_sample_;
+            c_end = audible_track_container_end_sample_;
+        }
         const uint64_t rel = (aud > t_start) ? (aud - t_start) : 0ULL;
         const uint64_t max_rel = (c_end > c_start) ? (c_end - c_start) : rel;
         return c_start + std::min(rel, max_rel);
@@ -2402,24 +2557,18 @@ uint64_t PlayerController::container_total_samples() const noexcept {
 }
 
 double PlayerController::album_position_seconds() const noexcept {
-    const uint32_t sr = active_v6_container_
-                            ? active_v6_container_->probe.sample_rate
-                            : ((has_current_ && current_item_.album_container)
-                                   ? current_item_.album_container->probe.sample_rate
-                                   : current_meta_.sample_rate);
-    if (sr == 0) return 0.0;
-    return std::min(
-        album_duration_seconds(),
-        static_cast<double>(audible_container_sample()) / static_cast<double>(sr)
-    );
+    return audible_position_snapshot().album_seconds;
 }
 
 double PlayerController::album_duration_seconds() const noexcept {
     const auto *h = active_v6_container_
                         ? active_v6_container_.get()
                         : (has_current_ ? current_item_.album_container.get() : nullptr);
-    if (h && h->probe.sample_rate > 0) {
-        return static_cast<double>(h->probe.total_samples) / static_cast<double>(h->probe.sample_rate);
+    if (h) {
+        const double total_sec = compute_container_duration_seconds(*h);
+        if (total_sec > 0.0) {
+            return total_sec;
+        }
     }
     return current_meta_.duration_sec;
 }
@@ -2444,13 +2593,7 @@ std::vector<AlbumMarker> PlayerController::current_album_markers() const {
 double PlayerController::position_seconds() const noexcept {
     if (current_meta_.sample_rate == 0) return 0.0;
     if (is_v6_stream_) {
-        const uint64_t aud = get_audible_frame_position();
-        const uint64_t t_start = active_track_stream_start_frame_.load(std::memory_order_relaxed);
-        const uint64_t rel = (aud > t_start) ? (aud - t_start) : 0ULL;
-        return std::min(
-            current_meta_.duration_sec,
-            static_cast<double>(rel) / static_cast<double>(current_meta_.sample_rate)
-        );
+        return audible_position_snapshot().track_seconds;
     }
     return std::min(
         current_meta_.duration_sec,
@@ -2545,9 +2688,25 @@ int PlayerController::poll_audible_track_changes() {
         }
         current_item_ = std::move(ev.item);
         current_meta_ = std::move(ev.meta);
-        active_track_stream_start_frame_.store(ev.boundary_stream_frame, std::memory_order_relaxed);
-        active_track_container_start_sample_.store(ev.container_start_sample, std::memory_order_relaxed);
-        active_track_container_end_sample_.store(ev.container_end_sample, std::memory_order_relaxed);
+        const auto *hc = active_v6_container_
+                             ? active_v6_container_.get()
+                             : current_item_.album_container.get();
+        const double preceding_sec = hc
+                                         ? compute_track_preceding_duration_seconds(*hc, current_item_.album_track_vec_index)
+                                         : 0.0;
+        const double album_dur_sec = hc
+                                         ? compute_container_duration_seconds(*hc)
+                                         : current_meta_.duration_sec;
+        set_active_track_audible_state(
+            true,
+            ev.boundary_stream_frame,
+            ev.container_start_sample,
+            ev.container_end_sample,
+            current_meta_.sample_rate,
+            current_meta_.duration_sec,
+            preceding_sec,
+            album_dur_sec
+        );
         if (!ev.is_loop_wrap) {
             emit_track_loaded(current_item_, current_meta_);
             emit_status("Playing " + current_item_.display_name());
@@ -2609,9 +2768,25 @@ void PlayerController::poll_playback_tick() {
                                      : ev.queue_index;
                 current_item_ = std::move(ev.item);
                 current_meta_ = std::move(ev.meta);
-                active_track_stream_start_frame_.store(ev.boundary_stream_frame, std::memory_order_relaxed);
-                active_track_container_start_sample_.store(ev.container_start_sample, std::memory_order_relaxed);
-                active_track_container_end_sample_.store(ev.container_end_sample, std::memory_order_relaxed);
+                const auto *hc = active_v6_container_
+                                     ? active_v6_container_.get()
+                                     : current_item_.album_container.get();
+                const double preceding_sec = hc
+                                                 ? compute_track_preceding_duration_seconds(*hc, current_item_.album_track_vec_index)
+                                                 : 0.0;
+                const double album_dur_sec = hc
+                                                 ? compute_container_duration_seconds(*hc)
+                                                 : current_meta_.duration_sec;
+                set_active_track_audible_state(
+                    true,
+                    ev.boundary_stream_frame,
+                    ev.container_start_sample,
+                    ev.container_end_sample,
+                    current_meta_.sample_rate,
+                    current_meta_.duration_sec,
+                    preceding_sec,
+                    album_dur_sec
+                );
                 if (!ev.is_loop_wrap) {
                     emit_track_loaded(current_item_, current_meta_);
                 }

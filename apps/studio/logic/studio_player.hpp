@@ -34,6 +34,29 @@ struct TrackBoundaryEvent {
     bool is_loop_wrap = false;
 };
 
+/** Consistent snapshot of track-relative and album-cumulative audible playback position. */
+struct AudiblePositionSnapshot {
+    uint64_t audible_stream_frame = 0;
+    uint64_t track_relative_frames = 0;
+    double track_seconds = 0.0;
+    double album_seconds = 0.0;
+    double track_duration_seconds = 0.0;
+    double album_duration_seconds = 0.0;
+};
+
+/**
+ * Pure helper computing track-relative and album-cumulative audible seconds across gapless
+ * (and mixed-sample-rate) virtual album tracks without clamping album time to Track 1's duration.
+ */
+AudiblePositionSnapshot compute_audible_position_snapshot(
+    uint64_t audible_stream_frame,
+    uint64_t active_track_stream_start_frame,
+    uint32_t active_track_sample_rate,
+    double active_track_duration_sec,
+    double preceding_tracks_duration_sec,
+    double album_total_duration_sec
+) noexcept;
+
 struct PlayerCallbacks {
     std::function<void()> on_changed;
     std::function<void(const std::string &)> on_status;
@@ -119,6 +142,9 @@ public:
      * played_frames_ for visualiser FFT/waveform selection (#54).
      */
     uint64_t get_audible_frame_position() const noexcept;
+
+    /** Atomic/locked snapshot of track-relative and album-cumulative audible seconds. */
+    AudiblePositionSnapshot audible_position_snapshot() const noexcept;
 
     /** Container-wide audible sample index `[0 .. container_total_samples]` for `Track | Album` scrubber. */
     uint64_t audible_container_sample() const noexcept;
@@ -251,11 +277,32 @@ private:
     std::jthread feeder_thread_;
     std::string claimed_cd_device_;
 
+    mutable std::mutex audible_meta_mutex_;
+    bool audible_is_v6_stream_ = false;
+    uint64_t audible_track_stream_start_frame_ = 0;
+    uint64_t audible_track_container_start_sample_ = 0;
+    uint64_t audible_track_container_end_sample_ = 0;
+    uint32_t audible_track_sample_rate_ = 0;
+    double audible_track_duration_sec_ = 0.0;
+    double audible_preceding_duration_sec_ = 0.0;
+    double audible_album_duration_sec_ = 0.0;
+
     bool is_v6_stream_ = false;
     std::shared_ptr<const ContainerHandle> active_v6_container_;
     std::atomic<uint64_t> active_track_stream_start_frame_{0};
     std::atomic<uint64_t> active_track_container_start_sample_{0};
     std::atomic<uint64_t> active_track_container_end_sample_{0};
+
+    void set_active_track_audible_state(
+        bool is_v6,
+        uint64_t stream_start_frame,
+        uint64_t container_start_sample,
+        uint64_t container_end_sample,
+        uint32_t track_sample_rate,
+        double track_duration_sec,
+        double preceding_duration_sec,
+        double album_duration_sec
+    ) noexcept;
 
     mutable std::mutex queue_snap_mutex_;
     std::vector<QueueItem> queue_snapshot_;

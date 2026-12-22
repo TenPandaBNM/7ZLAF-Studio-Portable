@@ -1470,6 +1470,192 @@ bool test_replaygain_and_exclusive_bypass() {
     return true;
 }
 
+bool test_mixed_format_v6_and_audible_sync() {
+    /* 1. Build a synthetic heterogeneous 3-track ContainerHandle:
+          Track 1: 44.1 kHz / 16-bit / 2 ch, 112.0 s (4,939,200 frames)
+          Track 2: 48.0 kHz / 24-bit / 2 ch, 200.0 s (9,600,000 frames)
+          Track 3: 48.0 kHz / 24-bit / 2 ch, 100.0 s (4,800,000 frames)
+          Total wall-clock = 412.0 s (sample ratios would be wildly skewed!) */
+    auto h = std::make_shared<ContainerHandle>();
+    h->file_path = "C:/Music/MixedCompilation.7zlaf";
+    h->canonical_path = "c:/music/mixedcompilation.7zlaf";
+    h->probe.version = 6;
+    h->probe.flags = ZLAF_V6_FLAG_ALBUM_CONTAINER | ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS;
+    h->probe.is_album = 1;
+    h->probe.sample_rate = 44100;
+    h->probe.channels = 2;
+    h->probe.bit_depth = 16;
+
+    zlaf_album_track_info_t t1{};
+    t1.index = 1;
+    std::snprintf(t1.title, sizeof(t1.title), "Track One 44.1");
+    t1.start_sample = 0;
+    t1.end_sample = 44100ULL * 112ULL; /* 1:52 */
+    t1.sample_rate = 44100;
+    t1.channels = 2;
+    t1.bit_depth = 16;
+
+    zlaf_album_track_info_t t2{};
+    t2.index = 2;
+    std::snprintf(t2.title, sizeof(t2.title), "Track Two 48/24");
+    t2.start_sample = t1.end_sample;
+    t2.end_sample = t2.start_sample + 48000ULL * 200ULL;
+    t2.sample_rate = 48000;
+    t2.channels = 2;
+    t2.bit_depth = 24;
+
+    zlaf_album_track_info_t t3{};
+    t3.index = 3;
+    std::snprintf(t3.title, sizeof(t3.title), "Track Three 48/24");
+    t3.start_sample = t2.end_sample;
+    t3.end_sample = t3.start_sample + 48000ULL * 100ULL;
+    t3.sample_rate = 48000;
+    t3.channels = 2;
+    t3.bit_depth = 24;
+
+    h->tracks = {t1, t2, t3};
+    h->probe.track_count = 3;
+    h->probe.total_samples = t3.end_sample;
+
+    REQUIRE_TRUE(container_has_heterogeneous_tracks(*h),
+                 "container_has_heterogeneous_tracks must return true for mixed 44.1/16 + 48/24 handle");
+    REQUIRE_TRUE(std::fabs(compute_container_duration_seconds(*h) - 412.0) < 1e-6,
+                 "compute_container_duration_seconds must sum wall-clock duration per track rate");
+    REQUIRE_TRUE(std::fabs(compute_track_preceding_duration_seconds(*h, 0) - 0.0) < 1e-6 &&
+                 std::fabs(compute_track_preceding_duration_seconds(*h, 1) - 112.0) < 1e-6 &&
+                 std::fabs(compute_track_preceding_duration_seconds(*h, 2) - 312.0) < 1e-6,
+                 "compute_track_preceding_duration_seconds mismatch on mixed-rate container");
+
+    /* Per-track metadata & QueueItem use native format (NOT container header probe.*) */
+    const QueueItem q1 = build_container_queue_item(h, 0);
+    const QueueItem q2 = build_container_queue_item(h, 1);
+    const QueueItem q3 = build_container_queue_item(h, 2);
+    REQUIRE_TRUE(std::fabs(q1.duration_sec - 112.0) < 1e-6 &&
+                 std::fabs(q2.duration_sec - 200.0) < 1e-6 &&
+                 std::fabs(q3.duration_sec - 100.0) < 1e-6,
+                 "QueueItem durations must use per-track sample_rate");
+
+    const TrackMetadataInfo m1 = build_container_track_metadata(*h, 0, false);
+    const TrackMetadataInfo m2 = build_container_track_metadata(*h, 1, false);
+    REQUIRE_TRUE(m1.sample_rate == 44100 && m1.bits_per_sample == 16 && m1.sample_width == 2 &&
+                 m2.sample_rate == 48000 && m2.bits_per_sample == 24 && m2.sample_width == 3 &&
+                 m2.raw_pcm_bytes == (48000ULL * 200ULL * 2ULL * 3ULL),
+                 "TrackMetadataInfo format or raw_pcm_bytes mismatch on mixed-format track 2");
+
+    /* (a) Mixed-rate build_album_markers & resolve_album_bar_click are wall-clock proportional */
+    const auto markers = build_album_markers(h);
+    REQUIRE_TRUE(markers.size() == 3, "Expected 3 mixed-rate markers");
+    REQUIRE_TRUE(std::fabs(markers[0].start_norm - 0.0) < 1e-9 &&
+                 std::fabs(markers[0].end_norm - (112.0 / 412.0)) < 1e-9 &&
+                 std::fabs(markers[1].start_norm - (112.0 / 412.0)) < 1e-9 &&
+                 std::fabs(markers[1].end_norm - (312.0 / 412.0)) < 1e-9 &&
+                 std::fabs(markers[2].start_norm - (312.0 / 412.0)) < 1e-9 &&
+                 std::fabs(markers[2].end_norm - 1.0) < 1e-9,
+                 "Mixed-rate AlbumMarkers must be normalised by wall-clock seconds");
+
+    /* Click at 206.0 s (norm = 0.5) -> inside Track 2 at +94.0 s (sample 48000 * 94 = 4,512,000 rel) */
+    const auto mid_click = resolve_album_bar_click(h, 0.5);
+    REQUIRE_TRUE(mid_click.has_value() && mid_click->track_vec_index == 1 && mid_click->track_number == 2 &&
+                 mid_click->track_relative_sample == 48000ULL * 94ULL &&
+                 mid_click->target_container_sample == t2.start_sample + 48000ULL * 94ULL &&
+                 std::fabs(mid_click->track_relative_seconds - 94.0) < 1e-6,
+                 "Mixed-rate resolve_album_bar_click(0.5) must map to wall-clock Track 2 +94s");
+
+    /* Click at 362.0 s (norm = 362/412) -> inside Track 3 at +50.0 s */
+    const auto t3_click = resolve_album_bar_click(h, 362.0 / 412.0);
+    REQUIRE_TRUE(t3_click.has_value() && t3_click->track_vec_index == 2 && t3_click->track_number == 3 &&
+                 std::fabs(t3_click->track_relative_seconds - 50.0) < 1e-3 &&
+                 t3_click->target_container_sample == t3.start_sample + t3_click->track_relative_sample,
+                 "Mixed-rate resolve_album_bar_click into Track 3 mismatch");
+
+    /* (b) classify_transition: SwitchContainer across format change, ContiguousSameContainer across same format */
+    REQUIRE_TRUE(classify_transition(q1, q2) == TrackTransitionKind::SwitchContainer,
+                 "Transition across 44.1/16 -> 48/24 boundary must return SwitchContainer");
+    REQUIRE_TRUE(classify_transition(q2, q3) == TrackTransitionKind::ContiguousSameContainer,
+                 "Transition across adjacent 48/24 -> 48/24 boundary must return ContiguousSameContainer");
+    REQUIRE_TRUE(classify_transition(q1, q3) == TrackTransitionKind::SwitchContainer,
+                 "Non-adjacent 44.1/16 -> 48/24 must return SwitchContainer");
+
+    /* (c) Gapless audible-position snapshot: track-relative vs album-cumulative never clamped to Track 1 (112s) */
+    const double preceding_t3 = compute_track_preceding_duration_seconds(*h, 2); /* 312.0 s */
+    const double total_album = compute_container_duration_seconds(*h);            /* 412.0 s */
+    /* Simulate continuous 48/24 stream started at Track 2 (stream_start_frame for Track 3 = 200*48000 = 9,600,000),
+       now 45 seconds into Track 3 (audible_stream_frame = 245*48000 = 11,760,000). */
+    const AudiblePositionSnapshot snap = compute_audible_position_snapshot(
+        /* audible_stream_frame */ 245ULL * 48000ULL,
+        /* active_track_stream_start_frame */ 200ULL * 48000ULL,
+        /* active_track_sample_rate */ 48000u,
+        /* active_track_duration_sec */ 100.0,
+        /* preceding_tracks_duration_sec */ preceding_t3,
+        /* album_total_duration_sec */ total_album
+    );
+    REQUIRE_TRUE(snap.track_relative_frames == 45ULL * 48000ULL &&
+                 std::fabs(snap.track_seconds - 45.0) < 1e-6 &&
+                 std::fabs(snap.album_seconds - 357.0) < 1e-6,
+                 "Gapless AudiblePositionSnapshot must subtract track stream start and report album time > Track 1 duration");
+
+    /* Even in Track 1-style scenario (uniform 44.1 kHz, Track 1 = 1:52 = 112s, playing at 27:08 = 1628s in album): */
+    const AudiblePositionSnapshot uniform_snap = compute_audible_position_snapshot(
+        /* audible_stream_frame */ 1628ULL * 44100ULL,
+        /* active_track_stream_start_frame */ 1600ULL * 44100ULL,
+        /* active_track_sample_rate */ 44100u,
+        /* active_track_duration_sec */ 180.0,
+        /* preceding_tracks_duration_sec */ 1600.0,
+        /* album_total_duration_sec */ 4378.0 /* 72:58 */
+    );
+    REQUIRE_TRUE(std::fabs(uniform_snap.track_seconds - 28.0) < 1e-6 &&
+                 std::fabs(uniform_snap.album_seconds - 1628.0) < 1e-6,
+                 "AudiblePositionSnapshot must match scrubber 0:28 (Track) and 27:08 (Album) without clamping to 1:52");
+
+    /* (d) Real mixed-format zlaf_album_pack_files + zlaf_album_merge_fast round-trip check */
+    ScopedTempDir tmp;
+    const auto w44 = tmp.path / "01_44k.wav";
+    const auto w48 = tmp.path / "02_48k.wav";
+    const auto b44 = make_sine_wav_bytes(44100, 4410, 440.0, 0.3);
+    const auto b48 = make_sine_wav_bytes(48000, 9600, 880.0, 0.3);
+    {
+        std::ofstream f1(w44, std::ios::binary);
+        f1.write(reinterpret_cast<const char *>(b44.data()), static_cast<std::streamsize>(b44.size()));
+        std::ofstream f2(w48, std::ios::binary);
+        f2.write(reinterpret_cast<const char *>(b48.data()), static_cast<std::streamsize>(b48.size()));
+    }
+    const std::string w44_u8 = path_to_u8(w44);
+    const std::string w48_u8 = path_to_u8(w48);
+    const char *inputs[2] = {w44_u8.c_str(), w48_u8.c_str()};
+    const auto packed_path = tmp.path / "hetero_album.7zlaf";
+    const std::string packed_u8 = path_to_u8(packed_path);
+    zlaf_album_metadata_t am{};
+    std::snprintf(am.album, sizeof(am.album), "Mixed Rate Test");
+    zlaf_album_pack_options_t popts{};
+    popts.chunk_frames = 4096;
+    popts.use_lms = 1;
+    popts.use_xz = 1;
+    popts.overwrite = 1;
+    popts.force_comp_flags = -1;
+    popts.force_submode = -1;
+    char err[512]{};
+    REQUIRE_TRUE(zlaf_album_pack_files(inputs, 2, packed_u8.c_str(), &am, nullptr, &popts, err, sizeof(err)) == ZLAF_OK,
+                 "zlaf_album_pack_files failed on mixed 44.1/48 kHz inputs");
+
+    const auto loaded = load_container_handle(packed_u8);
+    REQUIRE_TRUE(loaded != nullptr && loaded->tracks.size() == 2, "Failed loading mixed-rate packed container");
+    REQUIRE_TRUE((loaded->probe.flags & ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS) != 0 &&
+                 container_has_heterogeneous_tracks(*loaded),
+                 "Packed mixed-rate container missing ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS");
+    const auto lm = build_album_markers(loaded);
+    REQUIRE_TRUE(lm.size() == 2 &&
+                 std::fabs(lm[0].end_norm - (0.1 / 0.3)) < 1e-6 &&
+                 std::fabs(lm[1].start_norm - (0.1 / 0.3)) < 1e-6 &&
+                 std::fabs(lm[1].end_norm - 1.0) < 1e-6,
+                 "Real mixed-rate container markers must be 1/3 and 2/3 by wall-clock duration");
+    const QueueItem lq0 = build_container_queue_item(loaded, 0);
+    const QueueItem lq1 = build_container_queue_item(loaded, 1);
+    REQUIRE_TRUE(classify_transition(lq0, lq1) == TrackTransitionKind::SwitchContainer,
+                 "Real mixed-rate container transition 0->1 must return SwitchContainer");
+
+    return true;
+}
+
 bool test_studio_diagnostics() {
     ScopedTempDir tmp;
 
@@ -1684,6 +1870,8 @@ int main() {
     std::printf("  [PASS] test_hot_swap_container_handle\n");
     if (!test_replaygain_and_exclusive_bypass()) return 1;
     std::printf("  [PASS] test_replaygain_and_exclusive_bypass\n");
+    if (!test_mixed_format_v6_and_audible_sync()) return 1;
+    std::printf("  [PASS] test_mixed_format_v6_and_audible_sync\n");
     if (!test_studio_diagnostics()) return 1;
     std::printf("  [PASS] test_studio_diagnostics\n");
     std::printf("All zlaf_studio_logic tests passed.\n");
