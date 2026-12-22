@@ -8,9 +8,8 @@ in `gradle/libs.versions.toml`.
 ./gradlew :app:copyNamedDebugApk
 ```
 
-The command writes a debug-signed APK to `dist/7ZLAF-Player-V0.0.0.6-a-plus.apk`
-with version `0.0.0.6-a+` (`versionCode = 7`; `+` is sanitised to `-plus` in the
-filename because GitHub Releases replaces `+` with `.` on upload).
+The command writes a debug-signed APK to `dist/7ZLAF-Player-V0.0.0.7-a.apk`
+with version `0.0.0.7-a` (`versionCode = 8`).
 
 ## Playback
 
@@ -52,7 +51,7 @@ post-EQ mono samples (toggle in Settings).
 `.7ZLAF` v5 metadata and `7ZART` artwork can be edited and saved as a **new**
 SAF document (`Save tagged copy`); the LZMA audio stream is never re-encoded.
 Online lookup (opt-in) queries MusicBrainz, Cover Art Archive, and iTunes over
-HTTPS only, with `User-Agent: 7ZLAF-Player/0.0.0.6-a+` and ≥ 1100 ms spacing.
+HTTPS only, with `User-Agent: 7ZLAF-Player/0.0.0.7-a` and ≥ 1100 ms spacing.
 
 ## Appearance
 
@@ -106,10 +105,20 @@ fails closed with a warning log and no cover image.
 
 ## Changelog
 
-The full offline Android release history (`0.0.0.1-a` through `0.0.0.6-a+`) is
+The full offline Android release history (`0.0.0.1-a` through `0.0.0.7-a`) is
 bundled in `AboutChangelog.kt` and accessible directly in-app via **Settings
 (`⚙️`) → Software changelog** (or **Settings → About 7ZLAF Player**):
 
+- **`0.0.0.7-a`**: Android Auto `MediaLibraryService` support (`Queue` /
+  `Albums` SAF-free browse tree, `automotive_app_desc.xml` + `keep.xml`,
+  signing-cert-verified `AutomotiveCallerVerifier`, cold-start `QueueStore`,
+  voice search, `AudioFocusRequest` duck/pause/resume), restored Media3
+  playback notifications & lock-screen transport, Now Playing circular
+  `64/52/44 dp` transport & clean spectrum bars, frosted `Queue · N` pill,
+  deduplicated format pill, `360×640` `RGBA_F16` + API 33+ AGSL dithered
+  backdrop blur, `60–120 FPS` interpolated visualiser clock, mixed-format
+  `7ZLAF v6` album playback, progressive zero-copy `StandardAudioDecoder`, and
+  all-format prefetch.
 - **`0.0.0.6-a+`**: ~10–13× faster `.7ZLAF` v5/v6 decode (skipping redundant inner
   `7ZART` inflation and moving `ArtworkCompactor` off the critical path),
   VSync-paced 15-band spectrum visualiser, multi-track mmap/Binder/FD crash fixes,

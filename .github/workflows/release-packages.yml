@@ -487,20 +487,28 @@ jobs:
             ASSETS+=("$APK_FILE")
             ROWS+=$'\n'"| \`${APK_FILE}\` | Android 8.0+ (\`minSdk 26\`) | \`$(sha256sum "$APK_FILE" | awk '{print $1}')\` |"
           else
-            GAPS+=$'\n'"- Android Player \`0.0.0.6-a+\` APK was not produced by this build; \`0.0.0.5-a\` (from \`v0.0.6.1\`) remains the latest published APK."
+            GAPS+=$'\n'"- Android Player \`0.0.0.7-a\` APK was not produced by this build; \`0.0.0.5-a\` (from \`v0.0.6.1\`) remains the latest published APK."
           fi
 
           sha256sum "${ASSETS[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-          TITLE="7ZLAF Studio 0.0.6.2-b2 — Provenance Readouts, 6-Stage Pipeline, Toggle Fixes & Android 0.0.0.6-a+"
+          TITLE="7ZLAF Studio 0.0.6.2-b3 — Hover Tooltips, Edge-to-Edge Backdrop, Mixed-Format v6, Android Auto & 0.0.0.7-a"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES_FILE" <<EOF
-          ## 7ZLAF Studio \`0.0.6.2-b2\` — Provenance Readouts, 6-Stage Pipeline, Toggle Fixes & Android \`0.0.0.6-a+\`
+          ## 7ZLAF Studio \`0.0.6.2-b3\` — Hover Tooltips, Edge-to-Edge Backdrop, Mixed-Format v6, Android Auto & \`0.0.0.7-a\`
 
-          Beta 2 (**\`0.0.6.2-b2\`**) preview of the native **C11/C++23** desktop line (MSI \`ProductVersion\` \`0.6.20\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`, alongside **Android Player \`0.0.0.6-a+\`** (\`versionCode 7\`, asset filename \`7ZLAF-Player-V0.0.0.6-a-plus.apk\`).
+          Beta 3 (**\`0.0.6.2-b3\`**) preview of the native **C11/C++23** desktop line (MSI \`ProductVersion\` \`0.6.21\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`, alongside **Android Player \`0.0.0.7-a\`** (\`versionCode 8\`, asset filename \`7ZLAF-Player-V0.0.0.7-a.apk\`).
 
-          ### What's new in \`0.0.6.2-b2\`
+          ### What's new in \`0.0.6.2-b3\`
+          - **Settings hover tooltips & row-height fix:** converts permanent descriptive helper text across all 8 Settings tabs into a single unclipped floating hover tooltip card outside the \`ScrollView\` (preserving required Discogs attribution and 1-line audio output status) and binds \`ControlledCheckBox\` height to its inner layout so wrapped labels never overlap sibling rows.
+          - **Full-window edge-to-edge blurred album-art & Aero backdrop:** promotes \`main-art-backdrop\`, scrim gradient, and \`AeroBackdrop\` to the root \`shell-surface\` with frosted translucent chrome bands so blurred artwork extends cleanly across all four window edges (fixing Linux 16:10 transport-dock cut-offs).
+          - **Visualiser \`Audible:\` timer sync & touch-cancel fix (#52):** adds \`AudiblePositionSnapshot\` so \`VisualiserBridge\` tracks gapless v6 \`Track\` and \`Album\` audible positions without clamping to Track 1 duration, and handles \`PointerEventKind.cancel\` before left-button filtering in \`DragSlider\`, \`AlbumTrackScrubber\`, and \`QueueGridRow\`.
+          - **Lossless mixed-format \`7ZLAF\\x06\` compilation containers:** adds \`ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS\` (\`0x0008u\`) and optional per-track \`sample_rate\`/\`channels\`/\`bit_depth\` manifest fields (omitted on uniform albums for byte-identical compatibility), BS.1770-4 energy-block R128 merging, per-track unpack/verify/split-WAV export, \`SwitchContainer\` hardware reopen on format boundaries, and wall-clock-normalised album scrubber markers.
+          - **Companion Android Player \`0.0.0.7-a\` (\`versionCode 8\`):** adds Android Auto \`MediaLibraryService\` support (3-action manifest, \`automotive_app_desc.xml\` + \`keep.xml\`, signing-cert-verified \`AutomotiveCallerVerifier\`, SAF-free Queue/Albums browse tree, cold-start \`QueueStore\` hydration, \`AudioFocusRequest\` duck/pause/resume), restores Media3 playback notifications (commands \`14/15/16/17/18/21\`, \`setSessionActivity\`, \`STATE_IDLE\`), overhauls Now Playing UI (circular \`64/52/44 dp\` transport, clean spectrum bars, frosted \`Queue · N\` pill, deduplicated format pill) and \`360×640\` \`RGBA_F16\` + API 33+ AGSL dithered blur, adds \`60–120 FPS\` VSync-interpolated visualiser clock, mixed-format v6 playback, progressive zero-copy \`StandardAudioDecoder\`, and all-format prefetch.
+          - **Synchronised \`0.0.6.2-b3\` desktop identity:** desktop application, \`lib7zlaf\`, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version strings synchronise to \`0.0.6.2-b3\` (MSI \`ProductVersion\` \`0.6.21\`, Linux AppStream \`0.0.6.2~b3\`, Android \`0.0.0.7-a\` / \`7ZLAF-Player-V0.0.0.7-a.apk\`).
+
+          ### Highlights carried from \`0.0.6.2-b2\`
           - **Now Playing codec provenance & compression metrics:** displays live codec and encoder-provenance details plus start-to-finish compression-metrics lines (\`Audio: PCM -> compressed (-XX.X%) | Art [...] | kbps\`) backed by exact per-track \`ZCK\\x06\` and wrapped-v5 chunk byte accounting via \`zlaf_album_get_chunks_file()\`.
           - **Live 6-stage encoding pipeline stepper & granular progress telemetry:** surfaces real-time monotonic \`ZLAF_PHASE_*\` stage progress events across Single track, Batch converter, \`7ZLAF\\x06\` Album Pack/Merge/Unpack wizard, and CD ripper, with synchronous completion log draining.
           - **49-toggle Settings & Batch converter remediation:** wires all 16 previously unwired Settings toggles (Batch/Single art & sidecar, Metadata apply tags/art, Folder queue autoload, live daily diagnostics log auto-export, cross-tab pinned terminals), unifies \`conversion/sidecar_cover_art\`, replaces Batch and CD ripper checkboxes with cobalt \`ControlledCheckBox\` bindings, adds Batch tag-override gating, and resets all 31 legacy toggle keys cleanly.

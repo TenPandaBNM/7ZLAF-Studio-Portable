@@ -62,7 +62,7 @@ $utilExt = Ensure-WixExtension 'WixToolset.Util.wixext'
 
 $customMsiProvided = [bool]$MsiPath
 if (-not $MsiPath) {
-	$MsiPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.2-b2-x64.msi'
+	$MsiPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.2-b3-x64.msi'
 }
 $MsiPath = [System.IO.Path]::GetFullPath($MsiPath)
 
@@ -101,7 +101,7 @@ if (-not $OutputPath) {
 		$msiStem = [System.IO.Path]::Combine((Split-Path -Parent $MsiPath), [System.IO.Path]::GetFileNameWithoutExtension($MsiPath))
 		$OutputPath = "$msiStem-Setup.exe"
 	} else {
-		$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.2-b2-x64-Setup.exe'
+		$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.6.2-b3-x64-Setup.exe'
 	}
 }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)

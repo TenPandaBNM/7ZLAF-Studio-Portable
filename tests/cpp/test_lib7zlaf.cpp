@@ -2129,8 +2129,8 @@ void test_xz_decompression_bomb_and_7zart_bounds() {
 
 int main() {
     std::printf("=== Running native lib7zlaf C++23 verification suite (%s) ===\n", zlaf_version_string());
-    if (std::strcmp(zlaf_version_string(), "0.0.6.2-b2") != 0) {
-        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.6.2-b2, got %s\n", zlaf_version_string());
+    if (std::strcmp(zlaf_version_string(), "0.0.6.2-b3") != 0) {
+        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.6.2-b3, got %s\n", zlaf_version_string());
         return 1;
     }
     if (std::strstr(zlaf_license_notice(), "AceHercules1196") == nullptr) {
