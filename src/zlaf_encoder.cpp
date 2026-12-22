@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <numeric>
 #include <string>
 #include <vector>
@@ -1214,6 +1215,10 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
     };
     std::vector<SuperOut> super_outs(n_supers);
     std::atomic<bool> cancelled{false};
+    std::atomic<size_t> supers_done{0};
+    std::mutex stream_emit_mtx;
+    size_t supers_emitted_max = 0;
+    bool final_s1_emitted = false;
 
     zlaf::parallel_for_items(n_supers, workers, [&](size_t s_idx) {
         if (cancelled.load(std::memory_order_relaxed) || (cancel_flag && *cancel_flag)) {
@@ -1243,6 +1248,30 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
                     super_outs[s_idx].lms_modes[bi * channels + static_cast<size_t>(c)] =
                         optimize_channel_lms(blks[bi].channels[static_cast<size_t>(c)].residual, cfg.part_size);
                 }
+            }
+        }
+        const size_t raw_done = supers_done.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (options && options->event_cb) {
+            std::lock_guard<std::mutex> lk(stream_emit_mtx);
+            const size_t done = std::max(raw_done, supers_emitted_max);
+            const auto now = std::chrono::steady_clock::now();
+            const bool is_final = (done >= n_supers) && !final_s1_emitted;
+            if (is_final || (done < n_supers && now - last_stream_emit >= std::chrono::milliseconds(60))) {
+                last_stream_emit = now;
+                supers_emitted_max = done;
+                if (done >= n_supers) final_s1_emitted = true;
+                zlaf_encode_progress_event_t ev{};
+                ev.phase = ZLAF_PHASE_STREAM;
+                ev.progress_01 = 0.05f + 0.40f * (static_cast<float>(done) / static_cast<float>(std::max<size_t>(1, n_supers)));
+                ev.worker_threads = workers;
+                ev.pcm_frames_done = std::min<uint64_t>(num_frames, static_cast<uint64_t>(done) * super_blk);
+                ev.pcm_bytes_read = ev.pcm_frames_done * frame_bytes;
+                const std::string smsg = std::string(budget.mode_label) + ": Stage 1/3 Cov-LPC + Cross + Sign-LMS (block " +
+                                         std::to_string(done) + "/" + std::to_string(n_supers) + ", " +
+                                         std::to_string(workers) + " worker(s))...";
+                copy_cstr_s(ev.message, sizeof(ev.message), smsg);
+                ev.cumulative_elapsed_ms = elapsed_ms();
+                emit_encode_event(options, ev);
             }
         }
     });
@@ -1355,6 +1384,18 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
     warm_delta.clear(); warm_delta.shrink_to_fit();
 
     /* Evaluate 6 Rice candidates (3 part sizes x {Nibble, Crumb}) in parallel */
+    {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_STREAM;
+        ev.progress_01 = 0.48f;
+        ev.worker_threads = workers;
+        ev.pcm_frames_done = num_frames;
+        ev.pcm_bytes_read = pcm_len;
+        copy_cstr_s(ev.message, sizeof(ev.message),
+                    std::string(budget.mode_label) + ": Stage 2/3 Rice Viterbi 6-candidate pilot...");
+        ev.cumulative_elapsed_ms = elapsed_ms();
+        emit_encode_event(options, ev);
+    }
     struct PilotCand {
         size_t est_total = SIZE_MAX;
         int psz = 256;
@@ -1431,6 +1472,19 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
     };
 
     std::vector<uint8_t> k_blob, q_main_blob, q_esc_blob;
+    {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_STREAM;
+        ev.progress_01 = 0.62f;
+        ev.worker_threads = workers;
+        ev.pcm_frames_done = num_frames;
+        ev.pcm_bytes_read = pcm_len;
+        copy_cstr_s(ev.message, sizeof(ev.message),
+                    std::string(budget.mode_label) + ": Stage 2/3 Bounded LZMA2 entropy compression (" +
+                    std::string(pilots[primary_idx].kind_lbl) + "-Rice)...");
+        ev.cumulative_elapsed_ms = elapsed_ms();
+        emit_encode_event(options, ev);
+    }
     rc = compress_full_cand(pilots[primary_idx], k_blob, q_main_blob, q_esc_blob);
     if (rc != ZLAF_OK) return rc;
     size_t win_idx = primary_idx;
@@ -1555,6 +1609,37 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
     zz_flat.clear();
     zz_flat.shrink_to_fit();
 
+    /* Stage 2/3 assembled entropy stream summary (unconditional, before METADATA_ART) */
+    {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_STREAM;
+        ev.progress_01 = 0.80f;
+        ev.worker_threads = workers;
+        copy_cstr_s(ev.message, sizeof(ev.message),
+                    std::string(budget.mode_label) + ": Stage 2/3 Entropy stream packed (" + winner_label + ")");
+        ev.pcm_frames_done = num_frames;
+        ev.pcm_bytes_read = pcm_len;
+        ev.compressed_bytes_written =
+            meta_blob.size() + k_blob.size() + warmup_blob.size() +
+            q_main_blob.size() + q_esc_blob.size() + rem_blob.size();
+        ev.compression_ratio =
+            pcm_len > 0
+                ? static_cast<double>(ev.compressed_bytes_written) / static_cast<double>(pcm_len)
+                : 0.0;
+        const double secs = std::max(1e-6, static_cast<double>(elapsed_ms()) / 1000.0);
+        ev.throughput_mb_s = (static_cast<double>(pcm_len) / (1024.0 * 1024.0)) / secs;
+        const double audio_sec =
+            sample_rate > 0 ? static_cast<double>(num_frames) / static_cast<double>(sample_rate) : 0.0;
+        ev.realtime_x = audio_sec > 0.0 ? (audio_sec / secs) : 0.0;
+        ev.bitrate_kbps =
+            audio_sec > 0.0
+                ? (static_cast<double>(ev.compressed_bytes_written) * 8.0 / 1000.0) / audio_sec
+                : 0.0;
+        ev.pcm_crc32 = pcm_crc;
+        ev.cumulative_elapsed_ms = elapsed_ms();
+        emit_encode_event(options, ev);
+    }
+
     /* Metadata & lossless artwork packaging */
     zlaf::TagMap in_tags;
     if (options && options->tags_json && options->tags_json[0] != '\0') {
@@ -1618,7 +1703,7 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
     {
         zlaf_encode_progress_event_t ev{};
         ev.phase = ZLAF_PHASE_METADATA_ART;
-        ev.progress_01 = 0.55f;
+        ev.progress_01 = 0.85f;
         copy_cstr_s(ev.message, sizeof(ev.message), "Metadata & artwork packaging");
         ev.tag_count = static_cast<int32_t>(clean_tags.size());
         {
@@ -1642,40 +1727,6 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
         }
         ev.cumulative_elapsed_ms = elapsed_ms();
         emit_encode_event(options, ev);
-    }
-
-    /* STREAM boundary (compressed payload assembled) */
-    {
-        const auto now = std::chrono::steady_clock::now();
-        if (now - last_stream_emit >= std::chrono::milliseconds(75)) {
-            last_stream_emit = now;
-            zlaf_encode_progress_event_t ev{};
-            ev.phase = ZLAF_PHASE_STREAM;
-            ev.progress_01 = 0.85f;
-            copy_cstr_s(ev.message, sizeof(ev.message),
-                        std::string(budget.mode_label) + ": Stage 2/3 entropy packing...");
-            ev.pcm_frames_done = num_frames;
-            ev.pcm_bytes_read = pcm_len;
-            ev.compressed_bytes_written =
-                meta_blob.size() + k_blob.size() + warmup_blob.size() +
-                q_main_blob.size() + q_esc_blob.size() + rem_blob.size();
-            ev.compression_ratio =
-                pcm_len > 0
-                    ? static_cast<double>(ev.compressed_bytes_written) / static_cast<double>(pcm_len)
-                    : 0.0;
-            const double secs = std::max(1e-6, static_cast<double>(elapsed_ms()) / 1000.0);
-            ev.throughput_mb_s = (static_cast<double>(pcm_len) / (1024.0 * 1024.0)) / secs;
-            const double audio_sec =
-                sample_rate > 0 ? static_cast<double>(num_frames) / static_cast<double>(sample_rate) : 0.0;
-            ev.realtime_x = audio_sec > 0.0 ? (audio_sec / secs) : 0.0;
-            ev.bitrate_kbps =
-                audio_sec > 0.0
-                    ? (static_cast<double>(ev.compressed_bytes_written) * 8.0 / 1000.0) / audio_sec
-                    : 0.0;
-            ev.pcm_crc32 = pcm_crc;
-            ev.cumulative_elapsed_ms = elapsed_ms();
-            emit_encode_event(options, ev);
-        }
     }
 
     std::string tag_json = zlaf::serialize_flat_json_object(clean_tags);
@@ -1767,6 +1818,14 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
         ev.compressed_bytes_written = container.size();
         ev.compression_ratio =
             pcm_len > 0 ? static_cast<double>(container.size()) / static_cast<double>(pcm_len) : 0.0;
+        const double secs = std::max(1e-6, static_cast<double>(elapsed_ms()) / 1000.0);
+        const double audio_sec =
+            sample_rate > 0 ? static_cast<double>(num_frames) / static_cast<double>(sample_rate) : 0.0;
+        ev.realtime_x = audio_sec > 0.0 ? (audio_sec / secs) : 0.0;
+        ev.bitrate_kbps =
+            audio_sec > 0.0
+                ? (static_cast<double>(container.size()) * 8.0 / 1000.0) / audio_sec
+                : 0.0;
         ev.pcm_crc32 = pcm_crc;
         copy_cstr_s(ev.payload_sha256_hex, sizeof(ev.payload_sha256_hex), orig_sha256);
         ev.temp_flush_ok = 1;

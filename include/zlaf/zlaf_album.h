@@ -114,6 +114,18 @@ typedef struct {
 } zlaf_album_probe_t;
 
 typedef struct {
+    uint64_t relative_offset;
+    uint32_t byte_length;
+    uint32_t frame_count;
+    uint32_t chunk_crc32;
+    uint64_t start_sample;
+    uint8_t  is_v5_frame;   /* 1 = wrapped 7ZLAF\x05 track frame, 0 = ZCK\x06 chunk */
+    uint8_t  sub_mode;      /* ZLAF_V6_SUBMODE_* when raw ZCK\x06, 0xFE when XZ-compressed ZCK\x06, 0xFF when wrapped v5 */
+    uint8_t  decorr_mode;   /* ZLAF_V6_DECORR_* (byte 10 of ZCK\x06 header) */
+    uint8_t  comp_flags;    /* ZLAF_V6_COMP_RAW (0) or ZLAF_V6_COMP_XZ (1) (byte 11 of ZCK\x06 header) */
+} zlaf_album_chunk_info_t;
+
+typedef struct {
     uint32_t         chunk_frames;      /* 0 -> ZLAF_V6_DEFAULT_CHUNK_FRAMES (65536) */
     int32_t          worker_threads;    /* <= 0 -> auto */
     int32_t          compression_level; /* 0..9 (default 6) */
@@ -128,6 +140,8 @@ typedef struct {
     volatile int    *cancel_flag;
     zlaf_progress_cb progress_cb;
     void            *progress_user_data;
+    zlaf_encode_progress_event_cb event_cb;
+    void                         *event_user_data;
 } zlaf_album_pack_options_t;
 
 typedef struct {
@@ -254,6 +268,14 @@ ZLAF_API int zlaf_album_get_tracks_file(
     zlaf_album_artwork_info_t **out_artworks,
     uint32_t *out_artwork_count,
     zlaf_album_metadata_t *out_album_meta,
+    char *err_out,
+    size_t err_cap
+);
+
+ZLAF_API int zlaf_album_get_chunks_file(
+    const char *utf8_path,
+    zlaf_album_chunk_info_t **out_chunks,   /* Freed via zlaf_free_buffer */
+    uint32_t *out_chunk_count,
     char *err_out,
     size_t err_cap
 );

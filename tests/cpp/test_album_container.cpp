@@ -5,6 +5,7 @@
 #include "zlaf_json.hpp"
 #include "zlaf_v6_chunk.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -465,13 +466,164 @@ void test_v5_zero_reencode_merge_unpack(const std::filesystem::path &tmp) {
     // Unpack verbatim back to standalone v5 files and compare bytes!
     auto out_dir = tmp / "unpack_v5";
     uint32_t wcnt = 0;
-    CHECK(zlaf_album_unpack_fast(merged.string().c_str(), out_dir.string().c_str(), nullptr, &wcnt, err, sizeof(err)) == ZLAF_OK, "unpack v5 fast");
+    std::vector<std::string> unpack_msgs;
+    zlaf_album_unpack_options_t uopts{};
+    uopts.overwrite = 1;
+    uopts.verify_crc = 1;
+    uopts.progress_cb = [](const char *msg, void *ud) {
+        if (msg) static_cast<std::vector<std::string> *>(ud)->emplace_back(msg);
+    };
+    uopts.progress_user_data = &unpack_msgs;
+    CHECK(zlaf_album_unpack_fast(merged.string().c_str(), out_dir.string().c_str(), &uopts, &wcnt, err, sizeof(err)) == ZLAF_OK, "unpack v5 fast");
     CHECK(wcnt == 2, "unpacked 2 v5 files");
+    CHECK(unpack_msgs.size() >= 3, "unpack progress_cb fired per track + completion");
     auto u1 = read_all(out_dir / "01 - V5 Song.7zlaf");
     CHECK(u1.size() == v5a_len && std::memcmp(u1.data(), v5a, v5a_len) == 0, "unpacked v5 frame is byte-identical!");
 
+    // Verify zlaf_album_get_chunks_file on wrapped-v5 container
+    zlaf_album_chunk_info_t *v5_chunks = nullptr;
+    uint32_t v5_chunk_count = 0;
+    CHECK(zlaf_album_get_chunks_file(merged.string().c_str(), &v5_chunks, &v5_chunk_count, err, sizeof(err)) == ZLAF_OK, "get chunks on merged v5");
+    CHECK(v5_chunk_count == 2 && v5_chunks != nullptr, "merged v5 has 2 chunk entries");
+    if (v5_chunk_count == 2 && v5_chunks != nullptr) {
+        zlaf_album_probe_t mp{};
+        CHECK(zlaf_album_probe_file(merged.string().c_str(), &mp, err, sizeof(err)) == ZLAF_OK, "probe merged v5 for chunk check");
+        uint64_t sum_bytes = 0;
+        uint64_t expect_start = 0;
+        for (uint32_t i = 0; i < v5_chunk_count; ++i) {
+            CHECK(v5_chunks[i].is_v5_frame == 1, "wrapped v5 is_v5_frame == 1");
+            CHECK(v5_chunks[i].sub_mode == 0xFFu, "wrapped v5 sub_mode == 0xFF");
+            CHECK(v5_chunks[i].comp_flags == ZLAF_V6_COMP_XZ, "wrapped v5 comp_flags == XZ");
+            CHECK(v5_chunks[i].decorr_mode == 0, "wrapped v5 decorr_mode == 0");
+            CHECK(v5_chunks[i].start_sample == expect_start, "wrapped v5 contiguous start_sample");
+            expect_start += v5_chunks[i].frame_count;
+            sum_bytes += v5_chunks[i].byte_length;
+        }
+        CHECK(sum_bytes == mp.chunk_table_offset - mp.audio_section_offset, "wrapped v5 chunk bytes sum == audio section size");
+        zlaf_album_free_probe(&mp);
+    }
+    zlaf_free_buffer(v5_chunks);
+
     zlaf_free_buffer(v5a);
     zlaf_free_buffer(v5b);
+}
+
+void test_get_chunks_and_pack_events(const std::filesystem::path &tmp) {
+    const uint32_t sr = 44100;
+    auto p1 = make_sine_pcm(sr, 2, 16, 22050, 440.0, 0.5);
+    auto p2 = make_sine_pcm(sr, 2, 16, 16384, 660.0, 0.4);
+    auto w1 = tmp / "ev1.wav";
+    auto w2 = tmp / "ev2.wav";
+    zlaf::write_riff_wav_pcm(w1, 2, 2, sr, p1.data(), p1.size());
+    zlaf::write_riff_wav_pcm(w2, 2, 2, sr, p2.data(), p2.size());
+    const std::string s1 = w1.string(), s2 = w2.string();
+    const char *ins[2] = {s1.c_str(), s2.c_str()};
+
+    struct PackSink {
+        std::vector<zlaf_encode_phase_t> phases;
+        std::vector<float> progress;
+        std::vector<std::string> text_msgs;
+        bool struct_size_ok = true;
+        bool mono_progress = true;
+        bool publish_ok = false;
+    } sink;
+
+    auto out_1t = tmp / "ev_1t.7zlaf";
+    auto out_4t = tmp / "ev_4t.7zlaf";
+    auto out_raw = tmp / "ev_raw.7zlaf";
+    char err[256]{};
+
+    zlaf_album_pack_options_t o1{};
+    o1.chunk_frames = 8192;
+    o1.worker_threads = 1;
+    o1.compression_level = 5;
+    o1.use_lms = 1;
+    o1.use_xz = 1;
+    o1.force_comp_flags = -1;
+    o1.force_submode = -1;
+    o1.compute_replaygain = 1;
+    o1.overwrite = 1;
+    CHECK(zlaf_album_pack_files(ins, 2, out_1t.string().c_str(), nullptr, nullptr, &o1, err, sizeof(err)) == ZLAF_OK, "pack 1t for event determinism");
+
+    zlaf_album_pack_options_t o4 = o1;
+    o4.worker_threads = 4;
+    o4.progress_cb = [](const char *msg, void *ud) {
+        if (msg) static_cast<PackSink *>(ud)->text_msgs.emplace_back(msg);
+    };
+    o4.progress_user_data = &sink;
+    o4.event_cb = [](const zlaf_encode_progress_event_t *ev, void *ud) {
+        auto *s = static_cast<PackSink *>(ud);
+        if (!ev) return;
+        if (ev->struct_size != sizeof(zlaf_encode_progress_event_t)) s->struct_size_ok = false;
+        if (!s->progress.empty() && ev->progress_01 < s->progress.back()) s->mono_progress = false;
+        s->phases.push_back(ev->phase);
+        s->progress.push_back(ev->progress_01);
+        if (ev->phase == ZLAF_PHASE_PUBLISH) {
+            s->publish_ok = (ev->temp_flush_ok == 1 && ev->atomic_rename_ok == 1 &&
+                             ev->bitrate_kbps > 0.0 && ev->realtime_x > 0.0);
+        }
+    };
+    o4.event_user_data = &sink;
+    CHECK(zlaf_album_pack_files(ins, 2, out_4t.string().c_str(), nullptr, nullptr, &o4, err, sizeof(err)) == ZLAF_OK, "pack 4t with event_cb");
+
+    auto b1 = read_all(out_1t);
+    auto b4 = read_all(out_4t);
+    CHECK(b1.size() == b4.size() && b1 == b4, "1-thread vs 4-thread pack byte-identical with events");
+    CHECK(sink.struct_size_ok, "pack event struct_size matches");
+    CHECK(sink.mono_progress, "pack event progress_01 strictly non-decreasing");
+    CHECK(!sink.progress.empty() && sink.progress.back() == 1.0f, "pack event ends at 1.0");
+    CHECK(!sink.text_msgs.empty(), "pack progress_cb fired");
+    CHECK(sink.publish_ok, "pack PUBLISH event populated flags and rates");
+    auto has_phase = [&](zlaf_encode_phase_t p) {
+        return std::find(sink.phases.begin(), sink.phases.end(), p) != sink.phases.end();
+    };
+    CHECK(has_phase(ZLAF_PHASE_PROBE) && has_phase(ZLAF_PHASE_METADATA_ART) &&
+              has_phase(ZLAF_PHASE_CONFIG) && has_phase(ZLAF_PHASE_STREAM) &&
+              has_phase(ZLAF_PHASE_VERIFY) && has_phase(ZLAF_PHASE_PUBLISH),
+          "pack emits all 6 phases");
+
+    // Inspect ZCK\x06 chunks (auto comp_flags)
+    zlaf_album_probe_t pr{};
+    CHECK(zlaf_album_probe_file(out_4t.string().c_str(), &pr, err, sizeof(err)) == ZLAF_OK, "probe 4t v6");
+    zlaf_album_chunk_info_t *chunks = nullptr;
+    uint32_t ccount = 0;
+    CHECK(zlaf_album_get_chunks_file(out_4t.string().c_str(), &chunks, &ccount, err, sizeof(err)) == ZLAF_OK, "get_chunks on ZCK v6");
+    CHECK(ccount == pr.chunk_count && ccount > 0 && chunks != nullptr, "chunk count matches probe");
+    uint64_t sum_len = 0, run_sample = 0;
+    for (uint32_t i = 0; i < ccount; ++i) {
+        CHECK(chunks[i].is_v5_frame == 0, "ZCK v6 is_v5_frame == 0");
+        CHECK(chunks[i].start_sample == run_sample, "ZCK v6 contiguous start_sample");
+        CHECK(chunks[i].comp_flags == ZLAF_V6_COMP_RAW || chunks[i].comp_flags == ZLAF_V6_COMP_XZ, "ZCK v6 valid comp_flags");
+        if (chunks[i].comp_flags == ZLAF_V6_COMP_XZ) {
+            CHECK(chunks[i].sub_mode == 0xFEu, "XZ-compressed ZCK v6 sub_mode == 0xFE");
+        } else {
+            CHECK(chunks[i].sub_mode <= ZLAF_V6_SUBMODE_LPC_LMS, "raw ZCK v6 sub_mode in 0..2");
+        }
+        run_sample += chunks[i].frame_count;
+        sum_len += chunks[i].byte_length;
+    }
+    CHECK(sum_len == pr.chunk_table_offset - pr.audio_section_offset, "ZCK v6 chunk bytes sum == audio section size");
+    CHECK(run_sample == pr.total_samples, "ZCK v6 chunk frames sum == total_samples");
+    zlaf_free_buffer(chunks);
+    zlaf_album_free_probe(&pr);
+
+    // Inspect raw-forced ZCK\x06 chunks
+    zlaf_album_pack_options_t oraw = o1;
+    oraw.force_comp_flags = 0;
+    oraw.use_xz = 0;
+    CHECK(zlaf_album_pack_files(ins, 2, out_raw.string().c_str(), nullptr, nullptr, &oraw, err, sizeof(err)) == ZLAF_OK, "pack raw ZCK v6");
+    chunks = nullptr; ccount = 0;
+    CHECK(zlaf_album_get_chunks_file(out_raw.string().c_str(), &chunks, &ccount, err, sizeof(err)) == ZLAF_OK, "get_chunks raw ZCK v6");
+    CHECK(ccount > 0 && chunks != nullptr, "raw ZCK v6 has chunks");
+    for (uint32_t i = 0; i < ccount; ++i) {
+        CHECK(chunks[i].is_v5_frame == 0 && chunks[i].comp_flags == ZLAF_V6_COMP_RAW, "raw chunk comp_flags == RAW");
+        CHECK(chunks[i].sub_mode <= ZLAF_V6_SUBMODE_LPC_LMS, "raw chunk exposes channel 0 sub_mode");
+    }
+    zlaf_free_buffer(chunks);
+
+    // Invalid args / missing file
+    CHECK(zlaf_album_get_chunks_file(nullptr, &chunks, &ccount, err, sizeof(err)) == ZLAF_ERR_INVALID_ARG, "get_chunks null path");
+    CHECK(zlaf_album_get_chunks_file((tmp / "missing.7zlaf").string().c_str(), &chunks, &ccount, err, sizeof(err)) == ZLAF_ERR_IO, "get_chunks missing file");
 }
 
 void test_replaygain_and_limiter() {
@@ -583,6 +735,7 @@ int main(int argc, char **argv) {
     test_v6_chunk_codec_matrix();
     test_pack_determinism_dedup_verify_edit(tmp);
     test_v5_zero_reencode_merge_unpack(tmp);
+    test_get_chunks_and_pack_events(tmp);
     test_replaygain_and_limiter();
     test_rfc9639_flac_synthetic(tmp);
 

@@ -1815,16 +1815,34 @@ void test_metadata_sanitizer_and_scorer() {
 void test_encode_progress_event_phases() {
     struct Sink {
         std::vector<zlaf_encode_phase_t> phases;
+        std::vector<float> progress;
+        std::vector<std::string> messages;
         uint64_t last_pcm = 0;
         bool mono_bytes = true;
+        bool mono_progress = true;
+        bool struct_size_ok = true;
+        double last_bitrate = 0.0;
+        double last_realtime = 0.0;
+        double last_ratio = 0.0;
+        size_t stream_count = 0;
     } sink;
     auto cb = [](const zlaf_encode_progress_event_t *ev, void *ud) {
         auto *s = static_cast<Sink *>(ud);
         if (!ev) return;
+        if (ev->struct_size != sizeof(zlaf_encode_progress_event_t)) s->struct_size_ok = false;
+        if (!s->progress.empty() && ev->progress_01 < s->progress.back()) s->mono_progress = false;
         s->phases.push_back(ev->phase);
+        s->progress.push_back(ev->progress_01);
+        s->messages.emplace_back(ev->message);
+        if (ev->phase == ZLAF_PHASE_STREAM) ++s->stream_count;
         if (ev->phase == ZLAF_PHASE_STREAM || ev->phase == ZLAF_PHASE_PUBLISH) {
             if (ev->pcm_bytes_read < s->last_pcm) s->mono_bytes = false;
             s->last_pcm = ev->pcm_bytes_read;
+        }
+        if (ev->phase == ZLAF_PHASE_PUBLISH) {
+            s->last_bitrate = ev->bitrate_kbps;
+            s->last_realtime = ev->realtime_x;
+            s->last_ratio = ev->compression_ratio;
         }
     };
     const uint32_t sr = 48000;
@@ -1845,13 +1863,29 @@ void test_encode_progress_event_phases() {
     CHECK(zlaf_encode_pcm_to_v5_buffer(pcm.data(), pcm.size(), ch, sw, sr, &opts, &out, &out_len, nullptr) == ZLAF_OK,
           "encode with event_cb");
     zlaf_free_buffer(out);
+    CHECK(sink.struct_size_ok, "event struct_size matches sizeof(zlaf_encode_progress_event_t)");
     CHECK(sink.mono_bytes, "pcm counters monotonic");
+    CHECK(sink.mono_progress, "progress_01 strictly non-decreasing");
+    CHECK(!sink.progress.empty() && sink.progress.front() == 0.0f && sink.progress.back() == 1.0f,
+          "progress_01 starts at 0.0 and ends at 1.0");
+    CHECK(sink.stream_count >= 4, "multiple STREAM events (Stage 1 + Stage 2 pilot/LZMA2/summary)");
+    CHECK(sink.last_bitrate > 0.0 && sink.last_realtime > 0.0 && sink.last_ratio > 0.0,
+          "PUBLISH event populates bitrate_kbps, realtime_x, compression_ratio");
     auto has = [&](zlaf_encode_phase_t p) {
         return std::find(sink.phases.begin(), sink.phases.end(), p) != sink.phases.end();
     };
     CHECK(has(ZLAF_PHASE_PROBE) && has(ZLAF_PHASE_CONFIG) && has(ZLAF_PHASE_METADATA_ART) &&
               has(ZLAF_PHASE_STREAM) && has(ZLAF_PHASE_VERIFY) && has(ZLAF_PHASE_PUBLISH),
           "ordered phase coverage present");
+    auto first_idx = [&](zlaf_encode_phase_t p) -> size_t {
+        return static_cast<size_t>(std::find(sink.phases.begin(), sink.phases.end(), p) - sink.phases.begin());
+    };
+    CHECK(first_idx(ZLAF_PHASE_PROBE) < first_idx(ZLAF_PHASE_CONFIG) &&
+              first_idx(ZLAF_PHASE_CONFIG) < first_idx(ZLAF_PHASE_STREAM) &&
+              first_idx(ZLAF_PHASE_STREAM) < first_idx(ZLAF_PHASE_METADATA_ART) &&
+              first_idx(ZLAF_PHASE_METADATA_ART) < first_idx(ZLAF_PHASE_VERIFY) &&
+              first_idx(ZLAF_PHASE_VERIFY) < first_idx(ZLAF_PHASE_PUBLISH),
+          "6-stage phase ordering strictly preserved");
 }
 
 void test_online_metadata_sanitizer_and_scorer() {
@@ -2074,8 +2108,8 @@ void test_xz_decompression_bomb_and_7zart_bounds() {
 
 int main() {
     std::printf("=== Running native lib7zlaf C++23 verification suite (%s) ===\n", zlaf_version_string());
-    if (std::strcmp(zlaf_version_string(), "0.0.6.2-b1") != 0) {
-        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.6.2-b1, got %s\n", zlaf_version_string());
+    if (std::strcmp(zlaf_version_string(), "0.0.6.2-b2") != 0) {
+        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.6.2-b2, got %s\n", zlaf_version_string());
         return 1;
     }
     if (std::strstr(zlaf_license_notice(), "AceHercules1196") == nullptr) {

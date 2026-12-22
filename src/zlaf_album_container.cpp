@@ -12,6 +12,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
@@ -1031,6 +1032,109 @@ ZLAF_API int zlaf_album_get_tracks_file(
     return ZLAF_OK;
 }
 
+ZLAF_API int zlaf_album_get_chunks_file(
+    const char *utf8_path,
+    zlaf_album_chunk_info_t **out_chunks,
+    uint32_t *out_chunk_count,
+    char *err_out,
+    size_t err_cap
+) {
+    if (out_chunks) *out_chunks = nullptr;
+    if (out_chunk_count) *out_chunk_count = 0;
+    if (!utf8_path || !utf8_path[0] || !out_chunks || !out_chunk_count) {
+        copy_cstr(err_out, err_cap, "Invalid chunk query arguments");
+        return ZLAF_ERR_INVALID_ARG;
+    }
+
+    const auto path = zlaf::path_from_utf8(utf8_path);
+    std::error_code ec;
+    const uint64_t fsz = std::filesystem::file_size(path, ec);
+    if (ec) {
+        copy_cstr(err_out, err_cap, "File not found");
+        return ZLAF_ERR_IO;
+    }
+    std::ifstream f(path, std::ios::binary);
+    if (!f) {
+        copy_cstr(err_out, err_cap, "Failed to open file");
+        return ZLAF_ERR_IO;
+    }
+
+    V6Header hdr;
+    std::vector<ChunkTableEntry> table;
+    std::string manifest_str, err;
+    zlaf::json::Value root;
+    int rc = read_v6_metadata_from_stream(f, fsz, hdr, table, manifest_str, root, err);
+    if (rc != ZLAF_OK) {
+        copy_cstr(err_out, err_cap, err);
+        return rc;
+    }
+
+    if (table.empty()) {
+        return ZLAF_OK;
+    }
+
+    auto *arr = static_cast<zlaf_album_chunk_info_t *>(
+        std::malloc(table.size() * sizeof(zlaf_album_chunk_info_t)));
+    if (!arr) return ZLAF_ERR_OOM;
+
+    uint64_t running_sample = 0;
+    for (size_t i = 0; i < table.size(); ++i) {
+        const auto &e = table[i];
+        const uint64_t abs_off = hdr.audio_offset + e.relative_offset;
+        if (abs_off > hdr.chunk_table_offset || e.compressed_bytes > hdr.chunk_table_offset - abs_off) {
+            std::free(arr);
+            copy_cstr(err_out, err_cap, "Chunk extends beyond audio section");
+            return ZLAF_ERR_CORRUPT;
+        }
+
+        zlaf_album_chunk_info_t info{};
+        info.relative_offset = e.relative_offset;
+        info.byte_length = e.compressed_bytes;
+        info.frame_count = e.frame_count;
+        info.chunk_crc32 = e.chunk_crc32;
+        info.start_sample = running_sample;
+        running_sample += e.frame_count;
+
+        const size_t peek_len = std::min<size_t>(17u, e.compressed_bytes);
+        uint8_t buf[17]{};
+        size_t got = 0;
+        if (peek_len > 0) {
+            f.clear();
+            f.seekg(static_cast<std::streamoff>(abs_off), std::ios::beg);
+            f.read(reinterpret_cast<char *>(buf), static_cast<std::streamsize>(peek_len));
+            got = static_cast<size_t>(f.gcount());
+        }
+
+        if (got >= 6 && std::memcmp(buf, kV5Magic, 6) == 0) {
+            info.is_v5_frame = 1;
+            info.sub_mode = 0xFFu;
+            info.decorr_mode = 0;
+            info.comp_flags = ZLAF_V6_COMP_XZ;
+        } else if (got >= 16 && std::memcmp(buf, zlaf::v6::kChunkMagic, 4) == 0) {
+            info.is_v5_frame = 0;
+            info.decorr_mode = buf[10];
+            info.comp_flags = buf[11];
+            if (info.comp_flags == ZLAF_V6_COMP_RAW && got >= 17) {
+                info.sub_mode = buf[16];
+            } else if (info.comp_flags == ZLAF_V6_COMP_XZ) {
+                info.sub_mode = 0xFEu;
+            } else {
+                info.sub_mode = 0xFFu;
+            }
+        } else {
+            info.is_v5_frame = 0;
+            info.sub_mode = 0xFFu;
+            info.decorr_mode = 0;
+            info.comp_flags = 0;
+        }
+        arr[i] = info;
+    }
+
+    *out_chunks = arr;
+    *out_chunk_count = static_cast<uint32_t>(table.size());
+    return ZLAF_OK;
+}
+
 ZLAF_API int zlaf_album_extract_artwork_file(
     const char *utf8_path,
     const char *art_id,
@@ -1366,6 +1470,169 @@ ZLAF_API int zlaf_album_pack_files(
         return ZLAF_ERR_INVALID_ARG;
     }
 
+    const auto t0 = std::chrono::steady_clock::now();
+    auto elapsed_ms = [&]() -> uint64_t {
+        return static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - t0
+            ).count()
+        );
+    };
+    std::mutex ev_mtx;
+    float last_progress_01 = 0.0f;
+    auto last_stream_emit = std::chrono::steady_clock::now() - std::chrono::milliseconds(100);
+    auto emit_pack = [&](zlaf_encode_progress_event_t &ev, bool emit_text = true) {
+        if (emit_text && opts.progress_cb && ev.message[0]) {
+            opts.progress_cb(ev.message, opts.progress_user_data);
+        }
+        if (opts.event_cb) {
+            std::lock_guard<std::mutex> lk(ev_mtx);
+            if (ev.progress_01 < last_progress_01) {
+                ev.progress_01 = last_progress_01;
+            } else {
+                last_progress_01 = ev.progress_01;
+            }
+            ev.struct_size = static_cast<uint32_t>(sizeof(zlaf_encode_progress_event_t));
+            if (ev.cumulative_elapsed_ms == 0) {
+                ev.cumulative_elapsed_ms = elapsed_ms();
+            }
+            opts.event_cb(&ev, opts.event_user_data);
+        }
+    };
+
+    // Stage 1: Probe & decode all tracks, compute artwork dedup & optional ReplayGain
+    uint32_t sample_rate = 0;
+    uint16_t channels = 0;
+    uint16_t bit_depth = 0;
+    uint64_t total_samples = 0;
+    uint64_t total_pcm_bytes = 0;
+    size_t total_chunks = 0;
+
+    ArtworkDeduplicator art_dedup;
+    std::vector<zlaf_album_track_info_t> out_tracks;
+    std::vector<LoadedTrackInput> loaded_tracks;
+    zlaf::r128::Meter album_meter;
+    bool album_meter_init = false;
+    std::string stage1_err;
+    int stage1_rc = ZLAF_OK;
+
+    for (size_t ti = 0; ti < jobs.size(); ++ti) {
+        if (opts.cancel_flag && *opts.cancel_flag) {
+            stage1_rc = ZLAF_ERR_CANCELLED;
+            break;
+        }
+        LoadedTrackInput loaded;
+        loaded.meta = jobs[ti].meta;
+        int rc = load_input_pcm(jobs[ti].audio_path, jobs[ti].start_frame, jobs[ti].frame_count, loaded, opts.cancel_flag, stage1_err);
+        if (rc != ZLAF_OK) {
+            stage1_rc = rc;
+            break;
+        }
+        if (ti == 0) {
+            sample_rate = loaded.sample_rate;
+            channels = loaded.channels;
+            bit_depth = loaded.bit_depth;
+            if (opts.compute_replaygain) {
+                album_meter_init = album_meter.init(sample_rate, channels);
+            }
+        } else if (loaded.sample_rate != sample_rate || loaded.channels != channels || loaded.bit_depth != bit_depth) {
+            stage1_err = "All tracks in an album container must share sample rate, channel count, and bit depth";
+            stage1_rc = ZLAF_ERR_INVALID_ARG;
+            break;
+        }
+
+        const size_t fb = static_cast<size_t>(channels) * (bit_depth / 8);
+        const uint64_t track_frames = (fb > 0) ? (loaded.pcm.size() / fb) : 0;
+        {
+            zlaf_encode_progress_event_t ev{};
+            ev.phase = ZLAF_PHASE_PROBE;
+            ev.progress_01 = 0.16f * (static_cast<float>(ti + 1) / static_cast<float>(jobs.size()));
+            ev.sample_rate = loaded.sample_rate;
+            ev.bits_per_sample = loaded.bit_depth;
+            ev.channels = loaded.channels;
+            ev.total_pcm_frames = track_frames;
+            copy_cstr(ev.source_path, sizeof(ev.source_path), zlaf::path_to_utf8(jobs[ti].audio_path));
+            copy_cstr(ev.container_version, sizeof(ev.container_version), "V6");
+            copy_cstr(ev.message, sizeof(ev.message),
+                      "Stage 1/6 Probing & decoding track " + std::to_string(ti + 1) + "/" + std::to_string(jobs.size()) + "...");
+            emit_pack(ev);
+        }
+        if (track_frames == 0) continue;
+
+        if (opts.compute_replaygain && album_meter_init) {
+            zlaf::r128::Meter tm;
+            if (tm.init(sample_rate, channels)) {
+                tm.feed_pcm(loaded.pcm.data(), static_cast<size_t>(track_frames), bit_depth);
+                const auto tr = tm.finalize();
+                loaded.meta.has_replaygain_track_db = 1;
+                loaded.meta.replaygain_track_db = tr.gain_db;
+                loaded.meta.has_replaygain_track_peak = 1;
+                loaded.meta.replaygain_track_peak = tr.true_peak_linear;
+                album_meter.merge_from(tm);
+            }
+        }
+
+        if (!loaded.art_bytes.empty()) {
+            std::string aid = art_dedup.add_or_reuse(loaded.art_bytes.data(), loaded.art_bytes.size(), loaded.art_mime, "front_cover");
+            copy_cstr(loaded.meta.art_id, sizeof(loaded.meta.art_id), aid);
+            loaded.art_bytes.clear();
+            loaded.art_bytes.shrink_to_fit();
+        }
+
+        loaded.meta.start_sample = total_samples;
+        loaded.meta.end_sample = total_samples + track_frames;
+        loaded.meta.first_chunk_index = static_cast<uint32_t>(total_chunks);
+        loaded.meta.chunk_sample_offset = 0; // Always flushed at track boundary
+        out_tracks.push_back(loaded.meta);
+        total_samples += track_frames;
+        total_pcm_bytes += loaded.pcm.size();
+        total_chunks += static_cast<size_t>((track_frames + chunk_frames - 1) / chunk_frames);
+        loaded_tracks.push_back(std::move(loaded));
+    }
+
+    if (stage1_rc != ZLAF_OK) {
+        copy_cstr(err_out, err_cap, stage1_err.empty() ? zlaf_status_message(stage1_rc) : stage1_err);
+        return stage1_rc;
+    }
+
+    if (opts.compute_replaygain && album_meter_init) {
+        const auto ar = album_meter.finalize();
+        am.has_replaygain_album_db = 1;
+        am.replaygain_album_db = ar.gain_db;
+        am.has_replaygain_album_peak = 1;
+        am.replaygain_album_peak = ar.true_peak_linear;
+    }
+
+    // Stage 2: Artwork SHA-256 dedup & ReplayGain 2.0 summary
+    {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_METADATA_ART;
+        ev.progress_01 = 0.22f;
+        ev.art_encoded_bytes = art_dedup.total_bytes();
+        ev.tag_count = static_cast<int32_t>(out_tracks.size());
+        copy_cstr(ev.container_version, sizeof(ev.container_version), "V6");
+        copy_cstr(ev.artwork_mode, sizeof(ev.artwork_mode),
+                  art_dedup.blobs().empty() ? "none" : "deduplicated_v6");
+        copy_cstr(ev.message, sizeof(ev.message),
+                  "Stage 2/6 Deduplicating artwork & scanning ReplayGain 2.0 (-18 LUFS)...");
+        emit_pack(ev);
+    }
+
+    // Stage 3: Configure ZCK v6 parallel pipeline
+    const size_t frame_bytes = static_cast<size_t>(channels) * (bit_depth / 8);
+    {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_CONFIG;
+        ev.progress_01 = 0.26f;
+        ev.worker_threads = workers;
+        ev.chunk_bytes = static_cast<uint32_t>(chunk_frames * frame_bytes);
+        copy_cstr(ev.container_version, sizeof(ev.container_version), "V6");
+        copy_cstr(ev.message, sizeof(ev.message),
+                  "Stage 3/6 Configured ZCK v6 parallel pipeline (" + std::to_string(workers) +
+                  " worker(s), " + std::to_string(chunk_frames) + "-frame chunks)...");
+        emit_pack(ev);
+    }
+
     // 3-Stage Bounded Pipeline for byte-identical parallel encoding across 1..16+ threads
     struct WorkItem {
         size_t seq_idx = 0;
@@ -1392,6 +1659,9 @@ ZLAF_API int zlaf_album_pack_files(
     std::map<size_t, DoneItem> done_map;
     std::atomic<int> err_code{ZLAF_OK};
     std::atomic<int> active_workers{workers};
+    std::atomic<uint64_t> pcm_bytes_encoded{0};
+    std::atomic<uint64_t> comp_bytes_encoded{0};
+    std::atomic<size_t> chunks_encoded{0};
 
     std::vector<std::vector<uint8_t>> all_chunks;
     std::vector<ChunkTableEntry> chunk_table;
@@ -1462,6 +1732,7 @@ ZLAF_API int zlaf_album_pack_files(
                 copts.comp_flags = opts.use_xz ? opts.force_comp_flags : 0;
                 copts.compression_level = opts.compression_level;
 
+                const uint64_t item_pcm_len = item.pcm.size();
                 std::vector<uint8_t> enc;
                 int rc = zlaf::v6::encode_chunk(item.pcm.data(), item.pcm.size(), copts, enc, opts.cancel_flag);
                 if (rc != ZLAF_OK) {
@@ -1472,6 +1743,7 @@ ZLAF_API int zlaf_album_pack_files(
                     o_cv.notify_all();
                     break;
                 }
+                const uint64_t item_comp_len = enc.size();
                 DoneItem di;
                 di.seq_idx = item.seq_idx;
                 di.frames = item.frames;
@@ -1482,84 +1754,65 @@ ZLAF_API int zlaf_album_pack_files(
                     done_map[di.seq_idx] = std::move(di);
                 }
                 o_cv.notify_one();
+
+                pcm_bytes_encoded.fetch_add(item_pcm_len, std::memory_order_relaxed);
+                comp_bytes_encoded.fetch_add(item_comp_len, std::memory_order_relaxed);
+                chunks_encoded.fetch_add(1, std::memory_order_relaxed);
+
+                if (opts.event_cb || opts.progress_cb) {
+                    const auto now = std::chrono::steady_clock::now();
+                    std::lock_guard<std::mutex> lk(ev_mtx);
+                    if (now - last_stream_emit >= std::chrono::milliseconds(60)) {
+                        last_stream_emit = now;
+                        const uint64_t p_done = pcm_bytes_encoded.load(std::memory_order_relaxed);
+                        const uint64_t b_done = comp_bytes_encoded.load(std::memory_order_relaxed);
+                        const size_t c_done = chunks_encoded.load(std::memory_order_relaxed);
+                        const float frac = total_chunks > 0
+                            ? static_cast<float>(c_done) / static_cast<float>(total_chunks) : 1.0f;
+                        zlaf_encode_progress_event_t ev{};
+                        ev.phase = ZLAF_PHASE_STREAM;
+                        ev.progress_01 = std::min(0.85f, 0.28f + 0.58f * frac);
+                        if (ev.progress_01 < last_progress_01) ev.progress_01 = last_progress_01;
+                        else last_progress_01 = ev.progress_01;
+                        ev.worker_threads = workers;
+                        ev.pcm_bytes_read = p_done;
+                        ev.compressed_bytes_written = b_done;
+                        ev.pcm_frames_done = frame_bytes > 0 ? (p_done / frame_bytes) : 0;
+                        ev.compression_ratio = p_done > 0
+                            ? static_cast<double>(b_done) / static_cast<double>(p_done) : 0.0;
+                        const double secs = std::max(1e-6, static_cast<double>(elapsed_ms()) / 1000.0);
+                        ev.throughput_mb_s = (static_cast<double>(p_done) / (1024.0 * 1024.0)) / secs;
+                        const double audio_sec = sample_rate > 0
+                            ? static_cast<double>(ev.pcm_frames_done) / static_cast<double>(sample_rate) : 0.0;
+                        ev.realtime_x = audio_sec > 0.0 ? (audio_sec / secs) : 0.0;
+                        ev.bitrate_kbps = audio_sec > 0.0
+                            ? (static_cast<double>(b_done) * 8.0 / 1000.0) / audio_sec : 0.0;
+                        ev.cumulative_elapsed_ms = elapsed_ms();
+                        ev.struct_size = static_cast<uint32_t>(sizeof(zlaf_encode_progress_event_t));
+                        copy_cstr(ev.container_version, sizeof(ev.container_version), "V6");
+                        copy_cstr(ev.message, sizeof(ev.message),
+                                  "Stage 3/6 Encoding ZCK v6 chunk " + std::to_string(c_done) + "/" +
+                                  std::to_string(total_chunks) + "...");
+                        if (opts.progress_cb) opts.progress_cb(ev.message, opts.progress_user_data);
+                        if (opts.event_cb) opts.event_cb(&ev, opts.event_user_data);
+                    }
+                }
             }
             active_workers.fetch_sub(1);
             o_cv.notify_all();
         });
     }
 
-    // Stage 1: read tracks, compute artwork dedup & optional ReplayGain, enqueue chunks aligned at track boundaries
-    uint32_t sample_rate = 0;
-    uint16_t channels = 0;
-    uint16_t bit_depth = 0;
-    uint64_t total_samples = 0;
+    // Enqueue chunks aligned at track boundaries
     uint32_t chunk_seq = 0;
-
-    ArtworkDeduplicator art_dedup;
-    std::vector<zlaf_album_track_info_t> out_tracks;
-    zlaf::r128::Meter album_meter;
-    bool album_meter_init = false;
-    std::string stage1_err;
-
-    for (size_t ti = 0; ti < jobs.size(); ++ti) {
+    for (auto &loaded : loaded_tracks) {
         if (err_code.load() != ZLAF_OK) break;
         if (opts.cancel_flag && *opts.cancel_flag) {
             int expected = ZLAF_OK;
             err_code.compare_exchange_strong(expected, ZLAF_ERR_CANCELLED);
             break;
         }
-        LoadedTrackInput loaded;
-        loaded.meta = jobs[ti].meta;
-        int rc = load_input_pcm(jobs[ti].audio_path, jobs[ti].start_frame, jobs[ti].frame_count, loaded, opts.cancel_flag, stage1_err);
-        if (rc != ZLAF_OK) {
-            int expected = ZLAF_OK;
-            err_code.compare_exchange_strong(expected, rc);
-            break;
-        }
-        if (ti == 0) {
-            sample_rate = loaded.sample_rate;
-            channels = loaded.channels;
-            bit_depth = loaded.bit_depth;
-            if (opts.compute_replaygain) {
-                album_meter_init = album_meter.init(sample_rate, channels);
-            }
-        } else if (loaded.sample_rate != sample_rate || loaded.channels != channels || loaded.bit_depth != bit_depth) {
-            stage1_err = "All tracks in an album container must share sample rate, channel count, and bit depth";
-            int expected = ZLAF_OK;
-            err_code.compare_exchange_strong(expected, ZLAF_ERR_INVALID_ARG);
-            break;
-        }
-
-        const size_t fb = static_cast<size_t>(channels) * (bit_depth / 8);
-        const uint64_t track_frames = (fb > 0) ? (loaded.pcm.size() / fb) : 0;
-        if (track_frames == 0) continue;
-
-        if (opts.compute_replaygain && album_meter_init) {
-            zlaf::r128::Meter tm;
-            if (tm.init(sample_rate, channels)) {
-                tm.feed_pcm(loaded.pcm.data(), static_cast<size_t>(track_frames), bit_depth);
-                const auto tr = tm.finalize();
-                loaded.meta.has_replaygain_track_db = 1;
-                loaded.meta.replaygain_track_db = tr.gain_db;
-                loaded.meta.has_replaygain_track_peak = 1;
-                loaded.meta.replaygain_track_peak = tr.true_peak_linear;
-                album_meter.merge_from(tm);
-            }
-        }
-
-        if (!loaded.art_bytes.empty()) {
-            std::string aid = art_dedup.add_or_reuse(loaded.art_bytes.data(), loaded.art_bytes.size(), loaded.art_mime, "front_cover");
-            copy_cstr(loaded.meta.art_id, sizeof(loaded.meta.art_id), aid);
-        }
-
-        loaded.meta.start_sample = total_samples;
-        loaded.meta.end_sample = total_samples + track_frames;
-        loaded.meta.first_chunk_index = chunk_seq;
-        loaded.meta.chunk_sample_offset = 0; // Always flushed at track boundary
-        out_tracks.push_back(loaded.meta);
-        total_samples += track_frames;
-
-        // Slice this track's PCM into chunks of chunk_frames (last chunk flushed at track boundary)
+        const uint64_t track_frames = (frame_bytes > 0) ? (loaded.pcm.size() / frame_bytes) : 0;
         uint64_t offset = 0;
         while (offset < track_frames) {
             const uint32_t take = static_cast<uint32_t>(std::min<uint64_t>(chunk_frames, track_frames - offset));
@@ -1568,8 +1821,8 @@ ZLAF_API int zlaf_album_pack_files(
             wi.frames = take;
             wi.channels = static_cast<uint8_t>(channels);
             wi.bit_depth = static_cast<uint8_t>(bit_depth);
-            const size_t b0 = static_cast<size_t>(offset) * fb;
-            const size_t bl = static_cast<size_t>(take) * fb;
+            const size_t b0 = static_cast<size_t>(offset) * frame_bytes;
+            const size_t bl = static_cast<size_t>(take) * frame_bytes;
             wi.pcm.assign(loaded.pcm.data() + b0, loaded.pcm.data() + b0 + bl);
             offset += take;
 
@@ -1584,6 +1837,8 @@ ZLAF_API int zlaf_album_pack_files(
             }
             drain_ordered(false);
         }
+        loaded.pcm.clear();
+        loaded.pcm.shrink_to_fit();
     }
 
     {
@@ -1599,12 +1854,52 @@ ZLAF_API int zlaf_album_pack_files(
         return err_code.load();
     }
 
-    if (opts.compute_replaygain && album_meter_init) {
-        const auto ar = album_meter.finalize();
-        am.has_replaygain_album_db = 1;
-        am.replaygain_album_db = ar.gain_db;
-        am.has_replaygain_album_peak = 1;
-        am.replaygain_album_peak = ar.true_peak_linear;
+    // Unconditional final Stage 3/6 STREAM summary
+    {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_STREAM;
+        ev.progress_01 = 0.86f;
+        ev.worker_threads = workers;
+        ev.pcm_frames_done = total_samples;
+        ev.pcm_bytes_read = total_pcm_bytes;
+        ev.compressed_bytes_written = rel_offset;
+        ev.compression_ratio = total_pcm_bytes > 0
+            ? static_cast<double>(rel_offset) / static_cast<double>(total_pcm_bytes) : 0.0;
+        const double secs = std::max(1e-6, static_cast<double>(elapsed_ms()) / 1000.0);
+        ev.throughput_mb_s = (static_cast<double>(total_pcm_bytes) / (1024.0 * 1024.0)) / secs;
+        const double audio_sec = sample_rate > 0
+            ? static_cast<double>(total_samples) / static_cast<double>(sample_rate) : 0.0;
+        ev.realtime_x = audio_sec > 0.0 ? (audio_sec / secs) : 0.0;
+        ev.bitrate_kbps = audio_sec > 0.0
+            ? (static_cast<double>(rel_offset) * 8.0 / 1000.0) / audio_sec : 0.0;
+        copy_cstr(ev.container_version, sizeof(ev.container_version), "V6");
+        copy_cstr(ev.message, sizeof(ev.message),
+                  "Stage 3/6 Encoded " + std::to_string(chunk_table.size()) + "/" +
+                  std::to_string(chunk_table.size()) + " ZCK v6 chunks");
+        emit_pack(ev);
+    }
+
+    // Stage 5: Validate seek table entries and assemble manifest
+    for (const auto &e : chunk_table) {
+        if (e.compressed_bytes == 0) {
+            copy_cstr(err_out, err_cap, "Internal error: zero-length encoded chunk in seek table");
+            return ZLAF_ERR_CORRUPT;
+        }
+    }
+    {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_VERIFY;
+        ev.progress_01 = 0.93f;
+        ev.pcm_frames_done = total_samples;
+        ev.pcm_bytes_read = total_pcm_bytes;
+        ev.compressed_bytes_written = rel_offset;
+        ev.compression_ratio = total_pcm_bytes > 0
+            ? static_cast<double>(rel_offset) / static_cast<double>(total_pcm_bytes) : 0.0;
+        copy_cstr(ev.container_version, sizeof(ev.container_version), "V6");
+        copy_cstr(ev.message, sizeof(ev.message),
+                  "Stage 5/6 Assembling seek table, JSON manifest & verifying IEEE CRC-32 (" +
+                  std::to_string(chunk_table.size()) + " chunks)...");
+        emit_pack(ev);
     }
 
     const bool is_album = (out_tracks.size() > 1);
@@ -1622,8 +1917,35 @@ ZLAF_API int zlaf_album_pack_files(
     int rc = write_v6_container_file(
         zlaf::path_from_utf8(utf8_out_path),
         flags, all_chunks, chunk_table, art_dedup.blobs(), manifest_str, opts.overwrite != 0, werr);
-    if (rc != ZLAF_OK) copy_cstr(err_out, err_cap, werr);
-    return rc;
+    if (rc != ZLAF_OK) {
+        copy_cstr(err_out, err_cap, werr);
+        return rc;
+    }
+
+    // Stage 6: Publish confirmation
+    {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_PUBLISH;
+        ev.progress_01 = 1.00f;
+        ev.temp_flush_ok = 1;
+        ev.atomic_rename_ok = 1;
+        ev.pcm_frames_done = total_samples;
+        ev.pcm_bytes_read = total_pcm_bytes;
+        ev.compressed_bytes_written = rel_offset;
+        ev.compression_ratio = total_pcm_bytes > 0
+            ? static_cast<double>(rel_offset) / static_cast<double>(total_pcm_bytes) : 0.0;
+        const double secs = std::max(1e-6, static_cast<double>(elapsed_ms()) / 1000.0);
+        ev.throughput_mb_s = (static_cast<double>(total_pcm_bytes) / (1024.0 * 1024.0)) / secs;
+        const double audio_sec = sample_rate > 0
+            ? static_cast<double>(total_samples) / static_cast<double>(sample_rate) : 0.0;
+        ev.realtime_x = audio_sec > 0.0 ? (audio_sec / secs) : 0.0;
+        ev.bitrate_kbps = audio_sec > 0.0
+            ? (static_cast<double>(rel_offset) * 8.0 / 1000.0) / audio_sec : 0.0;
+        copy_cstr(ev.container_version, sizeof(ev.container_version), "V6");
+        copy_cstr(ev.message, sizeof(ev.message), "Stage 6/6 Published 7ZLAF v6 container");
+        emit_pack(ev);
+    }
+    return ZLAF_OK;
 }
 
 ZLAF_API int zlaf_album_merge_fast(
@@ -1868,6 +2190,11 @@ ZLAF_API int zlaf_album_unpack_fast(
     uint32_t written = 0;
     for (size_t i = 0; i < tracks.size(); ++i) {
         if (opts.cancel_flag && *opts.cancel_flag) return ZLAF_ERR_CANCELLED;
+        if (opts.progress_cb) {
+            const std::string msg = "Unpacking track " + std::to_string(i + 1) + "/" +
+                                    std::to_string(tracks.size()) + " (zero-reencode)...";
+            opts.progress_cb(msg.c_str(), opts.progress_user_data);
+        }
         const auto &t = tracks[i];
         const uint32_t c_start = t.first_chunk_index;
         const uint32_t c_end = (i + 1 < tracks.size())
@@ -1949,6 +2276,10 @@ ZLAF_API int zlaf_album_unpack_fast(
         ++written;
     }
 
+    if (opts.progress_cb) {
+        const std::string msg = "Unpacked " + std::to_string(written) + " track(s) (zero-reencode)";
+        opts.progress_cb(msg.c_str(), opts.progress_user_data);
+    }
     if (out_tracks_written) *out_tracks_written = written;
     return ZLAF_OK;
 }
