@@ -12,8 +12,8 @@ android {
         applicationId = "com.github.tenpandabnm.zlafplayer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.0.0.5-a"
+        versionCode = 6
+        versionName = "0.0.0.6-a"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

@@ -3,6 +3,7 @@ package com.github.tenpandabnm.zlafplayer.prefs
 import android.content.Context
 import com.github.tenpandabnm.zlafplayer.player.EqPreset
 import com.github.tenpandabnm.zlafplayer.player.EqBands
+import com.github.tenpandabnm.zlafplayer.player.ReplayGainMode
 import com.github.tenpandabnm.zlafplayer.queue.LoopMode
 import com.github.tenpandabnm.zlafplayer.ui.AndroidDesignScheme
 import com.github.tenpandabnm.zlafplayer.ui.AndroidThemeMode
@@ -81,6 +82,14 @@ class PlayerPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_ONLINE_LOOKUP, false)
         set(value) = prefs.edit().putBoolean(KEY_ONLINE_LOOKUP, value).apply()
 
+    var replayGainMode: ReplayGainMode
+        get() = ReplayGainMode.fromName(prefs.getString(KEY_REPLAYGAIN_MODE, ReplayGainMode.OFF.name))
+        set(value) = prefs.edit().putString(KEY_REPLAYGAIN_MODE, value.name).apply()
+
+    var replayGainPreventClipping: Boolean
+        get() = prefs.getBoolean(KEY_REPLAYGAIN_PREVENT_CLIPPING, true)
+        set(value) = prefs.edit().putBoolean(KEY_REPLAYGAIN_PREVENT_CLIPPING, value).apply()
+
     fun readEqGains(): FloatArray {
         val raw = prefs.getString(KEY_EQ_GAINS, null) ?: return EqPreset.FLAT.gains() ?: EqBands.flat()
         return EqBands.clamp(raw.split(',').map { it.toFloatOrNull() ?: 0f }.toFloatArray())
@@ -107,6 +116,8 @@ class PlayerPreferences(context: Context) {
         private const val KEY_EQ_PRESET = "eq_preset"
         private const val KEY_EQ_GAINS = "eq_gains"
         private const val KEY_ONLINE_LOOKUP = "online_lookup"
+        private const val KEY_REPLAYGAIN_MODE = "replaygain_mode"
+        private const val KEY_REPLAYGAIN_PREVENT_CLIPPING = "replaygain_prevent_clipping"
         private const val KEY_DESIGN_SCHEME = "design_scheme"
         private const val KEY_THEME_MODE = "theme_mode"
     }

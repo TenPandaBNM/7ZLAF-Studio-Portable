@@ -46,6 +46,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedIconButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -122,8 +125,33 @@ fun PlayerScreen(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onSeek: (Int) -> Unit,
+    onAlbumSeek: (Int, Int) -> Unit = { _, frame -> onSeek(frame) },
     onSelect: (Int) -> Unit,
 ) {
+    val activeAlbumSpan = remember(queue, currentIndex) {
+        val current = queue.getOrNull(currentIndex)
+        if (current == null || !current.isVirtualAlbumTrack) {
+            null
+        } else {
+            val entries = queue.mapIndexedNotNull { idx, item ->
+                if (!item.sameContainerAs(current)) null
+                else AlbumTrackBoundary(
+                    queueIndex = idx,
+                    title = item.name,
+                    startSample = item.startSample,
+                    endSample = item.endSample,
+                )
+            }
+            if (entries.size < 2) {
+                null
+            } else {
+                val maxEnd = entries.maxOfOrNull { it.endSample } ?: 0L
+                val total = maxOf(current.albumTotalSamples, maxEnd)
+                if (total <= 0L) null else AlbumScrubberSpan(current.effectiveContainerUriString(), total, entries)
+            }
+        }
+    }
+    val currentTrackStartSample = queue.getOrNull(currentIndex)?.startSample ?: 0L
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val useTwoPane = maxWidth >= 840.dp || (maxWidth >= 700.dp && maxWidth > maxHeight)
         if (useTwoPane) {
@@ -136,7 +164,8 @@ fun PlayerScreen(
                     title, artist, album, year, genre, encoderGeneration, encoderBackend, encoderMode,
                     artwork, position, duration, sampleRate, bitDepth, playing, decoding, currentIndex,
                     loopMode, shuffle, volume, muted, spectrumEnabled, taggableV5, spectrumTap, error,
-                    expressiveEnabled, isDarkTheme, onPlayPause, onPrevious, onNext, onSeek, onCycleLoop, onToggleShuffle,
+                    expressiveEnabled, isDarkTheme, activeAlbumSpan, currentTrackStartSample,
+                    onPlayPause, onPrevious, onNext, onSeek, onAlbumSeek, onCycleLoop, onToggleShuffle,
                     onVolumeChange, onToggleMute, onOpenSettings, onOpenTagEditor,
                     Modifier.weight(0.64f).fillMaxHeight(),
                 )
@@ -147,7 +176,8 @@ fun PlayerScreen(
                     title, artist, album, year, genre, encoderGeneration, encoderBackend, encoderMode,
                     artwork, position, duration, sampleRate, bitDepth, playing, decoding, currentIndex,
                     loopMode, shuffle, volume, muted, spectrumEnabled, taggableV5, spectrumTap, error,
-                    expressiveEnabled, isDarkTheme, onPlayPause, onPrevious, onNext, onSeek, onCycleLoop, onToggleShuffle,
+                    expressiveEnabled, isDarkTheme, activeAlbumSpan, currentTrackStartSample,
+                    onPlayPause, onPrevious, onNext, onSeek, onAlbumSeek, onCycleLoop, onToggleShuffle,
                     onVolumeChange, onToggleMute, onOpenSettings, onOpenTagEditor,
                     Modifier.fillMaxWidth().weight(0.68f),
                 )
@@ -189,10 +219,13 @@ private fun PlayerPanel(
     error: String?,
     expressiveEnabled: Boolean,
     isDarkTheme: Boolean,
+    albumSpan: AlbumScrubberSpan?,
+    currentTrackStartSample: Long,
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onSeek: (Int) -> Unit,
+    onAlbumSeek: (Int, Int) -> Unit,
     onCycleLoop: () -> Unit,
     onToggleShuffle: () -> Unit,
     onVolumeChange: (Float) -> Unit,
@@ -201,8 +234,18 @@ private fun PlayerPanel(
     onOpenTagEditor: () -> Unit,
     modifier: Modifier,
 ) {
-    var sliderValue by remember(currentIndex) {
-        mutableFloatStateOf(if (duration > 0) position.toFloat() / duration else 0f)
+    var scrubberMode by remember(albumSpan?.containerKey) { mutableStateOf(ScrubberMode.TRACK) }
+    val effectiveScrubberMode = if (albumSpan != null) scrubberMode else ScrubberMode.TRACK
+    var sliderValue by remember(currentIndex, effectiveScrubberMode) {
+        mutableFloatStateOf(
+            ScrubberMath.progressFraction(
+                mode = effectiveScrubberMode,
+                trackPositionFrames = position,
+                trackDurationFrames = duration,
+                currentTrackStartSample = currentTrackStartSample,
+                albumTotalSamples = albumSpan?.totalSamples ?: 0L,
+            ),
+        )
     }
     var isScrubbing by remember { mutableStateOf(false) }
     var volumeSlider by remember(volume) { mutableFloatStateOf(volume) }
@@ -232,8 +275,16 @@ private fun PlayerPanel(
             }
         }
     }
-    LaunchedEffect(position, duration, currentIndex) {
-        if (!isScrubbing) sliderValue = if (duration > 0) position.toFloat() / duration else 0f
+    LaunchedEffect(position, duration, currentIndex, effectiveScrubberMode, currentTrackStartSample, albumSpan) {
+        if (!isScrubbing) {
+            sliderValue = ScrubberMath.progressFraction(
+                mode = effectiveScrubberMode,
+                trackPositionFrames = position,
+                trackDurationFrames = duration,
+                currentTrackStartSample = currentTrackStartSample,
+                albumTotalSamples = albumSpan?.totalSamples ?: 0L,
+            )
+        }
     }
     val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, key1 = artwork) {
         value = if (artwork == null || artwork.isEmpty()) {
@@ -374,22 +425,88 @@ private fun PlayerPanel(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 if (decoding) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Slider(
-                    value = sliderValue.coerceIn(0f, 1f),
-                    onValueChange = {
-                        isScrubbing = true
-                        sliderValue = it
-                    },
-                    onValueChangeFinished = {
-                        isScrubbing = false
-                        if (duration > 0) onSeek((sliderValue * duration).toInt())
-                    },
-                    enabled = duration > 0 && !decoding,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp),
-                )
+                if (albumSpan != null) {
+                    SingleChoiceSegmentedButtonRow(
+                        modifier = Modifier.heightIn(min = 32.dp).padding(bottom = 2.dp),
+                    ) {
+                        ScrubberMode.entries.forEachIndexed { idx, mode ->
+                            SegmentedButton(
+                                selected = scrubberMode == mode,
+                                onClick = { scrubberMode = mode },
+                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = ScrubberMode.entries.size),
+                                label = { Text(mode.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                            )
+                        }
+                    }
+                }
+                val tickFractions = remember(albumSpan, effectiveScrubberMode) {
+                    if (effectiveScrubberMode == ScrubberMode.ALBUM && albumSpan != null) {
+                        ScrubberMath.interiorTickFractions(albumSpan)
+                    } else {
+                        emptyList()
+                    }
+                }
+                val tickColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    if (tickFractions.isNotEmpty()) {
+                        // Visual-only track boundary ticks along the rail (no individual marker hitboxes on compact touch).
+                        Canvas(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp)
+                                .height(16.dp),
+                        ) {
+                            tickFractions.forEach { frac ->
+                                val x = size.width * frac.coerceIn(0f, 1f)
+                                drawLine(
+                                    color = tickColor,
+                                    start = Offset(x, size.height * 0.2f),
+                                    end = Offset(x, size.height * 0.8f),
+                                    strokeWidth = 2f,
+                                )
+                            }
+                        }
+                    }
+                    Slider(
+                        value = sliderValue.coerceIn(0f, 1f),
+                        onValueChange = {
+                            isScrubbing = true
+                            sliderValue = it
+                        },
+                        onValueChangeFinished = {
+                            isScrubbing = false
+                            val target = ScrubberMath.resolveSeek(
+                                mode = effectiveScrubberMode,
+                                fraction = sliderValue,
+                                currentQueueIndex = currentIndex,
+                                trackDurationFrames = duration,
+                                albumSpan = albumSpan,
+                            )
+                            if (effectiveScrubberMode == ScrubberMode.ALBUM && target.queueIndex != currentIndex) {
+                                onAlbumSeek(target.queueIndex, target.localFrame)
+                            } else if (duration > 0) {
+                                onSeek(target.localFrame)
+                            }
+                        },
+                        enabled = (duration > 0 || (effectiveScrubberMode == ScrubberMode.ALBUM && (albumSpan?.totalSamples ?: 0L) > 0L)) && !decoding,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp),
+                    )
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(formatTime(position, sampleRate), style = MaterialTheme.typography.labelSmall)
-                    Text(formatTime(duration, sampleRate), style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        formatTimeLong(
+                            ScrubberMath.displayedPositionFrames(effectiveScrubberMode, position, currentTrackStartSample),
+                            sampleRate,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    Text(
+                        formatTimeLong(
+                            ScrubberMath.displayedDurationFrames(effectiveScrubberMode, duration, albumSpan),
+                            sampleRate,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
                 }
                 error?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -526,12 +643,12 @@ internal fun formatAudioInfo(sampleRate: Int, bitDepth: Int): String? {
     return "$rate kHz • $bitDepth-bit"
 }
 
-private fun formatTime(frames: Int, sampleRate: Int): String {
-    val totalSeconds = if (sampleRate > 0) frames / sampleRate else 0
-    val hours = totalSeconds / 3600
-    val minutes = (totalSeconds % 3600) / 60
-    val seconds = totalSeconds % 60
-    return if (hours > 0) "%d:%02d:%02d".format(hours, minutes, seconds)
+private fun formatTimeLong(frames: Long, sampleRate: Int): String {
+    val totalSeconds = if (sampleRate > 0) frames.coerceAtLeast(0L) / sampleRate.toLong() else 0L
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) "%d:%02d:%02d".format(hours, minutes, seconds)
     else "%d:%02d".format(minutes, seconds)
 }
 
