@@ -1046,4 +1046,6 @@ ZLAF_API int zlaf_find_folder_artwork(
 }
 #endif
 
+#include "zlaf/zlaf_album.h"
+
 #endif /* ZLAF_CORE_H */

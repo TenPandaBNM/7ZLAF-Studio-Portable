@@ -474,10 +474,25 @@ ZLAF_API int zlaf_decode_any_audio_file(
         set_err(err_out, err_cap, mf_err);
         return ZLAF_ERR_OOM;
     }
+    if (ext == ".flac") {
+        const int frc = zlaf_flac_decode_file_to_pcm(utf8_path, 0, 0, cancel_flag, out_decoded, err_out, err_cap);
+        if (frc == ZLAF_OK) {
+            attach_folder_cover_if_missing(fpath, out_decoded->info);
+            return ZLAF_OK;
+        }
+    }
     set_err(err_out, err_cap, mf_err);
     return ZLAF_ERR_UNSUPPORTED;
 #else
-    set_err(err_out, err_cap, std::string("Native container decoding for '") + ext + "' requires WAV/.7ZLAF or OS codec backend.");
+    if (ext == ".flac") {
+        const int frc = zlaf_flac_decode_file_to_pcm(utf8_path, 0, 0, cancel_flag, out_decoded, err_out, err_cap);
+        if (frc == ZLAF_OK) {
+            attach_folder_cover_if_missing(fpath, out_decoded->info);
+            return ZLAF_OK;
+        }
+        return frc;
+    }
+    set_err(err_out, err_cap, std::string("Native container decoding for '") + ext + "' requires WAV/.7ZLAF/.flac or OS codec backend.");
     return ZLAF_ERR_UNSUPPORTED;
 #endif
 }

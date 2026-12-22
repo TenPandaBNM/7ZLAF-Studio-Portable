@@ -1,0 +1,586 @@
+#include "zlaf/zlaf_album.h"
+#include "zlaf/zlaf_core.h"
+
+#include "wav_io.hpp"
+#include "zlaf_json.hpp"
+#include "zlaf_v6_chunk.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+
+#define CHECK(cond, msg)                                                      \
+    do {                                                                      \
+        if (!(cond)) {                                                        \
+            std::cerr << "[FAIL] " << __FILE__ << ":" << __LINE__ << " — "    \
+                      << (msg) << "\n";                                       \
+            ++g_failures;                                                     \
+        }                                                                     \
+    } while (0)
+
+constexpr double kPi = 3.14159265358979323846;
+
+uint32_t crc32_png_be(const uint8_t *d, size_t n) {
+    return zlaf_crc32_ieee(d, n);
+}
+
+void push_be32(std::vector<uint8_t> &v, uint32_t x) {
+    v.push_back(static_cast<uint8_t>((x >> 24) & 0xFF));
+    v.push_back(static_cast<uint8_t>((x >> 16) & 0xFF));
+    v.push_back(static_cast<uint8_t>((x >> 8) & 0xFF));
+    v.push_back(static_cast<uint8_t>(x & 0xFF));
+}
+
+/* Generate a valid minimal RGB PNG (w x h) for artwork tests & fixture */
+std::vector<uint8_t> make_test_png(uint32_t w, uint32_t h, uint8_t r, uint8_t g, uint8_t b) {
+    std::vector<uint8_t> raw;
+    raw.reserve(h * (1 + w * 3));
+    for (uint32_t y = 0; y < h; ++y) {
+        raw.push_back(0); // filter None
+        for (uint32_t x = 0; x < w; ++x) {
+            raw.push_back(static_cast<uint8_t>(r ^ (x * 13)));
+            raw.push_back(static_cast<uint8_t>(g ^ (y * 17)));
+            raw.push_back(b);
+        }
+    }
+    // zlib stored block
+    std::vector<uint8_t> z = {0x78, 0x01, 0x01};
+    uint16_t len16 = static_cast<uint16_t>(raw.size());
+    uint16_t nlen16 = static_cast<uint16_t>(~len16);
+    z.push_back(static_cast<uint8_t>(len16 & 0xFF));
+    z.push_back(static_cast<uint8_t>(len16 >> 8));
+    z.push_back(static_cast<uint8_t>(nlen16 & 0xFF));
+    z.push_back(static_cast<uint8_t>(nlen16 >> 8));
+    z.insert(z.end(), raw.begin(), raw.end());
+    uint32_t a = 1, bsum = 0;
+    for (uint8_t byte : raw) { a = (a + byte) % 65521u; bsum = (bsum + a) % 65521u; }
+    push_be32(z, (bsum << 16) | a);
+
+    std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+    auto add_chunk = [&](const char t[4], const std::vector<uint8_t> &body) {
+        push_be32(png, static_cast<uint32_t>(body.size()));
+        size_t s = png.size();
+        png.insert(png.end(), t, t + 4);
+        png.insert(png.end(), body.begin(), body.end());
+        push_be32(png, crc32_png_be(png.data() + s, 4 + body.size()));
+    };
+    std::vector<uint8_t> ihdr;
+    push_be32(ihdr, w);
+    push_be32(ihdr, h);
+    ihdr.insert(ihdr.end(), {8, 2, 0, 0, 0});
+    add_chunk("IHDR", ihdr);
+    add_chunk("IDAT", z);
+    add_chunk("IEND", {});
+    return png;
+}
+
+std::vector<uint8_t> make_sine_pcm(
+    uint32_t sample_rate,
+    uint16_t channels,
+    uint16_t bit_depth,
+    uint32_t frames,
+    double freq_hz,
+    double amp = 0.5
+) {
+    const uint16_t sw = bit_depth / 8;
+    std::vector<uint8_t> pcm(static_cast<size_t>(frames) * channels * sw);
+    uint8_t *dst = pcm.data();
+    for (uint32_t i = 0; i < frames; ++i) {
+        for (uint16_t c = 0; c < channels; ++c) {
+            const double phase = 2.0 * kPi * (freq_hz + c * 110.0) * static_cast<double>(i) / sample_rate;
+            const double v = std::sin(phase) * amp;
+            int64_t iv = 0;
+            if (bit_depth == 8) iv = static_cast<int64_t>(std::llround(v * 120.0));
+            else if (bit_depth == 16) iv = static_cast<int64_t>(std::llround(v * 30000.0));
+            else if (bit_depth == 24) iv = static_cast<int64_t>(std::llround(v * 7000000.0));
+            else iv = static_cast<int64_t>(std::llround(v * 1000000000.0));
+            zlaf::write_one_pcm_sample(dst, iv, sw);
+            dst += sw;
+        }
+    }
+    return pcm;
+}
+
+std::vector<uint8_t> read_all(const std::filesystem::path &p) {
+    std::ifstream f(p, std::ios::binary);
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+int emit_cross_fixture(const std::filesystem::path &out_path) {
+    const auto dir = out_path.parent_path() / "_zlaf_emit_tmp";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+
+    const uint32_t sr = 44100;
+    const uint32_t frames_t1 = 22050; // 0.5 s
+    const uint32_t frames_t2 = 22050;
+    const uint32_t frames_t3 = 11025;
+    auto p1 = make_sine_pcm(sr, 2, 16, frames_t1, 440.0, 0.5);
+    auto p2 = make_sine_pcm(sr, 2, 16, frames_t2, 660.0, 0.4);
+    auto p3 = make_sine_pcm(sr, 2, 16, frames_t3, 880.0, 0.3);
+    auto png = make_test_png(16, 16, 40, 140, 220);
+
+    auto w1 = dir / "t1.wav";
+    auto w2 = dir / "t2.wav";
+    auto w3 = dir / "t3.wav";
+    zlaf::write_riff_wav_pcm(w1, 2, 2, sr, p1.data(), p1.size());
+    zlaf::write_riff_wav_pcm(w2, 2, 2, sr, p2.data(), p2.size());
+    zlaf::write_riff_wav_pcm(w3, 2, 2, sr, p3.data(), p3.size());
+
+    // Attach identical PNG to all tracks via WAV ID3 tags so artwork dedup kicks in
+    for (const auto &wp : {w1, w2, w3}) {
+        zlaf_media_tags_t mt{};
+        mt.artwork_data = png.data();
+        mt.artwork_len = png.size();
+        zlaf_write_media_tags(wp.string().c_str(), &mt, 0, 1, 0);
+    }
+
+    const std::string s1 = w1.string(), s2 = w2.string(), s3 = w3.string();
+    const char *inputs[3] = {s1.c_str(), s2.c_str(), s3.c_str()};
+
+    zlaf_album_metadata_t am{};
+    std::strcpy(am.album, "ZLAF Cross Fixture");
+    std::strcpy(am.album_artist, "7ZLAF Swarm");
+    std::strcpy(am.release_date, "2026");
+    std::strcpy(am.genre, "Test");
+    am.has_disc_number = 1; am.disc_number = 1;
+    am.has_disc_total = 1; am.disc_total = 1;
+
+    zlaf_album_track_info_t tr[3]{};
+    tr[0].index = 1; std::strcpy(tr[0].title, "Track One"); std::strcpy(tr[0].artist, "Artist A");
+    tr[1].index = 2; std::strcpy(tr[1].title, "Track Two"); std::strcpy(tr[1].artist, "Artist B");
+    tr[2].index = 3; std::strcpy(tr[2].title, "Track Three"); std::strcpy(tr[2].artist, "Artist C");
+
+    zlaf_album_pack_options_t opts{};
+    opts.chunk_frames = 8192;
+    opts.worker_threads = 4;
+    opts.compression_level = 6;
+    opts.use_lms = 1;
+    opts.use_xz = 1;
+    opts.force_comp_flags = 1; // Guarantee comp_flags=1 (XZ)
+    opts.force_submode = 2;    // Guarantee LpcLmsRice + use_lms=1
+    opts.compute_replaygain = 1;
+    opts.overwrite = 1;
+    opts.profile_name = "cross-fixture";
+
+    char err[256]{};
+    int rc = zlaf_album_pack_files(inputs, 3, out_path.string().c_str(), &am, tr, &opts, err, sizeof(err));
+    std::filesystem::remove_all(dir, ec);
+    if (rc != ZLAF_OK) {
+        std::cerr << "emit-fixture failed: " << err << "\n";
+        return 1;
+    }
+    std::cout << "Emitted cross fixture: " << out_path.string() << "\n";
+    return 0;
+}
+
+void test_crc32() {
+    const char *vec = "123456789";
+    uint32_t crc = zlaf_crc32_ieee(reinterpret_cast<const uint8_t *>(vec), 9);
+    CHECK(crc == 0xCBF43926u, "IEEE CRC-32 standard check vector");
+}
+
+void test_json_schema() {
+    using namespace zlaf::json;
+    Value v;
+    std::string err;
+    CHECK(parse(R"({"schema_version":1,"container_mode":"single","encoder":{"name":"test","version":"1.0"},"audio":{"sample_rate":44100,"channels":2,"bit_depth":16,"total_samples":100},"album_metadata":{"album":null},"artwork_blobs":[],"tracks":[{"index":1,"title":"A","start_sample":0,"end_sample":100,"pregap_samples":0,"first_chunk_index":0,"chunk_sample_offset":0,"art_id":null,"replaygain_track_db":-5.2,"replaygain_track_peak":0.9}]})", v, err), "Valid JSON parse");
+    CHECK(validate_album_manifest(v, err), std::string("Valid manifest: ") + err);
+
+    // additionalProperties: false rejection
+    Value bad;
+    CHECK(parse(R"({"schema_version":1,"extra":1,"container_mode":"single","encoder":{"name":"t","version":"1"},"audio":{"sample_rate":44100,"channels":2,"bit_depth":16,"total_samples":1},"artwork_blobs":[],"tracks":[{"index":1,"start_sample":0,"end_sample":1,"first_chunk_index":0,"chunk_sample_offset":0}]})", bad, err), "Parse extra key");
+    CHECK(!validate_album_manifest(bad, err), "Reject unexpected root property");
+
+    // Bad schema version
+    CHECK(parse(R"({"schema_version":2,"container_mode":"single","encoder":{"name":"t","version":"1"},"audio":{"sample_rate":44100,"channels":2,"bit_depth":16,"total_samples":1},"artwork_blobs":[],"tracks":[{"index":1,"start_sample":0,"end_sample":1,"first_chunk_index":0,"chunk_sample_offset":0}]})", bad, err), "Parse schema_version 2");
+    CHECK(!validate_album_manifest(bad, err), "Reject schema_version != 1");
+
+    // Trailing junk
+    CHECK(!parse("{\"a\":1} junk", bad, err), "Reject trailing garbage");
+}
+
+void test_v6_chunk_codec_matrix() {
+    for (uint8_t bd : {uint8_t(8), uint8_t(16), uint8_t(24), uint8_t(32)}) {
+        auto pcm = make_sine_pcm(48000, 2, bd, 1024, 440.0, 0.7);
+        for (uint8_t decorr = 0; decorr <= 3; ++decorr) {
+            for (uint8_t sm : {uint8_t(1), uint8_t(2)}) {
+                for (uint8_t lms = 0; lms <= 1; ++lms) {
+                    if (sm != 2 && lms == 1) continue;
+                    for (uint8_t cf = 0; cf <= 1; ++cf) {
+                        zlaf_v6_chunk_encode_params_t p{};
+                        p.num_frames = 1024;
+                        p.channels = 2;
+                        p.bit_depth = bd;
+                        p.decorr_mode = decorr;
+                        p.sub_mode_hint = sm;
+                        p.use_lms = lms;
+                        p.comp_flags = cf;
+                        p.part_size = 128;
+                        p.compression_level = 3;
+
+                        uint8_t *enc = nullptr;
+                        size_t enc_len = 0;
+                        CHECK(zlaf_v6_chunk_encode(pcm.data(), pcm.size(), &p, &enc, &enc_len) == ZLAF_OK, "chunk encode");
+
+                        uint32_t df = 0;
+                        uint8_t dch = 0, dbd = 0;
+                        uint8_t *dec = nullptr;
+                        size_t dec_len = 0;
+                        CHECK(zlaf_v6_chunk_decode(enc, enc_len, &df, &dch, &dbd, &dec, &dec_len) == ZLAF_OK, "chunk decode");
+                        CHECK(df == 1024 && dch == 2 && dbd == bd && dec_len == pcm.size(), "chunk dims match");
+                        CHECK(std::memcmp(dec, pcm.data(), pcm.size()) == 0, "chunk PCM bit-exact match");
+                        zlaf_free_buffer(enc);
+                        zlaf_free_buffer(dec);
+                    }
+                }
+            }
+        }
+    }
+
+    // Constant sub-mode test (all-zero silence)
+    std::vector<uint8_t> sil(2048 * 2 * 2, 0);
+    zlaf_v6_chunk_encode_params_t p{};
+    p.num_frames = 2048; p.channels = 2; p.bit_depth = 16; p.sub_mode_hint = 0; p.comp_flags = 0;
+    uint8_t *enc = nullptr; size_t enc_len = 0;
+    CHECK(zlaf_v6_chunk_encode(sil.data(), sil.size(), &p, &enc, &enc_len) == ZLAF_OK, "constant encode");
+    CHECK(enc_len < 64, "constant chunk compresses to tiny size");
+    uint8_t *dec = nullptr; size_t dec_len = 0;
+    CHECK(zlaf_v6_chunk_decode(enc, enc_len, nullptr, nullptr, nullptr, &dec, &dec_len) == ZLAF_OK, "constant decode");
+    CHECK(dec_len == sil.size() && std::memcmp(dec, sil.data(), sil.size()) == 0, "constant PCM exact");
+    zlaf_free_buffer(enc); zlaf_free_buffer(dec);
+
+    // 6-channel 24-bit test
+    auto pcm6 = make_sine_pcm(48000, 6, 24, 512, 330.0, 0.5);
+    zlaf_v6_chunk_encode_params_t p6{};
+    p6.num_frames = 512; p6.channels = 6; p6.bit_depth = 24; p6.decorr_mode = 0;
+    p6.sub_mode_hint = 0xFF; p6.use_lms = 1; p6.comp_flags = 1;
+    CHECK(zlaf_v6_chunk_encode(pcm6.data(), pcm6.size(), &p6, &enc, &enc_len) == ZLAF_OK, "6ch 24-bit encode");
+    CHECK(zlaf_v6_chunk_decode(enc, enc_len, nullptr, nullptr, nullptr, &dec, &dec_len) == ZLAF_OK, "6ch 24-bit decode");
+    CHECK(dec_len == pcm6.size() && std::memcmp(dec, pcm6.data(), pcm6.size()) == 0, "6ch 24-bit exact");
+    zlaf_free_buffer(enc); zlaf_free_buffer(dec);
+}
+
+void test_pack_determinism_dedup_verify_edit(const std::filesystem::path &tmp) {
+    const uint32_t sr = 44100;
+    auto p1 = make_sine_pcm(sr, 2, 16, 44100, 440.0, 0.5);
+    auto p2 = make_sine_pcm(sr, 2, 16, 22050, 554.37, 0.4);
+    auto p3 = make_sine_pcm(sr, 2, 16, 33075, 659.25, 0.3);
+    auto png = make_test_png(32, 32, 20, 180, 90);
+
+    auto w1 = tmp / "a1.wav", w2 = tmp / "a2.wav", w3 = tmp / "a3.wav";
+    zlaf::write_riff_wav_pcm(w1, 2, 2, sr, p1.data(), p1.size());
+    zlaf::write_riff_wav_pcm(w2, 2, 2, sr, p2.data(), p2.size());
+    zlaf::write_riff_wav_pcm(w3, 2, 2, sr, p3.data(), p3.size());
+    for (const auto &wp : {w1, w2, w3}) {
+        zlaf_media_tags_t mt{};
+        mt.artwork_data = png.data();
+        mt.artwork_len = png.size();
+        zlaf_write_media_tags(wp.string().c_str(), &mt, 0, 1, 0);
+    }
+
+    const std::string s1 = w1.string(), s2 = w2.string(), s3 = w3.string();
+    const char *ins[3] = {s1.c_str(), s2.c_str(), s3.c_str()};
+
+    auto out1 = tmp / "alb_1t.7zlaf";
+    auto out16 = tmp / "alb_16t.7zlaf";
+    zlaf_album_pack_options_t o{};
+    o.chunk_frames = 8192;
+    o.worker_threads = 1;
+    o.compression_level = 5;
+    o.use_lms = 1;
+    o.use_xz = 1;
+    o.force_comp_flags = -1;
+    o.force_submode = -1;
+    o.compute_replaygain = 1;
+    o.overwrite = 1;
+
+    char err[256]{};
+    CHECK(zlaf_album_pack_files(ins, 3, out1.string().c_str(), nullptr, nullptr, &o, err, sizeof(err)) == ZLAF_OK, "pack 1 thread");
+    o.worker_threads = 16;
+    CHECK(zlaf_album_pack_files(ins, 3, out16.string().c_str(), nullptr, nullptr, &o, err, sizeof(err)) == ZLAF_OK, "pack 16 threads");
+
+    auto b1 = read_all(out1);
+    auto b16 = read_all(out16);
+    CHECK(b1.size() == b16.size() && b1 == b16, "1-thread and 16-thread outputs are byte-identical!");
+
+    // Artwork dedup check: 3 tracks shared identical PNG -> only 1 blob stored
+    zlaf_album_probe_t probe{};
+    CHECK(zlaf_album_probe_file(out1.string().c_str(), &probe, err, sizeof(err)) == ZLAF_OK, "probe v6 album");
+    CHECK(probe.is_album == 1 && probe.track_count == 3, "album has 3 tracks");
+    CHECK(probe.artwork_count == 1, "artwork deduplicated from 3 -> 1 blob");
+    CHECK(probe.album_meta.has_replaygain_album_db == 1, "album ReplayGain populated");
+    zlaf_album_free_probe(&probe);
+
+    // Decode virtual track 2 and compare exact PCM
+    zlaf_decoded_audio_t d2{};
+    CHECK(zlaf_album_decode_track_to_pcm(out1.string().c_str(), 2, 1, nullptr, &d2, err, sizeof(err)) == ZLAF_OK, "decode track 2");
+    CHECK(d2.pcm_len == p2.size() && std::memcmp(d2.pcm_data, p2.data(), p2.size()) == 0, "virtual track 2 PCM exact");
+    zlaf_free_decoded_audio(&d2);
+
+    // Full verify OK
+    zlaf_album_verify_report_t vr{};
+    CHECK(zlaf_album_verify_file(out1.string().c_str(), 0, nullptr, &vr) == ZLAF_OK && vr.ok == 1, "full verify passes");
+    CHECK(vr.chunks_checked > 0 && vr.tracks_checked == 3, "verify checked all chunks/tracks");
+
+    // Single-bit flip in chunk belonging to track 2
+    auto tampered = tmp / "alb_tampered.7zlaf";
+    auto tb = b1;
+    zlaf_album_track_info_t *trs = nullptr; uint32_t tcnt = 0;
+    CHECK(zlaf_album_get_tracks_file(out1.string().c_str(), &trs, &tcnt, nullptr, nullptr, nullptr, err, sizeof(err)) == ZLAF_OK, "get tracks");
+    const uint32_t t2_chunk = trs[1].first_chunk_index;
+    const uint64_t tbl_off = *reinterpret_cast<const uint64_t *>(tb.data() + 16);
+    const uint64_t t2_rel = *reinterpret_cast<const uint64_t *>(tb.data() + tbl_off + t2_chunk * 20);
+    tb[64 + t2_rel + 12] ^= 0x01u;
+    std::free(trs);
+    {
+        std::ofstream ofs(tampered, std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char *>(tb.data()), static_cast<std::streamsize>(tb.size()));
+    }
+    CHECK(zlaf_album_verify_file(tampered.string().c_str(), 0, nullptr, &vr) == ZLAF_ERR_VERIFY_FAILED, "tampered verify fails");
+    CHECK(vr.failed_chunk_index == static_cast<int32_t>(t2_chunk), "pinned exact failed chunk index");
+    CHECK(vr.failed_track_index == 2, "pinned exact failed track index");
+
+    // Zero-reencode unpack & re-merge round-trip
+    auto unpack_dir = tmp / "unpacked_v6";
+    uint32_t unpacked = 0;
+    CHECK(zlaf_album_unpack_fast(out1.string().c_str(), unpack_dir.string().c_str(), nullptr, &unpacked, err, sizeof(err)) == ZLAF_OK, "unpack v6 fast");
+    CHECK(unpacked == 3, "unpacked 3 tracks");
+
+    // Two-tier in-place edit (Tier 1 metadata-only keeps audio section byte-identical)
+    auto orig_audio_end = *reinterpret_cast<const uint64_t *>(b1.data() + 16);
+    zlaf_album_edit_options_t eo{};
+    zlaf_album_metadata_t new_am{};
+    std::strcpy(new_am.album, "Edited Album Title");
+    eo.album_meta_override = &new_am;
+    eo.apply_album_meta = 1;
+    CHECK(zlaf_album_edit_inplace(out1.string().c_str(), &eo, err, sizeof(err)) == ZLAF_OK, "tier 1 edit inplace");
+    CHECK(eo.used_inplace_tail == 1, "metadata edit used Tier 1 tail rewrite");
+    auto b_after_t1 = read_all(out1);
+    CHECK(std::memcmp(b1.data() + 64, b_after_t1.data() + 64, static_cast<size_t>(orig_audio_end - 64)) == 0, "Tier 1 kept audio section untouched");
+
+    // Tier 2 artwork removal GC shrinks file on disk
+    const uint64_t size_before_gc = std::filesystem::file_size(out1);
+    zlaf_album_edit_options_t eo2{};
+    eo2.remove_art_id = "art_0";
+    CHECK(zlaf_album_edit_inplace(out1.string().c_str(), &eo2, err, sizeof(err)) == ZLAF_OK, "tier 2 GC edit");
+    CHECK(eo2.used_inplace_tail == 0, "artwork removal triggered Tier 2 GC");
+    const uint64_t size_after_gc = std::filesystem::file_size(out1);
+    CHECK(size_after_gc < size_before_gc, "Tier 2 GC shrunk file size on disk");
+    CHECK(zlaf_album_verify_file(out1.string().c_str(), 0, nullptr, &vr) == ZLAF_OK, "post-GC verify OK");
+
+    // In-place ReplayGain tagging
+    zlaf_album_metadata_t rg_out{};
+    CHECK(zlaf_album_rg_tag_inplace(out1.string().c_str(), &rg_out, err, sizeof(err)) == ZLAF_OK, "rg-tag inplace");
+    CHECK(rg_out.has_replaygain_album_db == 1 && rg_out.has_replaygain_album_peak == 1, "rg-tag updated album RG");
+
+    // Export split WAV + single WAV + CUE
+    auto split_dir = tmp / "export_split";
+    zlaf_album_export_options_t xopts{};
+    xopts.split_tracks = 1; xopts.overwrite = 1;
+    CHECK(zlaf_album_export_wav(out16.string().c_str(), split_dir.string().c_str(), &xopts, err, sizeof(err)) == ZLAF_OK, "export split WAV");
+    auto single_wav = tmp / "exported.wav";
+    xopts.split_tracks = 0; xopts.write_cue = 1; xopts.force_rf64 = 1;
+    CHECK(zlaf_album_export_wav(out16.string().c_str(), single_wav.string().c_str(), &xopts, err, sizeof(err)) == ZLAF_OK, "export RF64 + CUE");
+    auto cue_path = single_wav; cue_path.replace_extension(".cue");
+    CHECK(std::filesystem::exists(cue_path), "CUE sheet generated");
+
+    // Parse generated CUE and verify RF64 WAV header
+    zlaf_cue_sheet_t cue{};
+    CHECK(zlaf_cue_parse_file(cue_path.string().c_str(), 0, &cue, err, sizeof(err)) == ZLAF_OK, "parse generated CUE");
+    CHECK(cue.track_count == 3, "CUE has 3 tracks");
+    zlaf_album_free_cue(&cue);
+    zlaf::WavPcmData rf64_probe{};
+    CHECK(zlaf::probe_riff_wav_pcm(single_wav, rf64_probe) == ZLAF_OK, "probe RF64 ds64");
+    CHECK(rf64_probe.num_frames == 44100 + 22050 + 33075, "RF64 frame count exact");
+}
+
+void test_v5_zero_reencode_merge_unpack(const std::filesystem::path &tmp) {
+    const uint32_t sr = 44100;
+    auto p1 = make_sine_pcm(sr, 2, 16, 22050, 440.0, 0.5);
+    auto p2 = make_sine_pcm(sr, 2, 16, 22050, 660.0, 0.5);
+    auto png = make_test_png(16, 16, 200, 60, 40);
+
+    zlaf_encode_options_t eopt{};
+    eopt.backend = ZLAF_BACKEND_V6_STANDARD;
+    eopt.tags_json = R"({"title":"V5 Song","artist":"Legacy"})";
+    eopt.artwork_data = png.data();
+    eopt.artwork_len = png.size();
+
+    uint8_t *v5a = nullptr, *v5b = nullptr;
+    size_t v5a_len = 0, v5b_len = 0;
+    CHECK(zlaf_encode_pcm_to_v5_buffer(p1.data(), p1.size(), 2, 2, sr, &eopt, &v5a, &v5a_len, nullptr) == ZLAF_OK, "encode v5 A");
+    CHECK(zlaf_encode_pcm_to_v5_buffer(p2.data(), p2.size(), 2, 2, sr, &eopt, &v5b, &v5b_len, nullptr) == ZLAF_OK, "encode v5 B");
+
+    auto fa = tmp / "v5a.7zlaf", fb = tmp / "v5b.7zlaf";
+    { std::ofstream o(fa, std::ios::binary); o.write(reinterpret_cast<char *>(v5a), v5a_len); }
+    { std::ofstream o(fb, std::ios::binary); o.write(reinterpret_cast<char *>(v5b), v5b_len); }
+
+    auto merged = tmp / "merged_v5.7zlaf";
+    std::string sa = fa.string(), sb = fb.string();
+    const char *ins[2] = {sa.c_str(), sb.c_str()};
+    char err[256]{};
+    CHECK(zlaf_album_merge_fast(ins, 2, merged.string().c_str(), nullptr, 1, nullptr, err, sizeof(err)) == ZLAF_OK, "merge v5 fast");
+
+    zlaf_album_probe_t probe{};
+    CHECK(zlaf_album_probe_file(merged.string().c_str(), &probe, err, sizeof(err)) == ZLAF_OK, "probe merged v5 album");
+    CHECK((probe.flags & ZLAF_V6_FLAG_V5_TRACK_FRAMES) != 0, "kFlagV5TrackFrames set");
+    CHECK(probe.artwork_count == 1, "7ZART decoded and deduped to 1 blob");
+    zlaf_album_free_probe(&probe);
+
+    // Check raw extracted artwork is valid PNG/JPEG/WebP (not 7ZART!)
+    uint8_t *art = nullptr; size_t art_len = 0; char mime[64]{};
+    CHECK(zlaf_album_extract_artwork_file(merged.string().c_str(), "art_0", &art, &art_len, mime, sizeof(mime), err, sizeof(err)) == ZLAF_OK, "extract v5 art");
+    CHECK(std::strcmp(mime, "image/png") == 0 || std::strcmp(mime, "image/jpeg") == 0, "extracted art mime is standard PNG/JPEG");
+    zlaf_free_buffer(art);
+
+    // Decode track 1 via V6 reader
+    zlaf_decoded_audio_t d1{};
+    CHECK(zlaf_album_decode_track_to_pcm(merged.string().c_str(), 1, 1, nullptr, &d1, err, sizeof(err)) == ZLAF_OK, "decode wrapped v5 track 1");
+    CHECK(d1.pcm_len == p1.size() && std::memcmp(d1.pcm_data, p1.data(), p1.size()) == 0, "wrapped v5 PCM exact");
+    zlaf_free_decoded_audio(&d1);
+
+    // Unpack verbatim back to standalone v5 files and compare bytes!
+    auto out_dir = tmp / "unpack_v5";
+    uint32_t wcnt = 0;
+    CHECK(zlaf_album_unpack_fast(merged.string().c_str(), out_dir.string().c_str(), nullptr, &wcnt, err, sizeof(err)) == ZLAF_OK, "unpack v5 fast");
+    CHECK(wcnt == 2, "unpacked 2 v5 files");
+    auto u1 = read_all(out_dir / "01 - V5 Song.7zlaf");
+    CHECK(u1.size() == v5a_len && std::memcmp(u1.data(), v5a, v5a_len) == 0, "unpacked v5 frame is byte-identical!");
+
+    zlaf_free_buffer(v5a);
+    zlaf_free_buffer(v5b);
+}
+
+void test_replaygain_and_limiter() {
+    // 1 kHz stereo sine at 0.5 amplitude (-6.02 dBFS) -> ~ -6.71 LUFS, RG gain ~ -11.29 dB
+    const uint32_t sr = 48000;
+    auto pcm = make_sine_pcm(sr, 2, 16, sr, 1000.0, 0.5);
+    zlaf_rg_result_t rg{};
+    CHECK(zlaf_album_rg_analyze_pcm(pcm.data(), pcm.size(), sr, 2, 16, &rg) == ZLAF_OK, "RG analyze");
+    CHECK(std::fabs(rg.integrated_lufs - (-6.71)) < 0.8, "1kHz 0.5 amp stereo LUFS accuracy");
+    CHECK(std::fabs(rg.true_peak_linear - 0.458) < 0.1 || rg.true_peak_linear > 0.4, "true peak reasonable");
+
+    // Limiter check: +18 dB boost must clamp <= -0.3 dBFS (0.96605)
+    std::vector<float> buf(sr * 2);
+    for (uint32_t i = 0; i < sr; ++i) {
+        float s = static_cast<float>(0.5 * std::sin(2.0 * kPi * 1000.0 * i / sr));
+        buf[i * 2] = s;
+        buf[i * 2 + 1] = -s;
+    }
+    CHECK(zlaf_album_rg_apply_limiter_f32(buf.data(), sr, sr, 2, 18.0, -0.3) == ZLAF_OK, "limiter run");
+    float max_abs = 0.0f;
+    for (float x : buf) max_abs = std::max(max_abs, std::fabs(x));
+    CHECK(max_abs <= 0.967f, "limiter strictly enforced -0.3 dBFS ceiling");
+}
+
+void test_rfc9639_flac_synthetic(const std::filesystem::path &tmp) {
+    // Build a minimal valid RFC 9639 FLAC file: STREAMINFO + VORBIS_COMMENT + 1 CONSTANT frame (192 samples, 16-bit, 1ch)
+    std::vector<uint8_t> flac = {'f', 'L', 'a', 'C'};
+    // STREAMINFO (type 0, length 34)
+    flac.push_back(0x00);
+    flac.push_back(0x00); flac.push_back(0x00); flac.push_back(34);
+    flac.insert(flac.end(), {0x00, 0xC0, 0x00, 0xC0}); // min/max block = 192
+    flac.insert(flac.end(), {0, 0, 0, 0, 0, 0});       // min/max frame = 0
+    // sample_rate=44100 (20b), ch-1=0 (3b), bps-1=15 (5b), total_samples=192 (36b)
+    uint64_t pack = (uint64_t(44100) << 44) | (uint64_t(0) << 41) | (uint64_t(15) << 36) | 192ULL;
+    for (int b = 7; b >= 0; --b) flac.push_back(static_cast<uint8_t>((pack >> (b * 8)) & 0xFF));
+    flac.insert(flac.end(), 16, 0); // MD5
+
+    // VORBIS_COMMENT (type 4, is_last=1)
+    std::string vendor = "zlaf";
+    std::string tag = "TITLE=FlacTest";
+    uint32_t vclen = 4 + static_cast<uint32_t>(vendor.size()) + 4 + 4 + static_cast<uint32_t>(tag.size());
+    flac.push_back(0x84);
+    flac.push_back(static_cast<uint8_t>((vclen >> 16) & 0xFF));
+    flac.push_back(static_cast<uint8_t>((vclen >> 8) & 0xFF));
+    flac.push_back(static_cast<uint8_t>(vclen & 0xFF));
+    auto push_le32 = [&](uint32_t x) {
+        flac.push_back(x & 0xFF); flac.push_back((x >> 8) & 0xFF);
+        flac.push_back((x >> 16) & 0xFF); flac.push_back((x >> 24) & 0xFF);
+    };
+    push_le32(static_cast<uint32_t>(vendor.size()));
+    flac.insert(flac.end(), vendor.begin(), vendor.end());
+    push_le32(1);
+    push_le32(static_cast<uint32_t>(tag.size()));
+    flac.insert(flac.end(), tag.begin(), tag.end());
+
+    // Frame header: sync 0xFFF8, bs_code=1 (192), sr_code=0 (from STREAMINFO), ch=0 (mono), bps=0 (from STREAMINFO), frame_num=0
+    size_t fstart = flac.size();
+    flac.push_back(0xFF); flac.push_back(0xF8);
+    flac.push_back(0x10); // bs=1, sr=0
+    flac.push_back(0x00); // ch=0, bps=0, rsv=0
+    flac.push_back(0x00); // UTF-8 frame number 0
+    // CRC-8 poly 0x07
+    uint8_t crc8 = 0;
+    for (size_t i = fstart; i < flac.size(); ++i) {
+        crc8 ^= flac[i];
+        for (int b = 0; b < 8; ++b) crc8 = (crc8 & 0x80) ? static_cast<uint8_t>((crc8 << 1) ^ 0x07) : static_cast<uint8_t>(crc8 << 1);
+    }
+    flac.push_back(crc8);
+    // CONSTANT subframe (type 0, wasted 0): 0x00, value = 0x1234 (BE)
+    flac.push_back(0x00);
+    flac.push_back(0x12);
+    flac.push_back(0x34);
+    // CRC-16 poly 0x8005
+    uint16_t crc16 = 0;
+    for (size_t i = fstart; i < flac.size(); ++i) {
+        crc16 ^= static_cast<uint16_t>(flac[i]) << 8;
+        for (int b = 0; b < 8; ++b) crc16 = (crc16 & 0x8000) ? static_cast<uint16_t>((crc16 << 1) ^ 0x8005) : static_cast<uint16_t>(crc16 << 1);
+    }
+    flac.push_back(static_cast<uint8_t>(crc16 >> 8));
+    flac.push_back(static_cast<uint8_t>(crc16 & 0xFF));
+
+    auto fp = tmp / "synth.flac";
+    { std::ofstream o(fp, std::ios::binary); o.write(reinterpret_cast<char *>(flac.data()), flac.size()); }
+
+    zlaf_decoded_audio_t dec{};
+    char err[256]{};
+    CHECK(zlaf_flac_decode_file_to_pcm(fp.string().c_str(), 10, 50, nullptr, &dec, err, sizeof(err)) == ZLAF_OK, std::string("FLAC decode: ") + err);
+    CHECK(dec.info.num_frames == 50 && dec.pcm_len == 100, "FLAC slice length exact");
+    int16_t s0 = static_cast<int16_t>(dec.pcm_data[0] | (dec.pcm_data[1] << 8));
+    CHECK(s0 == 0x1234, "FLAC constant sample exact");
+    CHECK(dec.info.tags_json && std::string(dec.info.tags_json).find("FlacTest") != std::string::npos, "FLAC Vorbis title preserved");
+    zlaf_free_decoded_audio(&dec);
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    if (argc >= 3 && std::strcmp(argv[1], "--emit-fixture") == 0) {
+        return emit_cross_fixture(std::filesystem::path(argv[2]));
+    }
+
+    auto tmp = std::filesystem::temp_directory_path() / "zlaf_test_album_container";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp, ec);
+    std::filesystem::create_directories(tmp, ec);
+
+    test_crc32();
+    test_json_schema();
+    test_v6_chunk_codec_matrix();
+    test_pack_determinism_dedup_verify_edit(tmp);
+    test_v5_zero_reencode_merge_unpack(tmp);
+    test_replaygain_and_limiter();
+    test_rfc9639_flac_synthetic(tmp);
+
+    std::filesystem::remove_all(tmp, ec);
+    if (g_failures > 0) {
+        std::cerr << "test_album_container: " << g_failures << " FAILED\n";
+        return 1;
+    }
+    std::cout << "test_album_container: ALL TESTS PASSED\n";
+    return 0;
+}

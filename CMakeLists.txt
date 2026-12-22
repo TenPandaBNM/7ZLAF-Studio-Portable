@@ -4,6 +4,8 @@ project(zlaf_c_major VERSION 0.0.6.1 LANGUAGES C CXX)
 option(ZLAF_BUILD_CLI "Build standalone 7zlaf-cli native executable" ON)
 option(ZLAF_BUILD_GUI "Build standalone C++23 7ZLAF-Studio desktop GUI" ON)
 option(ZLAF_BUILD_TESTS "Build native C++23 CTest verification suite" ON)
+option(ZLAF_ENABLE_SANITIZERS "Enable ASan/UBSan on non-MSVC toolchains" OFF)
+option(ZLAF_ENABLE_FUZZING "Build LibFuzzer container parser target (Clang only)" OFF)
 option(ZLAF_USE_SYSTEM_LZMA "Prefer system-installed liblzma before FetchContent" OFF)
 set(ZLAF_STUDIO_UI "auto" CACHE STRING "Desktop Studio UI frontend: auto, slint, qt, or win32")
 set_property(CACHE ZLAF_STUDIO_UI PROPERTY STRINGS auto slint qt win32)
@@ -93,6 +95,12 @@ set(ZLAF_CORE_SOURCES
     src/ctdb_verify.cpp
     src/jni_bridge.cpp
     src/license_notice.cpp
+    src/zlaf_json.cpp
+    src/zlaf_v6_chunk.cpp
+    src/r128_replaygain.cpp
+    src/flac_reader.cpp
+    src/cue_wav_codec.cpp
+    src/zlaf_album_container.cpp
 )
 
 set(ZLAF_PLATFORM_LIBS "")
@@ -413,6 +421,29 @@ if(ZLAF_BUILD_TESTS)
         target_compile_options(test_lib7zlaf PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
     endif()
     add_test(NAME test_lib7zlaf COMMAND test_lib7zlaf)
+
+    add_executable(test_album_container tests/cpp/test_album_container.cpp)
+    target_include_directories(test_album_container PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR})
+    target_link_libraries(test_album_container PRIVATE 7zlaf_static)
+    if(MSVC)
+        target_compile_definitions(test_album_container PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_compile_options(test_album_container PRIVATE /W4 /utf-8 $<$<NOT:$<CONFIG:Debug>>:/O2> /EHsc)
+    else()
+        target_compile_options(test_album_container PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
+        if(ZLAF_ENABLE_SANITIZERS)
+            target_compile_options(test_album_container PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+            target_link_options(test_album_container PRIVATE -fsanitize=address,undefined)
+        endif()
+    endif()
+    add_test(NAME test_album_container COMMAND test_album_container)
+
+    if(ZLAF_ENABLE_FUZZING AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        add_executable(fuzz_container_parser tests/cpp/fuzz_container_parser.cpp)
+        target_include_directories(fuzz_container_parser PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR})
+        target_link_libraries(fuzz_container_parser PRIVATE 7zlaf_static)
+        target_compile_options(fuzz_container_parser PRIVATE -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -O1)
+        target_link_options(fuzz_container_parser PRIVATE -fsanitize=fuzzer,address,undefined)
+    endif()
 
     if(TARGET zlaf_studio_logic AND TARGET zlaf_studio_platform)
         add_executable(test_studio_logic tests/cpp/test_studio_logic.cpp)

@@ -1315,6 +1315,46 @@ ZLAF_API int zlaf_read_media_tags(
     if (raw.size() < 8) return ZLAF_ERR_CORRUPT;
 
     /* Detect container by magic bytes first, then extension */
+    if (std::memcmp(raw.data(), "7ZLAF", 5) == 0 && raw[5] == 6) {
+        zlaf_album_probe_t ap{};
+        int rc = zlaf_album_probe_buffer(raw.data(), raw.size(), &ap, nullptr, 0);
+        if (rc != ZLAF_OK) return rc;
+        out_tags->sample_rate = ap.sample_rate;
+        out_tags->channels = ap.channels;
+        out_tags->bits_per_sample = ap.bit_depth;
+        out_tags->duration_sec = (ap.sample_rate > 0)
+            ? (static_cast<double>(ap.total_samples) / static_cast<double>(ap.sample_rate))
+            : 0.0;
+        copy_str(out_tags->album, sizeof(out_tags->album), ap.album_meta.album);
+        copy_str(out_tags->artist, sizeof(out_tags->artist), ap.album_meta.album_artist);
+        copy_str(out_tags->year, sizeof(out_tags->year), std::string_view(ap.album_meta.release_date).substr(0, 4));
+        copy_str(out_tags->genre, sizeof(out_tags->genre), ap.album_meta.genre);
+        zlaf_album_track_info_t *trs = nullptr;
+        uint32_t tcnt = 0;
+        zlaf_album_artwork_info_t *arts = nullptr;
+        uint32_t acnt = 0;
+        if (zlaf_album_get_tracks_file(utf8_path, &trs, &tcnt, &arts, &acnt, nullptr, nullptr, 0) == ZLAF_OK) {
+            if (tcnt > 0) {
+                if (trs[0].title[0]) copy_str(out_tags->title, sizeof(out_tags->title), trs[0].title);
+                if (!out_tags->artist[0] && trs[0].artist[0]) copy_str(out_tags->artist, sizeof(out_tags->artist), trs[0].artist);
+                copy_str(out_tags->track_number, sizeof(out_tags->track_number), std::to_string(trs[0].index));
+            }
+            if (acnt > 0) {
+                uint8_t *ab = nullptr;
+                size_t al = 0;
+                char mime[64]{};
+                if (zlaf_album_extract_artwork_file(utf8_path, arts[0].id, &ab, &al, mime, sizeof(mime), nullptr, 0) == ZLAF_OK) {
+                    set_artwork(out_tags, ab, al, "Embedded 7ZLAF v6");
+                    std::free(ab);
+                }
+            }
+            std::free(trs);
+            std::free(arts);
+        }
+        zlaf_album_free_probe(&ap);
+        return ZLAF_OK;
+    }
+
     if (std::memcmp(raw.data(), "7ZLAF", 5) == 0 && raw[5] >= 1 && raw[5] <= 5) {
         zlaf_probe_info_t info{};
         int rc = zlaf_probe_buffer(raw.data(), raw.size(), 1, &info);
@@ -1392,6 +1432,35 @@ ZLAF_API int zlaf_write_media_tags(
     bool do_text = (apply_text_tags != 0);
     bool do_art = (apply_artwork != 0);
     bool rm_art = (remove_artwork != 0);
+
+    if (std::memcmp(raw.data(), "7ZLAF\x06", 6) == 0) {
+        zlaf_album_edit_options_t eopts{};
+        zlaf_album_metadata_t am{};
+        zlaf_album_track_info_t tr{};
+        if (do_text && new_tags) {
+            copy_str(am.album, sizeof(am.album), new_tags->album);
+            copy_str(am.album_artist, sizeof(am.album_artist), new_tags->artist);
+            copy_str(am.release_date, sizeof(am.release_date), new_tags->year);
+            copy_str(am.genre, sizeof(am.genre), new_tags->genre);
+            eopts.album_meta_override = &am;
+            eopts.apply_album_meta = 1;
+            if (new_tags->title[0]) {
+                copy_str(tr.title, sizeof(tr.title), new_tags->title);
+                copy_str(tr.artist, sizeof(tr.artist), new_tags->artist);
+                eopts.track_index = 1;
+                eopts.track_meta_override = &tr;
+                eopts.apply_track_meta = 1;
+            }
+        }
+        if (rm_art) {
+            eopts.remove_art_id = "art_0";
+        } else if (do_art && new_tags && new_tags->artwork_data && new_tags->artwork_len > 0) {
+            eopts.new_art_id = "art_0";
+            eopts.new_art_bytes = new_tags->artwork_data;
+            eopts.new_art_len = new_tags->artwork_len;
+        }
+        return zlaf_album_edit_inplace(utf8_path, &eopts, nullptr, 0);
+    }
 
     if (std::memcmp(raw.data(), "7ZLAF\x05", 6) == 0) {
         zlaf::TagMap merged;
