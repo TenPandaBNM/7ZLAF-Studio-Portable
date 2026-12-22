@@ -872,6 +872,9 @@ class ZlafMediaSessionService : MediaSessionService() {
                 val cacheKey = artCacheKey(item)
                 val cachedArt = v6ArtworkCache.get(cacheKey)
                 val version = (decoded.metadata["version"] as? Int) ?: 0
+                val willLoadArtAsync = cachedArt == null && (
+                    inlineEmbedded != null || hasEmbeddedFlag || artFileTag.isNotBlank() || item.artworkUri != null
+                )
                 val meta = TrackMeta(
                     title = title,
                     rawTitle = rawTitle,
@@ -908,7 +911,7 @@ class ZlafMediaSessionService : MediaSessionService() {
                     encoderGeneration = meta.encoderGeneration,
                     encoderBackend = meta.encoderBackend,
                     encoderMode = meta.encoderMode,
-                    artwork = meta.artwork,
+                    artwork = meta.artwork ?: if (willLoadArtAsync) uiState.artwork else null,
                     positionFrames = requestedPositionFrames,
                     durationFrames = slimDecoded.numFrames,
                     sampleRate = slimDecoded.sampleRate,
@@ -955,7 +958,7 @@ class ZlafMediaSessionService : MediaSessionService() {
                 refreshPlayer()
                 publishState()
                 startPrefetch()
-                if (cachedArt == null && (inlineEmbedded != null || hasEmbeddedFlag || artFileTag.isNotBlank() || item.artworkUri != null)) {
+                if (willLoadArtAsync) {
                     serviceScope.launch {
                         try {
                             val existing = v6ArtworkCache.get(cacheKey)
@@ -989,7 +992,14 @@ class ZlafMediaSessionService : MediaSessionService() {
                                             }
                                         }
                                 }
-                                if (rawArt == null || cancellation.get()) return@launch
+                                if (rawArt == null || cancellation.get()) {
+                                    if (!cancellation.get() && uiState.currentIndex == index && uiState.artwork != null) {
+                                        uiState = uiState.copy(artwork = null, hasEmbeddedArtwork = false)
+                                        refreshPlayer()
+                                        publishState()
+                                    }
+                                    return@launch
+                                }
                                 withContext(Dispatchers.Default) {
                                     ArtworkCompactor.compact(rawArt)
                                 }.also { result ->
@@ -1010,6 +1020,11 @@ class ZlafMediaSessionService : MediaSessionService() {
                             throw cancelled
                         } catch (t: Throwable) {
                             Log.w(TAG, "Async artwork extraction failed for ${item.name}", t)
+                            if (!cancellation.get() && uiState.currentIndex == index && uiState.artwork != null) {
+                                uiState = uiState.copy(artwork = null, hasEmbeddedArtwork = false)
+                                refreshPlayer()
+                                publishState()
+                            }
                         }
                     }
                 }

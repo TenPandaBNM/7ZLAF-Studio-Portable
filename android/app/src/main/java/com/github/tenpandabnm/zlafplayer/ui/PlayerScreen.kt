@@ -4,6 +4,19 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -97,10 +110,15 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.VectorPath
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -136,6 +154,17 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 private enum class QueueSheetState { COLLAPSED, SPLIT, EXPANDED }
+
+private fun QueueSheetState.rank(): Int = when (this) {
+    QueueSheetState.COLLAPSED -> 0
+    QueueSheetState.SPLIT -> 1
+    QueueSheetState.EXPANDED -> 2
+}
+
+private data class DecodedArtworkState(
+    val key: Int,
+    val bitmap: ImageBitmap?,
+)
 
 @Composable
 private fun QueueTogglePill(
@@ -254,16 +283,109 @@ fun PlayerScreen(
     }
     val currentTrackStartSample = queueItems.getOrNull(currentIndex)?.startSample ?: 0L
     var queueState by rememberSaveable { mutableStateOf(QueueSheetState.SPLIT) }
+    val bgArgb = MaterialTheme.colorScheme.background.toArgb()
+
+    // Hoist decoded cover, blurred backdrop, and dual-hue states above AnimatedContent so
+    // QueueSheetState layout changes never re-decode or interrupt active dissolve animations.
+    val foregroundArtState by produceState(
+        initialValue = DecodedArtworkState(key = 0, bitmap = null),
+        key1 = artwork,
+    ) {
+        if (artwork == null || artwork.isEmpty()) {
+            value = DecodedArtworkState(key = 0, bitmap = null)
+        } else {
+            val contentKey = artwork.contentHashCode().let { if (it == 0) 1 else it }
+            if (value.key != contentKey) {
+                val decoded = withContext(Dispatchers.Default) {
+                    decodeDownsampledArtwork(artwork, maxDimPx = 640)
+                }
+                value = DecodedArtworkState(key = if (decoded != null) contentKey else 0, bitmap = decoded)
+            }
+        }
+    }
+    val blurredBackdropState by produceState(
+        initialValue = DecodedArtworkState(key = 0, bitmap = null),
+        key1 = artwork,
+        key2 = blurredArtBackground,
+        key3 = Triple(artBlurRadiusPx, bgArgb, isDarkTheme),
+    ) {
+        if (!blurredArtBackground || artwork == null || artwork.isEmpty()) {
+            value = DecodedArtworkState(key = 0, bitmap = null)
+        } else {
+            val compositeKey = java.util.Objects.hash(
+                artwork.contentHashCode(),
+                artBlurRadiusPx,
+                bgArgb,
+                isDarkTheme,
+            ).let { if (it == 0) 1 else it }
+            if (value.key != compositeKey) {
+                val blurred = withContext(Dispatchers.Default) {
+                    ExperimentalVisuals.blurArtworkBytes(
+                        bytes = artwork,
+                        radiusPx = artBlurRadiusPx,
+                        maxSampleDim = 384,
+                        scrimArgb = bgArgb,
+                        scrimTopAlpha = if (isDarkTheme) 0.65f else 0.74f,
+                        scrimBottomAlpha = if (isDarkTheme) 0.78f else 0.83f,
+                    )
+                }
+                value = DecodedArtworkState(key = if (blurred != null) compositeKey else 0, bitmap = blurred)
+            }
+        }
+    }
+    val artDualHues by produceState<DualHuePair?>(
+        initialValue = null,
+        key1 = artwork,
+        key2 = visualizerArtColors,
+        key3 = isDarkTheme,
+    ) {
+        if (!visualizerArtColors || artwork == null || artwork.isEmpty()) {
+            value = null
+        } else {
+            value = withContext(Dispatchers.Default) {
+                ExperimentalVisuals.extractDualHuesFromBytes(artwork, isDarkTheme)
+            }
+        }
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val useTwoPane = maxWidth >= 840.dp || (maxWidth >= 700.dp && maxWidth > maxHeight)
-        if (useTwoPane) {
-            if (queueState == QueueSheetState.COLLAPSED) {
+        AnimatedContent(
+            targetState = useTwoPane to queueState,
+            transitionSpec = {
+                val (initTwoPane, initSheet) = initialState
+                val (targetTwoPane, targetSheet) = targetState
+                if (targetTwoPane != initTwoPane) {
+                    fadeIn(tween(240)) togetherWith fadeOut(tween(180))
+                } else if (targetTwoPane) {
+                    if (targetSheet.rank() > initSheet.rank()) {
+                        (slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { -it / 8 } + fadeIn(tween(220))) togetherWith
+                            fadeOut(tween(180))
+                    } else {
+                        fadeIn(tween(220)) togetherWith
+                            (slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 8 } + fadeOut(tween(180)))
+                    }
+                } else {
+                    if (targetSheet.rank() > initSheet.rank()) {
+                        (slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it / 8 } + fadeIn(tween(240))) togetherWith
+                            (slideOutVertically(tween(260, easing = FastOutSlowInEasing)) { -it / 14 } + fadeOut(tween(180)))
+                    } else {
+                        (slideInVertically(tween(280, easing = FastOutSlowInEasing)) { -it / 14 } + fadeIn(tween(220))) togetherWith
+                            (slideOutVertically(tween(260, easing = FastOutSlowInEasing)) { it / 8 } + fadeOut(tween(180)))
+                    }
+                }.using(SizeTransform(clip = false))
+            },
+            modifier = Modifier.fillMaxSize(),
+            label = "PlayerQueueLayoutTransition",
+        ) { (twoPaneLayout, activeQueueState) ->
+        if (twoPaneLayout) {
+            if (activeQueueState == QueueSheetState.COLLAPSED) {
                 PlayerPanel(
                     title, artist, album, year, genre, encoderGeneration, encoderBackend, encoderMode,
-                    artwork, position, duration, sampleRate, bitDepth, playing, decoding, currentIndex,
+                    position, duration, sampleRate, bitDepth, playing, decoding, currentIndex,
                     loopMode, shuffle, volume, muted, spectrumEnabled, taggableV5, spectrumTap, error,
                     expressiveEnabled, isDarkTheme, activeAlbumSpan, currentTrackStartSample,
+                    foregroundArtState, blurredBackdropState, artDualHues,
                     onPlayPause, onPrevious, onNext, onSeek, onAlbumSeek, onCycleLoop, onToggleShuffle,
                     onVolumeChange, onToggleMute, onOpenSettings, onOpenTagEditor,
                     Modifier.fillMaxSize(),
@@ -273,8 +395,6 @@ fun PlayerScreen(
                     showTopQueueToggle = true,
                     onToggleQueue = { queueState = QueueSheetState.SPLIT },
                     dspBypass = dspBypass,
-                    blurredArtBackground = blurredArtBackground,
-                    artBlurRadiusPx = artBlurRadiusPx,
                     visualizerArtColors = visualizerArtColors,
                 )
             } else {
@@ -306,9 +426,10 @@ fun PlayerScreen(
                     )
                     PlayerPanel(
                         title, artist, album, year, genre, encoderGeneration, encoderBackend, encoderMode,
-                        artwork, position, duration, sampleRate, bitDepth, playing, decoding, currentIndex,
+                        position, duration, sampleRate, bitDepth, playing, decoding, currentIndex,
                         loopMode, shuffle, volume, muted, spectrumEnabled, taggableV5, spectrumTap, error,
                         expressiveEnabled, isDarkTheme, activeAlbumSpan, currentTrackStartSample,
+                        foregroundArtState, blurredBackdropState, artDualHues,
                         onPlayPause, onPrevious, onNext, onSeek, onAlbumSeek, onCycleLoop, onToggleShuffle,
                         onVolumeChange, onToggleMute, onOpenSettings, onOpenTagEditor,
                         Modifier.weight(0.58f).fillMaxHeight(),
@@ -318,20 +439,19 @@ fun PlayerScreen(
                         showTopQueueToggle = false,
                         onToggleQueue = { queueState = QueueSheetState.COLLAPSED },
                         dspBypass = dspBypass,
-                        blurredArtBackground = blurredArtBackground,
-                        artBlurRadiusPx = artBlurRadiusPx,
                         visualizerArtColors = visualizerArtColors,
                     )
                 }
             }
         } else {
-            when (queueState) {
+            when (activeQueueState) {
                 QueueSheetState.COLLAPSED -> {
                     PlayerPanel(
                         title, artist, album, year, genre, encoderGeneration, encoderBackend, encoderMode,
-                        artwork, position, duration, sampleRate, bitDepth, playing, decoding, currentIndex,
+                        position, duration, sampleRate, bitDepth, playing, decoding, currentIndex,
                         loopMode, shuffle, volume, muted, spectrumEnabled, taggableV5, spectrumTap, error,
                         expressiveEnabled, isDarkTheme, activeAlbumSpan, currentTrackStartSample,
+                        foregroundArtState, blurredBackdropState, artDualHues,
                         onPlayPause, onPrevious, onNext, onSeek, onAlbumSeek, onCycleLoop, onToggleShuffle,
                         onVolumeChange, onToggleMute, onOpenSettings, onOpenTagEditor,
                         Modifier.fillMaxSize(),
@@ -341,8 +461,6 @@ fun PlayerScreen(
                         showTopQueueToggle = true,
                         onToggleQueue = { queueState = QueueSheetState.SPLIT },
                         dspBypass = dspBypass,
-                        blurredArtBackground = blurredArtBackground,
-                        artBlurRadiusPx = artBlurRadiusPx,
                         visualizerArtColors = visualizerArtColors,
                     )
                 }
@@ -377,9 +495,10 @@ fun PlayerScreen(
                     Column(Modifier.fillMaxSize()) {
                         PlayerPanel(
                             title, artist, album, year, genre, encoderGeneration, encoderBackend, encoderMode,
-                            artwork, position, duration, sampleRate, bitDepth, playing, decoding, currentIndex,
+                            position, duration, sampleRate, bitDepth, playing, decoding, currentIndex,
                             loopMode, shuffle, volume, muted, spectrumEnabled, taggableV5, spectrumTap, error,
                             expressiveEnabled, isDarkTheme, activeAlbumSpan, currentTrackStartSample,
+                            foregroundArtState, blurredBackdropState, artDualHues,
                             onPlayPause, onPrevious, onNext, onSeek, onAlbumSeek, onCycleLoop, onToggleShuffle,
                             onVolumeChange, onToggleMute, onOpenSettings, onOpenTagEditor,
                             Modifier.fillMaxWidth().weight(0.58f),
@@ -389,8 +508,6 @@ fun PlayerScreen(
                             showTopQueueToggle = true,
                             onToggleQueue = { queueState = QueueSheetState.COLLAPSED },
                             dspBypass = dspBypass,
-                            blurredArtBackground = blurredArtBackground,
-                            artBlurRadiusPx = artBlurRadiusPx,
                             visualizerArtColors = visualizerArtColors,
                         )
                         QueuePanel(
@@ -422,6 +539,7 @@ fun PlayerScreen(
                 }
             }
         }
+        }
     }
 }
 
@@ -436,7 +554,6 @@ private fun PlayerPanel(
     encoderGeneration: String?,
     encoderBackend: String?,
     encoderMode: String?,
-    artwork: ByteArray?,
     position: Int,
     duration: Int,
     sampleRate: Int,
@@ -456,6 +573,9 @@ private fun PlayerPanel(
     isDarkTheme: Boolean,
     albumSpan: AlbumScrubberSpan?,
     currentTrackStartSample: Long,
+    foregroundArtState: DecodedArtworkState,
+    blurredBackdropState: DecodedArtworkState,
+    artDualHues: DualHuePair?,
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
@@ -474,8 +594,6 @@ private fun PlayerPanel(
     showTopQueueToggle: Boolean = true,
     onToggleQueue: () -> Unit = {},
     dspBypass: Boolean = false,
-    blurredArtBackground: Boolean = false,
-    artBlurRadiusPx: Int = 16,
     visualizerArtColors: Boolean = false,
 ) {
     var scrubberMode by remember(albumSpan?.containerKey) { mutableStateOf(ScrubberMode.TRACK) }
@@ -530,42 +648,14 @@ private fun PlayerPanel(
             )
         }
     }
-    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, key1 = artwork) {
-        value = if (artwork == null || artwork.isEmpty()) {
-            null
-        } else {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                decodeDownsampledArtwork(artwork, maxDimPx = 640)
-            }
-        }
-    }
-    val blurredBackdrop by produceState<ImageBitmap?>(
-        initialValue = null,
-        key1 = artwork,
-        key2 = blurredArtBackground,
-        key3 = artBlurRadiusPx,
-    ) {
-        value = if (!blurredArtBackground || artwork == null || artwork.isEmpty()) {
-            null
-        } else {
-            withContext(Dispatchers.Default) {
-                ExperimentalVisuals.blurArtworkBytes(artwork, artBlurRadiusPx)
-            }
-        }
-    }
-    val artDualHues by produceState<DualHuePair?>(
-        initialValue = null,
-        key1 = artwork,
-        key2 = visualizerArtColors,
-        key3 = isDarkTheme,
-    ) {
-        value = if (!visualizerArtColors || artwork == null || artwork.isEmpty()) {
-            null
-        } else {
-            withContext(Dispatchers.Default) {
-                ExperimentalVisuals.extractDualHuesFromBytes(artwork, isDarkTheme)
-            }
-        }
+    val ditherBrush = remember {
+        ShaderBrush(
+            ImageShader(
+                ExperimentalVisuals.createScreenSpaceDitherTile(128),
+                TileMode.Repeated,
+                TileMode.Repeated,
+            ),
+        )
     }
 
     BoxWithConstraints(modifier) {
@@ -584,18 +674,26 @@ private fun PlayerPanel(
         }
 
         Box(Modifier.fillMaxSize()) {
-            if (blurredBackdrop != null) {
-                Image(
-                    bitmap = blurredBackdrop!!,
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                )
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background.copy(alpha = if (isDarkTheme) 0.72f else 0.78f)),
-                )
+            Crossfade(
+                targetState = blurredBackdropState,
+                animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+                modifier = Modifier.fillMaxSize(),
+                label = "BlurredBackdropDissolve",
+            ) { state ->
+                val backdropBmp = state.bitmap
+                if (backdropBmp != null) {
+                    Box(Modifier.fillMaxSize()) {
+                        Image(
+                            bitmap = backdropBmp,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                            filterQuality = FilterQuality.High,
+                        )
+                        // 1:1 physical-pixel monochromatic IGN dither breaks up any 8-bit framebuffer bands.
+                        Box(Modifier.fillMaxSize().background(ditherBrush))
+                    }
+                }
             }
             Column(
                 Modifier
@@ -651,51 +749,60 @@ private fun PlayerPanel(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         border = artBorder,
                     ) {
-                        if (bitmap == null) {
-                            val logo = if (expressiveEnabled || !isDarkTheme) {
-                                val source = ImageVector.vectorResource(R.drawable.player_logo_vector)
-                                val primary = MaterialTheme.colorScheme.primary
-                                val detail = MaterialTheme.colorScheme.onSurface
-                                val vector = remember(source, primary, detail) {
-                                    ImageVector.Builder(
-                                        defaultWidth = source.defaultWidth,
-                                        defaultHeight = source.defaultHeight,
-                                        viewportWidth = source.viewportWidth,
-                                        viewportHeight = source.viewportHeight,
-                                    ).apply {
-                                        source.root.forEach { node ->
-                                            require(node is VectorPath)
-                                            val color = when (node.name) {
-                                                "primary" -> primary
-                                                "detail" -> detail
-                                                else -> error("Unexpected logo path: ${node.name}")
+                        Crossfade(
+                            targetState = foregroundArtState,
+                            animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+                            modifier = Modifier.fillMaxSize(),
+                            label = "ForegroundArtworkDissolve",
+                        ) { artState ->
+                            val artBmp = artState.bitmap
+                            if (artBmp == null) {
+                                val logo = if (expressiveEnabled || !isDarkTheme) {
+                                    val source = ImageVector.vectorResource(R.drawable.player_logo_vector)
+                                    val primary = MaterialTheme.colorScheme.primary
+                                    val detail = MaterialTheme.colorScheme.onSurface
+                                    val vector = remember(source, primary, detail) {
+                                        ImageVector.Builder(
+                                            defaultWidth = source.defaultWidth,
+                                            defaultHeight = source.defaultHeight,
+                                            viewportWidth = source.viewportWidth,
+                                            viewportHeight = source.viewportHeight,
+                                        ).apply {
+                                            source.root.forEach { node ->
+                                                require(node is VectorPath)
+                                                val color = when (node.name) {
+                                                    "primary" -> primary
+                                                    "detail" -> detail
+                                                    else -> error("Unexpected logo path: ${node.name}")
+                                                }
+                                                addPath(
+                                                    pathData = node.pathData,
+                                                    pathFillType = node.pathFillType,
+                                                    fill = SolidColor(color),
+                                                    fillAlpha = node.fillAlpha,
+                                                )
                                             }
-                                            addPath(
-                                                pathData = node.pathData,
-                                                pathFillType = node.pathFillType,
-                                                fill = SolidColor(color),
-                                                fillAlpha = node.fillAlpha,
-                                            )
-                                        }
-                                    }.build()
+                                        }.build()
+                                    }
+                                    rememberVectorPainter(vector)
+                                } else {
+                                    painterResource(R.drawable.player_logo)
                                 }
-                                rememberVectorPainter(vector)
+                                Image(
+                                    painter = logo,
+                                    contentDescription = "7ZLAF logo",
+                                    modifier = Modifier.fillMaxSize().padding(4.dp),
+                                    contentScale = ContentScale.Fit,
+                                )
                             } else {
-                                painterResource(R.drawable.player_logo)
+                                Image(
+                                    bitmap = artBmp,
+                                    contentDescription = "Album artwork",
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop,
+                                    filterQuality = FilterQuality.Medium,
+                                )
                             }
-                            Image(
-                                painter = logo,
-                                contentDescription = "7ZLAF logo",
-                                modifier = Modifier.fillMaxSize().padding(4.dp),
-                                contentScale = ContentScale.Fit,
-                            )
-                        } else {
-                            Image(
-                                bitmap = bitmap!!,
-                                contentDescription = "Album artwork",
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop,
-                            )
                         }
                     }
                 }
@@ -951,6 +1058,18 @@ private fun SpectrumBars(
     val frameTick = remember { mutableIntStateOf(0) }
     val color = MaterialTheme.colorScheme.primary
     val track = MaterialTheme.colorScheme.surfaceVariant
+    val targetLowColor = dualHues?.let { Color(it.lowArgb) } ?: color
+    val targetHighColor = dualHues?.let { Color(it.highArgb) } ?: color
+    val animLowColor by animateColorAsState(
+        targetValue = targetLowColor,
+        animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+        label = "SpectrumLowHue",
+    )
+    val animHighColor by animateColorAsState(
+        targetValue = targetHighColor,
+        animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+        label = "SpectrumHighHue",
+    )
     LaunchedEffect(playing, sampleRate, analyzer) {
         var lastFrameNs = 0L
         while (true) {
@@ -976,9 +1095,17 @@ private fun SpectrumBars(
         val barWidth = size.width / (SpectrumAnalyzer.BANDS * 1.6f)
         val gap = barWidth * 0.6f
         val barCorner = CornerRadius(4f, 4f)
+        val denom = (SpectrumAnalyzer.BANDS - 1).coerceAtLeast(1).toFloat()
         var x = 0f
         for (i in levels.indices) {
             val h = size.height * levels[i].coerceIn(0f, 1f)
+            val t = (i.toFloat() / denom).coerceIn(0f, 1f)
+            val barColor = Color(
+                red = animLowColor.red + (animHighColor.red - animLowColor.red) * t,
+                green = animLowColor.green + (animHighColor.green - animLowColor.green) * t,
+                blue = animLowColor.blue + (animHighColor.blue - animLowColor.blue) * t,
+                alpha = 1f,
+            )
             drawRoundRect(
                 color = track,
                 topLeft = Offset(x, 0f),
@@ -986,15 +1113,7 @@ private fun SpectrumBars(
                 cornerRadius = barCorner,
             )
             drawRoundRect(
-                color = if (dualHues != null) {
-                    ExperimentalVisuals.interpolateArgb(
-                        dualHues.lowArgb,
-                        dualHues.highArgb,
-                        i.toFloat() / (SpectrumAnalyzer.BANDS - 1).coerceAtLeast(1).toFloat(),
-                    )
-                } else {
-                    color
-                },
+                color = barColor,
                 topLeft = Offset(x, size.height - h),
                 size = Size(barWidth, h),
                 cornerRadius = barCorner,

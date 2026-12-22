@@ -125,4 +125,66 @@ class DeveloperOptionsTest {
         StudioDiagnosticsLog.clear()
         assertEquals("", StudioDiagnosticsLog.snapshotText())
     }
+
+    @Test
+    fun floatBlurWithScrimAndDitherEliminatesQuantizationStaircase() {
+        val w = 128
+        val h = 128
+        val gradient = IntArray(w * h) { i ->
+            val y = i / w
+            val shade = ((y * 255) / (h - 1)).coerceIn(0, 255)
+            0xFF000000.toInt() or (shade shl 16) or (shade shl 8) or shade
+        }
+        val blurred = ExperimentalVisuals.blurArgbSeparable(
+            pixels = gradient,
+            width = w,
+            height = h,
+            radius = 14,
+            passes = 4,
+            scrimArgb = 0xFF000000.toInt(),
+            scrimTopAlpha = 0.65f,
+            scrimBottomAlpha = 0.78f,
+            ditherAmplitude = 0.95f,
+        )
+        assertEquals(w * h, blurred.size)
+
+        val rowAverages = DoubleArray(h) { y ->
+            var sum = 0L
+            for (x in 0 until w) {
+                val c = blurred[y * w + x]
+                assertEquals(0xFF, c ushr 24)
+                sum += (c ushr 16) and 0xFF
+            }
+            sum.toDouble() / w.toDouble()
+        }
+        // Assert smooth monotonic upward trend from dark top to bright-scrimmed bottom.
+        assertTrue("Expected bottom average > top average", rowAverages.last() > rowAverages.first() + 30.0)
+        for (y in 4 until h - 4 step 8) {
+            assertTrue(
+                "Expected monotonic gradient trend at y=$y (${rowAverages[y]} -> ${rowAverages[y + 4]})",
+                rowAverages[y + 4] >= rowAverages[y] - 0.5,
+            )
+        }
+        val distinctLevels = blurred.map { (it ushr 16) and 0xFF }.toSet().size
+        assertTrue("Expected > 35 distinct luminance levels without staircase, got $distinctLevels", distinctLevels > 35)
+    }
+
+    @Test
+    fun settingsPageDepthOrdersRootCategoryAndNestedSubpages() {
+        assertEquals(0, settingsPageDepth(SettingsPage.ROOT, SettingsPage.ROOT))
+        assertEquals(1, settingsPageDepth(SettingsPage.ABOUT, SettingsPage.ROOT))
+        assertEquals(1, settingsPageDepth(SettingsPage.APPEARANCE, SettingsPage.ROOT))
+        assertEquals(2, settingsPageDepth(SettingsPage.LICENSES, SettingsPage.ABOUT))
+        assertEquals(2, settingsPageDepth(SettingsPage.CHANGELOG, SettingsPage.ABOUT))
+        assertEquals(2, settingsPageDepth(SettingsPage.DEVELOPER, SettingsPage.ABOUT))
+        assertEquals(1, settingsPageDepth(SettingsPage.DEVELOPER, SettingsPage.ROOT))
+        assertTrue(
+            settingsPageDepth(SettingsPage.ROOT, SettingsPage.ROOT) <
+                settingsPageDepth(SettingsPage.ABOUT, SettingsPage.ROOT),
+        )
+        assertTrue(
+            settingsPageDepth(SettingsPage.ABOUT, SettingsPage.ROOT) <
+                settingsPageDepth(SettingsPage.LICENSES, SettingsPage.ABOUT),
+        )
+    }
 }

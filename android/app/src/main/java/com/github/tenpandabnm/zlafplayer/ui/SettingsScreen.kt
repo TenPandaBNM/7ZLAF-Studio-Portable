@@ -4,6 +4,16 @@ import android.os.Build
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -98,7 +108,7 @@ import com.github.tenpandabnm.zlafplayer.player.ReplayGainMode
 import com.github.tenpandabnm.zlafplayer.player.StudioDiagnosticsLog
 import com.github.tenpandabnm.zlafplayer.queue.LoopMode
 
-private enum class SettingsPage {
+internal enum class SettingsPage {
     ROOT,
     APPEARANCE,
     PLAYBACK,
@@ -108,6 +118,14 @@ private enum class SettingsPage {
     CHANGELOG,
     LICENSES,
     DEVELOPER,
+}
+
+internal fun settingsPageDepth(page: SettingsPage, subpageParent: SettingsPage): Int = when (page) {
+    SettingsPage.ROOT -> 0
+    SettingsPage.CHANGELOG,
+    SettingsPage.LICENSES,
+    SettingsPage.DEVELOPER -> if (subpageParent == SettingsPage.ABOUT) 2 else 1
+    else -> 1
 }
 
 internal class VersionTapUnlocker(
@@ -301,17 +319,24 @@ fun SettingsScreen(
                         }
                     }
                     Spacer(Modifier.width(14.dp))
-                    Text(
-                        text = pageTitle,
-                        color = if (coloredBar) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onBackground,
-                        style = if (page == SettingsPage.ROOT) {
-                            MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
-                        } else {
-                            MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Crossfade(
+                        targetState = pageTitle,
+                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                        modifier = Modifier.weight(1f),
+                        label = "SettingsTitleCrossfade",
+                    ) { animatedTitle ->
+                        Text(
+                            text = animatedTitle,
+                            color = if (coloredBar) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onBackground,
+                            style = if (animatedTitle == "Settings") {
+                                MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                            } else {
+                                MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 if (metrics.hasSharpHoloRule) {
                     Box(
@@ -324,7 +349,23 @@ fun SettingsScreen(
             }
         }
 
-        when (page) {
+        AnimatedContent(
+            targetState = page,
+            transitionSpec = {
+                val targetDepth = settingsPageDepth(targetState, subpageParent)
+                val initialDepth = settingsPageDepth(initialState, subpageParent)
+                if (targetDepth >= initialDepth) {
+                    (slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { it / 5 } + fadeIn(tween(220))) togetherWith
+                        (slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 9 } + fadeOut(tween(180)))
+                } else {
+                    (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 9 } + fadeIn(tween(200))) togetherWith
+                        (slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 5 } + fadeOut(tween(180)))
+                }.using(SizeTransform(clip = false))
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            label = "SettingsSubpageTransition",
+        ) { activePage ->
+        when (activePage) {
             SettingsPage.ROOT -> {
                 val loopLabel = loopMode.name.lowercase().replaceFirstChar { it.uppercase() }
                 val activeToneLabel = when {
@@ -1396,6 +1437,7 @@ fun SettingsScreen(
                     Spacer(Modifier.height(20.dp))
                 }
             }
+        }
         }
     }
 }

@@ -15,6 +15,17 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -323,8 +334,30 @@ class MainActivity : ComponentActivity() {
                 }
                 CompositionLocalProvider(LocalDensity provides scaledDensity) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    when {
-                        showSettings -> SettingsScreen(
+                    AnimatedContent(
+                        targetState = showSettings,
+                        transitionSpec = {
+                            val enterMs = if (expressiveMotion) 320 else 240
+                            val exitMs = if (expressiveMotion) 260 else 200
+                            if (targetState) {
+                                (slideInHorizontally(tween(enterMs, easing = FastOutSlowInEasing)) { it / 5 } +
+                                    fadeIn(tween(enterMs))) togetherWith
+                                    (slideOutHorizontally(tween(exitMs, easing = FastOutSlowInEasing)) { -it / 10 } +
+                                        scaleOut(targetScale = 0.96f, animationSpec = tween(exitMs)) +
+                                        fadeOut(tween(exitMs)))
+                            } else {
+                                (slideInHorizontally(tween(enterMs, easing = FastOutSlowInEasing)) { -it / 10 } +
+                                    scaleIn(initialScale = 0.96f, animationSpec = tween(enterMs)) +
+                                    fadeIn(tween(enterMs))) togetherWith
+                                    (slideOutHorizontally(tween(exitMs, easing = FastOutSlowInEasing)) { it / 5 } +
+                                        fadeOut(tween(exitMs)))
+                            }.using(SizeTransform(clip = false))
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        label = "PlayerSettingsTransition",
+                    ) { isSettings ->
+                        when {
+                            isSettings -> SettingsScreen(
                             designScheme = designSchemePref,
                             themeMode = themeModePref,
                             resolvedIsDark = resolvedDark,
@@ -520,6 +553,7 @@ class MainActivity : ComponentActivity() {
                             onAlbumSeek = { qIdx, frame -> playerService?.seekToQueueItem(qIdx, frame) },
                             onSelect = { playerService?.playAt(it) },
                         )
+                        }
                     }
                     if (showTagEditorState && playback.currentIndex in queue.indices && playback.taggableV5 && !playback.loading) {
                         val targetIndex = playback.currentIndex
