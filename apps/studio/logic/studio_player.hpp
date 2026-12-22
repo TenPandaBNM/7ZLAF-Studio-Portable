@@ -1,5 +1,6 @@
 #pragma once
 
+#include "logic/studio_album.hpp"
 #include "logic/studio_dispatcher.hpp"
 #include "logic/studio_encoder_log.hpp"
 #include "logic/studio_settings.hpp"
@@ -7,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -17,6 +19,20 @@
 #include <vector>
 
 namespace zlaf::studio {
+
+/**
+ * Audible boundary notification queued by the 7ZLAF\x06 gapless streaming feeder when
+ * crossing from virtual track `k` to `k+1` without closing or flushing `zlaf_audio_stream_t`.
+ */
+struct TrackBoundaryEvent {
+    uint64_t boundary_stream_frame = 0;
+    int queue_index = -1;
+    QueueItem item;
+    TrackMetadataInfo meta;
+    uint64_t container_start_sample = 0;
+    uint64_t container_end_sample = 0;
+    bool is_loop_wrap = false;
+};
 
 struct PlayerCallbacks {
     std::function<void()> on_changed;
@@ -39,6 +55,7 @@ public:
     PlayerController &operator=(const PlayerController &) = delete;
 
     void set_callbacks(PlayerCallbacks callbacks);
+    void bind_settings_store(SettingsStore *store);
 
     /* Cooperative std::jthread JobRunner */
     bool has_job(std::string_view name) const;
@@ -63,21 +80,30 @@ public:
     void stop();
     void skip(int delta);
     void seek_seconds(int seconds);
+    void seek_album_normalized(float norm_01);
+    void jump_to_album_track(uint32_t track_vec_idx);
     void set_volume_percent(int pct);
     void toggle_shuffle();
     void cycle_loop_mode();
 
-    /* Output routing, 10-band EQ & CD options */
+    /* Output routing, 10-band EQ, ReplayGain 2.0 & CD options */
     void set_output_routing(std::string_view device_key, std::string_view device_label, bool exclusive);
     void set_equalizer(bool enabled, const std::array<int, 10> &gains_db);
+    void set_replaygain_options(std::string_view mode /* off|auto|track|album */, bool limiter_enabled);
     void set_cd_playback_options(bool use_c2, bool dsp_bypass);
 
     bool uses_cd_device(std::string_view device) const;
     void release_cd_device(std::string_view device);
     void queue_changed();
 
-    /** UI timer hook (~100 ms): checks EOF auto-advance and hardware stream errors on the UI thread. */
+    /** UI timer hook (~100 ms): checks audible gapless boundaries, EOF auto-advance, and hardware stream errors. */
     void poll_playback_tick();
+
+    /**
+     * Drain any queued gapless `TrackBoundaryEvent`s whose `boundary_stream_frame` has been
+     * reached by `get_audible_frame_position()`. Returns the number of track transitions fired.
+     */
+    int poll_audible_track_changes();
 
     /**
      * 60 FPS spectrum sampler hook (~16 ms, called ONLY when Playing & visible):
@@ -93,6 +119,14 @@ public:
      * played_frames_ for visualiser FFT/waveform selection (#54).
      */
     uint64_t get_audible_frame_position() const noexcept;
+
+    /** Container-wide audible sample index `[0 .. container_total_samples]` for `Track | Album` scrubber. */
+    uint64_t audible_container_sample() const noexcept;
+    uint64_t container_total_samples() const noexcept;
+    double album_position_seconds() const noexcept;
+    double album_duration_seconds() const noexcept;
+    bool is_playing_album_container() const noexcept;
+    std::vector<AlbumMarker> current_album_markers() const;
 
     const AtomicSpectrumSnapshot &spectrum_snapshot() const noexcept { return spectrum_snapshot_; }
     void set_spectrum_visualizer_wanted(bool wanted) noexcept { spectrum_wanted_.store(wanted); }
@@ -121,6 +155,8 @@ public:
     bool exclusive_enabled() const;
     bool eq_enabled() const;
     std::array<int, 10> eq_gains_db() const;
+    std::string replaygain_mode() const;
+    bool true_peak_limiter_enabled() const;
     bool cd_dsp_bypass() const;
     bool cd_use_c2() const;
     std::string selected_device_key() const;
@@ -128,10 +164,25 @@ public:
 
 private:
     struct PrimedCdStream;
+    struct V6SeekCommand;
     struct JobHandle;
 
     void stop_playback_stream();
     bool start_pcm_stream(const QueueItem &item, const TrackMetadataInfo &meta, std::vector<uint8_t> &&pcm);
+    bool start_v6_container_stream(
+        int queue_index,
+        const QueueItem &item,
+        const TrackMetadataInfo &meta,
+        std::shared_ptr<const ContainerHandle> container,
+        uint64_t initial_container_sample
+    );
+    bool perform_in_stream_v6_seek(
+        int new_queue_index,
+        const QueueItem &new_item,
+        const TrackMetadataInfo &new_meta,
+        uint64_t target_container_sample,
+        bool emit_loaded_if_track_changed
+    );
     bool start_primed_cd_stream(
         const QueueItem &item,
         PrimedCdStream &primed,
@@ -139,6 +190,15 @@ private:
         std::string &err_out
     );
     int choose_next_index(int delta, bool auto_advance) const;
+    int choose_next_index_from_snapshot(
+        const std::vector<QueueItem> &items,
+        int base_index,
+        int delta,
+        bool auto_advance,
+        bool shuf,
+        std::string_view lmode
+    ) const;
+    void sync_queue_snapshot();
     void reap_finished_jobs_unlocked();
 
     void emit_changed();
@@ -148,6 +208,7 @@ private:
 
     AudioQueue *queue_ = nullptr;
     UiDispatcher *dispatcher_ = nullptr;
+    SettingsStore *settings_store_ = nullptr;
     UiLifetimeToken lifetime_;
     PlayerCallbacks callbacks_{};
     EncoderLogBuffer encoder_log_{};
@@ -190,6 +251,19 @@ private:
     std::jthread feeder_thread_;
     std::string claimed_cd_device_;
 
+    bool is_v6_stream_ = false;
+    std::shared_ptr<const ContainerHandle> active_v6_container_;
+    std::atomic<uint64_t> active_track_stream_start_frame_{0};
+    std::atomic<uint64_t> active_track_container_start_sample_{0};
+    std::atomic<uint64_t> active_track_container_end_sample_{0};
+
+    mutable std::mutex queue_snap_mutex_;
+    std::vector<QueueItem> queue_snapshot_;
+
+    mutable std::mutex boundary_mutex_;
+    std::deque<TrackBoundaryEvent> pending_boundaries_;
+    std::shared_ptr<V6SeekCommand> pending_v6_seek_;
+
     std::atomic<bool> spectrum_wanted_{false};
     std::vector<float> spectrum_scratch_;
     std::array<int, 15> last_spectrum_levels_{};
@@ -213,6 +287,8 @@ private:
     bool exclusive_ = false;
     bool eq_enabled_ = true;
     std::array<int, 10> eq_gains_db_{};
+    std::string replaygain_mode_ = "off";
+    bool true_peak_limiter_ = true;
     bool cd_use_c2_ = false;
     bool cd_dsp_bypass_ = true;
     double volume_ = 0.70;

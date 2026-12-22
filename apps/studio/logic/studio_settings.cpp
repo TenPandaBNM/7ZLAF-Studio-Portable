@@ -517,6 +517,30 @@ void SettingsStore::set_window_geometry(const WindowGeometry &geom) {
     values_["window/maximized"] = JsonValue(geom.maximized);
 }
 
+std::string normalize_replaygain_mode(std::string_view raw) {
+    const std::string m = ascii_to_lower(trim_ascii(raw));
+    if (m == "auto" || m == "track" || m == "album" || m == "off") {
+        return m;
+    }
+    return "off";
+}
+
+std::string SettingsStore::get_replaygain_mode(std::string_view fallback) const {
+    return normalize_replaygain_mode(get_string("audio/replaygain_mode", normalize_replaygain_mode(fallback)));
+}
+
+void SettingsStore::set_replaygain_mode(std::string_view mode) {
+    set_string("audio/replaygain_mode", normalize_replaygain_mode(mode));
+}
+
+bool SettingsStore::get_true_peak_limiter(bool fallback) const {
+    return get_bool("audio/true_peak_limiter", fallback);
+}
+
+void SettingsStore::set_true_peak_limiter(bool enabled) {
+    set_bool("audio/true_peak_limiter", enabled);
+}
+
 void SettingsStore::apply_qt_raw_key_value_unlocked(const std::string &key, const std::string &raw_val) {
     if (key.empty()) return;
     WindowGeometry rect_geom;

@@ -1,4 +1,5 @@
 #include "logic/studio_track_readout.hpp"
+#include "logic/studio_album.hpp"
 #include "logic/studio_json.hpp"
 
 #include <algorithm>
@@ -886,14 +887,26 @@ std::string QueueItem::identity() const {
     if (is_cd_track) {
         return "cd:" + normalize_optical_device_id(cd_device) + ":" + disc_signature + ":" + std::to_string(track_number);
     }
-    std::error_code ec;
-    const auto abs = std::filesystem::absolute(u8_to_path(file_path), ec);
-    const std::string s = path_to_u8(ec ? u8_to_path(file_path) : abs.lexically_normal());
-#ifdef _WIN32
-    return ascii_to_lower(s);
-#else
-    return s;
-#endif
+    std::string base;
+    if (album_container && !album_container->canonical_path.empty()) {
+        base = album_container->canonical_path;
+    } else {
+        base = canonical_container_key(file_path);
+    }
+    if (is_album_track && track_number > 0) {
+        return base + "#track=" + std::to_string(track_number);
+    }
+    return base;
+}
+
+std::string QueueItem::playlist_uri() const {
+    if (is_cd_track) {
+        return identity();
+    }
+    if (is_album_track && track_number > 0) {
+        return format_track_uri(file_path, static_cast<uint32_t>(track_number));
+    }
+    return file_path;
 }
 
 std::string QueueItem::display_name() const {
@@ -902,6 +915,29 @@ std::string QueueItem::display_name() const {
         std::snprintf(num_buf, sizeof(num_buf), "%02d", track_number);
         const std::string t = trim_ascii(title).empty() ? ("Track " + std::string(num_buf)) : trim_ascii(title);
         return "[CD " + cd_device + "] " + num_buf + " - " + t;
+    }
+    if (unresolved) {
+        const char *tag = "[Missing] ";
+        if (unresolved_reason == UnresolvedReason::CorruptFile) tag = "[Corrupt] ";
+        else if (unresolved_reason == UnresolvedReason::TrackMissing) tag = "[Track Missing] ";
+        if (is_album_track && track_number > 0) {
+            char num_buf[16]{};
+            std::snprintf(num_buf, sizeof(num_buf), "%02d", track_number);
+            const std::string t = trim_ascii(title).empty()
+                                      ? (path_to_u8(u8_to_path(file_path).filename()) + "#track=" + std::to_string(track_number))
+                                      : (std::string(num_buf) + " - " + trim_ascii(title));
+            return std::string(tag) + t;
+        }
+        const std::string t = trim_ascii(title).empty()
+                                  ? path_to_u8(u8_to_path(file_path).filename())
+                                  : trim_ascii(title);
+        return std::string(tag) + t;
+    }
+    if (is_album_track) {
+        char num_buf[16]{};
+        std::snprintf(num_buf, sizeof(num_buf), "%02d", std::max(1, track_number));
+        const std::string t = trim_ascii(title).empty() ? ("Track " + std::string(num_buf)) : trim_ascii(title);
+        return std::string(num_buf) + " - " + t;
     }
     return path_to_u8(u8_to_path(file_path).filename());
 }
@@ -913,21 +949,87 @@ std::string QueueItem::tooltip_text() const {
     }
     std::error_code ec;
     const auto abs = std::filesystem::absolute(u8_to_path(file_path), ec);
-    return path_to_native_u8(ec ? u8_to_path(file_path) : abs.lexically_normal());
+    std::string tip = path_to_native_u8(ec ? u8_to_path(file_path) : abs.lexically_normal());
+    if (is_album_track && track_number > 0) {
+        tip += " \xE2\x80\x94 Track " + std::to_string(track_number);
+        if (!trim_ascii(title).empty()) {
+            tip += " (" + trim_ascii(title) + ")";
+        }
+    }
+    if (unresolved) {
+        tip += " [" + std::string(unresolved_reason_label(unresolved_reason));
+        if (!unresolved_detail.empty()) {
+            tip += ": " + unresolved_detail;
+        }
+        tip += "]";
+    }
+    return tip;
 }
 
 int AudioQueue::add_files(const std::vector<std::string> &paths) {
     int added = 0;
     std::error_code ec;
+    std::map<std::string, std::shared_ptr<const ContainerHandle>> v6_cache;
+
     for (const auto &raw : paths) {
-        const auto p = u8_to_path(raw);
-        if (!std::filesystem::exists(p, ec) || ec) continue;
+        const ParsedTrackUri parsed = parse_track_uri(trim_ascii(raw));
+        if (parsed.file_path.empty()) continue;
+
+        const auto p = u8_to_path(parsed.file_path);
+        if (!std::filesystem::exists(p, ec) || ec) {
+            ec.clear();
+            continue;
+        }
         if (!is_queueable_file(p)) continue;
-        if (!is_supported_audio_extension(raw)) continue;
+        if (!is_supported_audio_extension(parsed.file_path)) continue;
+
         const auto abs = std::filesystem::absolute(p, ec);
+        const std::string norm_u8 = path_to_u8((ec ? p : abs).lexically_normal());
+        ec.clear();
+
+        if (zlaf_album_is_v6_file(norm_u8.c_str()) != 0) {
+            const std::string ckey = canonical_container_key(norm_u8);
+            std::shared_ptr<const ContainerHandle> handle;
+            auto it = v6_cache.find(ckey);
+            if (it != v6_cache.end()) {
+                handle = it->second;
+            } else {
+                handle = load_container_handle(norm_u8);
+                v6_cache.emplace(ckey, handle);
+            }
+            if (!handle || handle->tracks.empty()) {
+                continue;
+            }
+
+            if (parsed.track_number.has_value()) {
+                const int vec_idx = handle->find_track_vec_index_by_number(*parsed.track_number);
+                if (vec_idx < 0) continue;
+                QueueItem qi = build_container_queue_item(handle, static_cast<uint32_t>(vec_idx), true);
+                if (index_of_identity(qi.identity()) >= 0) continue;
+                items.push_back(std::move(qi));
+                ++added;
+            } else if (handle->probe.is_album != 0 || handle->tracks.size() > 1) {
+                for (uint32_t vi = 0; vi < static_cast<uint32_t>(handle->tracks.size()); ++vi) {
+                    QueueItem qi = build_container_queue_item(handle, vi, true);
+                    if (index_of_identity(qi.identity()) >= 0) continue;
+                    items.push_back(std::move(qi));
+                    ++added;
+                }
+            } else {
+                QueueItem qi = build_container_queue_item(handle, 0u, false);
+                if (index_of_identity(qi.identity()) >= 0) continue;
+                items.push_back(std::move(qi));
+                ++added;
+            }
+            continue;
+        }
+
+        if (parsed.track_number.has_value() && *parsed.track_number != 1u) {
+            continue;
+        }
         QueueItem item;
         item.is_cd_track = false;
-        item.file_path = path_to_u8(ec ? p : abs.lexically_normal());
+        item.file_path = norm_u8;
         if (index_of_identity(item.identity()) >= 0) continue;
         items.push_back(std::move(item));
         ++added;
@@ -1066,11 +1168,197 @@ void AudioQueue::remove_rows(std::vector<int> rows) {
     }
 }
 
+bool AudioQueue::reorder_row(int from_index, int to_index) {
+    const int n = static_cast<int>(items.size());
+    if (from_index < 0 || from_index >= n || to_index < 0 || to_index >= n) {
+        return false;
+    }
+    if (from_index < to_index) {
+        std::rotate(items.begin() + from_index, items.begin() + from_index + 1, items.begin() + to_index + 1);
+    } else if (to_index < from_index) {
+        std::rotate(items.begin() + to_index, items.begin() + from_index, items.begin() + from_index + 1);
+    }
+    return true;
+}
+
 int AudioQueue::index_of_identity(const std::string &id) const {
     for (size_t i = 0; i < items.size(); ++i) {
         if (items[i].identity() == id) return static_cast<int>(i);
     }
     return -1;
+}
+
+int AudioQueue::hot_swap_container_handle(
+    std::string_view canonical_or_raw_path,
+    std::shared_ptr<const ContainerHandle> new_handle
+) {
+    if (!new_handle) return 0;
+    const std::string target_key = trim_ascii(canonical_or_raw_path).empty()
+                                       ? new_handle->canonical_path
+                                       : canonical_container_key(canonical_or_raw_path);
+    if (target_key.empty()) return 0;
+
+    int updated = 0;
+    for (auto &it : items) {
+        if (it.is_cd_track) continue;
+        const bool match =
+            (it.album_container && it.album_container->canonical_path == target_key) ||
+            (!it.file_path.empty() && canonical_container_key(it.file_path) == target_key);
+        if (!match) continue;
+
+        int vec_idx = -1;
+        if (it.track_number > 0) {
+            vec_idx = new_handle->find_track_vec_index_by_number(static_cast<uint32_t>(it.track_number));
+        }
+        if (vec_idx < 0 && it.album_track_vec_index < new_handle->tracks.size()) {
+            vec_idx = static_cast<int>(it.album_track_vec_index);
+        }
+
+        if (vec_idx >= 0) {
+            const bool keep_virtual = it.is_album_track ||
+                                      new_handle->probe.is_album != 0 ||
+                                      new_handle->tracks.size() > 1;
+            const bool had_eager_art = !it.art_bytes.empty();
+            QueueItem refreshed = build_container_queue_item(
+                new_handle, static_cast<uint32_t>(vec_idx), keep_virtual
+            );
+            if (had_eager_art && !refreshed.art_id.empty()) {
+                refreshed.art_bytes = new_handle->get_artwork_bytes(refreshed.art_id);
+            }
+            it = std::move(refreshed);
+        } else {
+            it.file_path = new_handle->file_path;
+            it.album_container.reset();
+            it.unresolved = true;
+            it.unresolved_reason = UnresolvedReason::TrackMissing;
+            it.unresolved_detail = "Track " + std::to_string(it.track_number) +
+                                   " no longer exists in updated container";
+        }
+        ++updated;
+    }
+    return updated;
+}
+
+int AudioQueue::relink_unresolved_container(
+    int row_index,
+    std::string_view new_file_path,
+    std::string *error_out
+) {
+    if (error_out) error_out->clear();
+    if (row_index < 0 || row_index >= static_cast<int>(items.size())) {
+        if (error_out) *error_out = "Queue row index out of range";
+        return 0;
+    }
+    const QueueItem &seed = items[static_cast<size_t>(row_index)];
+    if (!seed.unresolved) {
+        if (error_out) *error_out = "Selected queue row is already resolved";
+        return 0;
+    }
+
+    const ParsedTrackUri new_parsed = parse_track_uri(trim_ascii(new_file_path));
+    if (new_parsed.file_path.empty()) {
+        if (error_out) *error_out = "New file path is empty";
+        return 0;
+    }
+    std::error_code ec;
+    const auto new_p = u8_to_path(new_parsed.file_path);
+    if (!std::filesystem::exists(new_p, ec) || ec || !is_queueable_file(new_p)) {
+        if (error_out) *error_out = "Replacement audio file does not exist";
+        return 0;
+    }
+    const auto abs_new = std::filesystem::absolute(new_p, ec);
+    const std::string norm_new_u8 = path_to_u8((ec ? new_p : abs_new).lexically_normal());
+    ec.clear();
+
+    const std::string old_key = canonical_container_key(seed.file_path);
+    const std::string old_raw = seed.file_path;
+
+    if (zlaf_album_is_v6_file(norm_new_u8.c_str()) != 0) {
+        auto handle = load_container_handle(norm_new_u8, error_out);
+        if (!handle) {
+            return 0;
+        }
+        int restored = 0;
+        for (size_t i = 0; i < items.size(); ++i) {
+            auto &it = items[i];
+            if (!it.unresolved) continue;
+            const bool same_origin =
+                (static_cast<int>(i) == row_index) ||
+                (!old_key.empty() && canonical_container_key(it.file_path) == old_key) ||
+                (!old_raw.empty() && it.file_path == old_raw);
+            if (!same_origin) continue;
+
+            const uint32_t want_trk = (it.track_number > 0)
+                                          ? static_cast<uint32_t>(it.track_number)
+                                          : new_parsed.track_number.value_or(1u);
+            const int vec_idx = handle->find_track_vec_index_by_number(want_trk);
+            if (vec_idx >= 0) {
+                const bool keep_virtual = it.is_album_track ||
+                                          handle->probe.is_album != 0 ||
+                                          handle->tracks.size() > 1;
+                it = build_container_queue_item(handle, static_cast<uint32_t>(vec_idx), keep_virtual);
+                ++restored;
+            } else {
+                it.file_path = handle->file_path;
+                it.unresolved = true;
+                it.unresolved_reason = UnresolvedReason::TrackMissing;
+                it.unresolved_detail = "Track " + std::to_string(want_trk) +
+                                       " does not exist in relinked 7ZLAF v6 container";
+            }
+        }
+        return restored;
+    }
+
+    if (seed.is_album_track && seed.track_number > 1) {
+        if (error_out) {
+            *error_out = "Replacement file is not a multi-track 7ZLAF v6 album container";
+        }
+        return 0;
+    }
+    if (ascii_iequals(path_to_u8(new_p.extension()), ".7zlaf")) {
+        zlaf_probe_info_t pi{};
+        const int prc = zlaf_probe_file(norm_new_u8.c_str(), 0, &pi);
+        zlaf_free_probe_info(&pi);
+        if (prc != ZLAF_OK) {
+            if (error_out) *error_out = zlaf_status_message(prc);
+            return 0;
+        }
+    }
+
+    auto &target = items[static_cast<size_t>(row_index)];
+    target.file_path = norm_new_u8;
+    target.is_album_track = false;
+    target.album_container.reset();
+    target.unresolved = false;
+    target.unresolved_reason = UnresolvedReason::None;
+    target.unresolved_detail.clear();
+    return 1;
+}
+
+bool AudioQueue::save_playlist(
+    std::string_view playlist_path,
+    std::string_view playlist_name,
+    std::string *error_out
+) const {
+    return save_playlist_file(playlist_path, items, playlist_name, error_out);
+}
+
+bool AudioQueue::load_playlist(
+    std::string_view playlist_path,
+    const std::vector<std::string> &search_roots,
+    bool append,
+    std::string *error_out
+) {
+    std::vector<QueueItem> loaded;
+    if (!load_playlist_file(playlist_path, loaded, search_roots, error_out)) {
+        return false;
+    }
+    if (!append) {
+        items = std::move(loaded);
+    } else {
+        items.insert(items.end(), std::make_move_iterator(loaded.begin()), std::make_move_iterator(loaded.end()));
+    }
+    return true;
 }
 
 std::string fmt_size_auto(uint64_t num_bytes) {
@@ -2066,15 +2354,27 @@ bool resolve_sidecar_7zart_artwork(std::string_view track_path, TrackMetadataInf
 }
 
 TrackMetadataInfo inspect_audio_tags_and_art(std::string_view path) {
+    const ParsedTrackUri parsed_uri = parse_track_uri(trim_ascii(path));
     TrackMetadataInfo info;
     std::error_code ec;
-    const auto fp = u8_to_path(path);
+    const auto fp = u8_to_path(parsed_uri.file_path);
     info.tags["title"] = path_to_u8(fp.stem());
     if (!std::filesystem::exists(fp, ec) || ec) return info;
 
     const auto abs = std::filesystem::absolute(fp, ec);
     const std::string u8 = path_to_u8(ec ? fp : abs.lexically_normal());
     const bool is_7zlaf = ascii_iequals(path_to_u8(fp.extension()), ".7zlaf");
+
+    if (is_7zlaf && zlaf_album_is_v6_file(u8.c_str()) != 0) {
+        if (auto handle = load_container_handle(u8)) {
+            uint32_t vec_idx = 0;
+            if (parsed_uri.track_number.has_value()) {
+                const int found = handle->find_track_vec_index_by_number(*parsed_uri.track_number);
+                if (found >= 0) vec_idx = static_cast<uint32_t>(found);
+            }
+            return build_container_track_metadata(*handle, vec_idx, true);
+        }
+    }
 
     if (is_7zlaf) {
         zlaf_probe_info_t probe{};

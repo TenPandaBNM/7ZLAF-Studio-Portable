@@ -1,4 +1,5 @@
 #include "logic/aero_backdrop_renderer.hpp"
+#include "logic/studio_album.hpp"
 #include "logic/studio_cd_rip.hpp"
 #include "logic/studio_dispatcher.hpp"
 #include "logic/studio_encoder_log.hpp"
@@ -8,11 +9,13 @@
 #include "logic/studio_player.hpp"
 #include "logic/studio_settings.hpp"
 #include "logic/studio_track_readout.hpp"
+#include "platform/linux_mpris.hpp"
 #include "platform/linux_platform_bridge.hpp"
 #include "platform/win_platform_bridge.hpp"
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -642,6 +645,54 @@ bool test_cd_rip_plan() {
     REQUIRE_TRUE(!rip_selected_cd_tracks(job, cancel, {}, outcome, err), "partial CTDB selection must fail closed");
     REQUIRE_TRUE(err.find("CTDB") != std::string::npos, "CTDB error text");
 
+    /* Single-file 7ZLAF\x06 album rip plan checks */
+    CdRipJob single_job;
+    single_job.output_root = path_to_u8(root);
+    single_job.album = "Single Container Album";
+    single_job.musicbrainz_disc_id = "disc_v6";
+    single_job.format = CdRipFormat::SevenZlaf;
+    single_job.single_file_album = true;
+    single_job.device = "TESTDRIVE";
+    for (int t = 1; t <= 3; ++t) {
+        CdRipSelection sel;
+        sel.track.track_number = t;
+        sel.track.start_lba = (t - 1) * 75;
+        sel.track.sectors = 75;
+        sel.title = "Movement " + std::to_string(t);
+        single_job.selected.push_back(sel);
+        single_job.disc_tracks.push_back(sel.track);
+    }
+    CdRipPlan single_plan;
+    REQUIRE_TRUE(plan_cd_rip_outputs(single_job, single_plan, err), "plan single_file_album SevenZlaf failed");
+    REQUIRE_TRUE(!single_plan.album_zlaf_path.empty(), "album_zlaf_path must be set for single_file_album");
+    REQUIRE_TRUE(ascii_iends_with(single_plan.album_zlaf_path, "Single Container Album.7zlaf"),
+                 "album_zlaf_path should end with <Album>.7zlaf");
+    REQUIRE_TRUE(single_plan.tracks.size() == 3, "single_plan should keep 3 planned track entries");
+    for (const auto &pt : single_plan.tracks) {
+        REQUIRE_TRUE(pt.wav_path.empty() && pt.zlaf_path.empty(),
+                     "SevenZlaf single_file_album should not plan per-track .wav/.7ZLAF files");
+    }
+
+    /* Both + single_file_album plans per-track WAVs alongside single <Album>.7zlaf */
+    single_job.format = CdRipFormat::Both;
+    REQUIRE_TRUE(plan_cd_rip_outputs(single_job, single_plan, err), "plan single_file_album Both failed");
+    REQUIRE_TRUE(!single_plan.album_zlaf_path.empty(), "Both single_file_album must plan album_zlaf_path");
+    for (const auto &pt : single_plan.tracks) {
+        REQUIRE_TRUE(!pt.wav_path.empty() && pt.zlaf_path.empty(),
+                     "Both single_file_album should plan per-track WAVs and single album_zlaf_path");
+    }
+
+    /* Existing <Album>.7zlaf on disk must be refused without overwriting */
+    const auto existing_v6 = u8_to_path(single_plan.album_zlaf_path);
+    std::filesystem::create_directories(existing_v6.parent_path(), ec);
+    {
+        std::ofstream ef(existing_v6, std::ios::binary);
+        ef << "7ZLAF\x06";
+    }
+    REQUIRE_TRUE(!plan_cd_rip_outputs(single_job, single_plan, err),
+                 "existing single-file <Album>.7zlaf must be refused");
+    REQUIRE_TRUE(err.find("already exists") != std::string::npos, "single-file overwrite refusal error text");
+
     std::filesystem::remove_all(root, ec);
     return true;
 }
@@ -787,6 +838,610 @@ bool test_soft_blur_backdrop() {
     return true;
 }
 
+std::vector<uint8_t> make_sine_wav_bytes(uint32_t sr, uint32_t frames, double freq_hz, double amp) {
+    const uint16_t ch = 2;
+    const uint16_t sw = 2;
+    const uint32_t data_bytes = frames * ch * sw;
+    const uint32_t riff_size = 36u + data_bytes;
+    std::vector<uint8_t> out(44u + data_bytes, 0);
+    std::memcpy(out.data() + 0, "RIFF", 4);
+    auto put32 = [&](size_t off, uint32_t v) {
+        out[off + 0] = static_cast<uint8_t>(v & 0xFFu);
+        out[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+        out[off + 2] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+        out[off + 3] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+    };
+    auto put16 = [&](size_t off, uint16_t v) {
+        out[off + 0] = static_cast<uint8_t>(v & 0xFFu);
+        out[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    };
+    put32(4, riff_size);
+    std::memcpy(out.data() + 8, "WAVEfmt ", 8);
+    put32(16, 16);
+    put16(20, 1);
+    put16(22, ch);
+    put32(24, sr);
+    put32(28, sr * ch * sw);
+    put16(32, ch * sw);
+    put16(34, sw * 8);
+    std::memcpy(out.data() + 36, "data", 4);
+    put32(40, data_bytes);
+
+    constexpr double kTwoPi = 6.28318530717958647692;
+    for (uint32_t i = 0; i < frames; ++i) {
+        const double s = std::sin(kTwoPi * freq_hz * static_cast<double>(i) / static_cast<double>(sr)) * amp;
+        const int16_t q = static_cast<int16_t>(std::clamp(std::lround(s * 32767.0), -32768L, 32767L));
+        const uint16_t u = static_cast<uint16_t>(q);
+        const size_t base = 44u + static_cast<size_t>(i) * 4u;
+        out[base + 0] = static_cast<uint8_t>(u & 0xFFu);
+        out[base + 1] = static_cast<uint8_t>((u >> 8) & 0xFFu);
+        out[base + 2] = static_cast<uint8_t>(u & 0xFFu);
+        out[base + 3] = static_cast<uint8_t>((u >> 8) & 0xFFu);
+    }
+    return out;
+}
+
+std::vector<uint8_t> make_tiny_png_1x1(uint8_t tag_byte = 0x90u) {
+    /* Valid 1x1 8-bit RGB PNG (distinct bytes when tag_byte differs for cover swap verification) */
+    std::vector<uint8_t> png = {
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE,
+        0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54,
+        0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00,
+        0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0,
+        0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44,
+        0xAE, 0x42, 0x60, 0x82
+    };
+    if (tag_byte != 0x90u) {
+        /* Append an inert ancillary tEXt comment before IEND or vary payload safely via BMP if needed */
+        return make_solid_bmp_24(tag_byte, 120, 200);
+    }
+    return png;
+}
+
+bool create_test_v6_album_fixture(
+    const std::filesystem::path &out_album_path,
+    std::string_view album_title,
+    std::string_view album_artist
+) {
+    const auto stage_dir = out_album_path.parent_path() / "_pack_stage";
+    std::error_code ec;
+    std::filesystem::create_directories(stage_dir, ec);
+
+    const std::array<uint32_t, 3> frame_counts = {4410u, 8820u, 6615u}; /* 0.10 s, 0.20 s, 0.15 s @ 44.1 kHz */
+    const std::array<double, 3> amps = {0.25, 0.60, 0.40};
+    const std::array<const char *, 3> titles = {"Intro #1", "Suite Part #2", "Finale"};
+
+    std::vector<std::string> wav_paths_u8;
+    std::vector<const char *> wav_ptrs;
+    std::vector<zlaf_album_track_info_t> overrides(3);
+
+    for (size_t i = 0; i < 3; ++i) {
+        const auto wp = stage_dir / ("trk_" + std::to_string(i + 1) + ".wav");
+        const auto wbytes = make_sine_wav_bytes(44100, frame_counts[i], 440.0 + i * 110.0, amps[i]);
+        std::ofstream wf(wp, std::ios::binary | std::ios::trunc);
+        if (!wf) return false;
+        wf.write(reinterpret_cast<const char *>(wbytes.data()), static_cast<std::streamsize>(wbytes.size()));
+        wf.close();
+        wav_paths_u8.push_back(path_to_u8(wp));
+
+        std::memset(&overrides[i], 0, sizeof(zlaf_album_track_info_t));
+        overrides[i].index = static_cast<uint32_t>(i + 1);
+        std::snprintf(overrides[i].title, sizeof(overrides[i].title), "%s", titles[i]);
+        std::snprintf(overrides[i].artist, sizeof(overrides[i].artist), "%s", std::string(album_artist).c_str());
+    }
+    for (const auto &s : wav_paths_u8) wav_ptrs.push_back(s.c_str());
+
+    zlaf_album_metadata_t am{};
+    std::snprintf(am.album, sizeof(am.album), "%s", std::string(album_title).c_str());
+    std::snprintf(am.album_artist, sizeof(am.album_artist), "%s", std::string(album_artist).c_str());
+    std::snprintf(am.release_date, sizeof(am.release_date), "2026-12-22");
+    std::snprintf(am.genre, sizeof(am.genre), "Progressive");
+    am.has_disc_number = 1;
+    am.disc_number = 1;
+
+    zlaf_album_pack_options_t popts{};
+    popts.chunk_frames = 4096;
+    popts.worker_threads = 2;
+    popts.compression_level = 6;
+    popts.use_lms = 1;
+    popts.use_xz = 1;
+    popts.compute_replaygain = 1;
+    popts.overwrite = 1;
+    popts.force_comp_flags = -1;
+    popts.force_submode = -1;
+
+    char err[512]{};
+    const std::string out_u8 = path_to_u8(out_album_path);
+    int rc = zlaf_album_pack_files(
+        wav_ptrs.data(),
+        wav_ptrs.size(),
+        out_u8.c_str(),
+        &am,
+        overrides.data(),
+        &popts,
+        err,
+        sizeof(err)
+    );
+    std::filesystem::remove_all(stage_dir, ec);
+    if (rc != ZLAF_OK) {
+        std::fprintf(stderr, "zlaf_album_pack_files failed: %s\n", err);
+        return false;
+    }
+
+    /* Attach deduplicated cover art blob "cover" referenced by all 3 tracks */
+    const auto png = make_tiny_png_1x1();
+    zlaf_album_edit_options_t e1{};
+    e1.track_index = -1;
+    e1.new_art_id = "cover";
+    e1.new_art_role = "front_cover";
+    e1.new_art_bytes = png.data();
+    e1.new_art_len = png.size();
+    if (zlaf_album_edit_inplace(out_u8.c_str(), &e1, err, sizeof(err)) != ZLAF_OK) {
+        return false;
+    }
+    for (int ti = 1; ti <= 3; ++ti) {
+        zlaf_album_track_info_t tov{};
+        tov.index = static_cast<uint32_t>(ti);
+        std::snprintf(tov.title, sizeof(tov.title), "%s", titles[static_cast<size_t>(ti - 1)]);
+        std::snprintf(tov.artist, sizeof(tov.artist), "%s", std::string(album_artist).c_str());
+        std::snprintf(tov.art_id, sizeof(tov.art_id), "cover");
+        zlaf_album_edit_options_t et{};
+        et.track_index = ti;
+        et.apply_track_meta = 1;
+        et.track_meta_override = &tov;
+        if (zlaf_album_edit_inplace(out_u8.c_str(), &et, err, sizeof(err)) != ZLAF_OK) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool test_v6_virtual_queue_and_markers() {
+    ScopedTempDir tmp;
+
+    /* 1. Safe trailing #track=<positive_int> URI parser with '#' in directory & filename */
+    const auto p1 = parse_track_uri("C:/Music/#1 Albums/No. #1 Hit.7zlaf#track=3");
+    REQUIRE_TRUE(p1.file_path == "C:/Music/#1 Albums/No. #1 Hit.7zlaf" &&
+                 p1.track_number.has_value() && *p1.track_number == 3u,
+                 "parse_track_uri failed on 'No. #1 Hit.7zlaf#track=3'");
+
+    const auto p2 = parse_track_uri("C:/Music/No. #1 Hit.7zlaf");
+    REQUIRE_TRUE(p2.file_path == "C:/Music/No. #1 Hit.7zlaf" && !p2.track_number.has_value(),
+                 "parse_track_uri misparsed filename '#' without #track= suffix");
+
+    const auto p3 = parse_track_uri("C:/Music/Song #track=0.7zlaf");
+    REQUIRE_TRUE(p3.file_path == "C:/Music/Song #track=0.7zlaf" && !p3.track_number.has_value(),
+                 "parse_track_uri must reject non-positive #track=0");
+
+    const auto p4 = parse_track_uri("C:/Music/Song #track=remix.7zlaf");
+    REQUIRE_TRUE(p4.file_path == "C:/Music/Song #track=remix.7zlaf" && !p4.track_number.has_value(),
+                 "parse_track_uri must reject non-integer #track=remix");
+
+    /* 2. Build real 3-track 7ZLAF\x06 album container with '#' in filename */
+    const auto album_file = tmp.path / u8_to_path("No. #1 Hit.7zlaf");
+    REQUIRE_TRUE(create_test_v6_album_fixture(album_file, "Greatest #1 Hits", "7ZLAF Ensemble"),
+                 "Failed creating 3-track 7ZLAF\\x06 fixture");
+
+    /* 3. Virtual queue expansion in AudioQueue::add_files */
+    AudioQueue queue;
+    const int added = queue.add_files({path_to_u8(album_file)});
+    REQUIRE_TRUE(added == 3 && queue.items.size() == 3,
+                 "Multi-track 7ZLAF\\x06 did not expand into 3 virtual QueueItems");
+
+    const auto shared_handle = queue.items[0].album_container;
+    REQUIRE_TRUE(shared_handle != nullptr, "Virtual QueueItem missing shared ContainerHandle");
+    REQUIRE_TRUE(queue.items[1].album_container.get() == shared_handle.get() &&
+                 queue.items[2].album_container.get() == shared_handle.get(),
+                 "All virtual tracks from same container must share one immutable ContainerHandle");
+
+    REQUIRE_TRUE(queue.items[0].is_album_track && queue.items[0].track_number == 1 &&
+                 queue.items[0].title == "Intro #1" &&
+                 queue.items[0].start_sample == 0 && queue.items[0].end_sample == 4410,
+                 "Virtual track 1 fields mismatch");
+    REQUIRE_TRUE(queue.items[1].is_album_track && queue.items[1].track_number == 2 &&
+                 queue.items[1].title == "Suite Part #2" &&
+                 queue.items[1].start_sample == 4410 && queue.items[1].end_sample == 13230,
+                 "Virtual track 2 fields mismatch");
+    REQUIRE_TRUE(queue.items[2].is_album_track && queue.items[2].track_number == 3 &&
+                 queue.items[2].title == "Finale" &&
+                 queue.items[2].start_sample == 13230 && queue.items[2].end_sample == 19845,
+                 "Virtual track 3 fields mismatch");
+    REQUIRE_TRUE(ascii_iends_with(queue.items[2].playlist_uri(), "No. #1 Hit.7zlaf#track=3"),
+                 "playlist_uri() did not produce path#track=3");
+
+    /* Verify lazy deduplicated cover-art cache on ContainerHandle */
+    REQUIRE_TRUE(shared_handle->cached_artwork_count() == 0, "Artwork should be loaded lazily");
+    const auto &art0 = shared_handle->get_artwork_bytes("cover");
+    const auto &art1 = shared_handle->get_artwork_bytes("cover");
+    REQUIRE_TRUE(!art0.empty() && &art0 == &art1 && shared_handle->cached_artwork_count() == 1,
+                 "ContainerHandle cover-art cache should extract once and return shared reference");
+
+    /* Verify inspect_audio_tags_and_art resolves #track=N virtual track tags & cover art */
+    const TrackMetadataInfo inspected_t2 = inspect_audio_tags_and_art(queue.items[1].playlist_uri());
+    REQUIRE_TRUE(inspected_t2.container_version == "v6" &&
+                 inspected_t2.tag_value("title") == "Suite Part #2" &&
+                 inspected_t2.tag_value("album") == "Greatest #1 Hits" &&
+                 inspected_t2.sample_rate == 44100 &&
+                 !inspected_t2.art_bytes.empty(),
+                 "inspect_audio_tags_and_art failed on 7ZLAF\\x06 #track=2 URI");
+
+    /* 4. AlbumMarker builder & O(log N) resolve_album_bar_click */
+    const auto markers = build_album_markers(shared_handle);
+    REQUIRE_TRUE(markers.size() == 3, "Expected 3 AlbumMarkers");
+    REQUIRE_TRUE(std::fabs(markers[0].start_norm - 0.0) < 1e-6 &&
+                 std::fabs(markers[0].end_norm - (4410.0 / 19845.0)) < 1e-6 &&
+                 std::fabs(markers[2].end_norm - 1.0) < 1e-6,
+                 "AlbumMarker normalized boundaries mismatch");
+
+    const auto click_start = resolve_album_bar_click(shared_handle, 0.0);
+    REQUIRE_TRUE(click_start.has_value() && click_start->track_vec_index == 0 &&
+                 click_start->track_number == 1 && click_start->target_container_sample == 0,
+                 "resolve_album_bar_click(0.0) mismatch");
+
+    const auto click_mid = resolve_album_bar_click(shared_handle, 0.50); /* sample ~9922 -> Track 2 [4410, 13230) */
+    REQUIRE_TRUE(click_mid.has_value() && click_mid->track_vec_index == 1 &&
+                 click_mid->track_number == 2 &&
+                 click_mid->target_container_sample >= 4410 && click_mid->target_container_sample < 13230 &&
+                 click_mid->track_relative_sample == click_mid->target_container_sample - 4410,
+                 "resolve_album_bar_click(0.50) did not binary-search into Track 2");
+
+    const auto click_end = resolve_album_bar_click(shared_handle, 1.0);
+    REQUIRE_TRUE(click_end.has_value() && click_end->track_vec_index == 2 &&
+                 click_end->track_number == 3 && click_end->target_container_sample == 19844,
+                 "resolve_album_bar_click(1.0) did not clamp into final sample of Track 3");
+
+    /* 5. classify_transition & reorder_row */
+    REQUIRE_TRUE(classify_transition(queue.items[0], queue.items[1]) == TrackTransitionKind::ContiguousSameContainer,
+                 "Track 1 -> Track 2 must classify as ContiguousSameContainer");
+    REQUIRE_TRUE(classify_transition(queue.items[0], queue.items[2]) == TrackTransitionKind::SeekSameContainer,
+                 "Track 1 -> Track 3 must classify as SeekSameContainer");
+
+    const auto standalone_wav = tmp.path / "standalone.wav";
+    {
+        const auto wb = make_minimal_wav_bytes(44100, 512);
+        std::ofstream wf(standalone_wav, std::ios::binary);
+        wf.write(reinterpret_cast<const char *>(wb.data()), static_cast<std::streamsize>(wb.size()));
+    }
+    REQUIRE_TRUE(queue.add_files({path_to_u8(standalone_wav)}) == 1 && queue.items.size() == 4,
+                 "Failed adding standalone WAV after virtual album tracks");
+    REQUIRE_TRUE(classify_transition(queue.items[2], queue.items[3]) == TrackTransitionKind::SwitchContainer,
+                 "Album Track 3 -> standalone WAV must classify as SwitchContainer");
+
+    REQUIRE_TRUE(queue.reorder_row(3, 1), "reorder_row(3, 1) failed");
+    REQUIRE_TRUE(!queue.items[1].is_album_track && queue.items[2].track_number == 2,
+                 "reorder_row did not rotate standalone WAV into row 1");
+
+    return true;
+}
+
+bool test_playlists_recovery_and_batch_relink() {
+    ScopedTempDir tmp;
+    const auto media_dir = tmp.path / "media";
+    const auto pl_dir = tmp.path / "playlists";
+    std::filesystem::create_directories(media_dir);
+    std::filesystem::create_directories(pl_dir);
+
+    const auto album_path = media_dir / u8_to_path("No. #1 Hit.7zlaf");
+    REQUIRE_TRUE(create_test_v6_album_fixture(album_path, "Relinkable Album", "Studio Artist"),
+                 "Failed creating playlist v6 album fixture");
+
+    const auto wav_path = media_dir / "bonus.wav";
+    {
+        const auto wb = make_minimal_wav_bytes(44100, 512);
+        std::ofstream wf(wav_path, std::ios::binary);
+        wf.write(reinterpret_cast<const char *>(wb.data()), static_cast<std::streamsize>(wb.size()));
+    }
+
+    AudioQueue src_q;
+    REQUIRE_TRUE(src_q.add_files({
+                     path_to_u8(album_path) + "#track=1",
+                     path_to_u8(wav_path),
+                     path_to_u8(album_path) + "#track=2",
+                     path_to_u8(album_path) + "#track=3"
+                 }) == 4,
+                 "Mixed-mode queue build failed");
+
+    const auto zlafpl_path = pl_dir / "mix.zlafpl";
+    const auto m3u8_path = pl_dir / "mix.m3u8";
+    std::string err;
+    REQUIRE_TRUE(src_q.save_playlist(path_to_u8(zlafpl_path), "Mixed Session", &err),
+                 "save_playlist(.zlafpl) failed");
+    REQUIRE_TRUE(src_q.save_playlist(path_to_u8(m3u8_path), {}, &err),
+                 "save_playlist(.m3u8) failed");
+
+    /* Tier 1 (relative_uri) normal round-trip for both .zlafpl and .m3u8 */
+    AudioQueue loaded_json;
+    REQUIRE_TRUE(loaded_json.load_playlist(path_to_u8(zlafpl_path), {}, false, &err) && loaded_json.items.size() == 4,
+                 "load_playlist(.zlafpl) round-trip failed");
+    REQUIRE_TRUE(!loaded_json.items[0].unresolved && loaded_json.items[0].track_number == 1 &&
+                 !loaded_json.items[1].is_album_track &&
+                 loaded_json.items[2].album_container.get() == loaded_json.items[0].album_container.get() &&
+                 loaded_json.items[3].album_container.get() == loaded_json.items[0].album_container.get(),
+                 "Per-load ContainerHandle cache did not deduplicate handle across .zlafpl rows");
+
+    AudioQueue loaded_m3u8;
+    REQUIRE_TRUE(loaded_m3u8.load_playlist(path_to_u8(m3u8_path), {}, false, &err) && loaded_m3u8.items.size() == 4,
+                 "load_playlist(.m3u8) round-trip failed");
+    REQUIRE_TRUE(!loaded_m3u8.items[3].unresolved && loaded_m3u8.items[3].track_number == 3 &&
+                 loaded_m3u8.items[3].title == "Finale",
+                 ".m3u8 #EXTZLAF + #track=3 round-trip mismatch");
+
+    /* Tier 2 (absolute_uri) recovery: move the playlist file to a different directory so relative_uri fails */
+    const auto moved_pl_dir = tmp.path / "elsewhere" / "nested";
+    std::filesystem::create_directories(moved_pl_dir);
+    const auto moved_zlafpl = moved_pl_dir / "mix_moved.zlafpl";
+    std::filesystem::copy_file(zlafpl_path, moved_zlafpl);
+    AudioQueue tier2_q;
+    REQUIRE_TRUE(tier2_q.load_playlist(path_to_u8(moved_zlafpl), {}, false, &err) && tier2_q.items.size() == 4,
+                 "Tier 2 absolute_uri playlist load failed");
+    for (const auto &it : tier2_q.items) {
+        REQUIRE_TRUE(!it.unresolved, "Tier 2 absolute_uri should resolve all rows when media is unmoved");
+    }
+
+    /* Tier 3 (lazy search_roots filename + album match): relocate album container to an archive folder */
+    const auto archive_root = tmp.path / "archive_drive" / "rock";
+    std::filesystem::create_directories(archive_root);
+    const auto relocated_album = archive_root / u8_to_path("No. #1 Hit.7zlaf");
+    std::filesystem::rename(album_path, relocated_album);
+
+    /* Without search_roots, the 3 virtual album tracks load as FileMissing while bonus.wav stays resolved */
+    AudioQueue missing_q;
+    REQUIRE_TRUE(missing_q.load_playlist(path_to_u8(moved_zlafpl), {}, false, &err) && missing_q.items.size() == 4,
+                 "Playlist load with missing container failed");
+    REQUIRE_TRUE(missing_q.items[0].unresolved && missing_q.items[0].unresolved_reason == UnresolvedReason::FileMissing &&
+                 !missing_q.items[1].unresolved &&
+                 missing_q.items[2].unresolved && missing_q.items[2].unresolved_reason == UnresolvedReason::FileMissing &&
+                 missing_q.items[3].unresolved && missing_q.items[3].unresolved_reason == UnresolvedReason::FileMissing,
+                 "Unresolved FileMissing flags mismatch when search_roots omitted");
+
+    /* Batch album relinking: relinking row 0 restores rows 0, 2, AND 3 in ONE single pass! */
+    const int restored = missing_q.relink_unresolved_container(0, path_to_u8(relocated_album), &err);
+    REQUIRE_TRUE(restored == 3, "relink_unresolved_container did not batch-restore all 3 virtual tracks in one pass");
+    REQUIRE_TRUE(!missing_q.items[0].unresolved && !missing_q.items[2].unresolved && !missing_q.items[3].unresolved &&
+                 missing_q.items[0].album_container != nullptr &&
+                 missing_q.items[0].album_container.get() == missing_q.items[2].album_container.get() &&
+                 missing_q.items[2].album_container.get() == missing_q.items[3].album_container.get() &&
+                 missing_q.items[2].title == "Suite Part #2",
+                 "Batch-relinked virtual tracks did not share restored ContainerHandle and metadata");
+
+    /* With search_roots provided, Tier 3 lazy search_roots recovers the moved album automatically! */
+    AudioQueue tier3_q;
+    REQUIRE_TRUE(tier3_q.load_playlist(path_to_u8(moved_zlafpl), {path_to_u8(tmp.path / "archive_drive")}, false, &err),
+                 "Tier 3 search_roots load_playlist failed");
+    for (const auto &it : tier3_q.items) {
+        REQUIRE_TRUE(!it.unresolved, "Tier 3 search_roots failed to recover relocated album tracks");
+    }
+
+    /* CorruptFile & TrackMissing classification checks */
+    const auto corrupt_7z = media_dir / "corrupt.7zlaf";
+    {
+        std::ofstream cf(corrupt_7z, std::ios::binary);
+        cf << "7ZLAF\x06TRUNCATED_GARBAGE";
+    }
+    const auto edge_m3u8 = pl_dir / "edge.m3u8";
+    {
+        std::ofstream ef(edge_m3u8, std::ios::binary);
+        ef << "#EXTM3U\n"
+           << path_to_u8(corrupt_7z) << "#track=1\n"
+           << path_to_u8(relocated_album) << "#track=99\n";
+    }
+    AudioQueue edge_q;
+    REQUIRE_TRUE(edge_q.load_playlist(path_to_u8(edge_m3u8), {}, false, &err) && edge_q.items.size() == 2,
+                 "Edge-case M3U8 load failed");
+    REQUIRE_TRUE(edge_q.items[0].unresolved && edge_q.items[0].unresolved_reason == UnresolvedReason::CorruptFile,
+                 "Corrupt 7ZLAF v6 should mark UnresolvedReason::CorruptFile");
+    REQUIRE_TRUE(edge_q.items[1].unresolved && edge_q.items[1].unresolved_reason == UnresolvedReason::TrackMissing,
+                 "Out-of-range #track=99 should mark UnresolvedReason::TrackMissing");
+
+    return true;
+}
+
+bool test_hot_swap_container_handle() {
+    ScopedTempDir tmp;
+    const auto album_path = tmp.path / "LiveEdit.7zlaf";
+    REQUIRE_TRUE(create_test_v6_album_fixture(album_path, "Original Album", "Original Artist"),
+                 "Failed creating hot-swap v6 fixture");
+
+    AudioQueue queue;
+    REQUIRE_TRUE(queue.add_files({path_to_u8(album_path)}) == 3, "Queue expansion failed");
+    const auto old_handle = queue.items[1].album_container;
+    REQUIRE_TRUE(queue.items[1].title == "Suite Part #2", "Initial track 2 title mismatch");
+
+    /* Edit Track 2 title and album metadata in-place via zlaf_album_edit_inplace */
+    zlaf_album_metadata_t new_am = old_handle->album_meta;
+    std::snprintf(new_am.album, sizeof(new_am.album), "Remastered Album 2026");
+    zlaf_album_track_info_t new_t2 = old_handle->tracks[1];
+    std::snprintf(new_t2.title, sizeof(new_t2.title), "Suite Part #2 (Director's Cut)");
+
+    const auto new_cover = make_solid_bmp_24(15, 220, 140);
+    zlaf_album_edit_options_t eopts{};
+    eopts.album_meta_override = &new_am;
+    eopts.apply_album_meta = 1;
+    eopts.track_index = 2;
+    eopts.track_meta_override = &new_t2;
+    eopts.apply_track_meta = 1;
+    eopts.new_art_id = "cover";
+    eopts.new_art_bytes = new_cover.data();
+    eopts.new_art_len = new_cover.size();
+    eopts.force_gc = 1;
+    char err[512]{};
+    REQUIRE_TRUE(zlaf_album_edit_inplace(path_to_u8(album_path).c_str(), &eopts, err, sizeof(err)) == ZLAF_OK,
+                 "zlaf_album_edit_inplace failed before hot_swap_container_handle");
+
+    const auto reloaded_handle = load_container_handle(path_to_u8(album_path));
+    REQUIRE_TRUE(reloaded_handle != nullptr, "load_container_handle after in-place edit failed");
+
+    const int swapped = queue.hot_swap_container_handle(old_handle->canonical_path, reloaded_handle);
+    REQUIRE_TRUE(swapped == 3, "hot_swap_container_handle should refresh all 3 virtual tracks");
+    REQUIRE_TRUE(queue.items[0].album_container.get() == reloaded_handle.get() &&
+                 queue.items[1].album_container.get() == reloaded_handle.get() &&
+                 queue.items[2].album_container.get() == reloaded_handle.get(),
+                 "hot_swap_container_handle did not replace shared_ptr across all rows");
+    REQUIRE_TRUE(queue.items[1].title == "Suite Part #2 (Director's Cut)" &&
+                 queue.items[0].album == "Remastered Album 2026" &&
+                 queue.items[2].album == "Remastered Album 2026",
+                 "hot_swap_container_handle did not propagate updated track/album metadata");
+    const auto &refreshed_art = queue.items[1].album_container->get_artwork_bytes("cover");
+    REQUIRE_TRUE(refreshed_art == new_cover, "hot_swap_container_handle did not expose updated cover artwork bytes");
+
+    return true;
+}
+
+bool test_replaygain_and_exclusive_bypass() {
+    ScopedTempDir tmp;
+    MockUiDispatcher disp;
+    AudioQueue queue;
+
+    /* 1. SettingsStore persistence via PlayerController::set_replaygain_options */
+    const auto cfg_path = tmp.path / "rg_settings.json";
+    SettingsStore store(cfg_path, false);
+    PlayerController player(&queue, &disp);
+    player.bind_settings_store(&store);
+    REQUIRE_TRUE(player.replaygain_mode() == "off" && player.true_peak_limiter_enabled() == true,
+                 "Default ReplayGain options mismatch");
+
+    player.set_replaygain_options("auto", false);
+    REQUIRE_TRUE(player.replaygain_mode() == "auto" && !player.true_peak_limiter_enabled(),
+                 "PlayerController ReplayGain getter mismatch");
+
+    SettingsStore reloaded(cfg_path, false);
+    REQUIRE_TRUE(reloaded.get_string("audio/replaygain_mode") == "auto" &&
+                 reloaded.get_bool("audio/true_peak_limiter", true) == false,
+                 "ReplayGain options did not persist to SettingsStore");
+
+    /* 2. ReplayGain mode resolution: off / auto (sequential album vs shuffled vs standalone) / track / album */
+    const auto album_path = tmp.path / "RgAlbum.7zlaf";
+    REQUIRE_TRUE(create_test_v6_album_fixture(album_path, "Loudness Album", "RG Artist"),
+                 "Failed creating ReplayGain v6 fixture");
+    REQUIRE_TRUE(queue.add_files({path_to_u8(album_path)}) == 3, "Failed queueing RG album");
+
+    /* Override distinct deterministic track vs album gains on queue items to verify auto/track/album selection */
+    queue.items[0].replaygain_track_db = -3.5;
+    queue.items[0].replaygain_album_db = -7.25;
+    queue.items[1].replaygain_track_db = -9.0;
+    queue.items[1].replaygain_album_db = -7.25;
+    queue.items[2].replaygain_track_db = -5.0;
+    queue.items[2].replaygain_album_db = -7.25;
+
+    const auto rg_off = resolve_replaygain_for_queue_item("off", false, true, false, &queue, 0, queue.items[0]);
+    REQUIRE_TRUE(!rg_off.active && rg_off.gain_db == 0.0, "RG 'off' should be inactive");
+
+    const auto rg_auto_seq0 = resolve_replaygain_for_queue_item("auto", false, true, false, &queue, 0, queue.items[0]);
+    const auto rg_auto_seq2 = resolve_replaygain_for_queue_item("auto", false, true, false, &queue, 2, queue.items[2]);
+    REQUIRE_TRUE(rg_auto_seq0.active && rg_auto_seq0.used_album_gain && std::fabs(rg_auto_seq0.gain_db - (-7.25)) < 1e-6,
+                 "RG 'auto' must pick album gain on sequential album tracks (track 1)");
+    REQUIRE_TRUE(rg_auto_seq2.active && rg_auto_seq2.used_album_gain && std::fabs(rg_auto_seq2.gain_db - (-7.25)) < 1e-6,
+                 "RG 'auto' must preserve album gain on final sequential album track (track 3)");
+
+    const auto rg_auto_shuf = resolve_replaygain_for_queue_item("auto", false, true, true, &queue, 0, queue.items[0]);
+    REQUIRE_TRUE(rg_auto_shuf.active && !rg_auto_shuf.used_album_gain && std::fabs(rg_auto_shuf.gain_db - (-3.5)) < 1e-6,
+                 "RG 'auto' must pick track gain when shuffle is enabled");
+
+    AudioQueue single_q;
+    single_q.items.push_back(queue.items[0]);
+    const auto rg_auto_standalone = resolve_replaygain_for_queue_item("auto", false, true, false, &single_q, 0, single_q.items[0]);
+    REQUIRE_TRUE(rg_auto_standalone.active && !rg_auto_standalone.used_album_gain &&
+                 std::fabs(rg_auto_standalone.gain_db - (-3.5)) < 1e-6,
+                 "RG 'auto' must pick track gain when track is standalone in queue");
+
+    const auto rg_explicit_track = resolve_replaygain_for_queue_item("track", false, true, false, &queue, 1, queue.items[1]);
+    REQUIRE_TRUE(rg_explicit_track.active && !rg_explicit_track.used_album_gain &&
+                 std::fabs(rg_explicit_track.gain_db - (-9.0)) < 1e-6,
+                 "RG 'track' mode mismatch");
+
+    const auto rg_explicit_album = resolve_replaygain_for_queue_item("album", false, true, true, &single_q, 0, single_q.items[0]);
+    REQUIRE_TRUE(rg_explicit_album.active && rg_explicit_album.used_album_gain &&
+                 std::fabs(rg_explicit_album.gain_db - (-7.25)) < 1e-6,
+                 "RG 'album' mode mismatch");
+
+    /* 3. CRITICAL (docs/AI_RULES.md): Strict Exclusive-mode & CD-DSP-bypass bit-perfect zero-modification guarantee */
+    const auto rg_excl = resolve_replaygain_for_queue_item("album", true /* exclusive */, false, false, &queue, 0, queue.items[0]);
+    REQUIRE_TRUE(!rg_excl.active && rg_excl.gain_db == 0.0,
+                 "Exclusive mode MUST strictly disable ReplayGain resolution");
+
+    QueueItem cd_item = queue.items[0];
+    cd_item.is_cd_track = true;
+    const auto rg_cd_bypass = resolve_replaygain_for_queue_item("track", false, true /* cd_dsp_bypass */, false, nullptr, 0, cd_item);
+    REQUIRE_TRUE(!rg_cd_bypass.active && rg_cd_bypass.gain_db == 0.0,
+                 "CD DSP-bypass mode MUST strictly disable ReplayGain resolution");
+
+    /* Build 128 stereo 16-bit frames at 0.80 FS (+9 dB RG boost would clip without -0.3 dBFS limiter) */
+    constexpr size_t kFrames = 128;
+    std::vector<uint8_t> orig_pcm(kFrames * 4);
+    for (size_t i = 0; i < kFrames; ++i) {
+        const int16_t s = (i & 1u) ? static_cast<int16_t>(26214) : static_cast<int16_t>(-26214);
+        const uint16_t u = static_cast<uint16_t>(s);
+        orig_pcm[i * 4 + 0] = static_cast<uint8_t>(u & 0xFFu);
+        orig_pcm[i * 4 + 1] = static_cast<uint8_t>((u >> 8) & 0xFFu);
+        orig_pcm[i * 4 + 2] = static_cast<uint8_t>(u & 0xFFu);
+        orig_pcm[i * 4 + 3] = static_cast<uint8_t>((u >> 8) & 0xFFu);
+    }
+
+    /* 3a. Exclusive mode: PCM bytes MUST remain 100% bit-identical (even with +9 dB RG, limiter=true, microfade=0!) */
+    std::vector<uint8_t> excl_pcm = orig_pcm;
+    uint32_t fade_excl = 0;
+    const bool excl_modified = apply_shared_replaygain_and_microfade_pcm(
+        excl_pcm.data(), kFrames, 44100, 2, 2,
+        true /* exclusive */, false, false,
+        true /* rg_active */, +9.0, true /* limiter */, fade_excl, 64
+    );
+    REQUIRE_TRUE(!excl_modified && excl_pcm == orig_pcm && fade_excl == 0,
+                 "Exclusive mode violated bit-perfect guarantee by modifying PCM bytes!");
+
+    /* 3b. CD DSP-bypass mode: PCM bytes MUST remain 100% bit-identical */
+    std::vector<uint8_t> cd_pcm = orig_pcm;
+    uint32_t fade_cd = 0;
+    const bool cd_modified = apply_shared_replaygain_and_microfade_pcm(
+        cd_pcm.data(), kFrames, 44100, 2, 2,
+        false, true /* is_cd_track */, true /* cd_dsp_bypass */,
+        true, +9.0, true, fade_cd, 64
+    );
+    REQUIRE_TRUE(!cd_modified && cd_pcm == orig_pcm && fade_cd == 0,
+                 "CD DSP-bypass mode violated bit-perfect guarantee by modifying PCM bytes!");
+
+    /* 3c. Shared mode: +9 dB RG + -0.3 dBFS true-peak limiter + 64-frame seek micro-fade */
+    std::vector<uint8_t> shared_pcm = orig_pcm;
+    uint32_t fade_shared = 0;
+    const bool shared_modified = apply_shared_replaygain_and_microfade_pcm(
+        shared_pcm.data(), kFrames, 44100, 2, 2,
+        false /* shared */, false, false,
+        true, +9.0, true /* -0.3 dBFS limiter */, fade_shared, 64
+    );
+    REQUIRE_TRUE(shared_modified && fade_shared == 64,
+                 "Shared mode DSP did not advance 64-frame seek micro-fade");
+    auto sample_abs = [&](size_t frame_idx) -> int {
+        const uint16_t u = static_cast<uint16_t>(shared_pcm[frame_idx * 4 + 0]) |
+                           (static_cast<uint16_t>(shared_pcm[frame_idx * 4 + 1]) << 8);
+        return std::abs(static_cast<int>(static_cast<int16_t>(u)));
+    };
+    const int ceiling_i16 = static_cast<int>(std::ceil(std::pow(10.0, -0.3 / 20.0) * 32768.0)) + 2;
+    REQUIRE_TRUE(sample_abs(0) < 1000 && sample_abs(0) < sample_abs(31) && sample_abs(31) < sample_abs(63),
+                 "64-frame seek micro-fade did not ramp smoothly across frames 0..63");
+    for (size_t i = 0; i < kFrames; ++i) {
+        REQUIRE_TRUE(sample_abs(i) <= ceiling_i16,
+                     "Shared-mode -0.3 dBFS true-peak limiter allowed sample above -0.3 dBFS ceiling");
+    }
+
+    /* 4. LinuxMprisBridge safe cross-platform lifecycle & deduplicated staging filename */
+    const std::string stage_a1 = platform::mpris_staged_artwork_filename(path_to_u8(album_path), "cover", "image/png");
+    const std::string stage_a2 = platform::mpris_staged_artwork_filename(path_to_u8(album_path), "cover", "image/png");
+    const std::string stage_b = platform::mpris_staged_artwork_filename(path_to_u8(album_path), "back_cover", "image/jpeg");
+    REQUIRE_TRUE(stage_a1 == stage_a2 && ascii_iends_with(stage_a1, ".png") && stage_a1 != stage_b,
+                 "mpris_staged_artwork_filename failed (container_path, art_id) deduplication");
+
+    platform::LinuxMprisBridge mpris(&player, &disp);
+    mpris.set_default_artwork_bytes(make_tiny_png_1x1());
+    mpris.on_track_loaded();
+    mpris.refresh();
+    mpris.emit_seeked(1000000);
+    mpris.close();
+
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -805,6 +1460,14 @@ int main() {
     std::printf("  [PASS] test_cd_rip_plan\n");
     if (!test_soft_blur_backdrop()) return 1;
     std::printf("  [PASS] test_soft_blur_backdrop\n");
+    if (!test_v6_virtual_queue_and_markers()) return 1;
+    std::printf("  [PASS] test_v6_virtual_queue_and_markers\n");
+    if (!test_playlists_recovery_and_batch_relink()) return 1;
+    std::printf("  [PASS] test_playlists_recovery_and_batch_relink\n");
+    if (!test_hot_swap_container_handle()) return 1;
+    std::printf("  [PASS] test_hot_swap_container_handle\n");
+    if (!test_replaygain_and_exclusive_bypass()) return 1;
+    std::printf("  [PASS] test_replaygain_and_exclusive_bypass\n");
     std::printf("All zlaf_studio_logic tests passed.\n");
     return 0;
 }

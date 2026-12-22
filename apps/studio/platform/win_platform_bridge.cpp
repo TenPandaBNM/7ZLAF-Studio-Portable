@@ -1,4 +1,5 @@
 #include "platform/win_platform_bridge.hpp"
+#include "logic/studio_album.hpp"
 #include "logic/studio_json.hpp"
 
 #include <algorithm>
@@ -391,7 +392,7 @@ struct PendingArtworkJob {
     Microsoft::WRL::ComPtr<StoreAsyncOp> operation;
     Microsoft::WRL::ComPtr<ABI::Windows::Storage::Streams::IRandomAccessStream> stream;
     Microsoft::WRL::ComPtr<ABI::Windows::Storage::Streams::IDataWriter> writer;
-    std::string metadata_key;
+    std::string artwork_key;
 };
 
 struct SmtcCallbackBridge {
@@ -1149,6 +1150,8 @@ struct WinPlatformBridge::Impl {
     bool has_seek_token = false;
 
     std::string metadata_key;
+    std::string active_artwork_key;
+    std::string pending_artwork_key;
     Microsoft::WRL::ComPtr<ABI::Windows::Storage::Streams::IRandomAccessStream> active_art_stream;
     std::map<int, PendingArtworkJob> art_jobs;
     int art_serial = 0;
@@ -1183,6 +1186,8 @@ struct WinPlatformBridge::Impl {
             close_winrt_object(active_art_stream.Get());
             active_art_stream.Reset();
         }
+        active_artwork_key.clear();
+        pending_artwork_key.clear();
         for (auto &[_, job] : art_jobs) {
             if (job.operation) {
                 Microsoft::WRL::ComPtr<ABI::Windows::Foundation::IAsyncInfo> async_info;
@@ -1289,7 +1294,55 @@ struct WinPlatformBridge::Impl {
         return true;
     }
 
-    void update_smtc_metadata(bool present, const std::string &new_key) {
+    static std::string compute_artwork_dedup_key(
+        const QueueItem &item,
+        const TrackMetadataInfo &meta,
+        const std::vector<uint8_t> &default_png
+    ) {
+        if (item.album_container && !item.art_id.empty()) {
+            return "v6:" + item.album_container->canonical_path + "#" + item.art_id;
+        }
+        const std::vector<uint8_t> &art = !meta.art_bytes.empty() ? meta.art_bytes : default_png;
+        if (art.empty()) return {};
+        uint64_t h = 14695981039346656037ULL;
+        const size_t n = art.size();
+        const size_t head = std::min<size_t>(n, 256);
+        for (size_t i = 0; i < head; ++i) {
+            h ^= static_cast<uint64_t>(art[i]);
+            h *= 1099511628211ULL;
+        }
+        if (n > 256) {
+            for (size_t i = n - 256; i < n; ++i) {
+                h ^= static_cast<uint64_t>(art[i]);
+                h *= 1099511628211ULL;
+            }
+        }
+        return "bytes:" + std::to_string(n) + ":" + std::to_string(h);
+    }
+
+    void cancel_pending_art_jobs() {
+        for (auto &[_, job] : art_jobs) {
+            if (job.operation) {
+                Microsoft::WRL::ComPtr<ABI::Windows::Foundation::IAsyncInfo> async_info;
+                if (SUCCEEDED(job.operation.As(&async_info)) && async_info) {
+                    async_info->Cancel();
+                    async_info->Close();
+                }
+            }
+            if (job.writer) {
+                Microsoft::WRL::ComPtr<ABI::Windows::Storage::Streams::IOutputStream> det;
+                job.writer->DetachStream(&det);
+                close_winrt_object(job.writer.Get());
+            }
+            if (job.stream) {
+                close_winrt_object(job.stream.Get());
+            }
+        }
+        art_jobs.clear();
+        pending_artwork_key.clear();
+    }
+
+    void update_smtc_metadata(bool present, const std::string &desired_art_key) {
         using Microsoft::WRL::ComPtr;
         using Microsoft::WRL::Wrappers::HStringReference;
 
@@ -1297,40 +1350,93 @@ struct WinPlatformBridge::Impl {
         ComPtr<ABI::Windows::Media::ISystemMediaTransportControlsDisplayUpdater> updater;
         if (FAILED(smtc->get_DisplayUpdater(&updater)) || !updater) return;
 
-        updater->ClearAll();
-        if (active_art_stream) {
-            close_winrt_object(active_art_stream.Get());
-            active_art_stream.Reset();
+        if (!present || !player) {
+            cancel_pending_art_jobs();
+            updater->ClearAll();
+            if (active_art_stream) {
+                close_winrt_object(active_art_stream.Get());
+                active_art_stream.Reset();
+            }
+            active_artwork_key.clear();
+            updater->Update();
+            return;
         }
 
-        if (present && player) {
-            const QueueItem &item = player->current_item();
-            const TrackMetadataInfo &meta = player->current_meta();
+        const QueueItem &item = player->current_item();
+        const TrackMetadataInfo &meta = player->current_meta();
 
-            updater->put_Type(ABI::Windows::Media::MediaPlaybackType_Music);
-            ComPtr<ABI::Windows::Media::IMusicDisplayProperties> music;
-            if (SUCCEEDED(updater->get_MusicProperties(&music)) && music) {
-                std::string title = trim_ascii(meta.tag_value("title"));
-                if (title.empty()) {
+        const bool art_already_live = !desired_art_key.empty() &&
+                                      desired_art_key == active_artwork_key &&
+                                      active_art_stream != nullptr;
+        const bool art_already_inflight = !desired_art_key.empty() &&
+                                          desired_art_key == pending_artwork_key &&
+                                          !art_jobs.empty();
+
+        if (!art_already_live && !art_already_inflight) {
+            cancel_pending_art_jobs();
+            if (desired_art_key.empty()) {
+                updater->put_Thumbnail(nullptr);
+                if (active_art_stream) {
+                    close_winrt_object(active_art_stream.Get());
+                    active_art_stream.Reset();
+                }
+                active_artwork_key.clear();
+            }
+        }
+
+        updater->put_Type(ABI::Windows::Media::MediaPlaybackType_Music);
+        ComPtr<ABI::Windows::Media::IMusicDisplayProperties> music;
+        if (SUCCEEDED(updater->get_MusicProperties(&music)) && music) {
+            std::string title = trim_ascii(meta.tag_value("title"));
+            if (title.empty()) {
+                if (!trim_ascii(item.title).empty()) {
+                    title = trim_ascii(item.title);
+                } else {
                     title = item.is_cd_track ? item.display_name() : path_to_u8(u8_to_path(item.file_path).stem());
                 }
-                const std::string artist = trim_ascii(meta.tag_value("artist"));
-                const std::string album = trim_ascii(meta.tag_value("album"));
-
-                ScopedHString h_title(title);
-                ScopedHString h_artist(artist);
-                music->put_Title(h_title.get());
-                music->put_Artist(h_artist.get());
-
-                ComPtr<ABI::Windows::Media::IMusicDisplayProperties2> music2;
-                if (SUCCEEDED(music.As(&music2)) && music2) {
-                    ScopedHString h_album(album);
-                    music2->put_AlbumTitle(h_album.get());
-                }
             }
+            std::string artist = trim_ascii(meta.tag_value("artist"));
+            if (artist.empty()) artist = trim_ascii(item.artist);
+            std::string album = trim_ascii(meta.tag_value("album"));
+            if (album.empty()) album = trim_ascii(item.album);
+            std::string album_artist = trim_ascii(meta.tag_value("album_artist"));
+            if (album_artist.empty() && item.album_container && item.album_container->album_meta.album_artist[0]) {
+                album_artist = trim_ascii(item.album_container->album_meta.album_artist);
+            }
+            const int track_num = item.track_number > 0
+                                      ? item.track_number
+                                      : std::max(0, std::atoi(meta.tag_value("tracknumber").c_str()));
 
-            const std::vector<uint8_t> &artwork = !meta.art_bytes.empty() ? meta.art_bytes : default_artwork_png;
-            if (!artwork.empty()) {
+            ScopedHString h_title(title);
+            ScopedHString h_artist(artist);
+            ScopedHString h_album_artist(album_artist);
+            music->put_Title(h_title.get());
+            music->put_Artist(h_artist.get());
+            music->put_AlbumArtist(h_album_artist.get());
+
+            ComPtr<ABI::Windows::Media::IMusicDisplayProperties2> music2;
+            if (SUCCEEDED(music.As(&music2)) && music2) {
+                ScopedHString h_album(album);
+                music2->put_AlbumTitle(h_album.get());
+                music2->put_TrackNumber(static_cast<UINT32>(std::max(0, track_num)));
+            }
+        }
+
+        updater->Update();
+
+        if (!desired_art_key.empty() && !art_already_live && !art_already_inflight) {
+            const std::vector<uint8_t> *artwork_ptr = nullptr;
+            if (item.album_container && !item.art_id.empty()) {
+                const auto &cached = item.album_container->get_artwork_bytes(item.art_id);
+                if (!cached.empty()) artwork_ptr = &cached;
+            }
+            if (!artwork_ptr && !meta.art_bytes.empty()) {
+                artwork_ptr = &meta.art_bytes;
+            }
+            if (!artwork_ptr && !default_artwork_png.empty()) {
+                artwork_ptr = &default_artwork_png;
+            }
+            if (artwork_ptr && !artwork_ptr->empty()) {
                 ComPtr<IInspectable> stream_insp;
                 ComPtr<ABI::Windows::Storage::Streams::IRandomAccessStream> mem_stream;
                 HStringReference stream_cls(RuntimeClass_Windows_Storage_Streams_InMemoryRandomAccessStream);
@@ -1349,8 +1455,8 @@ struct WinPlatformBridge::Impl {
                         SUCCEEDED(dw_factory->CreateDataWriter(out_stream.Get(), &writer)) &&
                         writer) {
                         if (SUCCEEDED(writer->WriteBytes(
-                                static_cast<UINT32>(artwork.size()),
-                                const_cast<BYTE *>(artwork.data())))) {
+                                static_cast<UINT32>(artwork_ptr->size()),
+                                const_cast<BYTE *>(artwork_ptr->data())))) {
                             ComPtr<StoreAsyncOp> store_op;
                             if (SUCCEEDED(writer->StoreAsync(&store_op)) && store_op) {
                                 const int serial = ++art_serial;
@@ -1358,7 +1464,8 @@ struct WinPlatformBridge::Impl {
                                 job.operation = store_op;
                                 job.stream = mem_stream;
                                 job.writer = writer;
-                                job.metadata_key = new_key;
+                                job.artwork_key = desired_art_key;
+                                pending_artwork_key = desired_art_key;
                                 art_jobs[serial] = std::move(job);
 
                                 auto bridge_ref = bridge;
@@ -1387,7 +1494,6 @@ struct WinPlatformBridge::Impl {
                 }
             }
         }
-        updater->Update();
     }
 
     void finish_artwork_job(int serial) {
@@ -1398,11 +1504,20 @@ struct WinPlatformBridge::Impl {
         if (it == art_jobs.end()) return;
         PendingArtworkJob job = std::move(it->second);
         art_jobs.erase(it);
+        if (pending_artwork_key == job.artwork_key && art_jobs.empty()) {
+            pending_artwork_key.clear();
+        }
 
         bool attached_to_smtc = false;
         UINT32 stored_bytes = 0;
         if (job.operation && SUCCEEDED(job.operation->GetResults(&stored_bytes))) {
-            if (smtc && player && player->has_queued_tracks() && job.metadata_key == metadata_key && job.stream) {
+            std::string current_desired_art;
+            if (player && player->has_queued_tracks() && player->has_loaded_track()) {
+                current_desired_art = compute_artwork_dedup_key(
+                    player->current_item(), player->current_meta(), default_artwork_png
+                );
+            }
+            if (smtc && !current_desired_art.empty() && job.artwork_key == current_desired_art && job.stream) {
                 job.stream->Seek(0);
                 ComPtr<ABI::Windows::Storage::Streams::IRandomAccessStreamReferenceStatics> ref_statics;
                 ComPtr<ABI::Windows::Storage::Streams::IRandomAccessStreamReference> stream_ref;
@@ -1419,6 +1534,7 @@ struct WinPlatformBridge::Impl {
                             close_winrt_object(active_art_stream.Get());
                         }
                         active_art_stream = job.stream;
+                        active_artwork_key = job.artwork_key;
                         attached_to_smtc = true;
                     }
                 }
@@ -1662,18 +1778,27 @@ void WinPlatformBridge::refresh() {
     }
 
     std::string cur_key;
+    std::string desired_art_key;
     if (present) {
         const QueueItem &item = impl_->player->current_item();
         const TrackMetadataInfo &meta = impl_->player->current_meta();
+        desired_art_key = Impl::compute_artwork_dedup_key(item, meta, impl_->default_artwork_png);
+        const int track_num = item.track_number > 0
+                                  ? item.track_number
+                                  : std::max(0, std::atoi(meta.tag_value("tracknumber").c_str()));
         cur_key = item.identity() + "|" +
+                  std::to_string(track_num) + "|" +
                   meta.tag_value("title") + "|" +
+                  item.title + "|" +
                   meta.tag_value("artist") + "|" +
+                  item.artist + "|" +
                   meta.tag_value("album") + "|" +
-                  std::to_string(meta.art_bytes.size());
+                  item.album + "|" +
+                  desired_art_key;
     }
     if (cur_key != impl_->metadata_key || (!present && impl_->active_art_stream)) {
         impl_->metadata_key = cur_key;
-        impl_->update_smtc_metadata(present, cur_key);
+        impl_->update_smtc_metadata(present, desired_art_key);
     }
 
     if (impl_->smtc2) {

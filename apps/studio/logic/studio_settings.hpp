@@ -86,6 +86,12 @@ public:
     WindowGeometry get_window_geometry() const;
     void set_window_geometry(const WindowGeometry &geom);
 
+    /** ReplayGain 2.0 mode ("off" | "auto" | "track" | "album") & -0.3 dBFS true-peak limiter persistence. */
+    std::string get_replaygain_mode(std::string_view fallback = "off") const;
+    void set_replaygain_mode(std::string_view mode);
+    bool get_true_peak_limiter(bool fallback = true) const;
+    void set_true_peak_limiter(bool enabled);
+
     /** Explicit lossless QSettings INI importer (Organization="7ZLAF Studio", App="Qt Preview"). */
     bool import_from_qsettings_ini(const std::filesystem::path &ini_path);
 
@@ -107,6 +113,7 @@ private:
 };
 
 bool is_valid_absolute_output_path(std::string_view raw);
+std::string normalize_replaygain_mode(std::string_view raw);
 std::string default_music_folder();
 bool has_configured_default_output_folder(const SettingsStore *store = nullptr);
 std::string default_output_folder(const SettingsStore *store = nullptr);
