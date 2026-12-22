@@ -283,6 +283,18 @@ class ZlafMediaSessionService : MediaSessionService() {
         loopMode = mode
         preferences.loopMode = mode
         uiState = uiState.copy(loopMode = mode)
+        if (mode == LoopMode.ONE) {
+            val cleared = audioEngine.clearGaplessNext()
+            if (cleared != null && cleared !== currentAudio) {
+                releaseAudioFile(cleared)
+            }
+            val stale = gaplessEnqueuedAudio
+            if (stale != null && stale !== currentAudio && stale !== cleared && !audioEngine.hasActiveTrack()) {
+                releaseAudioFile(stale)
+            }
+            gaplessEnqueuedAudio = null
+            gaplessEnqueuedIndex = -1
+        }
         refreshPlayer()
         publishState()
     }
@@ -748,6 +760,11 @@ class ZlafMediaSessionService : MediaSessionService() {
         if (pendingPrefetch == null) {
             cancelPrefetch()
         } else {
+            // Take exclusive ownership of pendingPrefetch so startPrefetch() -> cancelPrefetch()
+            // cannot release the active track's backing PCM file once playback starts.
+            prefetchJob = null
+            prefetchIndex = -1
+            prefetchCancellation = null
             // Reclaim any unrelated gapless/prepared entries while preserving pendingPrefetch for index.
             val reclaimedGapless = audioEngine.clearGaplessNext()
             if (reclaimedGapless != null && reclaimedGapless !== currentAudio) {
@@ -1521,7 +1538,12 @@ class ZlafMediaSessionService : MediaSessionService() {
         prefetchCancellation?.set(true)
         if (oldJob != null && oldJob.isCompleted && !oldJob.isCancelled) {
             @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-            runCatching { releaseAudioFile(oldJob.getCompleted()) }
+            runCatching {
+                val completed = oldJob.getCompleted()
+                if (completed.pcmFile == null || completed.pcmFile != currentAudio?.pcmFile) {
+                    releaseAudioFile(completed)
+                }
+            }
         }
         oldJob?.cancel()
         prefetchCancellation = null
