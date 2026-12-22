@@ -49,6 +49,7 @@ import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -575,10 +576,11 @@ fun SettingsScreen(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 LoopMode.entries.forEach { mode ->
-                                    FilterChip(
+                                    SettingsFilterChip(
                                         selected = loopMode == mode,
+                                        resolvedIsDark = resolvedIsDark,
                                         onClick = { onLoopChange(mode) },
-                                        label = { Text(mode.name, maxLines = 1) },
+                                        label = mode.name,
                                     )
                                 }
                             }
@@ -672,10 +674,11 @@ fun SettingsScreen(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 ReplayGainMode.entries.forEach { mode ->
-                                    FilterChip(
+                                    SettingsFilterChip(
                                         selected = replayGainMode == mode,
+                                        resolvedIsDark = resolvedIsDark,
                                         onClick = { onReplayGainModeChange(mode) },
-                                        label = { Text(mode.label, maxLines = 1) },
+                                        label = mode.label,
                                     )
                                 }
                             }
@@ -707,13 +710,14 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             EqPreset.entries.forEach { preset ->
-                                FilterChip(
+                                SettingsFilterChip(
                                     selected = eqPreset == preset,
+                                    resolvedIsDark = resolvedIsDark,
                                     onClick = {
                                         preset.gains()?.let { localGains = it.copyOf() }
                                         onEqPresetChange(preset)
                                     },
-                                    label = { Text(preset.label, maxLines = 1) },
+                                    label = preset.label,
                                 )
                             }
                         }
@@ -1507,4 +1511,48 @@ private fun SegmentedNavTile(
             )
         }
     }
+}
+
+@Composable
+private fun SettingsFilterChip(
+    selected: Boolean,
+    resolvedIsDark: Boolean,
+    onClick: () -> Unit,
+    label: String,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = {
+            Text(
+                label,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+            )
+        },
+        leadingIcon = if (selected) {
+            {
+                Icon(
+                    Icons.Outlined.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(FilterChipDefaults.IconSize),
+                )
+            }
+        } else {
+            null
+        },
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = if (resolvedIsDark) 0.35f else 0.72f),
+            labelColor = MaterialTheme.colorScheme.onSurface,
+            selectedContainerColor = MaterialTheme.colorScheme.primary,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = MaterialTheme.colorScheme.outline,
+            selectedBorderColor = MaterialTheme.colorScheme.primary,
+        ),
+    )
 }

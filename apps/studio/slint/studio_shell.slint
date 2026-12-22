@@ -136,6 +136,7 @@ component ControlledCheckBox inherits Rectangle {
     in property <string> text: "";
     in property <string> subtitle: "";
     in property <bool> enabled: true;
+    in property <bool> single-line: false;
     callback toggled(bool);
 
     background: transparent;
@@ -179,7 +180,7 @@ component ControlledCheckBox inherits Rectangle {
         }
 
         if root.text != "" || root.subtitle != "": VerticalLayout {
-            horizontal-stretch: 1;
+            horizontal-stretch: root.single-line ? 0 : 1;
             spacing: 1px * Theme.ui-scale;
             padding: 0px;
             alignment: center;
@@ -187,7 +188,7 @@ component ControlledCheckBox inherits Rectangle {
                 text: root.text;
                 color: Theme.text-primary;
                 font-size: 12px * Theme.ui-scale;
-                wrap: word-wrap;
+                wrap: root.single-line ? no-wrap : word-wrap;
                 vertical-alignment: center;
             }
             if root.subtitle != "": Text {
@@ -2839,14 +2840,36 @@ export component StudioShell inherits Window {
                                     padding: 0px;
                                     spacing: 18px * Theme.ui-scale;
                                     alignment: start;
-                                    CheckBox { text: "Include subfolders"; checked <=> root.batch-include-subfolders; enabled: !root.encode-busy; toggled => { root.batch-options-changed(); } }
-                                    CheckBox { text: "Pack into single-file Album .7ZLAF"; checked <=> root.batch-pack-single-album; enabled: !root.encode-busy; toggled => { root.batch-options-changed(); } }
+                                    batch-include-subfolders-cb := ControlledCheckBox {
+                                        text: "Include subfolders";
+                                        checked: root.batch-include-subfolders;
+                                        enabled: !root.encode-busy;
+                                        single-line: true;
+                                        toggled(val) => {
+                                            root.batch-include-subfolders = val;
+                                            root.batch-options-changed();
+                                        }
+                                    }
+                                    batch-pack-single-album-cb := ControlledCheckBox {
+                                        text: "Pack into single-file Album .7ZLAF";
+                                        checked: root.batch-pack-single-album;
+                                        enabled: !root.encode-busy;
+                                        single-line: true;
+                                        toggled(val) => {
+                                            root.batch-pack-single-album = val;
+                                            root.batch-options-changed();
+                                        }
+                                    }
                                 }
-                                CheckBox {
+                                batch-override-tags-cb := ControlledCheckBox {
                                     text: "Override source Artist / Album / Year tags";
-                                    checked <=> root.batch-override-tags-enabled;
+                                    checked: root.batch-override-tags-enabled;
                                     enabled: !root.encode-busy;
-                                    toggled => { root.batch-options-changed(); }
+                                    single-line: true;
+                                    toggled(val) => {
+                                        root.batch-override-tags-enabled = val;
+                                        root.batch-options-changed();
+                                    }
                                 }
                             }
                             HorizontalBox {
