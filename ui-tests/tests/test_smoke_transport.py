@@ -15,5 +15,6 @@ def test_transport_controls_present(window: object) -> None:
     for key, element_id in TRANSPORT_IDS.items():
         found = root.query_descendants().match_id(element_id).find_first()
         assert found is not None, f"missing transport control {key} ({element_id})"
-    # Exercise invoke once play/pause is wired; still validates discovery above.
-    assert callable(transport.play_pause)
+    # Exercise default accessible actions (safe no-ops on an empty queue).
+    transport.play_pause()
+    transport.stop()

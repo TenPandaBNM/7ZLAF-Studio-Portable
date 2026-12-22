@@ -40,6 +40,7 @@ export component TransportOrb inherits Rectangle {
     opacity: root.enabled ? 1.0 : 0.45;
     accessible-role: button;
     accessible-label: root.accessible-name;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
 
     ta := TouchArea {
         enabled: root.enabled;

@@ -93,6 +93,9 @@ if(WIN32)
     # mini_player.slint, album_scrubber.slint, and album_dialogs.slint are imported and
     # re-exported by studio_shell.slint (one compilation unit). Do not add them as extra
     # roots or Theme/Palette will split.
+    if(SLINT_FEATURE_SYSTEM_TESTING)
+        set(SLINT_COMPILER_ENV_VARS "SLINT_EMIT_DEBUG_INFO=1")
+    endif()
     slint_target_sources(7ZLAF-Studio
         apps/studio/slint/studio_shell.slint
         NAMESPACE zlaf::slint_ui
@@ -132,6 +135,9 @@ else()
     endif()
     target_compile_options(7zlaf-studio PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
     # mini_player.slint, album_scrubber.slint, and album_dialogs.slint are re-exported by studio_shell.slint (one compilation unit).
+    if(SLINT_FEATURE_SYSTEM_TESTING)
+        set(SLINT_COMPILER_ENV_VARS "SLINT_EMIT_DEBUG_INFO=1")
+    endif()
     slint_target_sources(7zlaf-studio
         apps/studio/slint/studio_shell.slint
         NAMESPACE zlaf::slint_ui

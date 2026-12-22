@@ -1,16 +1,14 @@
-"""Transport control helpers (Previous / Play-Pause / Next).
-
-Ids are placeholders for the Slint Player / Mini Player chrome.
-"""
+"""Transport control helpers (Previous / Play-Pause / Stop / Next)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 TRANSPORT_IDS = {
-    "previous": "StudioWindow::transport-previous",
-    "play_pause": "StudioWindow::transport-play-pause",
-    "next": "StudioWindow::transport-next",
+    "previous": "StudioShell::transport-previous",
+    "play_pause": "StudioShell::transport-play-pause",
+    "stop": "StudioShell::transport-stop",
+    "next": "StudioShell::transport-next",
 }
 
 
@@ -26,6 +24,9 @@ class TransportControls:
 
     def play_pause(self) -> None:
         self._find(TRANSPORT_IDS["play_pause"]).invoke_accessible_default_action()
+
+    def stop(self) -> None:
+        self._find(TRANSPORT_IDS["stop"]).invoke_accessible_default_action()
 
     def next(self) -> None:
         self._find(TRANSPORT_IDS["next"]).invoke_accessible_default_action()

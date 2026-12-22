@@ -1,28 +1,27 @@
-"""Page helpers for sidebar navigation (Stage, Player, CD Ripper, Tags, Settings).
-
-Element ids below are placeholders aligned with the planned Slint shell; update
-them when ``apps/studio/slint`` lands stable ``match_id`` names.
-"""
+"""Page helpers for sidebar navigation and Settings in StudioShell."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-# Planned accessible / debug ids (Phase 0 shell). Adjust when the UI scaffold lands.
 PAGE_IDS = {
-    "stage": "StudioWindow::page-stage",
-    "player": "StudioWindow::page-player",
-    "cd_ripper": "StudioWindow::page-cd-ripper",
-    "tags": "StudioWindow::page-tags",
-    "settings": "StudioWindow::page-settings",
+    "player": "StudioShell::page-player",
+    "queue": "StudioShell::page-queue",
+    "cd_ripper": "StudioShell::page-cd-ripper",
+    "single_track": "StudioShell::page-single-track",
+    "batch": "StudioShell::page-batch",
+    "metadata": "StudioShell::page-metadata",
+    "settings": "StudioShell::page-settings",
 }
 
 SIDEBAR_IDS = {
-    "stage": "StudioWindow::nav-stage",
-    "player": "StudioWindow::nav-player",
-    "cd_ripper": "StudioWindow::nav-cd-ripper",
-    "tags": "StudioWindow::nav-tags",
-    "settings": "StudioWindow::nav-settings",
+    "player": "StudioShell::nav-player",
+    "queue": "StudioShell::nav-queue",
+    "cd_ripper": "StudioShell::nav-cd-ripper",
+    "single_track": "StudioShell::nav-single-track",
+    "batch": "StudioShell::nav-batch",
+    "metadata": "StudioShell::nav-metadata",
+    "settings": "StudioShell::nav-settings",
 }
 
 
@@ -40,5 +39,6 @@ class StudioPages:
         nav_id = SIDEBAR_IDS[page]
         page_id = PAGE_IDS[page]
         nav = self._find(nav_id)
+        assert nav is not None, f"missing navigation control for {page} ({nav_id})"
         nav.invoke_accessible_default_action()
         return self._find(page_id)

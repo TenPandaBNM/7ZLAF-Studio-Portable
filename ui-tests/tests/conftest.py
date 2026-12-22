@@ -6,6 +6,7 @@ packaging/auth smoke can still prove ``uv sync`` + ``slint_testing`` import.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from collections.abc import Iterator
@@ -66,11 +67,14 @@ def studio_binary() -> Path:
 
 
 @pytest.fixture
-def app(studio_binary: Path) -> Iterator[object]:
+def app(studio_binary: Path, tmp_path: Path) -> Iterator[object]:
     """Launch a fresh Studio instance for each AUT-backed test."""
     import slint_testing
 
-    with slint_testing.Application([str(studio_binary)]) as application:
+    settings_file = tmp_path / "ui_test_settings.json"
+    settings_file.write_text(json.dumps({"setup/initial_setup_completed": True}), encoding="utf-8")
+    env = {**os.environ, "ZLAF_SCREENSHOT_SETTINGS": str(settings_file)}
+    with slint_testing.Application([str(studio_binary)], env=env) as application:
         yield application
 
 
