@@ -692,6 +692,27 @@ void test_audio_device_inventory_and_strict_routing() {
     bad_excl.sample_width = 3;
     bad_excl.exclusive_bitperfect = 1;
     CHECK(zlaf_audio_stream_open(&bad_excl, &stream, nullptr, err, sizeof(err)) != ZLAF_OK && stream == nullptr, "refuse silent fallback from Exclusive to Shared");
+
+    /* Explicit headless __null__ test sink: must refuse Exclusive/bit-perfect, succeed in non-bitperfect mode */
+    zlaf_audio_stream_config_t null_excl{};
+    null_excl.device_hw_id = "__null__";
+    null_excl.sample_rate = 44100;
+    null_excl.channels = 2;
+    null_excl.sample_width = 2;
+    null_excl.exclusive_bitperfect = 1;
+    CHECK(zlaf_audio_stream_open(&null_excl, &stream, nullptr, err, sizeof(err)) != ZLAF_OK && stream == nullptr, "null test sink refuses exclusive bit-perfect");
+
+    zlaf_audio_stream_config_t null_cfg = null_excl;
+    null_cfg.exclusive_bitperfect = 0;
+    zlaf_audio_stream_state_t null_st{};
+    CHECK(zlaf_audio_stream_open(&null_cfg, &stream, &null_st, err, sizeof(err)) == ZLAF_OK && stream != nullptr, "null test sink opens explicitly");
+    CHECK(null_st.active_exclusive == 0 && null_st.active_bitperfect == 0, "null test sink never claims exclusive or bit-perfect");
+    std::vector<uint8_t> null_pcm(1024 * 2 * 2, 0);
+    size_t null_wr = 0;
+    CHECK(zlaf_audio_stream_write_pcm(stream, null_pcm.data(), null_pcm.size(), &null_wr) == ZLAF_OK && null_wr > 0, "null test sink accepts PCM write");
+    CHECK(zlaf_audio_stream_flush(stream) == ZLAF_OK, "null test sink flushes cleanly");
+    zlaf_audio_stream_close(stream);
+    stream = nullptr;
 }
 
 void test_cd_discid_enhanced_toc_c2_stitch_and_consensus() {

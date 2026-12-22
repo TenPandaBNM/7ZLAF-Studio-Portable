@@ -4805,6 +4805,7 @@ int self_test_b2(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &t
     }
     p.queue_changed();
     p.set_volume_percent(0);
+    p.set_output_routing("__null__", "Headless Null Sink", false);
 
     std::atomic<int> loaded_idx{-1};
     p.set_callbacks(zlaf::studio::PlayerCallbacks{

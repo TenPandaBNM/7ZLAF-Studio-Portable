@@ -1182,6 +1182,59 @@ ZLAF_API int zlaf_audio_stream_open(
         return ZLAF_ERR_INVALID_ARG;
     }
 
+    // Explicit headless test sink for CI self-tests without OS audio endpoints.
+    // Never auto-selected as a fallback and never listed in zlaf_list_audio_output_devices().
+    if (cfg->device_hw_id != nullptr && std::strcmp(cfg->device_hw_id, "__null__") == 0) {
+        if (cfg->exclusive_bitperfect != 0) {
+            set_err(err_out, err_cap, "Headless null test sink does not support exclusive bit-perfect output.");
+            return ZLAF_ERR_UNSUPPORTED;
+        }
+        const uint32_t buf_ms = std::clamp<uint32_t>(cfg->buffer_ms == 0 ? 240u : cfg->buffer_ms, 40u, 2000u);
+        const size_t out_fb = static_cast<size_t>(cfg->channels) * sizeof(float);
+        const size_t ring_frames = std::max<size_t>(4096, (static_cast<size_t>(cfg->sample_rate) * buf_ms) / 1000u);
+        auto *s = new (std::nothrow) zlaf_audio_stream_s(ring_frames * out_fb);
+        if (s == nullptr) {
+            set_err(err_out, err_cap, "Out of memory allocating headless null audio stream.");
+            return ZLAF_ERR_OOM;
+        }
+        s->src_channels = cfg->channels;
+        s->src_sample_width = cfg->sample_width;
+        s->stream_rate = cfg->sample_rate;
+        s->device_rate = cfg->sample_rate;
+        s->stream_channels = cfg->channels;
+        s->stream_container_bytes = static_cast<uint16_t>(sizeof(float));
+        s->stream_valid_bits = 32;
+        s->exclusive = false;
+        s->bitperfect = false;
+        s->active_hw_id = "__null__";
+        s->active_name = "Headless Null Sink";
+        s->backend_label = "Null";
+        s->worker_running.store(true, std::memory_order_release);
+        s->worker = std::jthread([s]() {
+            const size_t frame_bytes = static_cast<size_t>(s->stream_channels) * static_cast<size_t>(s->stream_container_bytes);
+            const size_t max_frames = std::max<size_t>(256, s->stream_rate / 100u);
+            std::vector<uint8_t> scratch(max_frames * frame_bytes);
+            while (!s->stop_requested.load(std::memory_order_acquire)) {
+                s->service_pending_flush([]() {});
+                if (s->paused.load(std::memory_order_acquire)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    continue;
+                }
+                const size_t rd = s->ring.read(scratch.data(), scratch.size());
+                if (rd > 0 && frame_bytes > 0) {
+                    s->frames_rendered.fetch_add(rd / frame_bytes, std::memory_order_relaxed);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            s->on_worker_exit();
+        });
+        if (out_state != nullptr) {
+            zlaf_audio_stream_get_state(s, out_state);
+        }
+        *out_stream = s;
+        return ZLAF_OK;
+    }
+
 #ifdef _WIN32
     ComInitGuard com;
     if (FAILED(com.hr)) {
