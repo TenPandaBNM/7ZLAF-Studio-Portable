@@ -1,0 +1,170 @@
+name: Container C++23 CTest, Sanitizers & LibFuzzer Smoke
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - 'v*'
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  workflow_dispatch:
+    inputs:
+      fuzz_seconds:
+        description: 'LibFuzzer smoke duration in seconds'
+        required: false
+        default: '60'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && github.ref_type != 'tag' }}
+
+jobs:
+  ctest-linux-sanitizers:
+    name: Linux Clang C++23 CTest (ASan + UBSan)
+    runs-on: ubuntu-24.04
+    env:
+      CC: clang
+      CXX: clang++
+      ASAN_OPTIONS: halt_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1:detect_leaks=0
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Clang C++23, ASan/UBSan runtime & headless platform dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            llvm \
+            libstdc++-14-dev \
+            cmake \
+            ninja-build \
+            pkg-config \
+            libgdk-pixbuf2.0-dev \
+            libasound2-dev \
+            libcurl4-openssl-dev \
+            liblzma-dev
+
+      - name: Configure & build headless C11/C++23 suite with ASan + UBSan
+        run: |
+          cmake -S . -B build-san -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DZLAF_BUILD_GUI=OFF \
+            -DZLAF_BUILD_TESTS=ON \
+            -DZLAF_ENABLE_SANITIZERS=ON \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build-san --parallel
+
+      - name: Run CTest under ASan + UBSan
+        run: ctest --test-dir build-san --output-on-failure --verbose
+
+  ctest-windows-msvc:
+    name: Windows MSVC x64 CTest (/W4 /sdl /GS /guard:cf)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up MSVC x64 developer environment
+        uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: x64
+
+      - name: Configure & build headless C11/C++23 suite with hardened MSVC flags
+        run: |
+          cmake -S . -B build-win -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DZLAF_BUILD_GUI=OFF `
+            -DZLAF_BUILD_TESTS=ON `
+            "-DCMAKE_C_FLAGS=/W4 /GS /guard:cf" `
+            "-DCMAKE_CXX_FLAGS=/W4 /sdl /GS /guard:cf /EHsc" `
+            "-DCMAKE_EXE_LINKER_FLAGS=/guard:cf" `
+            "-DCMAKE_SHARED_LINKER_FLAGS=/guard:cf"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-win --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Windows MSVC CTest suite
+        run: ctest --test-dir build-win --output-on-failure --verbose
+
+  fuzz-smoke:
+    name: Linux Clang LibFuzzer Smoke (fuzz_container_parser)
+    runs-on: ubuntu-24.04
+    env:
+      CC: clang
+      CXX: clang++
+      ASAN_OPTIONS: halt_on_error=1:detect_leaks=0
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Clang LibFuzzer & CMake/Ninja toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            llvm \
+            libstdc++-14-dev \
+            cmake \
+            ninja-build \
+            pkg-config
+
+      - name: Configure & build fuzz_container_parser
+        run: |
+          cmake -S . -B build-fuzz -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DZLAF_BUILD_GUI=OFF \
+            -DZLAF_BUILD_CLI=OFF \
+            -DZLAF_BUILD_TESTS=OFF \
+            -DZLAF_ENABLE_FUZZING=ON \
+            -DCMAKE_C_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer"
+          cmake --build build-fuzz --target fuzz_container_parser --parallel
+
+      - name: Run LibFuzzer container parser smoke test
+        env:
+          FUZZ_SECONDS_INPUT: ${{ inputs.fuzz_seconds }}
+        run: |
+          set -euo pipefail
+          FUZZ_SECS="${FUZZ_SECONDS_INPUT:-60}"
+          if [[ ! "$FUZZ_SECS" =~ ^[0-9]+$ ]] || (( FUZZ_SECS < 1 )); then
+            echo "Invalid fuzz_seconds input: ${FUZZ_SECS}" >&2
+            exit 1
+          fi
+          mkdir -p fuzz-corpus fuzz-artifacts
+          ./build-fuzz/fuzz_container_parser \
+            fuzz-corpus \
+            -artifact_prefix=fuzz-artifacts/ \
+            -max_total_time="${FUZZ_SECS}" \
+            -max_len=65536 \
+            -rss_limit_mb=2048 \
+            -timeout=5
+
+      - name: Upload LibFuzzer crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-container-parser-crashes
+          path: |
+            fuzz-artifacts/*
+            crash-*
+            leak-*
+            timeout-*
+            oom-*
+          if-no-files-found: warn

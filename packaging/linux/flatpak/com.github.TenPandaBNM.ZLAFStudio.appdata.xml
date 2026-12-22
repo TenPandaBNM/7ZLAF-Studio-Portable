@@ -71,6 +71,27 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.6.2~b1" date="2026-12-22" type="development">
+      <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.2-b1</url>
+      <description>
+        <p>
+          0.0.6.2-b1 Single-File Album .7ZLAF v6 containers, Track | Album
+          gapless scrubber, ReplayGain 2.0, and playlist relinking: multi-track
+          7ZLAF v6 containers with random-access ZCK v6 chunks, SHA-256
+          chunk/stream verification, and deduplicated album/track cover art,
+          zero-seek gapless transitions with live SMTC/MPRIS2 and cover-art
+          blur updates plus a clickable Track | Album transport scrubber with
+          boundary markers and hover tooltips, ReplayGain 2.0 (EBU R128)
+          loudness scanning with a -0.3 dBFS 4x true-peak limiter (bypassed in
+          Exclusive/CD DSP-bypass modes), zero-reencode pack/unpack and live
+          in-place edit/rg-tag, .zlafpl and .m3u8 mixed-mode playlists with
+          one-click batch container relinking, native RFC 9639 FLAC, RF64/BW64,
+          and CUE sheet import/export, interactive DOS CLI/uninstaller shells
+          (#44) and HiDPI UI scaling fixes (#55), Android Player 0.0.0.6-a, and
+          synchronized desktop identity (MSI ProductVersion 0.6.19).
+        </p>
+      </description>
+    </release>
     <release version="0.0.6.1" date="2026-12-18" type="stable">
       <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1</url>
       <description>

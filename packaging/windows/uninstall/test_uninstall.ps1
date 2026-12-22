@@ -88,11 +88,11 @@ function Invoke-Cli([string[]]$CliArgs) {
 
 $verRes = Invoke-Cli @('-Version')
 Assert-True ($verRes.Code -eq 0) "-Version exited $($verRes.Code)"
-Assert-True ($verRes.Output -match '7ZLAF-Studio-Uninstall 0\.0\.6\.1') "-Version output unexpected: $($verRes.Output)"
+Assert-True ($verRes.Output -match '7ZLAF-Studio-Uninstall 0\.0\.6\.2-b1') "-Version output unexpected: $($verRes.Output)"
 
 $verAliasRes = Invoke-Cli @('--version')
 Assert-True ($verAliasRes.Code -eq 0) "--version exited $($verAliasRes.Code)"
-Assert-True ($verAliasRes.Output -match '7ZLAF-Studio-Uninstall 0\.0\.6\.1') "--version output unexpected: $($verAliasRes.Output)"
+Assert-True ($verAliasRes.Output -match '7ZLAF-Studio-Uninstall 0\.0\.6\.2-b1') "--version output unexpected: $($verAliasRes.Output)"
 
 $helpRes = Invoke-Cli @('-Help')
 Assert-True ($helpRes.Code -eq 0) "-Help exited $($helpRes.Code)"
@@ -119,7 +119,7 @@ try {
     $logFile = Join-Path $tempTestDir '7zlaf-uninstall.log'
     Assert-True (Test-Path -LiteralPath $logFile -PathType Leaf) "Expected log file not created: $logFile"
     $logText = Get-Content -LiteralPath $logFile -Raw -Encoding UTF8
-    Assert-True ($logText -match '7ZLAF-Studio-Uninstall 0\.0\.6\.1') 'Log missing version header'
+    Assert-True ($logText -match '7ZLAF-Studio-Uninstall 0\.0\.6\.2-b1') 'Log missing version header'
 
     $copiedScript = Join-Path $spacedScriptDir '7ZLAF-Studio-Uninstall.ps1'
     Copy-Item -LiteralPath $scriptPath -Destination $copiedScript -Force
@@ -128,7 +128,7 @@ try {
     $spVerOut = Join-Path $tempTestDir 'sp-version.out'
     $spVerProc = Start-Process -FilePath $pwshExe -ArgumentList $spVerArgs -RedirectStandardOutput $spVerOut -Wait -PassThru -NoNewWindow
     Assert-True ($spVerProc.ExitCode -eq 0) "Start-Process -Version from spaced/[bracketed] path exited $($spVerProc.ExitCode)"
-    Assert-True ((Get-Content -LiteralPath $spVerOut -Raw -Encoding UTF8) -match '7ZLAF-Studio-Uninstall 0\.0\.6\.1') 'Start-Process -Version output mismatch'
+    Assert-True ((Get-Content -LiteralPath $spVerOut -Raw -Encoding UTF8) -match '7ZLAF-Studio-Uninstall 0\.0\.6\.2-b1') 'Start-Process -Version output mismatch'
 
     $spDryArgs = (@(Get-SelfElevationArgumentList -ScriptPath $copiedScript -DoYes $true -DoPurge $false -DoAllUsers $false) + @('-DryRun')) -join ' '
     $spDryProc = Start-Process -FilePath $pwshExe -ArgumentList $spDryArgs -Wait -PassThru -NoNewWindow
