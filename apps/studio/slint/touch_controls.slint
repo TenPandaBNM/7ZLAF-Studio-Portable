@@ -126,10 +126,17 @@ export component DragSlider inherits Rectangle {
         mouse-cursor: pointer;
 
         pointer-event(event) => {
+            if event.kind == PointerEventKind.cancel {
+                if root.dragging {
+                    root.dragging = false;
+                    root.released(root.value);
+                }
+                return;
+            }
             if event.button != PointerEventButton.left {
                 return;
             }
-            if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+            if event.kind == PointerEventKind.up {
                 if root.dragging {
                     root.dragging = false;
                     root.released(root.value);

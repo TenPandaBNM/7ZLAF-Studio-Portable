@@ -135,12 +135,15 @@ component ControlledCheckBox inherits Rectangle {
     in property <bool> checked: false;
     in property <string> text: "";
     in property <string> subtitle: "";
+    in property <string> tooltip: "";
     in property <bool> enabled: true;
     in property <bool> single-line: false;
     callback toggled(bool);
+    callback hover-tip(bool, string, length, length);
 
     background: transparent;
-    min-height: 22px * Theme.ui-scale;
+    preferred-height: cb-layout.preferred-height;
+    min-height: max(24px * Theme.ui-scale, cb-layout.preferred-height);
     opacity: root.enabled ? 1.0 : 0.55;
     accessible-role: checkbox;
     accessible-checkable: true;
@@ -148,7 +151,7 @@ component ControlledCheckBox inherits Rectangle {
     accessible-label: root.text;
     accessible-action-default => { if (root.enabled) { root.toggled(!root.checked); } }
 
-    HorizontalLayout {
+    cb-layout := HorizontalLayout {
         padding-top: 2px * Theme.ui-scale;
         padding-bottom: 2px * Theme.ui-scale;
         padding-left: 0px;
@@ -211,6 +214,43 @@ component ControlledCheckBox inherits Rectangle {
                 root.toggled(!root.checked);
             }
         }
+        changed has-hover => {
+            if (root.tooltip != "") {
+                root.hover-tip(self.has-hover, root.tooltip, root.absolute-position.y, root.height);
+            }
+        }
+        moved => {
+            if (self.has-hover && root.tooltip != "") {
+                root.hover-tip(true, root.tooltip, root.absolute-position.y, root.height);
+            }
+        }
+    }
+}
+
+component SettingHoverGroup inherits TouchArea {
+    in property <string> tooltip: "";
+    callback hover-tip(bool, string, length, length);
+
+    width: 100%;
+    preferred-height: grp-box.preferred-height;
+    min-height: grp-box.min-height;
+
+    changed has-hover => {
+        if (root.tooltip != "") {
+            root.hover-tip(self.has-hover, root.tooltip, root.absolute-position.y, root.height);
+        }
+    }
+    moved => {
+        if (self.has-hover && root.tooltip != "") {
+            root.hover-tip(true, root.tooltip, root.absolute-position.y, root.height);
+        }
+    }
+
+    grp-box := VerticalBox {
+        width: 100%;
+        padding: 0px;
+        spacing: 4px * Theme.ui-scale;
+        @children
     }
 }
 
@@ -609,6 +649,10 @@ component QueueGridRow inherits Rectangle {
                 height: 100%;
                 mouse-cursor: move;
                 pointer-event(event) => {
+                    if event.kind == PointerEventKind.cancel {
+                        root.dragging-row = false;
+                        return;
+                    }
                     if event.button != PointerEventButton.left {
                         return;
                     }
@@ -616,7 +660,7 @@ component QueueGridRow inherits Rectangle {
                         root.dragging-row = true;
                         root.drag-start-y = self.mouse-y;
                         root.select-clicked();
-                    } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    } else if event.kind == PointerEventKind.up {
                         if root.dragging-row {
                             let step = max(1px, 34px * Theme.ui-scale);
                             let delta = round((self.mouse-y - root.drag-start-y) / step);
@@ -1547,6 +1591,20 @@ export component StudioShell inherits Window {
     callback request-album-meta-scan-rg();
     callback request-album-meta-save-inplace();
 
+    private property <string> settings-hover-text: "";
+    private property <length> settings-hover-abs-y: 0px;
+    private property <length> settings-hover-h: 0px;
+
+    function update-settings-tip(active: bool, tip: string, abs-y: length, h: length) {
+        if active && tip != "" {
+            root.settings-hover-text = tip;
+            root.settings-hover-abs-y = abs-y;
+            root.settings-hover-h = h;
+        } else if !active && root.settings-hover-text == tip {
+            root.settings-hover-text = "";
+        }
+    }
+
     public function sync-art-backdrop-visible() {
         Theme.art-backdrop-visible = root.album-art-background && root.main-has-art-backdrop;
     }
@@ -1687,6 +1745,7 @@ export component StudioShell inherits Window {
     }
 
     public function close-settings() {
+        root.settings-hover-text = "";
         root.settings-visible = false;
         root.request-close-settings();
     }
@@ -1721,6 +1780,7 @@ export component StudioShell inherits Window {
     }
 
     function pick-settings-category(index: int) {
+        root.settings-hover-text = "";
         root.settings-category-index = index;
         root.settings-changed();
     }
@@ -1740,13 +1800,42 @@ export component StudioShell inherits Window {
         }
     }
 
-    Rectangle {
+    shell-surface := Rectangle {
+        private property <float> effective-chrome-alpha: Theme.art-backdrop-visible ? min(Theme.chrome-alpha, 0.68) : Theme.chrome-alpha;
         width: 100%;
         height: 100%;
         clip: true;
         // Linux whole-window alpha (Windows uses a layered HWND instead).
         opacity: root.surface-opacity;
         background: Theme.window-bg.with-alpha(Theme.chrome-alpha);
+
+        if !root.full-screen-active && Theme.art-backdrop-visible: Image {
+            x: 0px;
+            y: 0px;
+            width: shell-surface.width;
+            height: shell-surface.height;
+            source: root.main-art-backdrop;
+            image-fit: cover;
+            opacity: (Theme.dark ? 0.64 : 0.44) * (Theme.glass-chrome ? 0.85 : 1.0);
+        }
+
+        if !root.full-screen-active && Theme.art-backdrop-visible: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: shell-surface.width;
+            height: shell-surface.height;
+            background: @linear-gradient(180deg, Theme.backdrop-scrim-top, Theme.backdrop-scrim-bottom);
+        }
+
+        if !root.full-screen-active: AeroBackdrop {
+            x: 0px;
+            y: 0px;
+            width: shell-surface.width;
+            height: shell-surface.height;
+            enabled: root.shafts-enabled;
+            strength: root.shaft-strength-percent * 0.01;
+            watermark: root.current-page == 0 && !Theme.art-backdrop-visible;
+        }
 
     VerticalBox {
         width: 100%;
@@ -1756,7 +1845,7 @@ export component StudioShell inherits Window {
 
         if !root.full-screen-active: Rectangle {
             height: 46px * Theme.ui-scale;
-            background: Theme.header-bg.with-alpha(Theme.chrome-alpha);
+            background: Theme.header-bg.with-alpha(shell-surface.effective-chrome-alpha);
             border-width: 1px;
             border-color: Theme.toolbar-border;
             HorizontalBox {
@@ -1804,7 +1893,7 @@ export component StudioShell inherits Window {
         if !root.full-screen-active: Rectangle {
             // Tall enough for the 30px launch buttons plus padding so they stay inside the bar.
             height: (Theme.button-height + 14px) * Theme.ui-scale;
-            background: Theme.toolbar-bg.with-alpha(Theme.chrome-alpha);
+            background: Theme.toolbar-bg.with-alpha(shell-surface.effective-chrome-alpha);
             border-width: 1px;
             border-color: Theme.toolbar-border;
             HorizontalBox {
@@ -1842,7 +1931,7 @@ export component StudioShell inherits Window {
 
             Rectangle {
                 width: Theme.sidebar-width * Theme.ui-scale;
-                background: Theme.sidebar-bg.with-alpha(Theme.chrome-alpha);
+                background: Theme.sidebar-bg.with-alpha(shell-surface.effective-chrome-alpha);
                 border-width: 1px;
                 border-color: Theme.toolbar-border;
                 VerticalBox {
@@ -1864,7 +1953,7 @@ export component StudioShell inherits Window {
                     width: parent.width - 16px;
                     height: note-layout.preferred-height;
                     y: parent.height - self.height - 8px;
-                    background: Theme.notice-bg;
+                    background: Theme.notice-bg.with-alpha(Theme.art-backdrop-visible ? 0.76 : 1.0);
                     border-radius: 4px;
                     border-width: 1px;
                     border-color: Theme.notice-border;
@@ -1885,30 +1974,10 @@ export component StudioShell inherits Window {
             }
 
             Rectangle {
-                background: Theme.content-bg.with-alpha(Theme.content-alpha);
+                background: Theme.art-backdrop-visible ? transparent : Theme.content-bg.with-alpha(Theme.content-alpha);
                 horizontal-stretch: 1;
                 vertical-stretch: 1;
                 clip: true;
-
-                if Theme.art-backdrop-visible: Image {
-                    width: 100%;
-                    height: 100%;
-                    source: root.main-art-backdrop;
-                    image-fit: cover;
-                    opacity: (Theme.dark ? 0.64 : 0.44) * (Theme.glass-chrome ? 0.85 : 1.0);
-                }
-
-                if Theme.art-backdrop-visible: Rectangle {
-                    width: 100%;
-                    height: 100%;
-                    background: @linear-gradient(180deg, Theme.backdrop-scrim-top, Theme.backdrop-scrim-bottom);
-                }
-
-                AeroBackdrop {
-                    enabled: root.shafts-enabled;
-                    strength: root.shaft-strength-percent * 0.01;
-                    watermark: root.current-page == 0 && !Theme.art-backdrop-visible;
-                }
 
                 if root.current-page == 0: page-player := Rectangle {
                     x: 0px;
@@ -3337,7 +3406,7 @@ export component StudioShell inherits Window {
         // Mini player and full screen keep the WMPL shelf above; do not reuse it here.
         if !root.full-screen-active: Rectangle {
             vertical-stretch: 0;
-            background: @linear-gradient(180deg, Theme.toolbar-bg.with-alpha(Theme.chrome-alpha) 0%, Theme.sidebar-bg.with-alpha(Theme.chrome-alpha) 100%);
+            background: @linear-gradient(180deg, Theme.toolbar-bg.with-alpha(shell-surface.effective-chrome-alpha) 0%, Theme.sidebar-bg.with-alpha(shell-surface.effective-chrome-alpha) 100%);
             border-width: 1px;
             border-color: Theme.panel-border;
             Rectangle {
@@ -3510,7 +3579,7 @@ export component StudioShell inherits Window {
 
         if !root.full-screen-active: Rectangle {
             height: 22px * Theme.ui-scale;
-            background: Theme.notice-bg;
+            background: Theme.notice-bg.with-alpha(Theme.art-backdrop-visible ? min(Theme.chrome-alpha + 0.06, 0.74) : 1.0);
             border-width: 1px;
             border-color: Theme.panel-border;
             Text {
@@ -3533,7 +3602,7 @@ export component StudioShell inherits Window {
             alignment: center;
             HorizontalBox {
                 alignment: center;
-                Rectangle {
+                settings-card := Rectangle {
                     // Never wider/taller than the window (#55): the old
                     // unscaled 320x260 floor plus scaled inner minimums
                     // pushed the footer (Close) off-screen at 150-200%.
@@ -3589,7 +3658,7 @@ export component StudioShell inherits Window {
                                     Rectangle { vertical-stretch: 1; }
                                 }
                             }
-                            ScrollView {
+                            settings-scroll := ScrollView {
                                 horizontal-stretch: 1;
                                 vertical-stretch: 1;
                                 // No scaled floor: the footer must stay
@@ -3603,7 +3672,7 @@ export component StudioShell inherits Window {
 
                                     if root.settings-category-index == 0: VerticalBox {
                                         spacing: 8px;
-                                        Text { text: "Color theme"; color: Theme.text-primary; font-weight: 600; }
+                                        Text { text: "Colour theme"; color: Theme.text-primary; font-weight: 600; }
                                         ComboBox {
                                             model: ["Dark", "Light"];
                                             current-index: root.color-theme-index;
@@ -3612,45 +3681,75 @@ export component StudioShell inherits Window {
                                                 root.settings-changed();
                                             }
                                         }
-                                        Text { text: "UI Scale (logical px × factor; Auto follows OS scale-factor)"; color: Theme.text-primary; wrap: word-wrap; font-size: 12px * Theme.ui-scale; }
-                                        ComboBox {
-                                            model: ["Auto", "100%", "125%", "150%", "175%", "200%"];
-                                            current-index: root.ui-scale-index;
-                                            selected(value) => {
-                                                if value == "Auto" { root.apply-ui-scale-percent(0); }
-                                                else if value == "100%" { root.apply-ui-scale-percent(100); }
-                                                else if value == "125%" { root.apply-ui-scale-percent(125); }
-                                                else if value == "150%" { root.apply-ui-scale-percent(150); }
-                                                else if value == "175%" { root.apply-ui-scale-percent(175); }
-                                                else if value == "200%" { root.apply-ui-scale-percent(200); }
-                                                root.settings-changed();
+                                        SettingHoverGroup {
+                                            tooltip: "Logical px × factor; Auto follows OS display scale-factor.";
+                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
+                                            Text { text: "UI scale"; color: Theme.text-primary; wrap: word-wrap; font-size: 12px * Theme.ui-scale; }
+                                            ComboBox {
+                                                model: ["Auto", "100%", "125%", "150%", "175%", "200%"];
+                                                current-index: root.ui-scale-index;
+                                                selected(value) => {
+                                                    if value == "Auto" { root.apply-ui-scale-percent(0); }
+                                                    else if value == "100%" { root.apply-ui-scale-percent(100); }
+                                                    else if value == "125%" { root.apply-ui-scale-percent(125); }
+                                                    else if value == "150%" { root.apply-ui-scale-percent(150); }
+                                                    else if value == "175%" { root.apply-ui-scale-percent(175); }
+                                                    else if value == "200%" { root.apply-ui-scale-percent(200); }
+                                                    root.settings-changed();
+                                                }
                                             }
                                         }
-                                        CheckBox { text: "Aero glass frame and chrome (Vista/7 DWM blur-behind)"; checked <=> root.aero-glass-enabled; enabled: root.aero-glass-supported; toggled => { root.settings-changed(); } }
-                                        Text { text: "Glass color intensity: " + root.aero-glass-intensity + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                        ControlledCheckBox {
+                                            text: "Aero glass frame and chrome (Vista/7 DWM blur-behind)";
+                                            checked: root.aero-glass-enabled;
+                                            enabled: root.aero-glass-supported;
+                                            tooltip: "Enable Vista/7 DWM blur-behind translucency on the window frame and chrome where supported by the OS.";
+                                            toggled(next) => { root.aero-glass-enabled = next; root.settings-changed(); }
+                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
+                                        }
+                                        Text { text: "Glass colour intensity: " + root.aero-glass-intensity + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
                                         DragSlider { minimum: 20; maximum: 95; value: root.aero-glass-intensity; enabled: root.aero-glass-enabled && root.aero-glass-supported; changed(v) => { root.aero-glass-intensity = v; root.settings-changed(); } }
                                         if root.aero-glass-status != "": Text { text: root.aero-glass-status; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; wrap: word-wrap; }
-                                        CheckBox { text: "Windows Mica window frame"; checked <=> root.mica-enabled; enabled: root.mica-supported; toggled => { root.settings-changed(); } }
-                                        CheckBox { text: "Transparent window (Aero alpha)"; checked <=> root.glass-enabled; toggled => { root.settings-changed(); } }
-                                        Text { text: "Window opacity: " + root.glass-opacity-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
-                                        DragSlider { minimum: 40; maximum: 100; value: root.glass-opacity-percent; changed(v) => { root.glass-opacity-percent = v; root.settings-changed(); } }
-                                        Text { text: "Applies to the entire window, including controls; may interfere with Mica."; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; wrap: word-wrap; }
-                                        CheckBox { text: "Windows 7-inspired light shafts"; checked <=> root.shafts-enabled; toggled => { root.settings-changed(); } }
+                                        ControlledCheckBox {
+                                            text: "Windows Mica window frame";
+                                            checked: root.mica-enabled;
+                                            enabled: root.mica-supported;
+                                            tooltip: "Apply the native Windows 11 Mica backdrop material to the window frame when supported.";
+                                            toggled(next) => { root.mica-enabled = next; root.settings-changed(); }
+                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
+                                        }
+                                        ControlledCheckBox {
+                                            text: "Transparent window (Aero alpha)";
+                                            checked: root.glass-enabled;
+                                            tooltip: "Applies to the entire window, including controls; may interfere with Mica.";
+                                            toggled(next) => { root.glass-enabled = next; root.settings-changed(); }
+                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
+                                        }
+                                        SettingHoverGroup {
+                                            tooltip: "Applies to the entire window, including controls; may interfere with Mica.";
+                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
+                                            Text { text: "Window opacity: " + root.glass-opacity-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
+                                            DragSlider { minimum: 40; maximum: 100; value: root.glass-opacity-percent; changed(v) => { root.glass-opacity-percent = v; root.settings-changed(); } }
+                                        }
+                                        ControlledCheckBox {
+                                            text: "Windows 7-inspired light shafts";
+                                            checked: root.shafts-enabled;
+                                            tooltip: "Render subtle diagonal Aero-style light shafts across the window background.";
+                                            toggled(next) => { root.shafts-enabled = next; root.settings-changed(); }
+                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
+                                        }
                                         Text { text: "Light shaft intensity: " + root.shaft-strength-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
                                         DragSlider { minimum: 0; maximum: 100; value: root.shaft-strength-percent; changed(v) => { root.shaft-strength-percent = v; root.settings-changed(); } }
-                                        CheckBox {
+                                        ControlledCheckBox {
                                             text: "Blurred album art background";
-                                            checked <=> root.album-art-background;
-                                            toggled => {
+                                            checked: root.album-art-background;
+                                            tooltip: "Show current track artwork in soft focus behind the entire window and full-screen view while keeping dynamic colour theming.";
+                                            toggled(next) => {
+                                                root.album-art-background = next;
                                                 root.sync-art-backdrop-visible();
                                                 root.settings-changed();
                                             }
-                                        }
-                                        Text {
-                                            text: "Show current track artwork in soft focus behind workspace pages and full-screen view while keeping dynamic colour theming.";
-                                            color: Theme.text-muted;
-                                            font-size: 11px * Theme.ui-scale;
-                                            wrap: word-wrap;
+                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                         }
                                         Text {
                                             text: "Simulated background blur: " + root.glass-blur + " px";
@@ -3668,24 +3767,36 @@ export component StudioShell inherits Window {
                                         }
                                         Text { text: "Simulated edge refraction: " + root.glass-edges-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
                                         DragSlider { minimum: 0; maximum: 100; value: root.glass-edges-percent; changed(v) => { root.glass-edges-percent = v; root.settings-changed(); } }
-                                        CheckBox {
-                                            text: "Use album art colours for visualizer";
-                                            checked <=> root.visualizer-art-colors;
-                                            toggled => { root.settings-changed(); }
+                                        ControlledCheckBox {
+                                            text: "Use album art colours for visualiser";
+                                            checked: root.visualizer-art-colors;
+                                            tooltip: "Tint the spectrum visualiser bars and meters using dominant colours extracted from the active track artwork.";
+                                            toggled(next) => { root.visualizer-art-colors = next; root.settings-changed(); }
+                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                         }
-                                        CheckBox {
-                                            text: "Show visualizer in full-screen and mini player";
-                                            checked <=> root.overlay-visualizer-enabled;
-                                            toggled => { root.settings-changed(); }
+                                        ControlledCheckBox {
+                                            text: "Show visualiser in full-screen and mini player";
+                                            checked: root.overlay-visualizer-enabled;
+                                            tooltip: "Display the live spectrum visualiser overlay in full-screen mode and the mini player.";
+                                            toggled(next) => { root.overlay-visualizer-enabled = next; root.settings-changed(); }
+                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                         }
-                                        CheckBox {
+                                        ControlledCheckBox {
                                             text: "Auto-hide play controls on mini player";
-                                            checked <=> root.mini-auto-hide-controls;
-                                            toggled => { root.settings-changed(); }
+                                            checked: root.mini-auto-hide-controls;
+                                            tooltip: "Fade out transport controls in the mini player when the pointer is idle over the window.";
+                                            toggled(next) => { root.mini-auto-hide-controls = next; root.settings-changed(); }
+                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                         }
                                         if root.show-linux-setup: VerticalBox {
                                             spacing: 6px;
-                                            CheckBox { text: "Install user desktop launcher and MIME associations"; checked <=> root.xdg-opt-in; }
+                                            ControlledCheckBox {
+                                                text: "Install user desktop launcher and MIME associations";
+                                                checked: root.xdg-opt-in;
+                                                tooltip: "Register a per-user .desktop launcher and file-type associations for supported audio and .7ZLAF files.";
+                                                toggled(next) => { root.xdg-opt-in = next; }
+                                                hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
+                                            }
                                             Text {
                                                 text: root.xdg-installed ? "Launcher installed (verified Exec target)." : "Launcher not installed yet.";
                                                 color: Theme.text-muted; font-size: 12px * Theme.ui-scale; wrap: word-wrap;
@@ -3697,42 +3808,40 @@ export component StudioShell inherits Window {
                                     if root.settings-category-index == 1: VerticalBox {
                                         padding: 0px;
                                         spacing: 6px * Theme.ui-scale;
-                                        Text { text: "Audio output device"; color: Theme.text-primary; font-weight: 600; }
-                                        ComboBox {
-                                            model: root.audio-output-labels;
-                                            current-index <=> root.audio-output-index;
-                                            enabled: !root.audio-output-busy;
-                                            horizontal-stretch: 1;
-                                            selected(value) => { root.audio-output-selected(value); }
-                                        }
-                                        HorizontalBox {
-                                            padding: 0px;
-                                            spacing: 8px * Theme.ui-scale;
-                                            alignment: start;
-                                            Button {
-                                                text: "Refresh audio devices";
-                                                height: Theme.button-height * Theme.ui-scale;
+                                        SettingHoverGroup {
+                                            tooltip: root.audio-output-notice;
+                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
+                                            Text { text: "Audio output device"; color: Theme.text-primary; font-weight: 600; }
+                                            ComboBox {
+                                                model: root.audio-output-labels;
+                                                current-index <=> root.audio-output-index;
                                                 enabled: !root.audio-output-busy;
-                                                clicked => { root.request-refresh-audio-outputs(); }
+                                                horizontal-stretch: 1;
+                                                selected(value) => { root.audio-output-selected(value); }
                                             }
-                                            Button {
-                                                text: "Verify bit-perfect capability";
-                                                height: Theme.button-height * Theme.ui-scale;
-                                                enabled: !root.audio-output-busy;
-                                                clicked => { root.request-verify-bitperfect(); }
+                                            HorizontalBox {
+                                                padding: 0px;
+                                                spacing: 8px * Theme.ui-scale;
+                                                alignment: start;
+                                                Button {
+                                                    text: "Refresh audio devices";
+                                                    height: Theme.button-height * Theme.ui-scale;
+                                                    enabled: !root.audio-output-busy;
+                                                    clicked => { root.request-refresh-audio-outputs(); }
+                                                }
+                                                Button {
+                                                    text: "Verify bit-perfect capability";
+                                                    height: Theme.button-height * Theme.ui-scale;
+                                                    enabled: !root.audio-output-busy;
+                                                    clicked => { root.request-verify-bitperfect(); }
+                                                }
                                             }
-                                        }
-                                        Text {
-                                            text: root.output-status-label;
-                                            color: Theme.accent;
-                                            font-size: 12px * Theme.ui-scale;
-                                            wrap: word-wrap;
-                                        }
-                                        if root.audio-output-notice != "": Text {
-                                            text: root.audio-output-notice;
-                                            color: Theme.text-muted;
-                                            font-size: 11px * Theme.ui-scale;
-                                            wrap: word-wrap;
+                                            Text {
+                                                text: root.output-status-label;
+                                                color: Theme.accent;
+                                                font-size: 12px * Theme.ui-scale;
+                                                wrap: word-wrap;
+                                            }
                                         }
                                         Rectangle { height: 1px; background: Theme.steel-border; }
                                         VerticalBox {
@@ -3754,11 +3863,16 @@ export component StudioShell inherits Window {
                                                 horizontal-stretch: 1;
                                                 selected(value) => { root.replaygain-mode-selected(value); }
                                             }
-                                            CheckBox {
+                                            ControlledCheckBox {
                                                 text: "4x True-Peak Limiter (-0.3 dBFS)";
-                                                checked <=> root.true-peak-limiter-enabled;
+                                                checked: root.true-peak-limiter-enabled;
                                                 enabled: !root.dsp-bypassed;
-                                                toggled => { root.true-peak-limiter-toggled(self.checked); }
+                                                tooltip: "Applies 4× Catmull-Rom oversampled -0.3 dBFS true-peak limiting during Shared-mode ReplayGain playback to prevent inter-sample clipping. Bypassed in bit-perfect / Exclusive mode.";
+                                                toggled(next) => {
+                                                    root.true-peak-limiter-enabled = next;
+                                                    root.true-peak-limiter-toggled(next);
+                                                }
+                                                hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                             }
                                         }
                                     }
@@ -3767,29 +3881,29 @@ export component StudioShell inherits Window {
                                         spacing: 6px * Theme.ui-scale;
                                         for toggle in root.category-toggles: ControlledCheckBox {
                                             text: toggle.label;
-                                            subtitle: toggle.tooltip;
+                                            subtitle: "";
+                                            tooltip: toggle.tooltip;
                                             checked: toggle.checked;
                                             toggled(next) => { root.setting-toggled(toggle.key, next); }
+                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                         }
                                     }
 
                                     if root.settings-category-index == 5: VerticalBox {
                                         spacing: 6px;
-                                        Text { text: "Discogs token"; color: Theme.text-primary; font-weight: 600; }
-                                        LineEdit {
-                                            text <=> root.discogs-token;
-                                            input-type: password;
-                                            placeholder-text: "Personal access token from discogs.com/settings/developers";
-                                            horizontal-stretch: 1;
-                                            edited(value) => { root.discogs-token-edited(value); }
-                                        }
-                                        Text {
-                                            text: root.discogs-token == ""
+                                        SettingHoverGroup {
+                                            tooltip: root.discogs-token == ""
                                                 ? "No token: Discogs is skipped in automatic lookups and unavailable in Manual online search."
                                                 : "Discogs is searched alongside MusicBrainz and iTunes (rate-limited to 60 requests per minute). The token is stored in settings.json.";
-                                            color: Theme.text-muted;
-                                            font-size: 11px * Theme.ui-scale;
-                                            wrap: word-wrap;
+                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
+                                            Text { text: "Discogs token"; color: Theme.text-primary; font-weight: 600; }
+                                            LineEdit {
+                                                text <=> root.discogs-token;
+                                                input-type: password;
+                                                placeholder-text: "Personal access token from discogs.com/settings/developers";
+                                                horizontal-stretch: 1;
+                                                edited(value) => { root.discogs-token-edited(value); }
+                                            }
                                         }
                                         Text {
                                             text: "This application uses Discogs' API but is not affiliated with, sponsored or endorsed by Discogs. 'Discogs' is a trademark of Zink Media, LLC.";
@@ -3801,22 +3915,20 @@ export component StudioShell inherits Window {
 
                                     if root.settings-category-index == 3: VerticalBox {
                                         spacing: 6px;
-                                        Text {
-                                            text: "Encoder backend (single-track, batch conversion and .7ZLAF CD ripping):";
-                                            color: Theme.text-primary;
-                                            font-weight: 600;
-                                            wrap: word-wrap;
-                                        }
-                                        ComboBox {
-                                            model: root.encoder-backend-labels;
-                                            current-index: root.encoder-backend-index;
-                                            selected(value) => { root.encoder-backend-selected(value); }
-                                        }
-                                        Text {
-                                            text: root.encoder-backend-note;
-                                            color: Theme.text-muted;
-                                            font-size: 12px * Theme.ui-scale;
-                                            wrap: word-wrap;
+                                        SettingHoverGroup {
+                                            tooltip: root.encoder-backend-note;
+                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
+                                            Text {
+                                                text: "Encoder backend (single-track, batch conversion and .7ZLAF CD ripping):";
+                                                color: Theme.text-primary;
+                                                font-weight: 600;
+                                                wrap: word-wrap;
+                                            }
+                                            ComboBox {
+                                                model: root.encoder-backend-labels;
+                                                current-index: root.encoder-backend-index;
+                                                selected(value) => { root.encoder-backend-selected(value); }
+                                            }
                                         }
                                     }
 
@@ -3858,15 +3970,16 @@ export component StudioShell inherits Window {
 
                                     if root.settings-category-index == 7: VerticalBox {
                                         spacing: 6px;
-                                        Text {
-                                            text: "Detect system, CPU, RAM, GPU and audio devices locally with bundled MIT lfreist/hwinfo and native OS APIs. No elevation. A detected GPU is inventory, not proof of GPU-accelerated playback.";
-                                            color: Theme.text-muted; wrap: word-wrap; font-size: 12px * Theme.ui-scale;
-                                        }
-                                        HorizontalBox {
-                                            spacing: 8px;
-                                            vertical-stretch: 0;
-                                            Button { text: "Detect / refresh system info"; clicked => { root.request-refresh-system-info(); } }
-                                            Button { text: "Copy report"; clicked => { root.request-copy-system-info(); } }
+                                        SettingHoverGroup {
+                                            tooltip: "Detect system, CPU, RAM, GPU and audio devices locally with bundled MIT lfreist/hwinfo and native OS APIs. No elevation. A detected GPU is inventory, not proof of GPU-accelerated playback.";
+                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
+                                            HorizontalBox {
+                                                padding: 0px;
+                                                spacing: 8px;
+                                                vertical-stretch: 0;
+                                                Button { text: "Detect / refresh system info"; clicked => { root.request-refresh-system-info(); } }
+                                                Button { text: "Copy report"; clicked => { root.request-copy-system-info(); } }
+                                            }
                                         }
                                         Text {
                                             text: root.system-info-status;
@@ -3929,6 +4042,34 @@ export component StudioShell inherits Window {
                                     root.close-settings();
                                 }
                             }
+                        }
+                    }
+
+                    // Single unclipped floating hover tooltip card (NO TouchArea so it cannot steal hover or flicker).
+                    if root.settings-hover-text != "": Rectangle {
+                        private property <length> pad: 8px * Theme.ui-scale;
+                        private property <length> gap: 6px * Theme.ui-scale;
+                        private property <length> rel-y: root.settings-hover-abs-y - settings-card.absolute-position.y;
+                        private property <length> below-y: self.rel-y + root.settings-hover-h + self.gap;
+                        private property <length> above-y: max(8px, self.rel-y - self.height - self.gap);
+                        x: max(12px * Theme.ui-scale, settings-scroll.absolute-position.x - settings-card.absolute-position.x);
+                        width: max(120px, min(settings-scroll.width, settings-card.width - self.x - 12px * Theme.ui-scale));
+                        height: tip-text.preferred-height + 2 * self.pad;
+                        y: (self.below-y + self.height <= settings-card.height - 12px) ? self.below-y : self.above-y;
+                        background: Theme.input-bg;
+                        border-radius: 4px;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+                        clip: true;
+
+                        tip-text := Text {
+                            x: parent.pad;
+                            y: parent.pad;
+                            width: parent.width - 2 * parent.pad;
+                            text: root.settings-hover-text;
+                            color: Theme.text-primary;
+                            font-size: 11.5px * Theme.ui-scale;
+                            wrap: word-wrap;
                         }
                     }
                 }
