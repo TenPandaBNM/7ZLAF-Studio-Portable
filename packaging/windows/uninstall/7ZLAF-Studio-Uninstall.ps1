@@ -35,7 +35,7 @@ $Script:ExitFailure = 1
 $Script:ExitUsage = 2
 $Script:ExitRebootRequired = 3010
 
-$Script:ToolVersion = '0.0.6.2-b1'
+$Script:ToolVersion = '0.0.6.2-b2'
 $Script:ProductNamePrefix = '7ZLAF Studio'
 $Script:Manufacturer = 'TenPandaBNM'
 $Script:MsiUpgradeCode = '{6C9F0F19-76AF-4B10-8AE5-14654E2CB56C}'

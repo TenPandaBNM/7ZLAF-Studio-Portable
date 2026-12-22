@@ -61,6 +61,11 @@ def commit_dates_equivalent(left, right):
 
 
 PREVIEW_HISTORY = (
+    ("0.0.6.2-b2", (
+        "Now Playing codec provenance & compression metrics: the Slint Music player displays live codec and encoder-provenance details alongside start-to-finish compression-metrics lines (Audio: PCM -> compressed (-XX.X%) | Art [...] | kbps) backed by exact per-track ZCK\\x06 and wrapped-v5 chunk byte accounting via zlaf_album_get_chunks_file().",
+        "Live 6-stage encoding pipeline stepper & granular progress telemetry: surfaces real-time monotonic ZLAF_PHASE_* stage progress events across Single track, Batch converter, 7ZLAF\\x06 Album Pack/Merge/Unpack wizard, and CD ripper, with synchronous completion log draining.",
+        "Synchronised 0.0.6.2-b2 desktop identity: desktop application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity synchronise to 0.0.6.2-b2 (Windows MSI ProductVersion 0.6.20, Linux AppStream 0.0.6.2~b2, companion Android Player 0.0.0.6-a).",
+    )),
     ("0.0.6.2-b1", (
         "Single-File Album .7ZLAF v6 containers & ZCK v6 chunk codec: lossless multi-track 7ZLAF\\x06 containers with random-access ZCK\\x06 sample chunks, per-chunk and whole-stream SHA-256 verification, deduplicated album and track cover-art blobs, non-throwing JSON manifest validation, and backward-compatible v1-v5 single-track playback.",
         "Track | Album clickable scrubber & zero-seek gapless transitions: ring-buffered cross-track streaming across contiguous 7ZLAF\\x06 virtual tracks with sample-accurate audible boundary updates (queue row, Now Playing, cover-art backdrop blur, Windows SMTC, and Linux MPRIS2) plus a toggleable Track | Album transport scrubber with clickable track markers and hover tooltips.",
