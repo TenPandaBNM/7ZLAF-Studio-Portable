@@ -4,6 +4,7 @@
 #include "thread_pool.hpp"
 #include "wav_io.hpp"
 #include "xz_codec.hpp"
+#include "zlaf_json.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1946,31 +1947,30 @@ ZLAF_API int zlaf_probe_buffer(
                 out_info->tags_json_len = ap.manifest_json_len;
             }
         }
-        if (include_artwork && ap.artwork_count > 0 && ap.artwork_section_offset < ap.manifest_offset) {
-            /* Expose first artwork blob if present */
-            std::string_view msv(ap.manifest_json ? ap.manifest_json : "", ap.manifest_json_len);
-            /* Quick lookup of first byte_offset/byte_length inside manifest JSON */
-            size_t bo_pos = msv.find("\"byte_offset\"");
-            size_t bl_pos = msv.find("\"byte_length\"");
-            if (bo_pos != std::string_view::npos && bl_pos != std::string_view::npos) {
-                auto parse_u64_after = [&](size_t p) -> uint64_t {
-                    size_t col = msv.find(':', p);
-                    if (col == std::string_view::npos) return 0;
-                    ++col;
-                    while (col < msv.size() && (msv[col] == ' ' || msv[col] == '\t')) ++col;
-                    return static_cast<uint64_t>(std::strtoull(std::string(msv.substr(col, 24)).c_str(), nullptr, 10));
-                };
-                uint64_t bo = parse_u64_after(bo_pos);
-                uint64_t bl = parse_u64_after(bl_pos);
-                uint64_t abs_off = ap.artwork_section_offset + bo;
-                if (bl > 0 && abs_off <= ap.manifest_offset && bl <= ap.manifest_offset - abs_off) {
-                    out_info->artwork_data = static_cast<uint8_t *>(std::malloc(static_cast<size_t>(bl)));
-                    if (out_info->artwork_data) {
-                        std::memcpy(out_info->artwork_data, data + abs_off, static_cast<size_t>(bl));
-                        out_info->artwork_len = static_cast<size_t>(bl);
-                        auto mime = zlaf::detect_image_mime(out_info->artwork_data, out_info->artwork_len);
-                        copy_cstr_trunc(out_info->artwork_mime, sizeof(out_info->artwork_mime), mime);
-                        copy_cstr_trunc(out_info->artwork_source, sizeof(out_info->artwork_source), "Embedded 7ZLAF v6");
+        if (include_artwork && ap.artwork_count > 0 && ap.artwork_section_offset < ap.manifest_offset &&
+            ap.manifest_json && ap.manifest_json_len > 0) {
+            /* Extract first artwork blob using parsed JSON (never raw string search) */
+            zlaf::json::Value root;
+            std::string jerr;
+            if (zlaf::json::parse(std::string_view(ap.manifest_json, ap.manifest_json_len), root, jerr)) {
+                const auto *arts = root.find("artwork_blobs");
+                if (arts && arts->is_array() && !arts->array_val.empty()) {
+                    const auto &a0 = arts->array_val[0];
+                    uint64_t bo = 0, bl = 0;
+                    const auto *v_bo = a0.find("byte_offset");
+                    const auto *v_bl = a0.find("byte_length");
+                    const uint64_t art_span = ap.manifest_offset - ap.artwork_section_offset;
+                    if (v_bo && v_bl && v_bo->as_uint64(bo) && v_bl->as_uint64(bl) &&
+                        bl > 0 && bo <= art_span && bl <= art_span - bo) {
+                        const uint64_t abs_off = ap.artwork_section_offset + bo;
+                        out_info->artwork_data = static_cast<uint8_t *>(std::malloc(static_cast<size_t>(bl)));
+                        if (out_info->artwork_data) {
+                            std::memcpy(out_info->artwork_data, data + abs_off, static_cast<size_t>(bl));
+                            out_info->artwork_len = static_cast<size_t>(bl);
+                            auto mime = zlaf::detect_image_mime(out_info->artwork_data, out_info->artwork_len);
+                            copy_cstr_trunc(out_info->artwork_mime, sizeof(out_info->artwork_mime), mime);
+                            copy_cstr_trunc(out_info->artwork_source, sizeof(out_info->artwork_source), "Embedded 7ZLAF v6");
+                        }
                     }
                 }
             }
@@ -2194,9 +2194,30 @@ ZLAF_API int zlaf_decode_to_pcm_buffer(
         const uint64_t chunk_tbl_off = rd_u64(data + 16);
         const uint32_t chunk_cnt = rd_u32(data + 48);
         const uint64_t audio_off = rd_u64(data + 8);
-        const size_t fb = static_cast<size_t>(out_decoded->info.channels) * out_decoded->info.sample_width;
-        const uint64_t total_bytes = out_decoded->info.num_frames * fb;
-        uint8_t *buf = static_cast<uint8_t *>(std::malloc(std::max<size_t>(1, static_cast<size_t>(total_bytes))));
+        if (chunk_tbl_off < audio_off || chunk_tbl_off > len) {
+            zlaf_free_decoded_audio(out_decoded);
+            return ZLAF_ERR_CORRUPT;
+        }
+        const uint64_t tbl_bytes = static_cast<uint64_t>(chunk_cnt) * 20ULL;
+        if (tbl_bytes > len - chunk_tbl_off) {
+            zlaf_free_decoded_audio(out_decoded);
+            return ZLAF_ERR_CORRUPT;
+        }
+        size_t total_bytes_sz = 0;
+        if (!checked_mul3_size(out_decoded->info.num_frames,
+                               out_decoded->info.channels,
+                               out_decoded->info.sample_width,
+                               total_bytes_sz)) {
+            zlaf_free_decoded_audio(out_decoded);
+            return ZLAF_ERR_OOM;
+        }
+        const int brc = zlaf_decoder_check_ram_budget(static_cast<uint64_t>(total_bytes_sz));
+        if (brc != ZLAF_OK) {
+            zlaf_free_decoded_audio(out_decoded);
+            return brc;
+        }
+        const uint64_t audio_span = chunk_tbl_off - audio_off;
+        uint8_t *buf = static_cast<uint8_t *>(std::malloc(std::max<size_t>(1, total_bytes_sz)));
         if (!buf) {
             zlaf_free_decoded_audio(out_decoded);
             return ZLAF_ERR_OOM;
@@ -2212,7 +2233,7 @@ ZLAF_API int zlaf_decode_to_pcm_buffer(
             const uint64_t rel_off = rd_u64(ep);
             const uint32_t cbytes = rd_u32(ep + 8);
             const uint32_t ccrc = rd_u32(ep + 16);
-            if (audio_off + rel_off + cbytes > chunk_tbl_off) {
+            if (rel_off > audio_span || cbytes > audio_span - rel_off) {
                 std::free(buf);
                 zlaf_free_decoded_audio(out_decoded);
                 return ZLAF_ERR_CORRUPT;
@@ -2245,7 +2266,7 @@ ZLAF_API int zlaf_decode_to_pcm_buffer(
                     return crc;
                 }
             }
-            if (write_off + cpcm_len > total_bytes) {
+            if (cpcm_len > total_bytes_sz - write_off) {
                 std::free(cpcm);
                 std::free(buf);
                 zlaf_free_decoded_audio(out_decoded);
