@@ -2,6 +2,7 @@ package com.github.tenpandabnm.zlafplayer.ui
 
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import androidx.compose.animation.AnimatedContent
@@ -71,16 +72,20 @@ import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.RepeatOne
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shuffle
+import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -116,6 +121,7 @@ import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -148,7 +154,6 @@ import com.github.tenpandabnm.zlafplayer.queue.QueueItem
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -175,32 +180,26 @@ private fun QueueTogglePill(
 ) {
     val label = "Queue · $queueCount"
     val desc = if (queueCollapsed) "Show queue" else "Hide queue"
-    val shape = if (expressiveEnabled) ButtonDefaults.shape else MaterialTheme.shapes.medium
-    if (queueCollapsed) {
-        OutlinedButton(
-            onClick = onToggleQueue,
-            shape = shape,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-            modifier = Modifier
-                .height(38.dp)
-                .semantics { contentDescription = desc },
+    val shape = if (expressiveEnabled) CircleShape else MaterialTheme.shapes.medium
+    val contentTint = if (queueCollapsed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary
+    val borderColor = if (queueCollapsed) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+    Surface(
+        onClick = onToggleQueue,
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+        contentColor = contentTint,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier
+            .height(44.dp)
+            .semantics { contentDescription = desc },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Icon(Icons.AutoMirrored.Outlined.QueueMusic, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-        }
-    } else {
-        FilledTonalButton(
-            onClick = onToggleQueue,
-            shape = shape,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-            modifier = Modifier
-                .height(38.dp)
-                .semantics { contentDescription = desc },
-        ) {
-            Icon(Icons.AutoMirrored.Outlined.QueueMusic, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium, maxLines = 1)
         }
     }
 }
@@ -323,10 +322,11 @@ fun PlayerScreen(
                     ExperimentalVisuals.blurArtworkBytes(
                         bytes = artwork,
                         radiusPx = artBlurRadiusPx,
-                        maxSampleDim = 384,
                         scrimArgb = bgArgb,
-                        scrimTopAlpha = if (isDarkTheme) 0.65f else 0.74f,
-                        scrimBottomAlpha = if (isDarkTheme) 0.78f else 0.83f,
+                        scrimTopAlpha = if (isDarkTheme) 0.70f else 0.74f,
+                        scrimBottomAlpha = if (isDarkTheme) 0.84f else 0.83f,
+                        targetWidth = ExperimentalVisuals.DEFAULT_BACKDROP_WIDTH,
+                        targetHeight = ExperimentalVisuals.DEFAULT_BACKDROP_HEIGHT,
                     )
                 }
                 value = DecodedArtworkState(key = if (blurred != null) compositeKey else 0, bitmap = blurred)
@@ -612,30 +612,26 @@ private fun PlayerPanel(
     var isScrubbing by remember { mutableStateOf(false) }
     var volumeSlider by remember(volume) { mutableFloatStateOf(volume) }
     val audioFormat = formatAudioInfo(sampleRate, bitDepth)
-    var showAudioFormat by remember(currentIndex, audioFormat) { mutableStateOf(false) }
-    val subtitle = remember(artist, album, year, genre, encoderGeneration, encoderBackend, encoderMode, showAudioFormat, audioFormat) {
+    val metaSubtitle = remember(artist, album, year, genre) {
+        val artistAlbum = listOf(artist.trim(), album.trim()).filter { it.isNotEmpty() }
         when {
-            showAudioFormat && audioFormat != null -> audioFormat
-            album.isNotBlank() && year.isNotBlank() -> "$album · $year"
-            album.isNotBlank() -> album
-            genre.isNotBlank() -> genre
-            artist.isNotBlank() -> artist
-            !encoderGeneration.isNullOrBlank() -> buildString {
-                append("V6 provenance: ")
+            artistAlbum.isNotEmpty() -> artistAlbum.joinToString(" • ")
+            year.isNotBlank() -> year.trim()
+            genre.isNotBlank() -> genre.trim()
+            else -> "7ZLAF Player"
+        }
+    }
+    val formatBadgeText = remember(audioFormat, encoderGeneration, encoderBackend, encoderMode) {
+        val provenance = if (!encoderGeneration.isNullOrBlank()) {
+            buildString {
                 append(encoderGeneration)
                 if (!encoderBackend.isNullOrBlank()) append(" · ").append(encoderBackend)
                 if (!encoderMode.isNullOrBlank()) append(" · ").append(encoderMode)
             }
-            else -> "7ZLAF Player"
+        } else {
+            null
         }
-    }
-    LaunchedEffect(currentIndex, audioFormat) {
-        if (audioFormat != null) {
-            while (true) {
-                delay(4_000)
-                showAudioFormat = !showAudioFormat
-            }
-        }
+        listOfNotNull(audioFormat, provenance).joinToString(" · ").ifBlank { null }
     }
     LaunchedEffect(position, duration, currentIndex, effectiveScrubberMode, currentTrackStartSample, albumSpan) {
         if (!isScrubbing) {
@@ -648,14 +644,25 @@ private fun PlayerPanel(
             )
         }
     }
-    val ditherBrush = remember {
-        ShaderBrush(
-            ImageShader(
-                ExperimentalVisuals.createScreenSpaceDitherTile(128),
-                TileMode.Repeated,
-                TileMode.Repeated,
-            ),
-        )
+    val agslDitherEffect = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ExperimentalVisuals.createAgslDitherRenderEffect()?.asComposeRenderEffect()
+        } else {
+            null
+        }
+    }
+    val ditherBrush = remember(agslDitherEffect) {
+        if (agslDitherEffect == null) {
+            ShaderBrush(
+                ImageShader(
+                    ExperimentalVisuals.createScreenSpaceDitherTile(128),
+                    TileMode.Repeated,
+                    TileMode.Repeated,
+                ),
+            )
+        } else {
+            null
+        }
     }
 
     BoxWithConstraints(modifier) {
@@ -665,12 +672,13 @@ private fun PlayerPanel(
         val hasSpectrum = spectrumEnabled && spectrumTap != null
         val spectrumHeight = if (compact) 26.dp else 44.dp
         val albumToggleBudget = if (albumSpan != null) 50.dp else 0.dp
+        val formatPillBudget = if (formatBadgeText != null) 28.dp else 0.dp
         val spectrumBudget = if (hasSpectrum) (spectrumHeight + if (compact) 4.dp else 8.dp) else 0.dp
         val maxArt = if (fullScreen) 264.dp else 200.dp
         val artworkSize = if (compact) {
-            (maxHeight - 232.dp - albumToggleBudget - spectrumBudget).coerceIn(64.dp, 128.dp)
+            (maxHeight - 256.dp - albumToggleBudget - formatPillBudget - spectrumBudget).coerceIn(64.dp, 128.dp)
         } else {
-            (maxHeight - 308.dp - albumToggleBudget - spectrumBudget).coerceIn(96.dp, maxArt)
+            (maxHeight - 348.dp - albumToggleBudget - formatPillBudget - spectrumBudget).coerceIn(96.dp, maxArt)
         }
 
         Box(Modifier.fillMaxSize()) {
@@ -682,16 +690,31 @@ private fun PlayerPanel(
             ) { state ->
                 val backdropBmp = state.bitmap
                 if (backdropBmp != null) {
-                    Box(Modifier.fillMaxSize()) {
+                    if (agslDitherEffect != null) {
+                        // API 33+: screen-pixel AGSL TPDF (±0.75 / 255.0) dither over RGBA_F16 linear backdrop.
                         Image(
                             bitmap = backdropBmp,
                             contentDescription = null,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { renderEffect = agslDitherEffect },
                             contentScale = ContentScale.Crop,
                             filterQuality = FilterQuality.High,
                         )
-                        // 1:1 physical-pixel monochromatic IGN dither breaks up any 8-bit framebuffer bands.
-                        Box(Modifier.fillMaxSize().background(ditherBrush))
+                    } else {
+                        Box(Modifier.fillMaxSize()) {
+                            Image(
+                                bitmap = backdropBmp,
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop,
+                                filterQuality = FilterQuality.High,
+                            )
+                            // API 26-32 fallback: 1:1 physical-pixel monochromatic IGN dither overlay.
+                            if (ditherBrush != null) {
+                                Box(Modifier.fillMaxSize().background(ditherBrush))
+                            }
+                        }
                     }
                 }
             }
@@ -718,13 +741,29 @@ private fun PlayerPanel(
                         } else {
                             Spacer(Modifier.width(1.dp))
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (taggableV5) {
-                                OutlinedIconButton(onClick = onOpenTagEditor, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
+                                OutlinedIconButton(
+                                    onClick = onOpenTagEditor,
+                                    modifier = Modifier.size(44.dp),
+                                    colors = IconButtonDefaults.outlinedIconButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                    ),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                ) {
                                     Icon(Icons.Outlined.Edit, contentDescription = "Edit tags")
                                 }
                             }
-                            OutlinedIconButton(onClick = onOpenSettings, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
+                            OutlinedIconButton(
+                                onClick = onOpenSettings,
+                                modifier = Modifier.size(44.dp),
+                                colors = IconButtonDefaults.outlinedIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            ) {
                                 Icon(Icons.Outlined.Settings, contentDescription = "Settings")
                             }
                         }
@@ -806,26 +845,45 @@ private fun PlayerPanel(
                         }
                     }
                 }
-                Spacer(Modifier.height(if (compact) 6.dp else 10.dp))
+                Spacer(Modifier.height(if (compact) 6.dp else 12.dp))
                 Text(
                     title.ifBlank { "No track selected" },
                     style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-                    maxLines = 1,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    maxLines = if (fullScreen) 2 else if (compact) 1 else 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
-                ) {
-                    Text(
-                        subtitle,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = if (compact) 2.dp else 4.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = if (compact) 1 else 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
+                Text(
+                    metaSubtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = if (compact) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (formatBadgeText != null) {
+                    Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDarkTheme) 0.45f else 0.72f),
+                        ),
+                    ) {
+                        Text(
+                            formatBadgeText,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = if (compact) 2.dp else 3.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 if (spectrumEnabled && spectrumTap != null) {
                     SpectrumBars(
@@ -833,7 +891,10 @@ private fun PlayerPanel(
                         sampleRate = sampleRate,
                         tap = spectrumTap,
                         dualHues = if (visualizerArtColors) artDualHues else null,
-                        modifier = Modifier.fillMaxWidth().height(spectrumHeight).padding(top = if (compact) 4.dp else 8.dp),
+                        modifier = Modifier
+                            .width(artworkSize)
+                            .height(spectrumHeight)
+                            .padding(top = if (compact) 6.dp else 10.dp),
                     )
                 }
             }
@@ -911,7 +972,11 @@ private fun PlayerPanel(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp),
                     )
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Text(
                         formatTimeLong(
                             ScrubberMath.displayedPositionFrames(effectiveScrubberMode, position, currentTrackStartSample),
@@ -930,41 +995,135 @@ private fun PlayerPanel(
                 error?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+                val loopActive = loopMode != LoopMode.OFF
+                val loopBadge = when (loopMode) {
+                    LoopMode.OFF -> null
+                    LoopMode.ALL -> "ALL"
+                    LoopMode.ONE -> "1"
+                }
+                val loopDesc = when (loopMode) {
+                    LoopMode.OFF -> "Loop off"
+                    LoopMode.ALL -> "Loop all"
+                    LoopMode.ONE -> "Loop one"
+                }
+                val inactiveToggleBg = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                val inactiveToggleFg = MaterialTheme.colorScheme.onSurfaceVariant
+                val inactiveToggleBorder = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                val activeToggleBorder = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
                 Row(
-                    modifier = Modifier.requiredHeightIn(min = 48.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().requiredHeightIn(min = 64.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FilledTonalIconButton(onClick = onCycleLoop, modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)) {
+                    Box(modifier = Modifier.requiredSize(44.dp), contentAlignment = Alignment.Center) {
+                        Surface(
+                            onClick = onCycleLoop,
+                            shape = CircleShape,
+                            color = if (loopActive) MaterialTheme.colorScheme.primaryContainer else inactiveToggleBg,
+                            contentColor = if (loopActive) MaterialTheme.colorScheme.primary else inactiveToggleFg,
+                            border = if (loopActive) activeToggleBorder else inactiveToggleBorder,
+                            modifier = Modifier
+                                .requiredSize(44.dp)
+                                .semantics { contentDescription = loopDesc },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    if (loopMode == LoopMode.ONE) Icons.Outlined.RepeatOne else Icons.Outlined.Repeat,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        if (loopBadge != null) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.align(Alignment.BottomEnd),
+                            ) {
+                                Text(
+                                    loopBadge,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                    fontSize = 7.sp,
+                                    lineHeight = 8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    FilledTonalIconButton(
+                        onClick = onPrevious,
+                        shape = CircleShape,
+                        modifier = Modifier.requiredSize(52.dp),
+                    ) {
                         Icon(
-                            if (loopMode == LoopMode.ONE) Icons.Outlined.RepeatOne else Icons.Outlined.Repeat,
-                            contentDescription = "Loop ${loopMode.name}",
+                            Icons.Outlined.SkipPrevious,
+                            contentDescription = "Previous track",
+                            modifier = Modifier.size(26.dp),
                         )
                     }
-                    if (expressiveEnabled) {
-                        Button(onClick = onPrevious, shapes = ButtonDefaults.shapes()) { Text("Prev", maxLines = 1) }
-                        FilledTonalButton(onClick = onPlayPause, shapes = ButtonDefaults.shapes()) { Text(if (playing) "Pause" else "Play", maxLines = 1) }
-                        Button(onClick = onNext, shapes = ButtonDefaults.shapes()) { Text("Next", maxLines = 1) }
-                    } else {
-                        val btnShape = MaterialTheme.shapes.medium
-                        Button(onClick = onPrevious, shape = btnShape) { Text("Prev", maxLines = 1) }
-                        FilledTonalButton(onClick = onPlayPause, shape = btnShape) { Text(if (playing) "Pause" else "Play", maxLines = 1) }
-                        Button(onClick = onNext, shape = btnShape) { Text("Next", maxLines = 1) }
+                    FilledIconButton(
+                        onClick = onPlayPause,
+                        shape = CircleShape,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                        modifier = Modifier.requiredSize(64.dp),
+                    ) {
+                        Icon(
+                            if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                            contentDescription = if (playing) "Pause" else "Play",
+                            modifier = Modifier.size(32.dp),
+                        )
                     }
-                    FilledTonalIconButton(onClick = onToggleShuffle, modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)) {
-                        Icon(Icons.Outlined.Shuffle, contentDescription = "Shuffle", tint = if (shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                    FilledTonalIconButton(
+                        onClick = onNext,
+                        shape = CircleShape,
+                        modifier = Modifier.requiredSize(52.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.SkipNext,
+                            contentDescription = "Next track",
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                    Surface(
+                        onClick = onToggleShuffle,
+                        shape = CircleShape,
+                        color = if (shuffle) MaterialTheme.colorScheme.primaryContainer else inactiveToggleBg,
+                        contentColor = if (shuffle) MaterialTheme.colorScheme.primary else inactiveToggleFg,
+                        border = if (shuffle) activeToggleBorder else inactiveToggleBorder,
+                        modifier = Modifier
+                            .requiredSize(44.dp)
+                            .semantics { contentDescription = if (shuffle) "Shuffle on" else "Shuffle off" },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Outlined.Shuffle,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
+                Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
                 Row(
-                    Modifier.fillMaxWidth().requiredHeightIn(min = 44.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .requiredHeightIn(min = 44.dp)
+                        .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onToggleMute, modifier = Modifier.requiredSize(44.dp)) {
+                    IconButton(onClick = onToggleMute, modifier = Modifier.requiredSize(40.dp)) {
                         Icon(
                             if (muted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
                             contentDescription = if (muted) "Unmute" else "Mute",
                         )
                     }
+                    Spacer(Modifier.width(4.dp))
                     Slider(
                         value = if (dspBypass) 1f else volumeSlider,
                         enabled = !dspBypass,
@@ -975,7 +1134,7 @@ private fun PlayerPanel(
                         modifier = Modifier.weight(1f),
                     )
                     if (dspBypass) {
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(8.dp))
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.secondaryContainer,
@@ -988,6 +1147,8 @@ private fun PlayerPanel(
                                 maxLines = 1,
                             )
                         }
+                    } else {
+                        Spacer(Modifier.width(4.dp))
                     }
                 }
             }
@@ -1013,14 +1174,31 @@ private fun PlayerPanel(
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .padding(horizontal = padH, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (taggableV5) {
-                    OutlinedIconButton(onClick = onOpenTagEditor, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
+                    OutlinedIconButton(
+                        onClick = onOpenTagEditor,
+                        modifier = Modifier.size(44.dp),
+                        colors = IconButtonDefaults.outlinedIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    ) {
                         Icon(Icons.Outlined.Edit, contentDescription = "Edit tags")
                     }
                 }
-                OutlinedIconButton(onClick = onOpenSettings, modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp)) {
+                OutlinedIconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.size(44.dp),
+                    colors = IconButtonDefaults.outlinedIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ) {
                     Icon(Icons.Outlined.Settings, contentDescription = "Settings")
                 }
             }
@@ -1057,7 +1235,7 @@ private fun SpectrumBars(
     val levels = remember { FloatArray(SpectrumAnalyzer.BANDS) }
     val frameTick = remember { mutableIntStateOf(0) }
     val color = MaterialTheme.colorScheme.primary
-    val track = MaterialTheme.colorScheme.surfaceVariant
+    val idleTickColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
     val targetLowColor = dualHues?.let { Color(it.lowArgb) } ?: color
     val targetHighColor = dualHues?.let { Color(it.highArgb) } ?: color
     val animLowColor by animateColorAsState(
@@ -1092,32 +1270,40 @@ private fun SpectrumBars(
     Canvas(modifier) {
         @Suppress("UNUSED_EXPRESSION")
         frameTick.intValue
-        val barWidth = size.width / (SpectrumAnalyzer.BANDS * 1.6f)
+        val bands = SpectrumAnalyzer.BANDS
+        val pitchDivisor = bands + (bands - 1) * 0.6f
+        val barWidth = size.width / pitchDivisor
         val gap = barWidth * 0.6f
         val barCorner = CornerRadius(4f, 4f)
-        val denom = (SpectrumAnalyzer.BANDS - 1).coerceAtLeast(1).toFloat()
+        val tickHeight = 2.dp.toPx().coerceAtMost(size.height)
+        val tickCorner = CornerRadius(tickHeight * 0.5f, tickHeight * 0.5f)
+        val denom = (bands - 1).coerceAtLeast(1).toFloat()
         var x = 0f
         for (i in levels.indices) {
             val h = size.height * levels[i].coerceIn(0f, 1f)
-            val t = (i.toFloat() / denom).coerceIn(0f, 1f)
-            val barColor = Color(
-                red = animLowColor.red + (animHighColor.red - animLowColor.red) * t,
-                green = animLowColor.green + (animHighColor.green - animLowColor.green) * t,
-                blue = animLowColor.blue + (animHighColor.blue - animLowColor.blue) * t,
-                alpha = 1f,
-            )
-            drawRoundRect(
-                color = track,
-                topLeft = Offset(x, 0f),
-                size = Size(barWidth, size.height),
-                cornerRadius = barCorner,
-            )
-            drawRoundRect(
-                color = barColor,
-                topLeft = Offset(x, size.height - h),
-                size = Size(barWidth, h),
-                cornerRadius = barCorner,
-            )
+            if (h <= tickHeight) {
+                // Subtle translucent baseline tick when idle/paused instead of opaque full-height slots.
+                drawRoundRect(
+                    color = idleTickColor,
+                    topLeft = Offset(x, size.height - tickHeight),
+                    size = Size(barWidth, tickHeight),
+                    cornerRadius = tickCorner,
+                )
+            } else {
+                val t = (i.toFloat() / denom).coerceIn(0f, 1f)
+                val barColor = Color(
+                    red = animLowColor.red + (animHighColor.red - animLowColor.red) * t,
+                    green = animLowColor.green + (animHighColor.green - animLowColor.green) * t,
+                    blue = animLowColor.blue + (animHighColor.blue - animLowColor.blue) * t,
+                    alpha = 1f,
+                )
+                drawRoundRect(
+                    color = barColor,
+                    topLeft = Offset(x, size.height - h),
+                    size = Size(barWidth, h),
+                    cornerRadius = barCorner,
+                )
+            }
             x += barWidth + gap
         }
     }

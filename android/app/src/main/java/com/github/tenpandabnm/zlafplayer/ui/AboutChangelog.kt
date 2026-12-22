@@ -10,6 +10,18 @@ internal object AboutChangelog {
 
     val RELEASES: List<ReleaseEntry> = listOf(
         ReleaseEntry(
+            version = "0.0.0.7-a",
+            title = "Android Auto, Media3 Notifications, Mixed-Format V6 & RGBA_F16 Dithered Backdrop",
+            highlights = listOf(
+                "Added Android Auto integration via MediaLibraryService with a browse tree, voice search, caller verification, and car head-unit audio focus handling.",
+                "Restored Media3 playback notifications and lock-screen transport controls with consistent session command availability.",
+                "Added progressive zero-copy non-.7zlaf decoding and all-format next-track prefetch for lower startup latency and smoother transitions.",
+                "Upgraded the spectrum visualiser to 60–120 FPS interpolated updates and replaced opaque idle background slots with subtle translucent baseline ticks centred cleanly under the cover art.",
+                "Added lossless mixed-format 7ZLAF v6 album playback without resampling or bit-depth padding, preserving each track's native format.",
+                "Refined Now Playing UI (64 dp Play/Pause, 52 dp Prev/Next, 44 dp Loop/Shuffle toggles with explicit active highlights and Loop mode badges, frosted 44 dp Queue pill, two-line title, permanent Artist • Album line with dedicated format/provenance pill, and balanced seek/volume spacing) plus portrait 360x640 linear-light RGBA_F16 backdrop blur with highlight knee compression, chroma boost, and API 33+ AGSL triangular-PDF dithering.",
+            ),
+        ),
+        ReleaseEntry(
             version = "0.0.0.6-a+",
             title = "OLED Black Mode, Anti-Banding Float Blur, Collapsible Queue & 10x Faster Decode",
             highlights = listOf(

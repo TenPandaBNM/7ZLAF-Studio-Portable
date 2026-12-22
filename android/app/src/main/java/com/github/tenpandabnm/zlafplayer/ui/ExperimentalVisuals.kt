@@ -2,13 +2,25 @@ package com.github.tenpandabnm.zlafplayer.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.ColorSpace
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
+import android.os.Build
+import android.util.Half
+import androidx.annotation.RequiresApi
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 internal data class DualHuePair(
@@ -17,11 +29,43 @@ internal data class DualHuePair(
 )
 
 /**
- * High-precision 32-bit float separable 4-pass B-spline Gaussian blur with optional
- * pre-composited vertical scrim, monochromatic TPDF Interleaved Gradient Noise (IGN)
- * dithering, and 24-bin dual-hue artwork colour extraction.
+ * High-precision linear float RGB separable 4-pass B-spline Gaussian blur with soft highlight
+ * knee compression, chroma preservation/boost, pre-composited vertical scrim, 16-bit half-float
+ * (`RGBA_F16`) backdrop output, API 33+ AGSL screen-pixel TPDF dithering, API 26-32 IGN tile
+ * fallback, and 24-bin dual-hue artwork colour extraction.
  */
 internal object ExperimentalVisuals {
+    const val DEFAULT_BACKDROP_WIDTH = 360
+    const val DEFAULT_BACKDROP_HEIGHT = 640
+
+    private val SRGB_TO_LINEAR_LUT: FloatArray = FloatArray(256) { i ->
+        val c = i / 255f
+        if (c <= 0.04045f) c / 12.92f else ((c + 0.055f) / 1.055f).pow(2.4f)
+    }
+
+    private const val AGSL_TPDF_DITHER_SHADER = """
+        uniform shader content;
+        float ign(float2 p) {
+            return fract(52.9829189 * fract(dot(p, float2(0.06711056, 0.00583715))));
+        }
+        half4 main(float2 fragCoord) {
+            half4 c = content.eval(fragCoord);
+            float tpdf = ign(fragCoord) - ign(fragCoord + float2(17.0, 29.0));
+            float d = tpdf * (0.75 / 255.0);
+            half3 rgb = clamp(c.rgb + half3(d * c.a), half3(0.0), half3(c.a));
+            return half4(rgb, c.a);
+        }
+    """
+
+    /**
+     * Builds an API 33+ AGSL [RenderEffect] applying screen-pixel triangular-PDF
+     * (±0.75 / 255.0) dithering over the backdrop layer.
+     */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun createAgslDitherRenderEffect(): RenderEffect? = runCatching {
+        val shader = RuntimeShader(AGSL_TPDF_DITHER_SHADER)
+        RenderEffect.createRuntimeShaderEffect(shader, "content")
+    }.getOrNull()
     fun blurArgbSeparable(
         pixels: IntArray,
         width: Int,
@@ -149,20 +193,196 @@ internal object ExperimentalVisuals {
         return out
     }
 
-    fun blurArtworkBytes(
-        bytes: ByteArray,
-        radiusPx: Int,
-        maxSampleDim: Int = 384,
+    /**
+     * Blurs linear float RGB buffers in-place using a 4-pass clamped-border sliding window,
+     * applies soft highlight knee compression with chroma preservation/boost so bright white
+     * covers stay rich and colourful behind dark/OLED scrims, and composites an optional vertical
+     * scrim in linear light.
+     */
+    private fun blurLinearRgbInPlace(
+        srcR: FloatArray,
+        srcG: FloatArray,
+        srcB: FloatArray,
+        width: Int,
+        height: Int,
+        radius: Int,
+        passes: Int = 4,
         scrimArgb: Int? = null,
         scrimTopAlpha: Float = 0f,
         scrimBottomAlpha: Float = 0f,
+        highlightKnee: Float = 0.20f,
+        highlightSlope: Float = 2.2f,
+        baseChromaBoost: Float = 1.25f,
+    ) {
+        val count = width * height
+        val r = radius.coerceIn(0, 96)
+        val maxX = width - 1
+        val maxY = height - 1
+        if (r > 0 && width > 1 && height > 1) {
+            val dstR = FloatArray(count)
+            val dstG = FloatArray(count)
+            val dstB = FloatArray(count)
+            val safePasses = passes.coerceIn(1, 6)
+            val invWin = 1f / (2 * r + 1).toFloat()
+
+            repeat(safePasses) {
+                for (y in 0 until height) {
+                    val rowOff = y * width
+                    var sumR = 0f
+                    var sumG = 0f
+                    var sumB = 0f
+                    for (k in -r..r) {
+                        val idx = rowOff + k.coerceIn(0, maxX)
+                        sumR += srcR[idx]
+                        sumG += srcG[idx]
+                        sumB += srcB[idx]
+                    }
+                    for (x in 0 until width) {
+                        val cur = rowOff + x
+                        dstR[cur] = sumR * invWin
+                        dstG[cur] = sumG * invWin
+                        dstB[cur] = sumB * invWin
+                        val outIdx = rowOff + (x - r).coerceIn(0, maxX)
+                        val inIdx = rowOff + (x + 1 + r).coerceIn(0, maxX)
+                        sumR += srcR[inIdx] - srcR[outIdx]
+                        sumG += srcG[inIdx] - srcG[outIdx]
+                        sumB += srcB[inIdx] - srcB[outIdx]
+                    }
+                }
+                for (x in 0 until width) {
+                    var sumR = 0f
+                    var sumG = 0f
+                    var sumB = 0f
+                    for (k in -r..r) {
+                        val idx = k.coerceIn(0, maxY) * width + x
+                        sumR += dstR[idx]
+                        sumG += dstG[idx]
+                        sumB += dstB[idx]
+                    }
+                    for (y in 0 until height) {
+                        val cur = y * width + x
+                        srcR[cur] = sumR * invWin
+                        srcG[cur] = sumG * invWin
+                        srcB[cur] = sumB * invWin
+                        val outIdx = (y - r).coerceIn(0, maxY) * width + x
+                        val inIdx = (y + 1 + r).coerceIn(0, maxY) * width + x
+                        sumR += dstR[inIdx] - dstR[outIdx]
+                        sumG += dstG[inIdx] - dstG[outIdx]
+                        sumB += dstB[inIdx] - dstB[outIdx]
+                    }
+                }
+            }
+        }
+
+        val hasScrim = scrimArgb != null
+        val sR = if (hasScrim) SRGB_TO_LINEAR_LUT[(scrimArgb!! ushr 16) and 0xFF] else 0f
+        val sG = if (hasScrim) SRGB_TO_LINEAR_LUT[(scrimArgb!! ushr 8) and 0xFF] else 0f
+        val sB = if (hasScrim) SRGB_TO_LINEAR_LUT[scrimArgb!! and 0xFF] else 0f
+        val yDenom = maxY.coerceAtLeast(1).toFloat()
+        val kneeInvSpan = 1f / (1f - highlightKnee).coerceAtLeast(1e-4f)
+
+        for (y in 0 until height) {
+            val rowOff = y * width
+            val alpha = if (hasScrim) {
+                val tY = y.toFloat() / yDenom
+                (scrimTopAlpha + (scrimBottomAlpha - scrimTopAlpha) * tY).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val keep = 1f - alpha
+            for (x in 0 until width) {
+                val idx = rowOff + x
+                val rLin = max(0f, srcR[idx])
+                val gLin = max(0f, srcG[idx])
+                val bLin = max(0f, srcB[idx])
+
+                // Soft highlight knee compression prevents white covers from washing out.
+                val lum = 0.2126f * rLin + 0.7152f * gLin + 0.0722f * bLin
+                val compressedLum = if (lum > highlightKnee) {
+                    val excess = lum - highlightKnee
+                    highlightKnee + excess / (1f + excess * highlightSlope)
+                } else {
+                    lum
+                }
+                val lumScale = if (lum > 1e-5f) compressedLum / lum else 1f
+                var lr = rLin * lumScale
+                var lg = gLin * lumScale
+                var lb = bLin * lumScale
+
+                // Chroma preservation and high-key boost keep pastel/white-ground covers vivid.
+                val maxC = max(lr, max(lg, lb))
+                val minC = min(lr, min(lg, lb))
+                val sat = if (maxC > 1e-5f) (maxC - minC) / maxC else 0f
+                val highKeyFactor = ((lum - highlightKnee) * kneeInvSpan).coerceIn(0f, 1f)
+                val boost = baseChromaBoost + 0.65f * highKeyFactor * (1f - sat * 0.50f)
+                lr = max(0f, compressedLum + (lr - compressedLum) * boost)
+                lg = max(0f, compressedLum + (lg - compressedLum) * boost)
+                lb = max(0f, compressedLum + (lb - compressedLum) * boost)
+                val peak = max(lr, max(lg, lb))
+                if (peak > 1f) {
+                    val invPeak = 1f / peak
+                    lr *= invPeak
+                    lg *= invPeak
+                    lb *= invPeak
+                }
+
+                if (hasScrim) {
+                    lr = (lr * keep + sR * alpha).coerceIn(0f, 1f)
+                    lg = (lg * keep + sG * alpha).coerceIn(0f, 1f)
+                    lb = (lb * keep + sB * alpha).coerceIn(0f, 1f)
+                }
+                srcR[idx] = lr
+                srcG[idx] = lg
+                srcB[idx] = lb
+            }
+        }
+    }
+
+    private fun centerCropToSize(src: Bitmap, targetW: Int, targetH: Int): Bitmap {
+        val srcW = src.width
+        val srcH = src.height
+        if (srcW == targetW && srcH == targetH && src.config == Bitmap.Config.ARGB_8888) {
+            return src
+        }
+        val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val targetAspect = targetW.toFloat() / targetH.toFloat()
+        val srcAspect = srcW.toFloat() / srcH.toFloat()
+        val cropRect = if (srcAspect > targetAspect) {
+            val cropW = (srcH * targetAspect).roundToInt().coerceIn(1, srcW)
+            val left = (srcW - cropW) / 2
+            Rect(left, 0, left + cropW, srcH)
+        } else {
+            val cropH = (srcW / targetAspect).roundToInt().coerceIn(1, srcH)
+            val top = (srcH - cropH) / 2
+            Rect(0, top, srcW, top + cropH)
+        }
+        val dstRect = Rect(0, 0, targetW, targetH)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+        canvas.drawBitmap(src, cropRect, dstRect, paint)
+        return out
+    }
+
+    fun blurArtworkBytes(
+        bytes: ByteArray,
+        radiusPx: Int,
+        maxSampleDim: Int = DEFAULT_BACKDROP_HEIGHT,
+        scrimArgb: Int? = null,
+        scrimTopAlpha: Float = 0f,
+        scrimBottomAlpha: Float = 0f,
+        targetWidth: Int = DEFAULT_BACKDROP_WIDTH,
+        targetHeight: Int = DEFAULT_BACKDROP_HEIGHT,
     ): ImageBitmap? = runCatching {
         if (bytes.isEmpty()) return@runCatching null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+
+        val targetW = targetWidth.coerceIn(64, 720)
+        val targetH = targetHeight.coerceIn(64, 1280)
+        val decodeTarget = max(maxSampleDim, max(targetW, targetH))
         var sample = 1
-        while (bounds.outWidth / sample > maxSampleDim * 2 || bounds.outHeight / sample > maxSampleDim * 2) {
+        while (bounds.outWidth / (sample * 2) >= decodeTarget && bounds.outHeight / (sample * 2) >= decodeTarget) {
             sample *= 2
         }
         val raw = BitmapFactory.decodeByteArray(
@@ -171,37 +391,60 @@ internal object ExperimentalVisuals {
             bytes.size,
             BitmapFactory.Options().apply { inSampleSize = sample },
         ) ?: return@runCatching null
-        val scaled = if (raw.width > maxSampleDim || raw.height > maxSampleDim) {
-            val scale = maxSampleDim.toFloat() / max(raw.width, raw.height).toFloat()
-            val nw = (raw.width * scale).roundToInt().coerceAtLeast(2)
-            val nh = (raw.height * scale).roundToInt().coerceAtLeast(2)
-            Bitmap.createScaledBitmap(raw, nw, nh, true).also {
-                if (it !== raw) raw.recycle()
-            }
-        } else {
-            raw
-        }
-        val w = scaled.width
-        val h = scaled.height
-        val pixels = IntArray(w * h)
-        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
-        scaled.recycle()
 
-        val dimScale = max(w, h).toFloat() / 96f
+        val cropped = centerCropToSize(raw, targetW, targetH)
+        if (cropped !== raw) raw.recycle()
+
+        val count = targetW * targetH
+        val pixels = IntArray(count)
+        cropped.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
+        cropped.recycle()
+
+        val linR = FloatArray(count)
+        val linG = FloatArray(count)
+        val linB = FloatArray(count)
+        for (i in 0 until count) {
+            val c = pixels[i]
+            linR[i] = SRGB_TO_LINEAR_LUT[(c ushr 16) and 0xFF]
+            linG[i] = SRGB_TO_LINEAR_LUT[(c ushr 8) and 0xFF]
+            linB[i] = SRGB_TO_LINEAR_LUT[c and 0xFF]
+        }
+
+        val dimScale = max(targetW, targetH).toFloat() / 96f
         val effectiveRadius = (radiusPx.coerceIn(1, 24) * 0.42f * dimScale).roundToInt().coerceIn(2, 64)
-        val blurred = blurArgbSeparable(
-            pixels = pixels,
-            width = w,
-            height = h,
+        blurLinearRgbInPlace(
+            srcR = linR,
+            srcG = linG,
+            srcB = linB,
+            width = targetW,
+            height = targetH,
             radius = effectiveRadius,
             passes = 4,
             scrimArgb = scrimArgb,
             scrimTopAlpha = scrimTopAlpha,
             scrimBottomAlpha = scrimBottomAlpha,
-            ditherAmplitude = 0.95f,
         )
-        val outBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        outBmp.setPixels(blurred, 0, w, 0, 0, w, h)
+
+        val linearSpace = ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB)
+        val outBmp = Bitmap.createBitmap(
+            null,
+            targetW,
+            targetH,
+            Bitmap.Config.RGBA_F16,
+            true,
+            linearSpace,
+        )
+        val buffer = ByteBuffer.allocateDirect(count * 8).order(ByteOrder.nativeOrder())
+        val shorts = buffer.asShortBuffer()
+        val oneHalf = Half.toHalf(1f)
+        for (i in 0 until count) {
+            shorts.put(Half.toHalf(linR[i]))
+            shorts.put(Half.toHalf(linG[i]))
+            shorts.put(Half.toHalf(linB[i]))
+            shorts.put(oneHalf)
+        }
+        buffer.rewind()
+        outBmp.copyPixelsFromBuffer(buffer)
         outBmp.asImageBitmap()
     }.getOrNull()
 
