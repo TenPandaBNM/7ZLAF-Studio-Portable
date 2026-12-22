@@ -487,26 +487,28 @@ jobs:
             ASSETS+=("$APK_FILE")
             ROWS+=$'\n'"| \`${APK_FILE}\` | Android 8.0+ (\`minSdk 26\`) | \`$(sha256sum "$APK_FILE" | awk '{print $1}')\` |"
           else
-            GAPS+=$'\n'"- Android Player APK was not produced by this build; the previous \`0.0.0.5-a\` APK remains current."
+            GAPS+=$'\n'"- Android Player \`0.0.0.6-a\` APK was not produced by this build; the previous \`0.0.0.5-a\` APK remains current."
           fi
 
           sha256sum "${ASSETS[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-          TITLE="7ZLAF Studio 0.0.6.1 — Bit-Perfect WASAPI/ALSA Routing, Full Screen Blur & Visualizer"
+          TITLE="7ZLAF Studio 0.0.6.2-b1 — Single-File Album .7ZLAF v6 Containers, Gapless Scrubber & ReplayGain 2.0"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES_FILE" <<EOF
-          ## 7ZLAF Studio \`0.0.6.1\` — Bit-Perfect WASAPI/ALSA Routing, Full Screen Blur & Visualizer
+          ## 7ZLAF Studio \`0.0.6.2-b1\` — Single-File Album \`.7ZLAF\` v6 Containers, Gapless Scrubber & ReplayGain 2.0
 
-          Full **\`0.0.6.1\`** release of the native **C11/C++23** desktop line (MSI \`ProductVersion\` \`0.6.18\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`. Ultimate++ remains retired. Android Player stays at \`0.0.0.5-a\` (unchanged).
+          Beta 1 (**\`0.0.6.2-b1\`**) preview of the native **C11/C++23** desktop line (MSI \`ProductVersion\` \`0.6.19\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`, alongside **Android Player \`0.0.0.6-a\`**.
 
           ### Highlights
-          - **Bit-perfect WASAPI/ALSA playback & \`Settings > Playback\` output routing:** clamps and retries WASAPI Exclusive event-driven DMA periods (\`<= 40 ms\` down to device \`def_period\`/\`min_period\`) with null-guarded re-activation, adds the **Audio output device** selector, **Refresh audio devices**, **Verify bit-perfect capability**, live \`output-status-label\`, and visual EQ/volume DSP-bypass dimming in \`Settings > Playback\` and Player, maps/migrates legacy toggles to \`audio/exclusive\` and \`audio/eq_enabled\`, and wires \`AudioDevicePoller\` + \`~100 ms\` telemetry while preserving strict zero-fallback routing.
-          - **Full Screen background blur & foreground cover preservation:** connects \`appearance/blurred_album_art_background\` and \`glass/blur\` (\`0–24 px\`, 80 ms debounced) to the Full Screen stage via the shared \`512 px\` \`soft_blur_backdrop()\` pipeline (retiring \`96 px\` \`make_ambient_blur()\`), while keeping unconditional cover-art dynamic tinting and center-stage foreground cover art when background blur is off.
-          - **Album-art visualizer re-colouring & Full Screen / Mini Player display:** adds \`appearance/visualizer_art_colors\` (default on) for 24-bin dual-hue HSL cover-art re-colouring of the shared \`SpectrumVisualiser\` (or classic Studio Aero fallback) and \`appearance/fullscreen_mini_visualizer\` (default off) for live 60 FPS audible-synced visualizer overlays in Full Screen and Mini Player.
-          - **Mini Player auto-hide controls & dynamic top vignette:** adds \`appearance/mini_player_auto_hide_controls\` (default off) to fade and park the bottom transport dock when idle (\`2.2 s\` tap reveal, pinned during drags), and always wraps long titles/artists inside an adaptive 5-stop top vignette sized dynamically to rendered text height and fill ratio.
-          - **Synchronized identity:** Application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version strings share \`0.0.6.1\` (MSI \`ProductVersion\` \`0.6.18\`).
-          - **Ship UI unchanged:** Slint Royalty-Free Desktop 2.0 remains the sole default Studio frontend on Windows MSI and Linux AppImage/Flatpak, with mandatory AboutSlint attribution and SVG Repo Orchid (\`MIT\`) vector icons.
+          - **Single-File Album \`.7ZLAF\` (\`7ZLAF\\x06\`) containers & \`ZCK\\x06\` chunk codec:** lossless multi-track album container format with random-access \`ZCK\\x06\` sample chunks, per-chunk & whole-stream SHA-256 verification, deduplicated album/track cover-art blobs, non-throwing JSON manifest validation, and backward-compatible single-track \`.7ZLAF\` v1–v5 playback.
+          - **\`Track | Album\` clickable scrubber & zero-seek gapless playback:** ring-buffered cross-track streaming across contiguous \`7ZLAF\\x06\` virtual tracks with sample-accurate audible boundary transitions (updating queue row, Now Playing, cover-art backdrop blur, Windows SMTC, and Linux MPRIS2 without audio interruption) plus a toggleable \`Track | Album\` transport scrubber with clickable track markers and hover tooltips.
+          - **ReplayGain 2.0 (EBU R128) & 4x true-peak limiter:** integrated ITU-R BS.1770-4 / EBU R128 track and album loudness/true-peak scanner with selectable \`Off\`, \`Auto (Album / Track)\`, \`Track\`, and \`Album\` playback modes and an oversampled \`-0.3 dBFS\` 4x true-peak limiter (automatically bypassed alongside EQ and software volume during WASAPI/ALSA Exclusive bit-perfect or direct CD DSP-bypass output).
+          - **Zero-reencode \`pack\`/\`unpack\` & live in-place \`edit\`/\`rg-tag\`:** \`7zlaf-cli\` and Studio GUI Pack / Unpack Album Wizard and Multi-Track Metadata & Artwork Editor re-mux existing \`.7ZLAF\` tracks or edit album/per-track tags, artwork, and ReplayGain 2.0 loudness in place via atomic tail rewrites and \`hot_swap_container_handle()\` with zero audio re-encoding or playback interruption.
+          - **Mixed-mode \`.zlafpl\` / \`.m3u8\` playlists & batch container relinking:** queue \`Single\` and \`Album #NN\` virtual-track badges with gapless group connectors, row reordering, \`.zlafpl\` JSON and \`#EXTZLAF:\` \`.m3u8\` playlist save/load with 3-tier missing-file recovery, and one-click \`Relink...\` batch restoration for all virtual tracks of a moved album container.
+          - **RFC 9639 FLAC, RF64/BW64 & CUE sheet import/export:** native first-party RFC 9639 subset/non-subset FLAC reader, 64-bit RF64/WAVE64 large-album PCM I/O, CUE sheet parser/generator (\`pack --cue\`, \`unpack --cue\` / split), opt-in single-file Album \`.7ZLAF\` output in CD Ripper and Batch Converter, and \`verify --quick\` structural inspection.
+          - **Interactive DOS CLI/uninstaller shells (#44) & HiDPI UI scaling fix (#55):** keyboard-driven DOS-style interactive shell menus for \`7zlaf-cli\` and the Windows/Linux uninstall utilities with strict argument validation, plus \`Theme.ui-scale\` shell minimum-size and Settings/modal dialog clamping from 100% to 200% scale.
+          - **Android Player \`0.0.0.6-a\` & synchronized desktop identity:** Android Player \`0.0.0.6-a\` adds \`7ZLAF\\x06\` multi-track album container and \`ZCK\\x06\` chunk decoding, gapless album transitions, and ReplayGain 2.0 + true-peak limiting; desktop application, \`lib7zlaf\`, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version strings synchronize to \`0.0.6.2-b1\` (MSI \`ProductVersion\` \`0.6.19\`).
 
           ### Install notes
           - **Windows:** install the MSI (per-user). Requires the Microsoft Visual C++ 2015–2022 Redistributable (x64).

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(zlaf_c_major VERSION 0.0.6.1 LANGUAGES C CXX)
+project(zlaf_c_major VERSION 0.0.6.2 LANGUAGES C CXX)
 
 option(ZLAF_BUILD_CLI "Build standalone 7zlaf-cli native executable" ON)
 option(ZLAF_BUILD_GUI "Build standalone C++23 7ZLAF-Studio desktop GUI" ON)
@@ -439,14 +439,6 @@ if(ZLAF_BUILD_TESTS)
     endif()
     add_test(NAME test_album_container COMMAND test_album_container)
 
-    if(ZLAF_ENABLE_FUZZING AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        add_executable(fuzz_container_parser tests/cpp/fuzz_container_parser.cpp)
-        target_include_directories(fuzz_container_parser PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR})
-        target_link_libraries(fuzz_container_parser PRIVATE 7zlaf_static)
-        target_compile_options(fuzz_container_parser PRIVATE -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -O1)
-        target_link_options(fuzz_container_parser PRIVATE -fsanitize=fuzzer,address,undefined)
-    endif()
-
     if(TARGET zlaf_studio_logic AND TARGET zlaf_studio_platform)
         add_executable(test_studio_logic tests/cpp/test_studio_logic.cpp)
         target_link_libraries(test_studio_logic PRIVATE zlaf_studio_logic zlaf_studio_platform)
@@ -477,6 +469,14 @@ if(ZLAF_BUILD_TESTS)
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         )
     endif()
+endif()
+
+if(ZLAF_ENABLE_FUZZING AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_executable(fuzz_container_parser tests/cpp/fuzz_container_parser.cpp)
+    target_include_directories(fuzz_container_parser PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR})
+    target_link_libraries(fuzz_container_parser PRIVATE 7zlaf_static)
+    target_compile_options(fuzz_container_parser PRIVATE -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -O1)
+    target_link_options(fuzz_container_parser PRIVATE -fsanitize=fuzzer,address,undefined)
 endif()
 
 if(WIN32)

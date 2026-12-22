@@ -2,6 +2,14 @@
 <h1>7ZLAF Studio - Full change log</h1>
 <h2>Release candidate and Experimental Qt preview test builds</h2>
 <p>Release candidate and historical preview notes describe each build at that stage; hardware acceptance items remain noted explicitly.</p>
+<h3>0.0.6.2-b1</h3><ul>
+<li>Single-File Album .7ZLAF v6 containers &amp; ZCK v6 chunk codec: lossless multi-track 7ZLAF\x06 containers with random-access ZCK\x06 sample chunks, per-chunk and whole-stream SHA-256 verification, deduplicated album and track cover-art blobs, non-throwing JSON manifest validation, and backward-compatible v1-v5 single-track playback.</li>
+<li>Track | Album clickable scrubber &amp; zero-seek gapless transitions: ring-buffered cross-track streaming across contiguous 7ZLAF\x06 virtual tracks with sample-accurate audible boundary updates (queue row, Now Playing, cover-art backdrop blur, Windows SMTC, and Linux MPRIS2) plus a toggleable Track | Album transport scrubber with clickable track markers and hover tooltips.</li>
+<li>ReplayGain 2.0 (EBU R128) &amp; 4x true-peak limiter: ITU-R BS.1770-4 / EBU R128 track and album loudness/true-peak scanning with Off, Auto (Album / Track), Track, and Album playback modes and an oversampled -0.3 dBFS 4x true-peak limiter (bypassed alongside EQ and software volume during WASAPI/ALSA Exclusive bit-perfect or direct CD DSP-bypass output).</li>
+<li>Zero-reencode pack/unpack, live in-place edit/rg-tag &amp; mixed-mode playlists: 7zlaf-cli and Studio GUI Pack / Unpack Album Wizard and Multi-Track Metadata &amp; Artwork Editor re-mux existing .7ZLAF tracks or edit album/track tags, artwork, and ReplayGain 2.0 loudness in place via atomic tail rewrites and hot_swap_container_handle() without playback interruption, alongside .zlafpl and #EXTZLAF: .m3u8 playlists with 3-tier recovery and one-click batch container relinking.</li>
+<li>RFC 9639 FLAC, RF64/CUE import/export, DOS CLI/uninstaller shells (#44) &amp; HiDPI UI scaling (#55): first-party RFC 9639 FLAC reader, 64-bit RF64/WAVE64 large-album PCM I/O, CUE sheet import/export, opt-in single-file Album .7ZLAF output in CD Ripper and Batch Converter, verify --quick structural checks, interactive DOS-style keyboard menus for 7zlaf-cli and the Windows/Linux uninstall utilities, and Theme.ui-scale shell/dialog clamping from 100% to 200%.</li>
+<li>Android Player 0.0.0.6-a &amp; synchronized desktop identity: Android Player 0.0.0.6-a adds 7ZLAF\x06 multi-track album container and ZCK\x06 decoding, gapless album transitions, and ReplayGain 2.0 + true-peak limiting; desktop application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE version identity synchronize to 0.0.6.2-b1 (MSI ProductVersion 0.6.19).</li>
+</ul>
 <h3>0.0.6.1</h3><ul>
 <li>Bit-perfect playback &amp; Settings &gt; Playback output routing: clamps and retries WASAPI Exclusive event-driven DMA periods (&lt;= 40 ms down to device default/minimum periods) with null-guarded re-activation, adds the Audio output device selector, Refresh audio devices, Verify bit-perfect capability, live output status, and EQ/volume DSP-bypass UI in Settings &gt; Playback and the Player view, maps and migrates legacy exclusive/EQ toggles to audio/exclusive and audio/eq_enabled, and wires AudioDevicePoller and ~100 ms playback telemetry while preserving strict zero-fallback routing.</li>
 <li>Full Screen background blur &amp; foreground cover preservation: connects appearance/blurred_album_art_background and glass/blur (0-24 px, 80 ms debounced) to the Full Screen stage via the unified 512 px soft_blur_backdrop() pipeline (retiring the legacy 96 px blur path), while preserving unconditional cover-art dynamic tinting and center-stage foreground cover art when background blur is turned off.</li>
@@ -118,7 +126,7 @@
 <li>Added native Wayland review packages and an AppImage, window transparency, the About dialog, and appearance fixes.</li>
 <li>These builds were experimental and did not connect the preview media controls.</li>
 </ul>
-<p>Master build source: 738bc324c3fc5db070e1256101fd994f65da37f5<br>Commit date: 2026-12-18T12:33:29Z</p>
+<p>Master build source: 0da111533c85db7c8d3bb62e7b470650bc004a03<br>Commit date: 2026-12-21T15:13:51Z</p>
 <p>Release notes and benchmarks reproduced from master. These describe the production player, not features connected in the experimental Qt preview.</p>
 <h2>Windows and Linux release history</h2>
 <h3>v5.37 - Bit-Perfect S16_LE 44.1kHz Audio CD Playback Unified Into Main File Player UI</h3>

@@ -151,7 +151,7 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
         cmake = self._require_file(self.REPO / "CMakeLists.txt").read_text(encoding="utf-8")
         match = re.search(r"project\s*\(\s*zlaf_c_major\s+VERSION\s+([0-9.]+)", cmake)
         self.assertIsNotNone(match, "CMake project VERSION missing")
-        self.assertEqual(match.group(1), "0.0.6.1")
+        self.assertEqual(match.group(1), "0.0.6.2")
         self.assertIn("ZLAF_BUILD_CLI", cmake)
         self.assertIn("7zlaf-cli", cmake)
 
@@ -165,6 +165,7 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
         self.assertIn("v5.37", text)
         html = full.read_text(encoding="utf-8")
         self.assertIn("7ZLAF Studio - Full change log", html)
+        self.assertIn("<h3>0.0.6.2-b1</h3>", html)
         self.assertIn("<h3>0.0.6.1</h3>", html)
         self.assertNotIn("0.0.6.1-beta" "9", html)
         self.assertIn("0.0.6.1-beta8", html)
