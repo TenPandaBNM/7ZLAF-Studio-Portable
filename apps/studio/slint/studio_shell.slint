@@ -1847,6 +1847,18 @@ export component StudioShell inherits Window {
                                         horizontal-stretch: 1;
                                         Text { text: root.now-playing-title; color: Theme.accent; font-weight: 600; overflow: elide; }
                                         Text { text: root.now-playing-detail; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; overflow: elide; }
+                                        if root.now-playing-codec != "": Text {
+                                            text: root.now-playing-codec;
+                                            color: Theme.text-primary;
+                                            font-size: 11px * Theme.ui-scale;
+                                            wrap: word-wrap;
+                                        }
+                                        if root.now-playing-metrics != "": Text {
+                                            text: root.now-playing-metrics;
+                                            color: Theme.text-muted;
+                                            font-size: 11px * Theme.ui-scale;
+                                            wrap: word-wrap;
+                                        }
                                         HorizontalBox {
                                             padding: 0px;
                                             spacing: 6px * Theme.ui-scale;
@@ -1945,18 +1957,6 @@ export component StudioShell inherits Window {
                                 body-spacing: 5px * Theme.ui-scale;
                                     Text { text: root.now-playing-title; color: Theme.text-primary; font-weight: 600; overflow: elide; }
                                 Text { text: root.now-playing-detail; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; overflow: elide; }
-                                if root.now-playing-codec != "": Text {
-                                    text: root.now-playing-codec;
-                                    color: Theme.text-primary;
-                                    font-size: 11px * Theme.ui-scale;
-                                    wrap: word-wrap;
-                                }
-                                if root.now-playing-metrics != "": Text {
-                                    text: root.now-playing-metrics;
-                                    color: Theme.text-muted;
-                                    font-size: 11px * Theme.ui-scale;
-                                    wrap: word-wrap;
-                                }
                                 Text { text: "Play queue"; color: Theme.text-primary; font-weight: 600; font-size: 12px * Theme.ui-scale; }
                                 Rectangle {
                                     private property <int> preview-start:

@@ -450,7 +450,14 @@ class NativeCMajorParityTests(unittest.TestCase):
                     self.assertEqual(pcm_mf, pcm_orig)
                     self.assertEqual(meta_mf["tags"]["title"], "MF Native FLAC")
 
-            gui_exe = REPO_ROOT / "build" / "7ZLAF-Studio.exe"
+            gui_exe: Path | None = None
+            env_core_lib = os.environ.get("Z7_NATIVE_CORE_LIB")
+            if env_core_lib:
+                candidate = Path(env_core_lib).resolve().parent / "7ZLAF-Studio.exe"
+                if candidate.is_file():
+                    gui_exe = candidate
+            if gui_exe is None:
+                gui_exe = REPO_ROOT / "build" / "7ZLAF-Studio.exe"
             if not gui_exe.is_file():
                 gui_exe = REPO_ROOT / "build" / "Release" / "7ZLAF-Studio.exe"
             if gui_exe.is_file():
