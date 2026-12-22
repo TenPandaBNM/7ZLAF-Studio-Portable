@@ -1,10 +1,15 @@
 package com.github.tenpandabnm.zlafplayer.ui
 
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.os.ParcelFileDescriptor
+import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,36 +34,38 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.NoteAdd
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
-import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
-import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DragHandle
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
-import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.RepeatOne
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shuffle
-import androidx.compose.material.icons.outlined.SkipNext
-import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -71,7 +78,6 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,7 +86,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -90,27 +96,44 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.VectorPath
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.github.tenpandabnm.zlafplayer.R
+import com.github.tenpandabnm.zlafplayer.decoder.ArtworkDecoder
+import com.github.tenpandabnm.zlafplayer.decoder.SevenZlafDecoder
 import com.github.tenpandabnm.zlafplayer.player.SpectrumAnalyzer
 import com.github.tenpandabnm.zlafplayer.player.SpectrumTap
 import com.github.tenpandabnm.zlafplayer.queue.LoopMode
 import com.github.tenpandabnm.zlafplayer.queue.QueueItem
+import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 
 private enum class QueueSheetState { COLLAPSED, SPLIT, EXPANDED }
 
@@ -251,15 +274,18 @@ fun PlayerScreen(
                     QueuePanel(
                         queue = queueItems,
                         currentIndex = currentIndex,
+                        activeTitle = title,
                         activeArtist = artist,
                         activeAlbum = album,
+                        activeArtwork = artwork,
                         activePlaying = playing,
+                        activeDecoding = decoding,
                         activeDurationFrames = duration,
                         activeSampleRate = sampleRate,
-                        expressiveEnabled = expressiveEnabled,
                         isDarkTheme = isDarkTheme,
                         twoPane = true,
                         expanded = true,
+                        onPlayPause = onPlayPause,
                         onToggleExpand = null,
                         onCollapseQueue = { queueState = QueueSheetState.COLLAPSED },
                         onSelect = onSelect,
@@ -268,7 +294,7 @@ fun PlayerScreen(
                         onClearQueue = onClearQueue,
                         onRemoveItem = onRemoveQueueItem,
                         onMoveItem = onMoveQueueItem,
-                        modifier = Modifier.weight(0.40f).fillMaxHeight(),
+                        modifier = Modifier.weight(0.42f).fillMaxHeight(),
                     )
                     PlayerPanel(
                         title, artist, album, year, genre, encoderGeneration, encoderBackend, encoderMode,
@@ -277,7 +303,7 @@ fun PlayerScreen(
                         expressiveEnabled, isDarkTheme, activeAlbumSpan, currentTrackStartSample,
                         onPlayPause, onPrevious, onNext, onSeek, onAlbumSeek, onCycleLoop, onToggleShuffle,
                         onVolumeChange, onToggleMute, onOpenSettings, onOpenTagEditor,
-                        Modifier.weight(0.60f).fillMaxHeight(),
+                        Modifier.weight(0.58f).fillMaxHeight(),
                         fullScreen = false,
                         queueCollapsed = false,
                         queueCount = queueItems.size,
@@ -305,43 +331,31 @@ fun PlayerScreen(
                     )
                 }
                 QueueSheetState.EXPANDED -> {
-                    Column(Modifier.fillMaxSize()) {
-                        DockedMiniPlayerBar(
-                            title = title,
-                            artist = artist,
-                            album = album,
-                            artwork = artwork,
-                            playing = playing,
-                            decoding = decoding,
-                            expressiveEnabled = expressiveEnabled,
-                            isDarkTheme = isDarkTheme,
-                            onPlayPause = onPlayPause,
-                            onNext = onNext,
-                            onCollapseQueue = { queueState = QueueSheetState.SPLIT },
-                        )
-                        QueuePanel(
-                            queue = queueItems,
-                            currentIndex = currentIndex,
-                            activeArtist = artist,
-                            activeAlbum = album,
-                            activePlaying = playing,
-                            activeDurationFrames = duration,
-                            activeSampleRate = sampleRate,
-                            expressiveEnabled = expressiveEnabled,
-                            isDarkTheme = isDarkTheme,
-                            twoPane = false,
-                            expanded = true,
-                            onToggleExpand = { queueState = QueueSheetState.SPLIT },
-                            onCollapseQueue = { queueState = QueueSheetState.COLLAPSED },
-                            onSelect = onSelect,
-                            onOpenFiles = onOpenFiles,
-                            onOpenFolder = onOpenFolder,
-                            onClearQueue = onClearQueue,
-                            onRemoveItem = onRemoveQueueItem,
-                            onMoveItem = onMoveQueueItem,
-                            modifier = Modifier.fillMaxWidth().weight(1f),
-                        )
-                    }
+                    QueuePanel(
+                        queue = queueItems,
+                        currentIndex = currentIndex,
+                        activeTitle = title,
+                        activeArtist = artist,
+                        activeAlbum = album,
+                        activeArtwork = artwork,
+                        activePlaying = playing,
+                        activeDecoding = decoding,
+                        activeDurationFrames = duration,
+                        activeSampleRate = sampleRate,
+                        isDarkTheme = isDarkTheme,
+                        twoPane = false,
+                        expanded = true,
+                        onPlayPause = onPlayPause,
+                        onToggleExpand = { queueState = QueueSheetState.SPLIT },
+                        onCollapseQueue = { queueState = QueueSheetState.COLLAPSED },
+                        onSelect = onSelect,
+                        onOpenFiles = onOpenFiles,
+                        onOpenFolder = onOpenFolder,
+                        onClearQueue = onClearQueue,
+                        onRemoveItem = onRemoveQueueItem,
+                        onMoveItem = onMoveQueueItem,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
                 QueueSheetState.SPLIT -> {
                     Column(Modifier.fillMaxSize()) {
@@ -352,7 +366,7 @@ fun PlayerScreen(
                             expressiveEnabled, isDarkTheme, activeAlbumSpan, currentTrackStartSample,
                             onPlayPause, onPrevious, onNext, onSeek, onAlbumSeek, onCycleLoop, onToggleShuffle,
                             onVolumeChange, onToggleMute, onOpenSettings, onOpenTagEditor,
-                            Modifier.fillMaxWidth().weight(0.60f),
+                            Modifier.fillMaxWidth().weight(0.58f),
                             fullScreen = false,
                             queueCollapsed = false,
                             queueCount = queueItems.size,
@@ -362,15 +376,18 @@ fun PlayerScreen(
                         QueuePanel(
                             queue = queueItems,
                             currentIndex = currentIndex,
+                            activeTitle = title,
                             activeArtist = artist,
                             activeAlbum = album,
+                            activeArtwork = artwork,
                             activePlaying = playing,
+                            activeDecoding = decoding,
                             activeDurationFrames = duration,
                             activeSampleRate = sampleRate,
-                            expressiveEnabled = expressiveEnabled,
                             isDarkTheme = isDarkTheme,
                             twoPane = false,
                             expanded = false,
+                            onPlayPause = onPlayPause,
                             onToggleExpand = { queueState = QueueSheetState.EXPANDED },
                             onCollapseQueue = { queueState = QueueSheetState.COLLAPSED },
                             onSelect = onSelect,
@@ -379,7 +396,7 @@ fun PlayerScreen(
                             onClearQueue = onClearQueue,
                             onRemoveItem = onRemoveQueueItem,
                             onMoveItem = onMoveQueueItem,
-                            modifier = Modifier.fillMaxWidth().weight(0.40f).heightIn(min = 180.dp),
+                            modifier = Modifier.fillMaxWidth().weight(0.42f).heightIn(min = 190.dp),
                         )
                     }
                 }
@@ -913,111 +930,354 @@ private fun formatTimeLong(frames: Long, sampleRate: Int): String {
     else "%d:%02d".format(minutes, seconds)
 }
 
-private sealed class QueueDisplayEntry(val key: String) {
-    data class AlbumHeader(
-        val runKey: String,
-        val albumTitle: String,
-        val trackCount: Int,
-    ) : QueueDisplayEntry("hdr:$runKey")
+private val KNOWN_AUDIO_EXTENSIONS = setOf(
+    "7zlaf", "flac", "wav", "mp3", "ogg", "opus", "m4a", "aac",
+)
+private val ALBUM_TRACK_PREFIX_REGEX = Regex("^0*(\\d+)(?:\\s*[-–—.]\\s*|_+)([^\\s].*)$")
 
-    data class TrackRow(
-        val queueIndex: Int,
-        val item: QueueItem,
-        val inAlbumGroup: Boolean,
-        val isFirstInGroup: Boolean,
-        val isLastInGroup: Boolean,
-    ) : QueueDisplayEntry("trk:$queueIndex:${item.uri}")
-}
-
-private fun buildQueueDisplayEntries(queue: List<QueueItem>): List<QueueDisplayEntry> {
-    if (queue.isEmpty()) return emptyList()
-    val out = ArrayList<QueueDisplayEntry>(queue.size + 4)
-    var i = 0
-    while (i < queue.size) {
-        val item = queue[i]
-        if (item.isVirtualAlbumTrack) {
-            var end = i + 1
-            while (end < queue.size && queue[end].sameContainerAs(item)) {
-                end++
-            }
-            val runLen = end - i
-            val stem = item.effectiveContainerUriString()
-                .substringAfterLast('/')
-                .substringAfterLast("%2F")
-                .substringAfterLast("%2f")
-                .substringBeforeLast('.')
-                .ifBlank { "V6 Album" }
-            val label = item.albumTitle?.takeIf(String::isNotBlank) ?: stem
-            out += QueueDisplayEntry.AlbumHeader(
-                runKey = "$i:${item.effectiveContainerUriString()}",
-                albumTitle = label,
-                trackCount = runLen,
-            )
-            for (idx in i until end) {
-                out += QueueDisplayEntry.TrackRow(
-                    queueIndex = idx,
-                    item = queue[idx],
-                    inAlbumGroup = true,
-                    isFirstInGroup = idx == i,
-                    isLastInGroup = idx == end - 1,
-                )
-            }
-            i = end
-        } else {
-            out += QueueDisplayEntry.TrackRow(
-                queueIndex = i,
-                item = item,
-                inAlbumGroup = false,
-                isFirstInGroup = false,
-                isLastInGroup = false,
-            )
-            i++
+internal fun cleanQueueTrackTitle(rawName: String, albumTrackNumber: Int? = null): String {
+    var s = rawName.trim()
+    if (s.isEmpty()) return "Untitled track"
+    val lastDot = s.lastIndexOf('.')
+    if (lastDot > 0) {
+        val ext = s.substring(lastDot + 1).lowercase()
+        if (ext in KNOWN_AUDIO_EXTENSIONS) {
+            s = s.substring(0, lastDot).trim()
         }
     }
-    return out
+    if (albumTrackNumber != null && albumTrackNumber > 0) {
+        val m = ALBUM_TRACK_PREFIX_REGEX.matchEntire(s)
+        if (m != null && m.groupValues[1].toIntOrNull() == albumTrackNumber) {
+            val rest = m.groupValues[2].trim()
+            if (rest.isNotEmpty()) s = rest
+        }
+    }
+    return s.ifBlank { "Untitled track" }
+}
+
+internal fun formatQueueTrackSubtitle(
+    isVirtualAlbumTrack: Boolean,
+    rawName: String,
+    artist: String,
+    album: String,
+): String = when {
+    artist.isNotBlank() -> artist
+    album.isNotBlank() -> album
+    isVirtualAlbumTrack -> "Gapless album track"
+    else -> {
+        val ext = rawName.trim().substringAfterLast('.', "").uppercase()
+        if (ext.isNotBlank() && ext.length <= 6 && ext.lowercase() in KNOWN_AUDIO_EXTENSIONS) ext else "Audio"
+    }
+}
+
+internal data class QueueSectionPartition(
+    val showNowPlayingCard: Boolean,
+    val primaryHeader: String,
+    val primaryIndices: List<Int>,
+    val secondaryHeader: String?,
+    val secondaryIndices: List<Int>,
+)
+
+internal fun partitionQueueSections(
+    queueSize: Int,
+    currentIndex: Int,
+    showHeroNowPlaying: Boolean,
+): QueueSectionPartition {
+    if (queueSize <= 0) {
+        return QueueSectionPartition(false, "UP NEXT", emptyList(), null, emptyList())
+    }
+    if (currentIndex !in 0 until queueSize) {
+        return QueueSectionPartition(false, "IN QUEUE", (0 until queueSize).toList(), null, emptyList())
+    }
+    val upNext = (currentIndex + 1 until queueSize).toList()
+    val earlier = (0 until currentIndex).toList()
+    return if (showHeroNowPlaying) {
+        when {
+            upNext.isNotEmpty() -> QueueSectionPartition(
+                showNowPlayingCard = true,
+                primaryHeader = "UP NEXT",
+                primaryIndices = upNext,
+                secondaryHeader = if (earlier.isNotEmpty()) "EARLIER" else null,
+                secondaryIndices = earlier,
+            )
+            earlier.isNotEmpty() -> QueueSectionPartition(
+                showNowPlayingCard = true,
+                primaryHeader = "EARLIER",
+                primaryIndices = earlier,
+                secondaryHeader = null,
+                secondaryIndices = emptyList(),
+            )
+            else -> QueueSectionPartition(
+                showNowPlayingCard = true,
+                primaryHeader = "UP NEXT",
+                primaryIndices = emptyList(),
+                secondaryHeader = null,
+                secondaryIndices = emptyList(),
+            )
+        }
+    } else {
+        when {
+            upNext.isNotEmpty() -> QueueSectionPartition(
+                showNowPlayingCard = false,
+                primaryHeader = "UP NEXT",
+                primaryIndices = upNext,
+                secondaryHeader = if (earlier.isNotEmpty()) "EARLIER" else null,
+                secondaryIndices = earlier,
+            )
+            queueSize == 1 -> QueueSectionPartition(
+                showNowPlayingCard = false,
+                primaryHeader = "IN QUEUE",
+                primaryIndices = listOf(0),
+                secondaryHeader = null,
+                secondaryIndices = emptyList(),
+            )
+            else -> QueueSectionPartition(
+                showNowPlayingCard = false,
+                primaryHeader = "IN QUEUE",
+                primaryIndices = (0 until queueSize).toList(),
+                secondaryHeader = null,
+                secondaryIndices = emptyList(),
+            )
+        }
+    }
+}
+
+private val queueThumbCache = LruCache<String, ImageBitmap>(48)
+private val queueThumbSemaphore = Semaphore(2)
+
+private fun queueThumbKey(item: QueueItem): String = when {
+    item.isVirtualAlbumTrack -> "v6\u0000${item.effectiveContainerUriString()}\u0000${item.artId.orEmpty()}"
+    item.artworkUri != null -> "art\u0000${item.artworkUri}"
+    else -> "trk\u0000${item.uri}"
+}
+
+private fun is7zartBytes(data: ByteArray): Boolean =
+    data.size >= 5 &&
+        data[0] == 0x37.toByte() &&
+        data[1] == 0x5A.toByte() &&
+        data[2] == 0x41.toByte() &&
+        data[3] == 0x52.toByte() &&
+        data[4] == 0x54.toByte()
+
+private fun loadQueueThumbBytes(context: android.content.Context, item: QueueItem): ByteArray? {
+    val artUri = item.artworkUri
+    if (artUri != null) {
+        val raw = runCatching {
+            context.contentResolver.openInputStream(artUri)?.use { stream ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16384)
+                var total = 0
+                val maxBytes = 16 * 1024 * 1024
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > maxBytes) return@use null
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
+        }.getOrNull()
+        if (raw != null && raw.isNotEmpty()) {
+            return if (is7zartBytes(raw)) {
+                runCatching { ArtworkDecoder.decompressArtwork(raw) }.getOrNull()
+            } else {
+                raw
+            }
+        }
+    }
+
+    val targetUri = if (item.isVirtualAlbumTrack) {
+        android.net.Uri.parse(item.effectiveContainerUriString())
+    } else {
+        item.uri
+    }
+    val trackIdx = item.trackIndex ?: -1
+    val looksZlaf = item.isVirtualAlbumTrack ||
+        item.name.endsWith(".7zlaf", ignoreCase = true) ||
+        targetUri.scheme == "android.resource"
+
+    if (looksZlaf || targetUri.scheme == "content" || targetUri.scheme == "file") {
+        val extracted = when (targetUri.scheme) {
+            "file" -> runCatching {
+                targetUri.path?.let(::File)?.takeIf { it.isFile && it.canRead() }?.let { f ->
+                    SevenZlafDecoder.extractEmbeddedArtworkFile(f, trackIdx, targetUri.toString())
+                }
+            }.getOrNull()
+            "content" -> runCatching {
+                context.contentResolver.openFileDescriptor(targetUri, "r")?.let { pfd ->
+                    val len = pfd.statSize
+                    if (len >= 40L) {
+                        ParcelFileDescriptor.AutoCloseInputStream(pfd).use { s ->
+                            SevenZlafDecoder.extractEmbeddedArtworkChannel(s.channel, len, trackIdx, targetUri.toString())
+                        }
+                    } else {
+                        runCatching { pfd.close() }
+                        null
+                    }
+                }
+            }.getOrNull()
+            else -> null
+        }
+        if (extracted != null && extracted.isNotEmpty()) return extracted
+    }
+
+    if (!looksZlaf) {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(context, targetUri)
+            mmr.embeddedPicture?.takeIf { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+    return null
 }
 
 @Composable
-private fun DockedMiniPlayerBar(
+private fun QueueArtworkThumb(
+    item: QueueItem,
+    fallbackLogoTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    modifier: Modifier,
+    shape: RoundedCornerShape = RoundedCornerShape(10.dp),
+) {
+    val context = LocalContext.current
+    val key = queueThumbKey(item)
+    val thumb by produceState<ImageBitmap?>(initialValue = queueThumbCache.get(key), key1 = key) {
+        val cached = queueThumbCache.get(key)
+        if (cached != null) {
+            value = cached
+            return@produceState
+        }
+        val decoded = withContext(Dispatchers.IO) {
+            queueThumbSemaphore.withPermit {
+                queueThumbCache.get(key)?.let { return@withPermit it }
+                val bytes = loadQueueThumbBytes(context, item) ?: return@withPermit null
+                decodeDownsampledArtwork(bytes, maxDimPx = 96)?.also { bmp ->
+                    queueThumbCache.put(key, bmp)
+                }
+            }
+        }
+        value = decoded
+    }
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (thumb != null) {
+            Image(
+                bitmap = thumb!!,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            Image(
+                painter = painterResource(R.drawable.player_logo),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize().padding(4.dp),
+                contentScale = ContentScale.Fit,
+            )
+        }
+    }
+}
+
+private data class QueueCardEntry(
+    val stableKey: String,
+    val queueIndex: Int,
+    val item: QueueItem,
+)
+
+@Composable
+private fun QueueSectionDivider(
+    label: String,
+    count: Int,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.sp,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+        )
+        HorizontalDivider(
+            modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+        )
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
+            Text(
+                count.toString(),
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingQueueCard(
     title: String,
     artist: String,
     album: String,
     artwork: ByteArray?,
     playing: Boolean,
     decoding: Boolean,
-    expressiveEnabled: Boolean,
     isDarkTheme: Boolean,
+    onCardClick: () -> Unit,
     onPlayPause: () -> Unit,
-    onNext: () -> Unit,
-    onCollapseQueue: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val thumb by produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, key1 = artwork) {
+    val cardBg = if (isDarkTheme) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.primary
+    val cardFg = if (isDarkTheme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onPrimary
+    val thumb by produceState<ImageBitmap?>(initialValue = null, key1 = artwork) {
         value = if (artwork == null || artwork.isEmpty()) {
             null
         } else {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            withContext(Dispatchers.Default) {
                 decodeDownsampledArtwork(artwork, maxDimPx = 128)
             }
         }
     }
+    val subLine = listOf(artist, album).filter(String::isNotBlank).joinToString(" • ")
+        .ifBlank { "7ZLAF Player" }
+
     Surface(
-        modifier = Modifier.fillMaxWidth().statusBarsPadding(),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+        onClick = onCardClick,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = cardBg,
     ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Surface(
-                    modifier = Modifier.size(44.dp),
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = if (!isDarkTheme) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(cardFg.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
                 ) {
                     if (thumb != null) {
                         Image(
@@ -1035,47 +1295,41 @@ private fun DockedMiniPlayerBar(
                         )
                     }
                 }
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        if (playing) "NOW PLAYING" else "PAUSED",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                        color = cardFg.copy(alpha = 0.82f),
+                        maxLines = 1,
+                    )
                     Text(
                         title.ifBlank { "No track selected" },
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
+                        color = cardFg,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val miniSub = listOf(artist, album).filter(String::isNotBlank).joinToString(" · ")
-                        .ifBlank { "7ZLAF Player" }
                     Text(
-                        miniSub,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        subLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cardFg.copy(alpha = 0.82f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                FilledTonalIconButton(
+                IconButton(
                     onClick = onPlayPause,
                     modifier = Modifier.size(38.dp),
                 ) {
                     Icon(
-                        if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                        if (playing) Icons.Outlined.MusicNote else Icons.Outlined.PlayArrow,
                         contentDescription = if (playing) "Pause" else "Play",
+                        tint = cardFg,
+                        modifier = Modifier.size(22.dp),
                     )
-                }
-                IconButton(
-                    onClick = onNext,
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(Icons.Outlined.SkipNext, contentDescription = "Next")
-                }
-                FilledTonalButton(
-                    onClick = onCollapseQueue,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier.height(34.dp),
-                ) {
-                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(2.dp))
-                    Text("Player", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
             }
             if (decoding) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -1087,15 +1341,18 @@ private fun DockedMiniPlayerBar(
 private fun QueuePanel(
     queue: List<QueueItem>,
     currentIndex: Int,
+    activeTitle: String,
     activeArtist: String,
     activeAlbum: String,
+    activeArtwork: ByteArray?,
     activePlaying: Boolean,
+    activeDecoding: Boolean,
     activeDurationFrames: Int,
     activeSampleRate: Int,
-    expressiveEnabled: Boolean,
     isDarkTheme: Boolean,
     twoPane: Boolean,
     expanded: Boolean,
+    onPlayPause: () -> Unit,
     onToggleExpand: (() -> Unit)?,
     onCollapseQueue: (() -> Unit)? = null,
     onSelect: (Int) -> Unit,
@@ -1107,13 +1364,43 @@ private fun QueuePanel(
     modifier: Modifier,
 ) {
     val listState = rememberLazyListState()
-    val coroutineScope = rememberCoroutineScope()
-    var reorderMode by remember { mutableStateOf(false) }
-    val showReorderControls = (reorderMode || (expanded && !twoPane)) && queue.size > 1
+    var addMenuExpanded by remember { mutableStateOf(false) }
 
-    val displayEntries = remember(queue) { buildQueueDisplayEntries(queue) }
+    // Seed the thumbnail cache with the already-decoded active artwork so its row never flashes.
+    LaunchedEffect(activeArtwork, currentIndex, queue.getOrNull(currentIndex)) {
+        val currentItem = queue.getOrNull(currentIndex)
+        if (currentItem != null && activeArtwork != null && activeArtwork.isNotEmpty()) {
+            val key = queueThumbKey(currentItem)
+            if (queueThumbCache.get(key) == null) {
+                withContext(Dispatchers.Default) {
+                    decodeDownsampledArtwork(activeArtwork, maxDimPx = 96)?.let { bmp ->
+                        queueThumbCache.put(key, bmp)
+                    }
+                }
+            }
+        }
+    }
+
+    val stableKeys = remember(queue) {
+        val seen = HashMap<String, Int>()
+        queue.map { item ->
+            val raw = item.uri.toString()
+            val occ = seen.getOrDefault(raw, 0)
+            seen[raw] = occ + 1
+            "occ:$occ:$raw"
+        }
+    }
+
+    val partition = remember(queue.size, currentIndex, expanded, twoPane) {
+        partitionQueueSections(
+            queueSize = queue.size,
+            currentIndex = currentIndex,
+            showHeroNowPlaying = expanded || twoPane,
+        )
+    }
+
     val totalSummary = remember(queue, currentIndex, activeDurationFrames, activeSampleRate) {
-        val countLabel = if (queue.size == 1) "1 track" else "${queue.size} tracks"
+        val countLabel = if (queue.size == 1) "1 song" else "${queue.size} songs"
         var totalMs = 0L
         var anyKnownDuration = false
         queue.forEachIndexed { idx, item ->
@@ -1124,7 +1411,7 @@ private fun QueuePanel(
                 anyKnownDuration = true
             }
         }
-        if (anyKnownDuration) {
+        if (anyKnownDuration && totalMs >= 1_000L) {
             val totalSeconds = totalMs / 1_000L
             val h = totalSeconds / 3600L
             val m = (totalSeconds % 3600L) / 60L
@@ -1137,323 +1424,420 @@ private fun QueuePanel(
     }
 
     val panelShape = if (!twoPane && !expanded) {
-        RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     } else {
         RoundedCornerShape(0.dp)
     }
-    val panelColor = if (twoPane) {
-        MaterialTheme.colorScheme.surfaceContainerLow
+    val panelColor = if (expanded && !twoPane) {
+        MaterialTheme.colorScheme.background
     } else {
         MaterialTheme.colorScheme.surfaceContainerLow
     }
-    val panelBorder = if (!isDarkTheme) {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-    }
+    val addBtnBg = if (isDarkTheme) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.primary
+    val addBtnFg = if (isDarkTheme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onPrimary
+    val clearBtnBg = if (isDarkTheme) Color(0xFF7F1D1D) else Color(0xFFFEE2E2)
+    val clearBtnFg = if (isDarkTheme) Color(0xFFFECACA) else Color(0xFFB91C1C)
+    val actionSize = if (expanded || twoPane) 42.dp else 36.dp
+    val actionIconSize = if (expanded || twoPane) 20.dp else 18.dp
+    val currentItem = queue.getOrNull(currentIndex)
+    val density = LocalDensity.current
+    val rowStepPx = with(density) { 74.dp.toPx() }
 
-    Surface(
-        modifier = modifier,
-        shape = panelShape,
-        color = panelColor,
-        border = panelBorder,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (twoPane) Modifier.statusBarsPadding() else Modifier)
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+    val panelContent: @Composable () -> Unit = {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            shape = panelShape,
+            color = panelColor,
+            border = if (!twoPane && !expanded && !isDarkTheme) {
+                BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            } else {
+                null
+            },
         ) {
-            // Queue header bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (expanded || twoPane) Modifier.statusBarsPadding() else Modifier)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp),
             ) {
-                Text(
-                    "Queue",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                ) {
-                    Text(
-                        totalSummary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        maxLines = 1,
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                if (currentIndex in queue.indices) {
-                    TextButton(
-                        onClick = {
-                            val targetEntryIdx = displayEntries.indexOfFirst {
-                                it is QueueDisplayEntry.TrackRow && it.queueIndex == currentIndex
-                            }
-                            if (targetEntryIdx >= 0) {
-                                coroutineScope.launch { listState.animateScrollToItem(targetEntryIdx) }
-                            }
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        modifier = Modifier.height(32.dp),
-                    ) {
-                        Icon(Icons.Outlined.MyLocation, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(3.dp))
-                        Text("Now", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                    }
-                }
-                if ((!expanded || twoPane) && queue.size > 1) {
-                    IconButton(
-                        onClick = { reorderMode = !reorderMode },
+                // Top centered grab handle (accent-tinted pill, toggles SPLIT <-> EXPANDED).
+                if (!twoPane) {
+                    Box(
                         modifier = Modifier
-                            .size(34.dp)
-                            .semantics { contentDescription = if (reorderMode) "Done reordering" else "Reorder queue" },
+                            .fillMaxWidth()
+                            .clickable(enabled = onToggleExpand != null) { onToggleExpand?.invoke() }
+                            .padding(top = 10.dp, bottom = if (expanded) 8.dp else 6.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            Icons.Outlined.SwapVert,
-                            contentDescription = if (reorderMode) "Done reordering" else "Reorder queue",
-                            tint = if (reorderMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
+                        Box(
+                            modifier = Modifier
+                                .width(36.dp)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)),
                         )
                     }
-                }
-                if (twoPane) {
-                    if (onCollapseQueue != null) {
-                        IconButton(
-                            onClick = onCollapseQueue,
-                            modifier = Modifier.size(34.dp),
-                        ) {
-                            Icon(
-                                Icons.Outlined.ChevronLeft,
-                                contentDescription = "Hide queue",
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    }
-                } else if (!expanded) {
-                    if (onToggleExpand != null) {
-                        IconButton(
-                            onClick = onToggleExpand,
-                            modifier = Modifier.size(34.dp),
-                        ) {
-                            Icon(
-                                Icons.Outlined.KeyboardArrowUp,
-                                contentDescription = "Expand queue",
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    }
-                    if (onCollapseQueue != null) {
-                        IconButton(
-                            onClick = onCollapseQueue,
-                            modifier = Modifier.size(34.dp),
-                        ) {
-                            Icon(
-                                Icons.Outlined.KeyboardArrowDown,
-                                contentDescription = "Hide queue",
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    }
                 } else {
-                    if (onToggleExpand != null) {
-                        IconButton(
-                            onClick = onToggleExpand,
-                            modifier = Modifier.size(34.dp),
+                    Spacer(Modifier.height(10.dp))
+                }
+
+                // Hero Queue Header Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (expanded || twoPane) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(
-                                Icons.Outlined.KeyboardArrowDown,
-                                contentDescription = "Split queue",
-                                modifier = Modifier.size(22.dp),
+                            Text(
+                                "Queue",
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
                             )
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                            ) {
+                                Text(
+                                    totalSummary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "Queue",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Text(
+                                    totalSummary,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
-                    if (onCollapseQueue != null) {
-                        IconButton(
-                            onClick = onCollapseQueue,
-                            modifier = Modifier.size(34.dp),
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        // Circular Accent Add button + dropdown (Add files / Add folder)
+                        Box {
+                            Surface(
+                                onClick = { addMenuExpanded = true },
+                                modifier = Modifier
+                                    .size(actionSize)
+                                    .semantics { contentDescription = "Add to queue" },
+                                shape = CircleShape,
+                                color = addBtnBg,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.PlaylistAdd,
+                                        contentDescription = "Add to queue",
+                                        tint = addBtnFg,
+                                        modifier = Modifier.size(actionIconSize),
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = addMenuExpanded,
+                                onDismissRequest = { addMenuExpanded = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Add files") },
+                                    leadingIcon = {
+                                        Icon(Icons.AutoMirrored.Outlined.NoteAdd, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        addMenuExpanded = false
+                                        onOpenFiles()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Add folder") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.CreateNewFolder, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        addMenuExpanded = false
+                                        onOpenFolder()
+                                    },
+                                )
+                            }
+                        }
+
+                        // Circular Crimson Clear button
+                        Surface(
+                            onClick = onClearQueue,
+                            enabled = queue.isNotEmpty(),
+                            modifier = Modifier
+                                .size(actionSize)
+                                .graphicsLayer { alpha = if (queue.isNotEmpty()) 1f else 0.38f }
+                                .semantics { contentDescription = "Clear queue" },
+                            shape = CircleShape,
+                            color = clearBtnBg,
                         ) {
-                            Icon(
-                                Icons.Outlined.Close,
-                                contentDescription = "Hide queue",
-                                modifier = Modifier.size(20.dp),
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Clear queue",
+                                    tint = clearBtnFg,
+                                    modifier = Modifier.size(actionIconSize),
+                                )
+                            }
+                        }
+
+                        // View-state circle(s) preserving 1-tap full collapse / expand.
+                        if (twoPane) {
+                            if (onCollapseQueue != null) {
+                                Surface(
+                                    onClick = onCollapseQueue,
+                                    modifier = Modifier.size(actionSize),
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Outlined.ChevronLeft,
+                                            contentDescription = "Hide queue",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(actionIconSize),
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (!expanded) {
+                            if (onToggleExpand != null) {
+                                Surface(
+                                    onClick = onToggleExpand,
+                                    modifier = Modifier.size(actionSize),
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Outlined.KeyboardArrowUp,
+                                            contentDescription = "Expand queue",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(actionIconSize),
+                                        )
+                                    }
+                                }
+                            }
+                            if (onCollapseQueue != null) {
+                                Surface(
+                                    onClick = onCollapseQueue,
+                                    modifier = Modifier.size(actionSize),
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Outlined.KeyboardArrowDown,
+                                            contentDescription = "Hide queue",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(actionIconSize),
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (onToggleExpand != null) {
+                            Surface(
+                                onClick = onToggleExpand,
+                                modifier = Modifier.size(actionSize),
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Outlined.KeyboardArrowDown,
+                                        contentDescription = "Return to player",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(actionIconSize),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            }
 
-            Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(if (expanded || twoPane) 14.dp else 8.dp))
 
-            // Compact 1-row action toolbar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val btnShape = if (expressiveEnabled) ButtonDefaults.shape else MaterialTheme.shapes.medium
-                Button(
-                    onClick = onOpenFiles,
-                    shape = btnShape,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    modifier = Modifier.height(36.dp),
-                ) {
-                    Icon(Icons.AutoMirrored.Outlined.NoteAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Files", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                // Prominent NOW PLAYING Hero Card (EXPANDED & twoPane)
+                if (partition.showNowPlayingCard && currentItem != null) {
+                    val heroTitle = cleanQueueTrackTitle(
+                        activeTitle.ifBlank { currentItem.name },
+                        if (currentItem.isVirtualAlbumTrack) currentItem.trackIndex else null,
+                    )
+                    val heroArtist = activeArtist.ifBlank { currentItem.trackArtist.orEmpty() }
+                    val heroAlbum = activeAlbum.ifBlank { currentItem.albumTitle.orEmpty() }
+                    NowPlayingQueueCard(
+                        title = heroTitle,
+                        artist = heroArtist,
+                        album = heroAlbum,
+                        artwork = activeArtwork,
+                        playing = activePlaying,
+                        decoding = activeDecoding,
+                        isDarkTheme = isDarkTheme,
+                        onCardClick = {
+                            if (twoPane) onPlayPause() else onToggleExpand?.invoke()
+                        },
+                        onPlayPause = onPlayPause,
+                    )
+                    Spacer(Modifier.height(14.dp))
                 }
-                OutlinedButton(
-                    onClick = onOpenFolder,
-                    shape = btnShape,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    modifier = Modifier.height(36.dp),
-                ) {
-                    Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Folder", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                }
-                Spacer(Modifier.weight(1f))
-                OutlinedButton(
-                    onClick = onClearQueue,
-                    enabled = queue.isNotEmpty(),
-                    shape = btnShape,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier.height(36.dp),
-                ) {
-                    Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Clear", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                }
-            }
 
-            Spacer(Modifier.height(8.dp))
-
-            if (queue.isEmpty()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                ) {
+                if (queue.isEmpty()) {
                     Column(
-                        modifier = Modifier.fillMaxSize().padding(20.dp),
+                        modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 24.dp),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Icon(
                             Icons.AutoMirrored.Outlined.QueueMusic,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(32.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.size(36.dp),
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
                         Text(
-                            "Queue is empty",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Medium,
+                            "Your queue is empty",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "Tap Files or Folder to add .7ZLAF tracks, v6 albums, FLAC, or WAV files.",
+                            "Add .7ZLAF albums, tracks, FLAC, or WAV files to start listening.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                         )
-                    }
-                }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    contentPadding = PaddingValues(bottom = 8.dp),
-                ) {
-                    items(displayEntries, key = { it.key }) { entry ->
-                        when (entry) {
-                            is QueueDisplayEntry.AlbumHeader -> {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 4.dp, bottom = 2.dp, start = 2.dp, end = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = MaterialTheme.colorScheme.primaryContainer,
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Outlined.Album,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                modifier = Modifier.size(12.dp),
-                                            )
-                                            Text(
-                                                "V6 ALBUM",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        entry.albumTitle,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    val runBadge = if (entry.trackCount > 1) {
-                                        "${entry.trackCount} tracks · Gapless"
-                                    } else {
-                                        "1 track"
-                                    }
-                                    Text(
-                                        runBadge,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                    )
-                                }
+                        Spacer(Modifier.height(14.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FilledTonalButton(onClick = onOpenFiles) {
+                                Icon(Icons.AutoMirrored.Outlined.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Add files", maxLines = 1)
                             }
-                            is QueueDisplayEntry.TrackRow -> {
-                                val index = entry.queueIndex
+                            OutlinedButton(onClick = onOpenFolder) {
+                                Icon(Icons.Outlined.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Add folder", maxLines = 1)
+                            }
+                        }
+                    }
+                } else {
+                    val primaryEntries = partition.primaryIndices.map { idx ->
+                        QueueCardEntry(stableKeys[idx], idx, queue[idx])
+                    }
+                    val secondaryEntries = partition.secondaryIndices.map { idx ->
+                        QueueCardEntry(stableKeys[idx], idx, queue[idx])
+                    }
+
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                    ) {
+                        if (primaryEntries.isNotEmpty() || partition.secondaryHeader == null) {
+                            item(key = "hdr:primary") {
+                                QueueSectionDivider(partition.primaryHeader, primaryEntries.size)
+                            }
+                        }
+                        if (primaryEntries.isEmpty() && partition.showNowPlayingCard) {
+                            item(key = "empty:upnext") {
+                                Text(
+                                    "End of queue. Tap + above to add more songs.",
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 4.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        } else {
+                            items(primaryEntries, key = { it.stableKey }) { entry ->
+                                val idx = entry.queueIndex
                                 val item = entry.item
-                                val isCurrent = index == currentIndex
+                                val isCurrent = idx == currentIndex
                                 val effArtist = if (isCurrent && activeArtist.isNotBlank()) activeArtist else item.trackArtist.orEmpty()
                                 val effAlbum = if (isCurrent && activeAlbum.isNotBlank()) activeAlbum else item.albumTitle.orEmpty()
-                                val effFrames = if (isCurrent && activeDurationFrames > 0) activeDurationFrames.toLong() else item.durationFrames
-                                val effSr = if (isCurrent && activeSampleRate > 0) activeSampleRate else item.sampleRate
                                 QueueTrackRow(
-                                    index = index,
+                                    stableKey = entry.stableKey,
+                                    index = idx,
+                                    queueSize = queue.size,
                                     item = item,
-                                    subtitle = buildQueueRowSubtitle(item, effArtist, effAlbum),
-                                    durationText = if (effSr > 0 && effFrames > 0L) formatTimeLong(effFrames, effSr) else null,
+                                    displayTitle = cleanQueueTrackTitle(
+                                        item.name,
+                                        if (item.isVirtualAlbumTrack) item.trackIndex else null,
+                                    ),
+                                    subtitle = formatQueueTrackSubtitle(item.isVirtualAlbumTrack, item.name, effArtist, effAlbum),
                                     isCurrent = isCurrent,
-                                    isPlaying = isCurrent && activePlaying,
                                     isDarkTheme = isDarkTheme,
-                                    inAlbumGroup = entry.inAlbumGroup,
-                                    showReorderControls = showReorderControls,
-                                    canMoveUp = index > 0,
-                                    canMoveDown = index < queue.lastIndex,
-                                    onSelect = { onSelect(index) },
-                                    onMoveUp = { onMoveItem(index, index - 1) },
-                                    onMoveDown = { onMoveItem(index, index + 1) },
-                                    onRemove = { onRemoveItem(index) },
+                                    rowStepPx = rowStepPx,
+                                    onSelect = { onSelect(idx) },
+                                    onMoveItem = onMoveItem,
+                                    onRemove = { onRemoveItem(idx) },
+                                )
+                            }
+                        }
+
+                        if (partition.secondaryHeader != null && secondaryEntries.isNotEmpty()) {
+                            item(key = "hdr:secondary") {
+                                QueueSectionDivider(
+                                    label = partition.secondaryHeader,
+                                    count = secondaryEntries.size,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                            }
+                            items(secondaryEntries, key = { it.stableKey }) { entry ->
+                                val idx = entry.queueIndex
+                                val item = entry.item
+                                val isCurrent = idx == currentIndex
+                                val effArtist = if (isCurrent && activeArtist.isNotBlank()) activeArtist else item.trackArtist.orEmpty()
+                                val effAlbum = if (isCurrent && activeAlbum.isNotBlank()) activeAlbum else item.albumTitle.orEmpty()
+                                QueueTrackRow(
+                                    stableKey = entry.stableKey,
+                                    index = idx,
+                                    queueSize = queue.size,
+                                    item = item,
+                                    displayTitle = cleanQueueTrackTitle(
+                                        item.name,
+                                        if (item.isVirtualAlbumTrack) item.trackIndex else null,
+                                    ),
+                                    subtitle = formatQueueTrackSubtitle(item.isVirtualAlbumTrack, item.name, effArtist, effAlbum),
+                                    isCurrent = isCurrent,
+                                    isDarkTheme = isDarkTheme,
+                                    rowStepPx = rowStepPx,
+                                    onSelect = { onSelect(idx) },
+                                    onMoveItem = onMoveItem,
+                                    onRemove = { onRemoveItem(idx) },
                                 )
                             }
                         }
@@ -1462,178 +1846,188 @@ private fun QueuePanel(
             }
         }
     }
-}
 
-private fun buildQueueRowSubtitle(item: QueueItem, artist: String, album: String): String {
-    val parts = buildList {
-        if (artist.isNotBlank()) add(artist)
-        if (album.isNotBlank() && !item.isVirtualAlbumTrack) add(album)
-        if (item.isVirtualAlbumTrack && item.trackIndex != null) {
-            add("Track ${item.trackIndex}")
-        } else if (isEmpty()) {
-            val ext = item.name.substringAfterLast('.', "").uppercase()
-            if (ext.isNotBlank() && ext.length <= 6) add(ext) else add("Audio track")
+    if (twoPane) {
+        Row(modifier = modifier) {
+            Box(Modifier.weight(1f).fillMaxHeight()) { panelContent() }
+            Box(
+                Modifier
+                    .fillMaxHeight()
+                    .width(1.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+            )
         }
+    } else {
+        Box(modifier = modifier) { panelContent() }
     }
-    return parts.joinToString(" · ")
 }
 
 @Composable
 private fun QueueTrackRow(
+    stableKey: String,
     index: Int,
+    queueSize: Int,
     item: QueueItem,
+    displayTitle: String,
     subtitle: String,
-    durationText: String?,
     isCurrent: Boolean,
-    isPlaying: Boolean,
     isDarkTheme: Boolean,
-    inAlbumGroup: Boolean,
-    showReorderControls: Boolean,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
+    rowStepPx: Float,
     onSelect: () -> Unit,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
+    onMoveItem: (Int, Int) -> Unit,
     onRemove: () -> Unit,
 ) {
-    val cardColor = when {
-        isCurrent -> MaterialTheme.colorScheme.secondaryContainer
-        else -> MaterialTheme.colorScheme.surface
+    val latestIndex by rememberUpdatedState(index)
+    val latestQueueSize by rememberUpdatedState(queueSize)
+    val latestOnMoveItem by rememberUpdatedState(onMoveItem)
+    var dragOffsetY by remember(stableKey) { mutableFloatStateOf(0f) }
+    var isDragging by remember(stableKey) { mutableStateOf(false) }
+
+    val cardBg = if (isDarkTheme) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface
+    val border = if (isCurrent) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+    } else {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDarkTheme) 0.38f else 0.55f))
     }
-    val border = when {
-        isCurrent -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-        !isDarkTheme -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+    val badgeBg = if (isDarkTheme) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.primary
+    val badgeFg = if (isDarkTheme) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onPrimary
+    val removeBg = if (isDarkTheme) Color(0xFF7F1D1D) else Color(0xFFFEE2E2)
+    val removeFg = if (isDarkTheme) Color(0xFFFECACA) else Color(0xFFB91C1C)
+
+    val a11yActions = buildList {
+        if (index > 0) add(CustomAccessibilityAction("Move up") { onMoveItem(index, index - 1); true })
+        if (index < queueSize - 1) add(CustomAccessibilityAction("Move down") { onMoveItem(index, index + 1); true })
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        onClick = onSelect,
+        modifier = Modifier
+            .fillMaxWidth()
+            .zIndex(if (isDragging) 4f else 0f)
+            .graphicsLayer {
+                translationY = if (isDragging) dragOffsetY else 0f
+                shadowElevation = if (isDragging) 14f else 0f
+            }
+            .semantics {
+                if (a11yActions.isNotEmpty()) customActions = a11yActions
+            },
+        shape = RoundedCornerShape(16.dp),
+        color = cardBg,
+        border = border,
     ) {
-        if (inAlbumGroup) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // Circular accent track-number badge (1, 2, 3...)
             Box(
                 modifier = Modifier
-                    .width(3.dp)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(
-                        if (isCurrent) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                    ),
-            )
-            Spacer(Modifier.width(6.dp))
-        }
-        Surface(
-            onClick = onSelect,
-            modifier = Modifier.weight(1f),
-            shape = MaterialTheme.shapes.medium,
-            color = cardColor,
-            border = border,
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            if (isCurrent) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (isCurrent) {
-                        Icon(
-                            if (isPlaying) Icons.Outlined.GraphicEq else Icons.Outlined.Pause,
-                            contentDescription = if (isPlaying) "Playing" else "Paused",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(16.dp),
+                Text(
+                    (index + 1).toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = badgeFg,
+                    maxLines = 1,
+                )
+            }
+
+            // Rounded-square album cover thumbnail
+            QueueArtworkThumb(
+                item = item,
+                modifier = Modifier.size(44.dp),
+                shape = RoundedCornerShape(10.dp),
+            )
+
+            // Clean Title + Artist column
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    displayTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            // Touch drag-to-reorder handle (=)
+            Box(
+                modifier = Modifier
+                    .size(width = 32.dp, height = 40.dp)
+                    .pointerInput(stableKey) {
+                        detectVerticalDragGestures(
+                            onDragStart = {
+                                isDragging = true
+                                dragOffsetY = 0f
+                            },
+                            onDragEnd = {
+                                isDragging = false
+                                dragOffsetY = 0f
+                            },
+                            onDragCancel = {
+                                isDragging = false
+                                dragOffsetY = 0f
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                dragOffsetY += dragAmount
+                                val currentIdx = latestIndex
+                                val size = latestQueueSize
+                                if (dragOffsetY >= rowStepPx && currentIdx < size - 1) {
+                                    latestOnMoveItem(currentIdx, currentIdx + 1)
+                                    dragOffsetY -= rowStepPx
+                                } else if (dragOffsetY <= -rowStepPx && currentIdx > 0) {
+                                    latestOnMoveItem(currentIdx, currentIdx - 1)
+                                    dragOffsetY += rowStepPx
+                                }
+                            },
                         )
+                    }
+                    .semantics { contentDescription = "Reorder ${item.name}" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Outlined.DragHandle,
+                    contentDescription = null,
+                    tint = if (isDragging) {
+                        MaterialTheme.colorScheme.primary
                     } else {
-                        Text(
-                            "%02d".format(index + 1),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        item.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isCurrent) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isCurrent) {
-                            MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (durationText != null) {
-                    Text(
-                        durationText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isCurrent) {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                    )
-                }
-                if (showReorderControls) {
-                    IconButton(
-                        onClick = onMoveUp,
-                        enabled = canMoveUp,
-                        modifier = Modifier.size(30.dp),
-                    ) {
-                        Icon(
-                            Icons.Outlined.KeyboardArrowUp,
-                            contentDescription = "Move ${item.name} up",
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    IconButton(
-                        onClick = onMoveDown,
-                        enabled = canMoveDown,
-                        modifier = Modifier.size(30.dp),
-                    ) {
-                        Icon(
-                            Icons.Outlined.KeyboardArrowDown,
-                            contentDescription = "Move ${item.name} down",
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = onRemove,
-                    modifier = Modifier.size(32.dp),
-                ) {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                    },
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            // Circular crimson remove button (×)
+            Surface(
+                onClick = onRemove,
+                modifier = Modifier
+                    .size(28.dp)
+                    .semantics { contentDescription = "Remove ${item.name}" },
+                shape = CircleShape,
+                color = removeBg,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
                     Icon(
                         Icons.Outlined.Close,
-                        contentDescription = "Remove ${item.name}",
-                        tint = if (isCurrent) {
-                            MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(16.dp),
+                        contentDescription = null,
+                        tint = removeFg,
+                        modifier = Modifier.size(15.dp),
                     )
                 }
             }
