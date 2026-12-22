@@ -52,7 +52,7 @@ uint64_t load_u64_unaligned(const uint8_t *p) {
 /* Generate a valid minimal RGB PNG (w x h) for artwork tests & fixture */
 std::vector<uint8_t> make_test_png(uint32_t w, uint32_t h, uint8_t r, uint8_t g, uint8_t b) {
     std::vector<uint8_t> raw;
-    raw.reserve(h * (1 + w * 3));
+    raw.reserve(static_cast<size_t>(h) * (size_t{1} + static_cast<size_t>(w) * 3));
     for (uint32_t y = 0; y < h; ++y) {
         raw.push_back(0); // filter None
         for (uint32_t x = 0; x < w; ++x) {
@@ -636,11 +636,11 @@ void test_replaygain_and_limiter() {
     CHECK(std::fabs(rg.true_peak_linear - 0.458) < 0.1 || rg.true_peak_linear > 0.4, "true peak reasonable");
 
     // Limiter check: +18 dB boost must clamp <= -0.3 dBFS (0.96605)
-    std::vector<float> buf(sr * 2);
+    std::vector<float> buf(static_cast<size_t>(sr) * 2);
     for (uint32_t i = 0; i < sr; ++i) {
         float s = static_cast<float>(0.5 * std::sin(2.0 * kPi * 1000.0 * i / sr));
-        buf[i * 2] = s;
-        buf[i * 2 + 1] = -s;
+        buf[static_cast<size_t>(i) * 2] = s;
+        buf[static_cast<size_t>(i) * 2 + 1] = -s;
     }
     CHECK(zlaf_album_rg_apply_limiter_f32(buf.data(), sr, sr, 2, 18.0, -0.3) == ZLAF_OK, "limiter run");
     float max_abs = 0.0f;
