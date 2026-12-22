@@ -1,6 +1,7 @@
 #include "zlaf/zlaf_core.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -30,6 +31,11 @@
   #endif
   #include <windows.h>
   #include <dxgi.h>
+#elif defined(__linux__)
+  #include <sys/sysinfo.h>
+  #include <unistd.h>
+#elif defined(__unix__) || defined(__APPLE__)
+  #include <unistd.h>
 #endif
 
 namespace {
@@ -213,6 +219,78 @@ std::string detect_os_summary() {
 #endif
 }
 
+void append_native_os_ram(std::ostringstream& oss) {
+#ifdef _WIN32
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    if (GlobalMemoryStatusEx(&ms) && ms.ullTotalPhys > 0) {
+        char rbuf[96];
+        std::snprintf(rbuf, sizeof(rbuf), "%.2f GiB total (%.2f GiB available)",
+                      static_cast<double>(ms.ullTotalPhys) / (1024.0 * 1024.0 * 1024.0),
+                      static_cast<double>(ms.ullAvailPhys) / (1024.0 * 1024.0 * 1024.0));
+        oss << "RAM: " << rbuf << "\n";
+        return;
+    }
+#elif defined(__linux__)
+    uint64_t total_bytes = 0;
+    uint64_t avail_bytes = 0;
+    uint64_t mem_free_kb = 0;
+    std::ifstream meminfo("/proc/meminfo");
+    std::string line;
+    while (std::getline(meminfo, line)) {
+        unsigned long long kb = 0;
+        if (std::sscanf(line.c_str(), "MemTotal: %llu kB", &kb) == 1) {
+            total_bytes = static_cast<uint64_t>(kb) * 1024ULL;
+        } else if (std::sscanf(line.c_str(), "MemAvailable: %llu kB", &kb) == 1) {
+            avail_bytes = static_cast<uint64_t>(kb) * 1024ULL;
+        } else if (std::sscanf(line.c_str(), "MemFree: %llu kB", &kb) == 1 ||
+                   std::sscanf(line.c_str(), "Buffers: %llu kB", &kb) == 1 ||
+                   std::sscanf(line.c_str(), "Cached: %llu kB", &kb) == 1) {
+            mem_free_kb += static_cast<uint64_t>(kb);
+        }
+    }
+    if (avail_bytes == 0 && mem_free_kb > 0) {
+        avail_bytes = mem_free_kb * 1024ULL;
+    }
+    if (total_bytes == 0) {
+        struct sysinfo si{};
+        if (sysinfo(&si) == 0 && si.totalram > 0) {
+            const uint64_t unit = (si.mem_unit > 0) ? static_cast<uint64_t>(si.mem_unit) : 1ULL;
+            total_bytes = static_cast<uint64_t>(si.totalram) * unit;
+            if (avail_bytes == 0) {
+                avail_bytes = (static_cast<uint64_t>(si.freeram) + static_cast<uint64_t>(si.bufferram)) * unit;
+            }
+        }
+    }
+    if (total_bytes > 0) {
+        char rbuf[96];
+        constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+        if (avail_bytes > 0) {
+            std::snprintf(rbuf, sizeof(rbuf), "%.2f GiB total (%.2f GiB available)",
+                          static_cast<double>(total_bytes) / kGiB,
+                          static_cast<double>(avail_bytes) / kGiB);
+        } else {
+            std::snprintf(rbuf, sizeof(rbuf), "%.2f GiB total",
+                          static_cast<double>(total_bytes) / kGiB);
+        }
+        oss << "RAM: " << rbuf << "\n";
+        return;
+    }
+#elif (defined(__unix__) || defined(__APPLE__)) && defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
+    const long pages = sysconf(_SC_PHYS_PAGES);
+    const long page_size = sysconf(_SC_PAGESIZE);
+    if (pages > 0 && page_size > 0) {
+        const double total_gib = (static_cast<double>(pages) * static_cast<double>(page_size)) /
+                                 (1024.0 * 1024.0 * 1024.0);
+        char rbuf[64];
+        std::snprintf(rbuf, sizeof(rbuf), "%.2f GiB total", total_gib);
+        oss << "RAM: " << rbuf << "\n";
+        return;
+    }
+#endif
+    oss << "RAM: Native OS memory query unavailable\n";
+}
+
 } // namespace
 
 extern "C" {
@@ -276,20 +354,12 @@ ZLAF_API int zlaf_collect_system_info(
         char rbuf[64];
         std::snprintf(rbuf, sizeof(rbuf), "%.2f GiB", mem->total.to(hwinfo::ByteUnit::GiB));
         oss << "RAM: " << rbuf << "\n";
+    } else {
+        append_native_os_ram(oss);
     }
 #else
     oss << "Hardware source: Native OS hardware inventory\n\n";
-  #ifdef _WIN32
-    MEMORYSTATUSEX ms{};
-    ms.dwLength = sizeof(ms);
-    if (GlobalMemoryStatusEx(&ms)) {
-        char rbuf[64];
-        std::snprintf(rbuf, sizeof(rbuf), "%.2f GiB total (%.2f GiB available)",
-                      static_cast<double>(ms.ullTotalPhys) / (1024.0 * 1024.0 * 1024.0),
-                      static_cast<double>(ms.ullAvailPhys) / (1024.0 * 1024.0 * 1024.0));
-        oss << "RAM: " << rbuf << "\n";
-    }
-  #endif
+    append_native_os_ram(oss);
 #endif
 
 #ifdef _WIN32

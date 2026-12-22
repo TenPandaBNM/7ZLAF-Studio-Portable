@@ -42,6 +42,12 @@ void push_be32(std::vector<uint8_t> &v, uint32_t x) {
     v.push_back(static_cast<uint8_t>(x & 0xFF));
 }
 
+uint64_t load_u64_unaligned(const uint8_t *p) {
+    uint64_t v = 0;
+    std::memcpy(&v, p, sizeof(v));
+    return v;
+}
+
 /* Generate a valid minimal RGB PNG (w x h) for artwork tests & fixture */
 std::vector<uint8_t> make_test_png(uint32_t w, uint32_t h, uint8_t r, uint8_t g, uint8_t b) {
     std::vector<uint8_t> raw;
@@ -341,9 +347,13 @@ void test_pack_determinism_dedup_verify_edit(const std::filesystem::path &tmp) {
     zlaf_album_track_info_t *trs = nullptr; uint32_t tcnt = 0;
     CHECK(zlaf_album_get_tracks_file(out1.string().c_str(), &trs, &tcnt, nullptr, nullptr, nullptr, err, sizeof(err)) == ZLAF_OK, "get tracks");
     const uint32_t t2_chunk = trs[1].first_chunk_index;
-    const uint64_t tbl_off = *reinterpret_cast<const uint64_t *>(tb.data() + 16);
-    const uint64_t t2_rel = *reinterpret_cast<const uint64_t *>(tb.data() + tbl_off + t2_chunk * 20);
-    tb[64 + t2_rel + 12] ^= 0x01u;
+    CHECK(tb.size() >= 64, "container header >= 64 bytes");
+    const uint64_t tbl_off = load_u64_unaligned(tb.data() + 16);
+    const uint64_t entry_off = tbl_off + static_cast<uint64_t>(t2_chunk) * 20ULL;
+    CHECK(entry_off + sizeof(uint64_t) <= tb.size(), "seek table entry within file bounds");
+    const uint64_t t2_rel = load_u64_unaligned(tb.data() + entry_off);
+    CHECK(64ULL + t2_rel + 12ULL < tb.size(), "target chunk byte within file bounds");
+    tb[static_cast<size_t>(64ULL + t2_rel + 12ULL)] ^= 0x01u;
     std::free(trs);
     {
         std::ofstream ofs(tampered, std::ios::binary | std::ios::trunc);
@@ -360,7 +370,7 @@ void test_pack_determinism_dedup_verify_edit(const std::filesystem::path &tmp) {
     CHECK(unpacked == 3, "unpacked 3 tracks");
 
     // Two-tier in-place edit (Tier 1 metadata-only keeps audio section byte-identical)
-    auto orig_audio_end = *reinterpret_cast<const uint64_t *>(b1.data() + 16);
+    const uint64_t orig_audio_end = load_u64_unaligned(b1.data() + 16);
     zlaf_album_edit_options_t eo{};
     zlaf_album_metadata_t new_am{};
     std::strcpy(new_am.album, "Edited Album Title");
