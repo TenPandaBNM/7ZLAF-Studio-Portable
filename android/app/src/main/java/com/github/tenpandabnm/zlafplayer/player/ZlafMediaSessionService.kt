@@ -2,6 +2,7 @@ package com.github.tenpandabnm.zlafplayer.player
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -18,16 +19,21 @@ import android.os.Process
 import android.provider.DocumentsContract
 import android.util.LruCache
 import android.util.Log
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionError
+import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.github.tenpandabnm.zlafplayer.MainActivity
 import com.github.tenpandabnm.zlafplayer.R
 import com.github.tenpandabnm.zlafplayer.decoder.AlbumManifestParser
 import com.github.tenpandabnm.zlafplayer.decoder.ArtworkDecoder
@@ -38,11 +44,13 @@ import com.github.tenpandabnm.zlafplayer.decoder.HardwareCapabilities
 import com.github.tenpandabnm.zlafplayer.decoder.SevenZlafDecoder
 import com.github.tenpandabnm.zlafplayer.decoder.StandardAudioDecoder
 import com.github.tenpandabnm.zlafplayer.decoder.isSevenZlafHeader
+import com.github.tenpandabnm.zlafplayer.decoder.isSupportedAudioFile
 import com.github.tenpandabnm.zlafplayer.prefs.PlayerPreferences
 import com.github.tenpandabnm.zlafplayer.queue.LoopMode
 import com.github.tenpandabnm.zlafplayer.queue.PlayOrder
 import com.github.tenpandabnm.zlafplayer.queue.ArtFileValidator
 import com.github.tenpandabnm.zlafplayer.queue.QueueItem
+import com.github.tenpandabnm.zlafplayer.queue.QueueStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -96,7 +104,7 @@ data class PlaybackUiState(
     val error: String? = null,
 )
 
-class ZlafMediaSessionService : MediaSessionService() {
+class ZlafMediaSessionService : MediaLibraryService() {
     inner class LocalBinder : Binder() {
         val service: ZlafMediaSessionService
             get() {
@@ -141,7 +149,7 @@ class ZlafMediaSessionService : MediaSessionService() {
         val rgLinear: Float,
     )
 
-    private var session: MediaSession? = null
+    private var session: MediaLibrarySession? = null
     private lateinit var player: ZlafPlayer
     private var listener: ((PlaybackUiState) -> Unit)? = null
     var onQueueItemEnriched: ((Int, QueueItem) -> Unit)? = null
@@ -183,13 +191,48 @@ class ZlafMediaSessionService : MediaSessionService() {
         setMediaNotificationProvider(notificationProvider)
 
         applyPreferences()
+        audioEngine.attachContext(applicationContext)
+        hydrateQueueIfEmpty()
         StudioDiagnosticsLog.log(
             "Service",
             "Session started (dspBypass=${audioEngine.dspBypass}, v6Crc=$verifyV6ChunkCrcs, verbose=${StudioDiagnosticsLog.verbose})",
         )
         player = ZlafPlayer()
-        session = MediaSession.Builder(this, player).build()
+        val sessionActivityIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val sessionActivity = PendingIntent.getActivity(
+            this,
+            0,
+            sessionActivityIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        session = MediaLibrarySession.Builder(this, player, ZlafLibraryCallback())
+            .setSessionActivity(sessionActivity)
+            .build()
         addSession(requireNotNull(session))
+
+        audioEngine.onFocusPauseRequested = { resumeOnGain ->
+            if (!resumeOnGain) {
+                playWhenReady = false
+                audioEngine.pause()
+                uiState = uiState.copy(playing = false)
+            } else {
+                val pausedFrame = audioEngine.pause()
+                playWhenReady = false
+                uiState = uiState.copy(
+                    playing = false,
+                    positionFrames = pausedFrame ?: uiState.positionFrames,
+                )
+            }
+            refreshPlayer()
+            publishState()
+        }
+        audioEngine.onFocusResumeRequested = {
+            if (currentAudio != null || uiState.currentIndex in queue.indices) {
+                setPlayWhenReady(true)
+            }
+        }
 
         audioEngine.onPositionChanged = { frame, frames ->
             // Update UI playhead without calling refreshPlayer() / SimpleBasePlayer.invalidateState()
@@ -218,20 +261,37 @@ class ZlafMediaSessionService : MediaSessionService() {
         becomingNoisyReceiver = receiver
     }
 
-    override fun onBind(intent: Intent): IBinder? =
-        if (intent.action == SERVICE_INTERFACE) {
-            super.onBind(intent)
-        } else if (Binder.getCallingUid() == Process.myUid()) {
+    override fun onBind(intent: Intent?): IBinder? {
+        val mediaBinder = super.onBind(intent)
+        return if (intent != null && intent.action == null && Binder.getCallingUid() == Process.myUid()) {
             localBinder
         } else {
-            null
+            mediaBinder
         }
+    }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
-        val allowed = controllerInfo.uid == Process.myUid() ||
-            controllerInfo.uid == Process.SYSTEM_UID ||
-            controllerInfo.isTrusted
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
+        val allowed = AutomotiveCallerVerifier.isLegacyBootstrapSentinel(controllerInfo) ||
+            AutomotiveCallerVerifier.isAllowedController(this, controllerInfo)
         return if (allowed) session else null
+    }
+
+    private fun hydrateQueueIfEmpty() {
+        if (queue.isNotEmpty()) return
+        val demoTrack = QueueItem(
+            Uri.parse("android.resource://$packageName/raw/demo_track"),
+            getString(R.string.demo_track_name),
+        )
+        val loaded = QueueStore(applicationContext).load(listOf(demoTrack))
+        if (loaded.isNotEmpty()) {
+            queue.addAll(loaded)
+            playOrder.setShuffle(shuffleEnabled, queue.size, uiState.currentIndex)
+        }
+    }
+
+    fun notifySessionRefresh() {
+        refreshPlayer()
+        publishState()
     }
 
     override fun onDestroy() {
@@ -594,10 +654,20 @@ class ZlafMediaSessionService : MediaSessionService() {
         val newDur = if (existing.durationFrames > 0L) existing.durationFrames else audio.numFrames.toLong()
         val newArtist = existing.trackArtist?.takeIf(String::isNotBlank) ?: meta.artist.takeIf(String::isNotBlank)
         val newAlbum = existing.albumTitle?.takeIf(String::isNotBlank) ?: meta.album.takeIf(String::isNotBlank)
+        val newTitle = existing.trackTitle?.takeIf(String::isNotBlank) ?: meta.rawTitle.takeIf(String::isNotBlank)
+        val newDurMs = if (existing.durationMs > 0L) {
+            existing.durationMs
+        } else if (newSr > 0 && newDur > 0L) {
+            (newDur * 1_000L) / newSr.toLong()
+        } else {
+            0L
+        }
         if (newSr == existing.sampleRate &&
             newDur == existing.durationFrames &&
             newArtist == existing.trackArtist &&
-            newAlbum == existing.albumTitle
+            newAlbum == existing.albumTitle &&
+            newTitle == existing.trackTitle &&
+            newDurMs == existing.durationMs
         ) {
             return
         }
@@ -606,6 +676,8 @@ class ZlafMediaSessionService : MediaSessionService() {
             durationFrames = newDur,
             trackArtist = newArtist,
             albumTitle = newAlbum,
+            trackTitle = newTitle,
+            durationMs = newDurMs,
         )
         queue[index] = updated
         onQueueItemEnriched?.invoke(index, updated)
@@ -967,14 +1039,21 @@ class ZlafMediaSessionService : MediaSessionService() {
                             } else {
                                 val rawArt = withContext(Dispatchers.IO) {
                                     if (cancellation.get()) return@withContext null
+                                    val isZlafSource = item.isVirtualAlbumTrack ||
+                                        item.name.endsWith(".7zlaf", ignoreCase = true) ||
+                                        item.uri.scheme == "android.resource"
                                     inlineEmbedded
                                         ?: (if (hasEmbeddedFlag) {
-                                            val targetUri = if (item.isVirtualAlbumTrack) {
-                                                Uri.parse(item.effectiveContainerUriString())
+                                            if (isZlafSource) {
+                                                val targetUri = if (item.isVirtualAlbumTrack) {
+                                                    Uri.parse(item.effectiveContainerUriString())
+                                                } else {
+                                                    item.uri
+                                                }
+                                                extractSevenZlafArtworkUri(targetUri, item.trackIndex ?: -1, cancellation)
                                             } else {
-                                                item.uri
+                                                standardAudioDecoder.extractArtwork(item.uri, cancellation)
                                             }
-                                            extractSevenZlafArtworkUri(targetUri, item.trackIndex ?: -1, cancellation)
                                         } else {
                                             null
                                         })
@@ -1174,15 +1253,19 @@ class ZlafMediaSessionService : MediaSessionService() {
         cancelPrefetch()
         val currentItem = queue[uiState.currentIndex]
         val item = queue[nextIndex]
-        val isZlaf = item.isVirtualAlbumTrack ||
-            item.name.endsWith(".7zlaf", ignoreCase = true) ||
+        val isSupported = item.isVirtualAlbumTrack ||
+            isSupportedAudioFile(item.name) ||
             item.uri.scheme == "android.resource"
-        if (!isZlaf) return
+        if (!isSupported) return
         val cancellation = AtomicBoolean(false)
         prefetchIndex = nextIndex
         prefetchCancellation = cancellation
         val activeSnap = currentAudio
-        val shouldChainGapless = activeSnap != null &&
+        val isZlafItem = item.isVirtualAlbumTrack ||
+            item.name.endsWith(".7zlaf", ignoreCase = true) ||
+            item.uri.scheme == "android.resource"
+        val shouldChainGapless = isZlafItem &&
+            activeSnap != null &&
             item.sameContainerAs(currentItem) &&
             loopMode != LoopMode.ONE
         val needsArt = v6ArtworkCache.get(artCacheKey(item)) == null
@@ -1331,7 +1414,13 @@ class ZlafMediaSessionService : MediaSessionService() {
             val needsArt = includeArtwork && v6ArtworkCache.get(artCacheKey(item)) == null
             decodeSevenZlafUri(item.uri, cancellation, progressive = progressive, trackIndex = -1, includeArtwork = needsArt)
         } else {
-            standardAudioDecoder.decode(item.uri)
+            val needsArt = includeArtwork && v6ArtworkCache.get(artCacheKey(item)) == null
+            standardAudioDecoder.decodeProgressive(
+                uri = item.uri,
+                cancelled = cancellation,
+                progressive = progressive,
+                includeArtwork = needsArt,
+            )
         }
 
     private suspend fun extractSevenZlafArtworkUri(
@@ -1699,6 +1788,225 @@ class ZlafMediaSessionService : MediaSessionService() {
         listener?.invoke(uiState)
     }
 
+    private fun buildOpaqueQueueMediaItem(index: Int, item: QueueItem): MediaItem {
+        val art = if (index == uiState.currentIndex) {
+            activeNotificationArtwork
+        } else {
+            v6ArtworkCache.get(artCacheKey(item))?.mediaSessionBytes
+        }
+        return AndroidAutoBrowseTree.buildTrackMediaItem(index, item, art)
+    }
+
+    private fun paginate(items: List<MediaItem>, page: Int, pageSize: Int): ImmutableList<MediaItem> {
+        if (items.isEmpty() || page < 0 || pageSize <= 0) return ImmutableList.of()
+        val start = page.toLong() * pageSize.toLong()
+        if (start >= items.size.toLong()) return ImmutableList.of()
+        val end = minOf(items.size.toLong(), start + pageSize.toLong()).toInt()
+        return ImmutableList.copyOf(items.subList(start.toInt(), end))
+    }
+
+    private inner class ZlafLibraryCallback : MediaLibrarySession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            if (!AutomotiveCallerVerifier.isAllowedController(this@ZlafMediaSessionService, controller)) {
+                return MediaSession.ConnectionResult.reject()
+            }
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS)
+                .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
+                .build()
+        }
+
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            val rootParams = AndroidAutoBrowseTree.buildRootParams(params)
+            val rootItem = AndroidAutoBrowseTree.buildRootMediaItem()
+            return Futures.immediateFuture(LibraryResult.ofItem(rootItem, rootParams))
+        }
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            hydrateQueueIfEmpty()
+            val descriptors = AndroidAutoBrowseTree.toDescriptors(queue)
+            val nodes = AndroidAutoBrowseTree.childrenNodes(
+                parentId = parentId,
+                tracks = descriptors,
+                queueTitle = getString(R.string.auto_tab_queue),
+                albumsTitle = getString(R.string.auto_tab_albums),
+                unknownAlbumTitle = getString(R.string.auto_unknown_album),
+            ) ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+
+            val items = nodes.map { node ->
+                val art = when {
+                    !node.isBrowsable -> {
+                        val idx = AndroidAutoBrowseTree.resolveTrackIndex(node.mediaId, descriptors)
+                        queue.getOrNull(idx)?.let { qItem ->
+                            if (idx == uiState.currentIndex) activeNotificationArtwork
+                            else v6ArtworkCache.get(artCacheKey(qItem))?.mediaSessionBytes
+                        }
+                    }
+                    node.mediaId.startsWith(AndroidAutoBrowseTree.ALBUM_PREFIX) -> {
+                        val albumGroup = AndroidAutoBrowseTree.groupAlbums(
+                            descriptors,
+                            getString(R.string.auto_unknown_album),
+                        ).firstOrNull { it.mediaId == node.mediaId }
+                        albumGroup?.tracks?.firstNotNullOfOrNull { tr ->
+                            queue.getOrNull(tr.index)?.let { qItem ->
+                                if (tr.index == uiState.currentIndex) activeNotificationArtwork
+                                else v6ArtworkCache.get(artCacheKey(qItem))?.mediaSessionBytes
+                            }
+                        }
+                    }
+                    else -> null
+                }
+                AndroidAutoBrowseTree.buildMediaItem(node, art)
+            }
+            return Futures.immediateFuture(LibraryResult.ofItemList(paginate(items, page, pageSize), params))
+        }
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String,
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            hydrateQueueIfEmpty()
+            val descriptors = AndroidAutoBrowseTree.toDescriptors(queue)
+            val node = AndroidAutoBrowseTree.resolveItemNode(
+                mediaId = mediaId,
+                tracks = descriptors,
+                queueTitle = getString(R.string.auto_tab_queue),
+                albumsTitle = getString(R.string.auto_tab_albums),
+                unknownAlbumTitle = getString(R.string.auto_unknown_album),
+            ) ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+            val art = if (!node.isBrowsable) {
+                val idx = AndroidAutoBrowseTree.resolveTrackIndex(node.mediaId, descriptors)
+                queue.getOrNull(idx)?.let { qItem ->
+                    if (idx == uiState.currentIndex) activeNotificationArtwork
+                    else v6ArtworkCache.get(artCacheKey(qItem))?.mediaSessionBytes
+                }
+            } else {
+                null
+            }
+            return Futures.immediateFuture(LibraryResult.ofItem(AndroidAutoBrowseTree.buildMediaItem(node, art), null))
+        }
+
+        override fun onSearch(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<Void>> {
+            hydrateQueueIfEmpty()
+            val matches = AndroidAutoBrowseTree.searchTracks(query, AndroidAutoBrowseTree.toDescriptors(queue))
+            session.notifySearchResultChanged(browser, query, matches.size, params)
+            return Futures.immediateFuture(LibraryResult.ofVoid())
+        }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            hydrateQueueIfEmpty()
+            val matches = AndroidAutoBrowseTree.searchTracks(query, AndroidAutoBrowseTree.toDescriptors(queue))
+            val items = matches.mapNotNull { tr ->
+                queue.getOrNull(tr.index)?.let { qItem -> buildOpaqueQueueMediaItem(tr.index, qItem) }
+            }
+            return Futures.immediateFuture(LibraryResult.ofItemList(paginate(items, page, pageSize), params))
+        }
+
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+        ): ListenableFuture<MutableList<MediaItem>> {
+            hydrateQueueIfEmpty()
+            val descriptors = AndroidAutoBrowseTree.toDescriptors(queue)
+            val resolved = mediaItems.map { incoming ->
+                val idx = AndroidAutoBrowseTree.resolveTrackIndex(incoming.mediaId, descriptors)
+                if (idx in queue.indices) {
+                    buildOpaqueQueueMediaItem(idx, queue[idx])
+                } else {
+                    incoming
+                }
+            }.toMutableList()
+            return Futures.immediateFuture(resolved)
+        }
+
+        override fun onSetMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            hydrateQueueIfEmpty()
+            val descriptors = AndroidAutoBrowseTree.toDescriptors(queue)
+            val candidate = mediaItems.getOrNull(startIndex) ?: mediaItems.firstOrNull()
+            if (candidate != null && AndroidAutoBrowseTree.isOpaqueTrackId(candidate.mediaId)) {
+                val resolvedIdx = AndroidAutoBrowseTree.resolveTrackIndex(candidate.mediaId, descriptors)
+                if (resolvedIdx in queue.indices) {
+                    val fullQueueItems = queue.mapIndexed(::buildOpaqueQueueMediaItem)
+                    return Futures.immediateFuture(
+                        MediaSession.MediaItemsWithStartPosition(
+                            fullQueueItems,
+                            resolvedIdx,
+                            startPositionMs.coerceAtLeast(0L),
+                        ),
+                    )
+                }
+            }
+            val searchQuery = candidate?.requestMetadata?.searchQuery
+            if (!searchQuery.isNullOrBlank()) {
+                val hit = AndroidAutoBrowseTree.searchTracks(searchQuery, descriptors).firstOrNull()
+                if (hit != null && hit.index in queue.indices) {
+                    val fullQueueItems = queue.mapIndexed(::buildOpaqueQueueMediaItem)
+                    return Futures.immediateFuture(
+                        MediaSession.MediaItemsWithStartPosition(fullQueueItems, hit.index, 0L),
+                    )
+                }
+            }
+            return Futures.immediateFuture(
+                MediaSession.MediaItemsWithStartPosition(mediaItems, startIndex, startPositionMs),
+            )
+        }
+
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            isForPlayback: Boolean,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            hydrateQueueIfEmpty()
+            if (queue.isEmpty()) {
+                return Futures.immediateFailedFuture(UnsupportedOperationException("Queue is empty"))
+            }
+            val fullQueueItems = queue.mapIndexed(::buildOpaqueQueueMediaItem)
+            val resumeIdx = uiState.currentIndex.takeIf { it in queue.indices } ?: 0
+            val resumePosMs = if (resumeIdx == uiState.currentIndex && uiState.sampleRate > 0) {
+                (uiState.positionFrames.toLong() * 1_000L) / uiState.sampleRate.toLong()
+            } else {
+                0L
+            }
+            return Futures.immediateFuture(
+                MediaSession.MediaItemsWithStartPosition(fullQueueItems, resumeIdx, resumePosMs),
+            )
+        }
+    }
+
     private inner class ZlafPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
         private var cachedActiveIndex = -1
         private var cachedActiveTitle = ""
@@ -1743,21 +2051,26 @@ class ZlafMediaSessionService : MediaSessionService() {
                     activeMeta
                 } else {
                     MediaMetadata.Builder()
-                        .setTitle(item.name)
+                        .setTitle(item.displayTitle)
                         .setArtist(item.trackArtist?.takeIf(String::isNotBlank))
                         .setAlbumTitle(item.albumTitle?.takeIf(String::isNotBlank))
+                        .setIsBrowsable(false)
+                        .setIsPlayable(true)
                         .build()
                 }
-                val durationUs = if (index == uiState.currentIndex && uiState.sampleRate > 0) {
-                    uiState.durationFrames * 1_000_000L / uiState.sampleRate
-                } else {
-                    C.TIME_UNSET
+                val durationUs = when {
+                    index == uiState.currentIndex && uiState.sampleRate > 0 && uiState.durationFrames > 0 ->
+                        uiState.durationFrames * 1_000_000L / uiState.sampleRate
+                    item.effectiveDurationMs > 0L ->
+                        item.effectiveDurationMs * 1_000L
+                    else -> C.TIME_UNSET
                 }
+                val opaqueId = AndroidAutoBrowseTree.trackId(index, item.uri.toString())
                 val mediaItem = MediaItem.Builder()
-                    .setUri(item.uri)
+                    .setMediaId(opaqueId)
                     .setMediaMetadata(metadata)
                     .build()
-                SimpleBasePlayer.MediaItemData.Builder("$index:${item.uri}")
+                SimpleBasePlayer.MediaItemData.Builder(opaqueId)
                     .setMediaItem(mediaItem)
                     .setMediaMetadata(metadata)
                     .setIsSeekable(index == uiState.currentIndex && currentAudio != null)
@@ -1766,11 +2079,22 @@ class ZlafMediaSessionService : MediaSessionService() {
             }
             val commands = Player.Commands.Builder()
                 .add(Player.COMMAND_PLAY_PAUSE)
+                .add(Player.COMMAND_PREPARE)
+                .add(Player.COMMAND_STOP)
+                .add(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)
                 .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
-                .add(Player.COMMAND_SEEK_TO_NEXT)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
                 .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_TO_NEXT)
+                .add(Player.COMMAND_SEEK_TO_MEDIA_ITEM)
                 .add(Player.COMMAND_SET_REPEAT_MODE)
                 .add(Player.COMMAND_SET_SHUFFLE_MODE)
+                .add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
+                .add(Player.COMMAND_GET_TIMELINE)
+                .add(Player.COMMAND_GET_METADATA)
+                .add(Player.COMMAND_GET_AUDIO_ATTRIBUTES)
+                .add(Player.COMMAND_GET_VOLUME)
                 .add(Player.COMMAND_SET_VOLUME)
                 .build()
             val positionMs = if (uiState.sampleRate > 0) {
@@ -1780,7 +2104,7 @@ class ZlafMediaSessionService : MediaSessionService() {
             }
             val playbackState = when {
                 uiState.loading -> Player.STATE_BUFFERING
-                queue.isEmpty() -> Player.STATE_IDLE
+                uiState.currentIndex !in queue.indices || queue.isEmpty() -> Player.STATE_IDLE
                 uiState.durationFrames > 0 &&
                     uiState.positionFrames >= uiState.durationFrames &&
                     !this@ZlafMediaSessionService.playWhenReady -> Player.STATE_ENDED
@@ -1797,6 +2121,7 @@ class ZlafMediaSessionService : MediaSessionService() {
             }
             return State.Builder()
                 .setAvailableCommands(commands)
+                .setAudioAttributes(AudioAttributes.DEFAULT)
                 .setPlayWhenReady(
                     this@ZlafMediaSessionService.playWhenReady,
                     Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST,
@@ -1863,6 +2188,31 @@ class ZlafMediaSessionService : MediaSessionService() {
             startIndex: Int,
             startPositionMs: Long,
         ): ListenableFuture<*> {
+            // Preserve the full persisted queue and 7ZLAF v6 virtual-track metadata when an external
+            // controller (e.g. Android Auto) selects an opaque `zlaf:track:<index>:<sha256_16>` ID.
+            val targetMediaItem = mediaItems.getOrNull(startIndex) ?: mediaItems.firstOrNull()
+            if (targetMediaItem != null && AndroidAutoBrowseTree.isOpaqueTrackId(targetMediaItem.mediaId)) {
+                hydrateQueueIfEmpty()
+                val descriptors = AndroidAutoBrowseTree.toDescriptors(queue)
+                val resolvedIdx = AndroidAutoBrowseTree.resolveTrackIndex(targetMediaItem.mediaId, descriptors)
+                if (resolvedIdx in queue.indices) {
+                    val targetItem = queue[resolvedIdx]
+                    val startFrame = if (startPositionMs != C.TIME_UNSET && startPositionMs > 0L) {
+                        val sr = targetItem.sampleRate.takeIf { it > 0 } ?: uiState.sampleRate
+                        if (sr > 0) {
+                            ((startPositionMs * sr.toLong()) / 1_000L)
+                                .coerceIn(0L, Int.MAX_VALUE.toLong())
+                                .toInt()
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    }
+                    if (startFrame == 0) playAt(resolvedIdx) else selectTrack(resolvedIdx, startFrame)
+                    return Futures.immediateVoidFuture()
+                }
+            }
             val items = mediaItems.mapNotNull { mediaItem ->
                 val uri = mediaItem.localConfiguration?.uri ?: return@mapNotNull null
                 val name = mediaItem.mediaMetadata.title?.toString()
@@ -1871,8 +2221,8 @@ class ZlafMediaSessionService : MediaSessionService() {
                     ?: "Track"
                 QueueItem(uri, name)
             }
-            setQueue(items)
             if (items.isNotEmpty()) {
+                setQueue(items)
                 val index = startIndex.takeIf { it in items.indices } ?: 0
                 val startFrame = if (startPositionMs != C.TIME_UNSET && startPositionMs > 0L && uiState.sampleRate > 0) {
                     ((startPositionMs * uiState.sampleRate.toLong()) / 1_000L)

@@ -2,4 +2,8 @@
     <string name="app_name">7ZLAF Player</string>
     <string name="playback_notification_channel">7ZLAF playback</string>
     <string name="demo_track_name">7ZLAF Demo Track.7ZLAF</string>
+    <string name="auto_tab_queue">Queue</string>
+    <string name="auto_tab_albums">Albums</string>
+    <string name="auto_unknown_album">Unknown album</string>
+    <string name="auto_unknown_artist">Unknown artist</string>
 </resources>

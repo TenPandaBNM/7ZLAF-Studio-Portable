@@ -1,7 +1,10 @@
 package com.github.tenpandabnm.zlafplayer.player
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
@@ -22,6 +25,17 @@ class AudioEngine {
     private val stateLock = ReentrantLock()
     private val stateCondition = stateLock.newCondition()
 
+    private var audioManager: AudioManager? = null
+    private var focusRequest: AudioFocusRequest? = null
+    @Volatile
+    private var hasAudioFocus: Boolean = false
+    @Volatile
+    private var focusDelayed: Boolean = false
+    @Volatile
+    private var resumeOnFocusGain: Boolean = false
+    @Volatile
+    private var duckMultiplier: Float = 1f
+
     @Volatile
     private var track: AudioTrack? = null
     @Volatile
@@ -34,11 +48,104 @@ class AudioEngine {
     private var activeBaseStartFrame: Int = 0
     @Volatile
     private var activeNumFrames: Int = 0
+    @Volatile
+    private var activeWrittenFrames: Long = 0L
+    @Volatile
+    private var activeSampleRate: Int = 0
 
     private var currentAudio: DecodedAudio? = null
     private var startFrame = 0
     private val equalizer = RbjPeakingEqualizer()
-    val spectrumTap = SpectrumTap()
+    val spectrumTap = SpectrumTap(1 shl 18).apply {
+        realtimeNanosProvider = SystemClock::elapsedRealtimeNanos
+    }
+
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
+                focusDelayed = false
+                duckMultiplier = 1f
+                track?.setVolume(effectiveVolume())
+                if (resumeOnFocusGain) {
+                    resumeOnFocusGain = false
+                    val cb = onFocusResumeRequested
+                    if (cb != null) cb() else resume()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                duckMultiplier = DUCK_GAIN
+                track?.setVolume(effectiveVolume())
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                if (shouldPlay) resumeOnFocusGain = true
+                hasAudioFocus = false
+                val cb = onFocusPauseRequested
+                if (cb != null) cb(true) else pause()
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                resumeOnFocusGain = false
+                hasAudioFocus = false
+                focusDelayed = false
+                duckMultiplier = 1f
+                track?.setVolume(effectiveVolume())
+                abandonAudioFocus()
+                val cb = onFocusPauseRequested
+                if (cb != null) cb(false) else pause()
+            }
+        }
+    }
+
+    fun attachContext(context: Context) {
+        val manager = context.applicationContext.getSystemService(AudioManager::class.java)
+        audioManager = manager
+        if (focusRequest == null) {
+            focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build(),
+                )
+                .setWillPauseWhenDucked(false)
+                .setAcceptsDelayedFocusGain(true)
+                .setOnAudioFocusChangeListener(focusChangeListener, mainHandler)
+                .build()
+        }
+    }
+
+    private fun requestAudioFocus(): Boolean {
+        val manager = audioManager ?: return true
+        val req = focusRequest ?: return true
+        if (hasAudioFocus) return true
+        return when (manager.requestAudioFocus(req)) {
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                hasAudioFocus = true
+                focusDelayed = false
+                duckMultiplier = 1f
+                true
+            }
+            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                hasAudioFocus = false
+                focusDelayed = true
+                resumeOnFocusGain = true
+                false
+            }
+            else -> {
+                hasAudioFocus = false
+                focusDelayed = false
+                false
+            }
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val manager = audioManager ?: return
+        val req = focusRequest ?: return
+        hasAudioFocus = false
+        focusDelayed = false
+        runCatching { manager.abandonAudioFocusRequest(req) }
+    }
 
     private class GaplessEntry(
         val audio: DecodedAudio,
@@ -104,8 +211,11 @@ class AudioEngine {
     var onPositionChanged: ((Int, Int) -> Unit)? = null
     var onCompleted: (() -> Unit)? = null
     var onPlaybackError: ((Exception) -> Unit)? = null
+    var onFocusPauseRequested: ((resumeOnGain: Boolean) -> Unit)? = null
+    var onFocusResumeRequested: (() -> Unit)? = null
 
-    private fun effectiveVolume(): Float = if (muted) 0f else if (dspBypass) 1f else volume
+    private fun effectiveVolume(): Float =
+        if (muted) 0f else (if (dspBypass) 1f else volume) * duckMultiplier
 
     fun hasActiveTrack(): Boolean =
         track != null && playbackThread?.isAlive == true && stopToken?.get() == false
@@ -159,11 +269,14 @@ class AudioEngine {
 
     fun play(audio: DecodedAudio, fromFrame: Int = 0) {
         stop(keepSpectrum = false, clearAudio = true)
+        val focusGranted = requestAudioFocus()
         currentAudio = audio
         startFrame = fromFrame.coerceIn(0, audio.numFrames)
         equalizer.configure(audio.sampleRate, audio.channels, eqSettings)
         equalizer.reset()
         spectrumTap.clear()
+        activeSampleRate = audio.sampleRate
+        activeWrittenFrames = 0L
 
         val encoding = when (audio.sampleWidth) {
             1 -> AudioFormat.ENCODING_PCM_8BIT
@@ -215,7 +328,7 @@ class AudioEngine {
         onPositionChanged?.invoke(baseStartFrame, audio.numFrames)
 
         val frameSize = audio.channels * audio.sampleWidth
-        val chunkFrames = 4096
+        val chunkFrames = PLAYBACK_CHUNK_FRAMES
         val floatScratch = FloatArray(audio.channels * chunkFrames)
         val writeByteScratch = if (encoding == AudioFormat.ENCODING_PCM_FLOAT) {
             ByteArray(0)
@@ -231,9 +344,18 @@ class AudioEngine {
         }
         stateLock.withLock {
             stopToken = cancelled
-            shouldPlay = true
+            shouldPlay = focusGranted
             gaplessNext = null
             acceptingGapless = true
+        }
+        if (spectrumEnabled) {
+            spectrumTap.publishAnchor(
+                writtenFrames = 0L,
+                playbackHeadFrames = 0L,
+                anchorRealtimeNs = SystemClock.elapsedRealtimeNanos(),
+                sampleRate = audio.sampleRate,
+                playing = false,
+            )
         }
 
         val worker = Thread(
@@ -305,12 +427,25 @@ class AudioEngine {
                     }
                 }
 
+                fun publishSpectrumAnchor(writtenOnTrack: Long, headNow: Long, isPlaying: Boolean) {
+                    if (!spectrumEnabled) return
+                    activeWrittenFrames = writtenOnTrack
+                    spectrumTap.publishAnchor(
+                        writtenFrames = writtenOnTrack,
+                        playbackHeadFrames = headNow,
+                        anchorRealtimeNs = SystemClock.elapsedRealtimeNanos(),
+                        sampleRate = audio.sampleRate,
+                        playing = isPlaying,
+                    )
+                }
+
                 fun startTrackIfReady(writtenOnTrack: Long, finishedWriting: Boolean, forceStart: Boolean = false) {
                     if (!startedPlayback && !cancelled.get()) {
                         if (forceStart || writtenOnTrack >= prefillTargetFrames.toLong() || finishedWriting) {
                             startedPlayback = true
                             if (shouldPlay) {
                                 newTrack.play()
+                                publishSpectrumAnchor(writtenOnTrack, newTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL, true)
                             }
                         }
                     } else {
@@ -353,9 +488,50 @@ class AudioEngine {
                                     ensurePlayingWhenReady()
                                     val frames = minOf(chunkFrames, segAudio.numFrames - writtenFrames)
                                     if (prog != null && !prog.awaitFrames(writtenFrames + frames, cancelled)) {
+                                        if (!cancelled.get() && prog.isCompleted) {
+                                            val availBytes = (input.length() - input.filePointer).coerceAtLeast(0L)
+                                            val availFrames = (availBytes / frameSize.toLong()).toInt()
+                                            if (availFrames > 0) {
+                                                val tailBytes = availFrames * frameSize
+                                                input.readFully(buffer, 0, tailBytes)
+                                                val tailOk = processAndWriteChunk(
+                                                    audioTrack = newTrack,
+                                                    pcm = buffer,
+                                                    offset = 0,
+                                                    byteCount = tailBytes,
+                                                    sampleWidth = segAudio.sampleWidth,
+                                                    channels = segAudio.channels,
+                                                    encoding = encoding,
+                                                    floatScratch = floatScratch,
+                                                    writeByteScratch = writeByteScratch,
+                                                    cancelled = cancelled,
+                                                    onBeforeWrite = ::ensurePlayingWhenReady,
+                                                    onZeroWrite = onZeroWrite,
+                                                )
+                                                if (tailOk && !cancelled.get()) {
+                                                    writtenFrames += availFrames
+                                                    totalFramesWrittenOnTrack += availFrames.toLong()
+                                                    activeNumFrames = writtenFrames
+                                                    startTrackIfReady(totalFramesWrittenOnTrack, true)
+                                                    val headNow = if (startedPlayback) (newTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL) else 0L
+                                                    publishSpectrumAnchor(totalFramesWrittenOnTrack, headNow, startedPlayback && shouldPlay)
+                                                }
+                                            }
+                                            activeNumFrames = writtenFrames
+                                        }
                                         break
                                     }
-                                    val byteCount = frames * frameSize
+                                    val availableBytes = if (prog != null) (input.length() - input.filePointer).coerceAtLeast(0L) else (frames * frameSize).toLong()
+                                    val safeFrames = if (prog != null && prog.isCompleted) {
+                                        minOf(frames, (availableBytes / frameSize.toLong()).toInt())
+                                    } else {
+                                        frames
+                                    }
+                                    if (safeFrames <= 0) {
+                                        activeNumFrames = writtenFrames
+                                        break
+                                    }
+                                    val byteCount = safeFrames * frameSize
                                     input.readFully(buffer, 0, byteCount)
                                     val completedChunk = processAndWriteChunk(
                                         audioTrack = newTrack,
@@ -372,13 +548,11 @@ class AudioEngine {
                                         onZeroWrite = onZeroWrite,
                                     )
                                     if (!completedChunk || cancelled.get()) break
-                                    writtenFrames += frames
-                                    totalFramesWrittenOnTrack += frames.toLong()
+                                    writtenFrames += safeFrames
+                                    totalFramesWrittenOnTrack += safeFrames.toLong()
                                     startTrackIfReady(totalFramesWrittenOnTrack, false)
-                                    if (spectrumEnabled) {
-                                        val headNow = if (startedPlayback) (newTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL) else 0L
-                                        spectrumTap.audibleLagFrames = (totalFramesWrittenOnTrack - headNow).coerceAtLeast(0L)
-                                    }
+                                    val headNow = if (startedPlayback) (newTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL) else 0L
+                                    publishSpectrumAnchor(totalFramesWrittenOnTrack, headNow, startedPlayback && shouldPlay)
                                     if (startedPlayback && shouldPlay) {
                                         schedulePositionPublish(trackPlayedFrame(), activeNumFrames)
                                     }
@@ -411,10 +585,8 @@ class AudioEngine {
                                 writtenFrames = (offset / frameSize).coerceAtMost(segAudio.numFrames)
                                 totalFramesWrittenOnTrack += framesInChunk.toLong()
                                 startTrackIfReady(totalFramesWrittenOnTrack, false)
-                                if (spectrumEnabled) {
-                                    val headNow = if (startedPlayback) (newTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL) else 0L
-                                    spectrumTap.audibleLagFrames = (totalFramesWrittenOnTrack - headNow).coerceAtLeast(0L)
-                                }
+                                val headNow = if (startedPlayback) (newTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL) else 0L
+                                publishSpectrumAnchor(totalFramesWrittenOnTrack, headNow, startedPlayback && shouldPlay)
                                 if (startedPlayback && shouldPlay) {
                                     schedulePositionPublish(trackPlayedFrame(), activeNumFrames)
                                 }
@@ -476,9 +648,7 @@ class AudioEngine {
                                 break
                             }
                             val head = newTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL
-                            if (spectrumEnabled) {
-                                spectrumTap.audibleLagFrames = (targetHead - head).coerceAtLeast(0L)
-                            }
+                            publishSpectrumAnchor(targetHead, head, shouldPlay)
                             drainCrossedBoundaries(head)
                             val played = (currentSegBaseFrame.toLong() + (head - currentSegHeadOrigin).coerceAtLeast(0L))
                                 .coerceIn(currentSegBaseFrame.toLong(), activeNumFrames.toLong())
@@ -555,6 +725,16 @@ class AudioEngine {
         }
         if (activeTrack != null && activeTrack.state == AudioTrack.STATE_INITIALIZED) {
             runCatching { activeTrack.pause() }
+            if (spectrumEnabled && activeSampleRate > 0) {
+                val headNow = runCatching { activeTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL }.getOrDefault(0L)
+                spectrumTap.publishAnchor(
+                    writtenFrames = activeWrittenFrames,
+                    playbackHeadFrames = headNow,
+                    anchorRealtimeNs = SystemClock.elapsedRealtimeNanos(),
+                    sampleRate = activeSampleRate,
+                    playing = false,
+                )
+            }
         }
         stateLock.withLock {
             stateCondition.signalAll()
@@ -563,6 +743,10 @@ class AudioEngine {
     }
 
     fun resume() {
+        val focusGranted = requestAudioFocus()
+        if (!focusGranted) {
+            return
+        }
         val activeTrack = stateLock.withLock {
             shouldPlay = true
             stateCondition.signalAll()
@@ -570,6 +754,16 @@ class AudioEngine {
         }
         if (activeTrack != null && activeTrack.state == AudioTrack.STATE_INITIALIZED) {
             runCatching { activeTrack.play() }
+            if (spectrumEnabled && activeSampleRate > 0) {
+                val headNow = runCatching { activeTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL }.getOrDefault(0L)
+                spectrumTap.publishAnchor(
+                    writtenFrames = activeWrittenFrames,
+                    playbackHeadFrames = headNow,
+                    anchorRealtimeNs = SystemClock.elapsedRealtimeNanos(),
+                    sampleRate = activeSampleRate,
+                    playing = true,
+                )
+            }
         }
         stateLock.withLock {
             stateCondition.signalAll()
@@ -620,6 +814,7 @@ class AudioEngine {
     }
 
     fun release() {
+        abandonAudioFocus()
         stop(keepSpectrum = false, clearAudio = true)
     }
 
@@ -809,6 +1004,8 @@ class AudioEngine {
     }
 
     companion object {
+        const val PLAYBACK_CHUNK_FRAMES = 2048
+        const val DUCK_GAIN = 0.22f
         private const val POSITION_PUBLISH_INTERVAL_MS = 250L
         private const val INV_128F = 1.0f / 128.0f
         private const val INV_32768F = 1.0f / 32768.0f

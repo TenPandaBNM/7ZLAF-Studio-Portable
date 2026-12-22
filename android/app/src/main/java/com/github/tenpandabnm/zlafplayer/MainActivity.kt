@@ -100,20 +100,26 @@ class MainActivity : ComponentActivity() {
     private var lookupCandidates by mutableStateOf<List<MetadataLookup.Candidate>>(emptyList())
 
     private val notificationPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                playerService?.notifySessionRefresh()
+            }
+        }
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             val service = (binder as ZlafMediaSessionService.LocalBinder).service
             playerService = service
             if (service.hasActiveSessionState()) {
-                // Re-attaching across screen rotation / configuration change: adopt live service state!
+                // Re-attaching across screen rotation or opening phone UI during an active Auto
+                // session: adopt live service queue without clobbering playback.
                 val liveQueue = service.currentQueue()
                 if (liveQueue.isNotEmpty() && liveQueue != queue.toList()) {
                     queue.clear()
                     queue.addAll(liveQueue)
                 }
                 service.setStateListener { playback = it }
+                service.notifySessionRefresh()
             } else {
                 service.applyPreferences()
                 service.setStateListener { playback = it }

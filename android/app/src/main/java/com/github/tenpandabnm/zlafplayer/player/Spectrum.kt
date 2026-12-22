@@ -8,9 +8,21 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /**
+ * Immutable timing snapshot published by [AudioEngine] so the visualiser can smoothly
+ * interpolate the hardware playback head at 60–120 FPS between AudioTrack chunk writes.
+ */
+data class AudibleClockAnchor(
+    val writtenFrames: Long,
+    val playbackHeadFrames: Long,
+    val anchorRealtimeNs: Long,
+    val sampleRate: Int,
+    val playing: Boolean,
+)
+
+/**
  * Single-producer / single-consumer ring of post-EQ mono samples. The audio thread writes into a
  * pre-allocated buffer (no allocations, no locks); the analyser copies out the window aligned to
- * [audibleLagFrames] so spectrum bars stay synchronised with the hardware playback head.
+ * the interpolated audible cursor (or [audibleLagFrames] fallback) with zero per-frame allocations.
  */
 class SpectrumTap(capacityPow2: Int = 1 shl 17) {
     private val mask = capacityPow2 - 1
@@ -22,8 +34,45 @@ class SpectrumTap(capacityPow2: Int = 1 shl 17) {
     @Volatile
     var audibleLagFrames: Long = 0L
 
+    @Volatile
+    var clockAnchor: AudibleClockAnchor? = null
+
+    /** Clock source matching [AudibleClockAnchor.anchorRealtimeNs] (overridable for JVM tests). */
+    @Volatile
+    var realtimeNanosProvider: () -> Long = System::nanoTime
+
+    @Volatile
+    private var lastInterpolatedHead = 0L
+
+    @Volatile
+    private var lastAnchorWritten = -1L
+
     init {
         require(capacityPow2 > 0 && capacityPow2 and mask == 0) { "capacity must be a power of two" }
+    }
+
+    /** Atomically publishes a new playback-head timing anchor for 60–120 FPS cursor interpolation. */
+    fun publishAnchor(
+        writtenFrames: Long,
+        playbackHeadFrames: Long,
+        anchorRealtimeNs: Long,
+        sampleRate: Int,
+        playing: Boolean,
+    ) {
+        val safeWritten = writtenFrames.coerceAtLeast(0L)
+        val safeHead = playbackHeadFrames.coerceIn(0L, safeWritten)
+        if (safeWritten < lastAnchorWritten) {
+            lastInterpolatedHead = safeHead
+        }
+        lastAnchorWritten = safeWritten
+        audibleLagFrames = (safeWritten - safeHead).coerceAtLeast(0L)
+        clockAnchor = AudibleClockAnchor(
+            writtenFrames = safeWritten,
+            playbackHeadFrames = safeHead,
+            anchorRealtimeNs = anchorRealtimeNs,
+            sampleRate = sampleRate,
+            playing = playing,
+        )
     }
 
     /** Down-mixes [count] interleaved float samples to mono and appends them. */
@@ -162,6 +211,9 @@ class SpectrumTap(capacityPow2: Int = 1 shl 17) {
     fun clear() {
         written = 0L
         audibleLagFrames = 0L
+        clockAnchor = null
+        lastInterpolatedHead = 0L
+        lastAnchorWritten = -1L
     }
 
     private fun copyRingSlice(startFrame: Long, count: Int, dst: FloatArray, dstOffset: Int) {
@@ -184,13 +236,51 @@ class SpectrumTap(capacityPow2: Int = 1 shl 17) {
     }
 
     /**
-     * Copies [dst].size samples ending at `written - audibleLagFrames` so the visualiser reflects
-     * what is currently audible rather than the write-ahead AudioTrack buffer.
+     * Copies a window of [dst].size samples aligned to the interpolated audible playback cursor
+     * (centred `[audibleNow - size/2, audibleNow + size/2)` when a [clockAnchor] is present, or
+     * trailing `written - audibleLagFrames` in legacy fallback mode). Zero per-frame allocations.
+     *
      * Returns the resolved audible cursor (`<= 0L` if no audio has been written yet).
      */
     fun copyAtAudibleCursor(dst: FloatArray): Long {
         val w = written
         if (w <= 0L) return 0L
+        val anchor = clockAnchor
+        if (anchor != null) {
+            val estimatedHead = resolveInterpolatedHead(anchor)
+            val maxLag = (ring.size - dst.size).coerceAtLeast(0).toLong()
+            val lag = (anchor.writtenFrames - estimatedHead).coerceIn(0L, maxLag)
+            val audibleCenter = (w - lag).coerceAtLeast(0L)
+            if (audibleCenter <= 0L) return 0L
+
+            val half = dst.size / 2
+            var windowStart = audibleCenter - half.toLong()
+            val maxStart = (w - dst.size.toLong()).coerceAtLeast(0L)
+            if (windowStart > maxStart) windowStart = maxStart
+            val minStart = (w - ring.size.toLong()).coerceAtLeast(0L)
+            if (windowStart < minStart) windowStart = minStart
+
+            val windowEnd = (windowStart + dst.size.toLong()).coerceAtMost(w)
+            if (windowStart >= 0L) {
+                val available = (windowEnd - windowStart).toInt().coerceAtLeast(0)
+                if (available < dst.size) {
+                    val pad = dst.size - available
+                    dst.fill(0f, 0, pad)
+                    copyRingSlice(windowStart, available, dst, pad)
+                } else {
+                    copyRingSlice(windowStart, dst.size, dst, 0)
+                }
+            } else {
+                val available = windowEnd.toInt().coerceIn(0, dst.size)
+                val pad = dst.size - available
+                dst.fill(0f, 0, pad)
+                if (available > 0) {
+                    copyRingSlice(0L, available, dst, pad)
+                }
+            }
+            return audibleCenter
+        }
+
         val maxLag = (ring.size - dst.size).coerceAtLeast(0).toLong()
         val lag = audibleLagFrames.coerceIn(0L, maxLag)
         val audibleEnd = (w - lag).coerceAtLeast(0L)
@@ -206,7 +296,30 @@ class SpectrumTap(capacityPow2: Int = 1 shl 17) {
         return audibleEnd
     }
 
+    internal fun resolveInterpolatedHead(anchor: AudibleClockAnchor): Long {
+        val rawHead = if (anchor.playing && anchor.sampleRate > 0) {
+            val elapsedNs = (realtimeNanosProvider() - anchor.anchorRealtimeNs).coerceAtLeast(0L)
+            val secs = elapsedNs / NANOS_PER_SEC
+            val remNs = elapsedNs - secs * NANOS_PER_SEC
+            val sr = anchor.sampleRate.toLong()
+            val deltaFrames = secs * sr + (remNs * sr) / NANOS_PER_SEC
+            (anchor.playbackHeadFrames + deltaFrames)
+                .coerceIn(anchor.playbackHeadFrames, anchor.writtenFrames)
+        } else {
+            anchor.playbackHeadFrames.coerceIn(0L, anchor.writtenFrames)
+        }
+        val prev = lastInterpolatedHead
+        val monotonic = if (anchor.playing && prev >= anchor.playbackHeadFrames && prev <= anchor.writtenFrames) {
+            maxOf(prev, rawHead)
+        } else {
+            rawHead
+        }
+        lastInterpolatedHead = monotonic
+        return monotonic
+    }
+
     companion object {
+        private const val NANOS_PER_SEC = 1_000_000_000L
         private const val INV_128F = 1.0f / 128.0f
         private const val INV_256F = 1.0f / 256.0f
         private const val INV_32768F = 1.0f / 32768.0f
@@ -385,15 +498,15 @@ class SpectrumAnalyzer(private val tap: SpectrumTap) {
     companion object {
         const val BANDS = 15
         const val FFT_SIZE = 2048
-        const val FLOOR_DB = -80f
+        const val FLOOR_DB = -64f
         private const val INV_NEG_FLOOR_DB = 1f / -FLOOR_DB
         // Amplitude normalisation: a full-scale sine reads 0 dBFS (Hann coherent gain is 0.5).
         private const val SCALE = 4f / FFT_SIZE
         private const val SCALE_SQ = SCALE * SCALE
         private const val MIN_HZ = 40.0
         private const val MAX_HZ = 16000.0
-        private const val ATTACK_SECONDS = 0.008f
-        private const val RELEASE_SECONDS = 0.115f
+        const val ATTACK_SECONDS = 0.022f
+        const val RELEASE_SECONDS = 0.075f
 
         private val WINDOW = FloatArray(FFT_SIZE) {
             (0.5 - 0.5 * cos(2.0 * PI * it / (FFT_SIZE - 1))).toFloat()

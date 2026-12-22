@@ -1185,9 +1185,9 @@ object SevenZlafDecoder {
                 ?: throw IllegalArgumentException("Track index $trackIndex not found in 7ZLAF v6 container")
         }
 
-        val ch = manifest.audio.channels
-        val sr = manifest.audio.sampleRate
-        val sw = manifest.audio.sampleWidth
+        val ch = track.channels.takeIf { it > 0 } ?: manifest.audio.channels
+        val sr = track.sampleRate.takeIf { it > 0 } ?: manifest.audio.sampleRate
+        val sw = track.sampleWidth.takeIf { it > 0 } ?: manifest.audio.sampleWidth
         val totalFrames = validateAndCheckHeapBudget(ch, sw, track.frameCount, cacheDir)
         val frameSize = ch * sw
 

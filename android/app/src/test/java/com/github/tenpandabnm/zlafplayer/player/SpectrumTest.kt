@@ -124,4 +124,66 @@ class SpectrumTest {
         repeat(20) { analyzer.update(sr, 0.10f, playing = false, out) }
         assertEquals(0, out.count { it > 0.002f })
     }
+
+    @Test
+    fun clockAnchorInterpolatesMonotonicallyClampsAndReadsCentredWindow() {
+        val sr = 48_000
+        var fakeNowNs = 1_000_000_000L
+        val tap = SpectrumTap(1 shl 15).apply {
+            realtimeNanosProvider = { fakeNowNs }
+        }
+        // Write 8192 samples with linear ramp values 0, 1, 2, ...
+        val ramp = FloatArray(8192) { it.toFloat() }
+        tap.push(ramp, ramp.size, channels = 1)
+
+        tap.publishAnchor(
+            writtenFrames = 8192L,
+            playbackHeadFrames = 4096L,
+            anchorRealtimeNs = fakeNowNs,
+            sampleRate = sr,
+            playing = true,
+        )
+
+        val window = FloatArray(SpectrumAnalyzer.FFT_SIZE)
+        val c0 = tap.copyAtAudibleCursor(window)
+        assertEquals(4096L, c0)
+        // Centred window around 4096 is [3072, 5120)
+        assertEquals(3072f, window[0], 0.001f)
+        assertEquals(5119f, window.last(), 0.001f)
+
+        // Advance clock by 20 ms -> +960 frames at 48 kHz -> cursor = 5056
+        fakeNowNs += 20_000_000L
+        val c1 = tap.copyAtAudibleCursor(window)
+        assertEquals(5056L, c1)
+        assertTrue(c1 > c0)
+        assertEquals(5056f - SpectrumAnalyzer.FFT_SIZE / 2f, window[0], 0.001f)
+
+        // Advance clock far past writtenFrames -> clamped cleanly to writtenFrames (8192)
+        fakeNowNs += 5_000_000_000L
+        val c2 = tap.copyAtAudibleCursor(window)
+        assertEquals(8192L, c2)
+        assertEquals(8191f, window.last(), 0.001f)
+
+        // Clock moving backwards must never regress cursor while playing
+        fakeNowNs = 1_000_000_000L
+        val c3 = tap.copyAtAudibleCursor(window)
+        assertEquals(8192L, c3)
+
+        // Paused anchor freezes at playbackHeadFrames without extrapolating
+        tap.publishAnchor(
+            writtenFrames = 8192L,
+            playbackHeadFrames = 3000L,
+            anchorRealtimeNs = 2_000_000_000L,
+            sampleRate = sr,
+            playing = false,
+        )
+        fakeNowNs = 9_000_000_000L
+        val cPaused = tap.copyAtAudibleCursor(window)
+        assertEquals(3000L, cPaused)
+
+        // Verify updated responsive constants
+        assertEquals(-64f, SpectrumAnalyzer.FLOOR_DB, 0.001f)
+        assertEquals(0.022f, SpectrumAnalyzer.ATTACK_SECONDS, 0.0001f)
+        assertEquals(0.075f, SpectrumAnalyzer.RELEASE_SECONDS, 0.0001f)
+    }
 }

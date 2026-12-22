@@ -104,7 +104,11 @@ object AlbumManifestParser {
         val artId: String?,
         val replaygainTrackDb: Double?,
         val replaygainTrackPeak: Double?,
+        val sampleRate: Int = 0,
+        val channels: Int = 0,
+        val bitDepth: Int = 0,
     ) {
+        val sampleWidth: Int get() = bitDepth / 8
         val frameCount: Long get() = (endSample - startSample).coerceAtLeast(0L)
     }
 
@@ -450,6 +454,17 @@ object AlbumManifestParser {
                 if (firstChunkIndex < 0 || (chunkCount != null && chunkCount > 0 && firstChunkIndex >= chunkCount)) {
                     throw IllegalArgumentException("Invalid tracks[$i].first_chunk_index: $firstChunkIndex")
                 }
+                val trackSampleRate = obj.optNullableInt("sample_rate") ?: audio.sampleRate
+                val trackChannels = obj.optNullableInt("channels") ?: audio.channels
+                val trackBitDepth = obj.optNullableInt("bit_depth") ?: audio.bitDepth
+                if (trackSampleRate <= 0 ||
+                    trackChannels !in 1..8 ||
+                    (trackBitDepth != 8 && trackBitDepth != 16 && trackBitDepth != 24 && trackBitDepth != 32)
+                ) {
+                    throw IllegalArgumentException(
+                        "Invalid tracks[$i] audio params: sr=$trackSampleRate ch=$trackChannels bits=$trackBitDepth",
+                    )
+                }
                 add(
                     TrackEntry(
                         index = index,
@@ -464,6 +479,9 @@ object AlbumManifestParser {
                         artId = obj.optNullableString("art_id"),
                         replaygainTrackDb = obj.optNullableDouble("replaygain_track_db"),
                         replaygainTrackPeak = obj.optNullableDouble("replaygain_track_peak"),
+                        sampleRate = trackSampleRate,
+                        channels = trackChannels,
+                        bitDepth = trackBitDepth,
                     ),
                 )
             }

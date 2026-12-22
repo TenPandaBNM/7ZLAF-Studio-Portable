@@ -26,8 +26,17 @@ data class QueueItem(
     val trackArtist: String? = null,
     val sampleRate: Int = 0,
     val durationFrames: Long = 0L,
+    val trackTitle: String? = null,
+    val durationMs: Long = 0L,
 ) {
     val isVirtualAlbumTrack: Boolean get() = trackIndex != null && containerUri != null
+    val displayTitle: String get() = trackTitle?.takeIf(String::isNotBlank) ?: name
+    val effectiveDurationMs: Long
+        get() = when {
+            durationMs > 0L -> durationMs
+            sampleRate > 0 && durationFrames > 0L -> (durationFrames * 1_000L) / sampleRate.toLong()
+            else -> 0L
+        }
 
     /** Returns the container URI string suitable for SAF `openFileDescriptor` calls. */
     fun effectiveContainerUriString(): String =
@@ -56,6 +65,8 @@ data class ExpandedTrackRecord(
     val trackArtist: String?,
     val sampleRate: Int = 0,
     val durationFrames: Long = 0L,
+    val trackTitle: String? = null,
+    val durationMs: Long = 0L,
 )
 
 object AlbumQueueExpander {
@@ -79,6 +90,9 @@ object AlbumQueueExpander {
             val virtualUri = VirtualTrackUri.format(baseUri, track.index)
             val resolvedArtId = track.artId?.takeIf(String::isNotBlank) ?: fallbackArtId
             val effectiveTrackIdx = if (manifest.tracks.isNotEmpty()) track.index else pos
+            val trackSr = track.sampleRate.takeIf { it > 0 } ?: manifest.audio.sampleRate
+            val trackFrames = (track.endSample - track.startSample).coerceAtLeast(0L)
+            val trackDurMs = if (trackSr > 0 && trackFrames > 0L) (trackFrames * 1_000L) / trackSr.toLong() else 0L
             ExpandedTrackRecord(
                 virtualUriString = virtualUri,
                 containerUriString = baseUri,
@@ -94,8 +108,10 @@ object AlbumQueueExpander {
                 albumTotalSamples = totalSamples,
                 albumTitle = albumMeta.album,
                 trackArtist = track.artist ?: albumMeta.albumArtist,
-                sampleRate = manifest.audio.sampleRate,
-                durationFrames = (track.endSample - track.startSample).coerceAtLeast(0L),
+                sampleRate = trackSr,
+                durationFrames = trackFrames,
+                trackTitle = track.title?.takeIf(String::isNotBlank),
+                durationMs = trackDurMs,
             )
         }
     }
@@ -135,6 +151,8 @@ object AlbumQueueExpander {
                 trackArtist = rec.trackArtist,
                 sampleRate = rec.sampleRate,
                 durationFrames = rec.durationFrames,
+                trackTitle = rec.trackTitle,
+                durationMs = rec.durationMs,
             )
         }
 }
@@ -188,8 +206,10 @@ class QueueStore(context: Context) {
                         val albumTotalSamples = item.optLong("albumTotalSamples", 0L)
                         val albumTitle = item.optNullableString("albumTitle")
                         val trackArtist = item.optNullableString("trackArtist")
+                        val trackTitle = item.optNullableString("trackTitle")
                         val sampleRate = item.optInt("sampleRate", 0).coerceAtLeast(0)
                         val durationFrames = item.optLong("durationFrames", 0L).coerceAtLeast(0L)
+                        val durationMs = item.optLong("durationMs", 0L).coerceAtLeast(0L)
                         add(
                             QueueItem(
                                 uri = uri,
@@ -211,6 +231,8 @@ class QueueStore(context: Context) {
                                 trackArtist = trackArtist,
                                 sampleRate = sampleRate,
                                 durationFrames = durationFrames,
+                                trackTitle = trackTitle,
+                                durationMs = durationMs,
                             ),
                         )
                     }
@@ -243,8 +265,10 @@ class QueueStore(context: Context) {
             if (item.albumTotalSamples != 0L) entry.put("albumTotalSamples", item.albumTotalSamples)
             item.albumTitle?.let { entry.put("albumTitle", it) }
             item.trackArtist?.let { entry.put("trackArtist", it) }
+            item.trackTitle?.takeIf(String::isNotBlank)?.let { entry.put("trackTitle", it) }
             if (item.sampleRate > 0) entry.put("sampleRate", item.sampleRate)
             if (item.durationFrames > 0L) entry.put("durationFrames", item.durationFrames)
+            if (item.durationMs > 0L) entry.put("durationMs", item.durationMs)
             array.put(entry)
         }
         prefs.edit()
