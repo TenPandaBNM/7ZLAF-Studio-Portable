@@ -487,23 +487,25 @@ jobs:
             ASSETS+=("$APK_FILE")
             ROWS+=$'\n'"| \`${APK_FILE}\` | Android 8.0+ (\`minSdk 26\`) | \`$(sha256sum "$APK_FILE" | awk '{print $1}')\` |"
           else
-            GAPS+=$'\n'"- Android Player \`0.0.0.6-a\` APK was not produced by this build; \`0.0.0.5-a\` (from \`v0.0.6.1\`) remains the latest published APK."
+            GAPS+=$'\n'"- Android Player \`0.0.0.6-a+\` APK was not produced by this build; \`0.0.0.5-a\` (from \`v0.0.6.1\`) remains the latest published APK."
           fi
 
           sha256sum "${ASSETS[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-          TITLE="7ZLAF Studio 0.0.6.2-b2 — Now Playing Codec Provenance, Live 6-Stage Pipeline & Exact Chunk Accounting"
+          TITLE="7ZLAF Studio 0.0.6.2-b2 — Provenance Readouts, 6-Stage Pipeline, Toggle Fixes & Android 0.0.0.6-a+"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES_FILE" <<EOF
-          ## 7ZLAF Studio \`0.0.6.2-b2\` — Now Playing Codec Provenance, Live 6-Stage Pipeline & Exact Chunk Accounting
+          ## 7ZLAF Studio \`0.0.6.2-b2\` — Provenance Readouts, 6-Stage Pipeline, Toggle Fixes & Android \`0.0.0.6-a+\`
 
-          Beta 2 (**\`0.0.6.2-b2\`**) preview of the native **C11/C++23** desktop line (MSI \`ProductVersion\` \`0.6.20\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`, alongside **Android Player \`0.0.0.6-a\`**.
+          Beta 2 (**\`0.0.6.2-b2\`**) preview of the native **C11/C++23** desktop line (MSI \`ProductVersion\` \`0.6.20\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`, alongside **Android Player \`0.0.0.6-a+\`** (\`versionCode 7\`, asset filename \`7ZLAF-Player-V0.0.0.6-a-plus.apk\`).
 
           ### What's new in \`0.0.6.2-b2\`
           - **Now Playing codec provenance & compression metrics:** displays live codec and encoder-provenance details plus start-to-finish compression-metrics lines (\`Audio: PCM -> compressed (-XX.X%) | Art [...] | kbps\`) backed by exact per-track \`ZCK\\x06\` and wrapped-v5 chunk byte accounting via \`zlaf_album_get_chunks_file()\`.
           - **Live 6-stage encoding pipeline stepper & granular progress telemetry:** surfaces real-time monotonic \`ZLAF_PHASE_*\` stage progress events across Single track, Batch converter, \`7ZLAF\\x06\` Album Pack/Merge/Unpack wizard, and CD ripper, with synchronous completion log draining.
-          - **Synchronised \`0.0.6.2-b2\` desktop identity:** desktop application, \`lib7zlaf\`, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version strings synchronise to \`0.0.6.2-b2\` (MSI \`ProductVersion\` \`0.6.20\`, Linux AppStream \`0.0.6.2~b2\`).
+          - **49-toggle Settings & Batch converter remediation:** wires all 16 previously unwired Settings toggles (Batch/Single art & sidecar, Metadata apply tags/art, Folder queue autoload, live daily diagnostics log auto-export, cross-tab pinned terminals), unifies \`conversion/sidecar_cover_art\`, replaces Batch and CD ripper checkboxes with cobalt \`ControlledCheckBox\` bindings, adds Batch tag-override gating, and resets all 31 legacy toggle keys cleanly.
+          - **Companion Android Player \`0.0.0.6-a+\` (\`versionCode 7\`):** adds ~10–13x faster \`.7ZLAF\` v5/v6 decode, multi-track mmap/Binder/FD and \`Loop ONE\` PCM-retention fixes, redesigned collapsible Queue with \`NOW PLAYING\` hero card, cover thumbnails, and drag-reorder, quad-tap **Developer options** with pure \`#000000\` **OLED Black mode**, \`384×384\` float B-spline anti-banding blur with TPDF IGN dithering, \`420/520 ms\` artwork/backdrop dissolves, directional shared-axis screen/queue transitions, dual-hue visualiser colours, \`90%–125%\` UI scale, direct DSP bypass, V6 chunk CRC-32 toggle, and live diagnostics.
+          - **Synchronised \`0.0.6.2-b2\` desktop identity:** desktop application, \`lib7zlaf\`, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version strings synchronise to \`0.0.6.2-b2\` (MSI \`ProductVersion\` \`0.6.20\`, Linux AppStream \`0.0.6.2~b2\`, Android \`0.0.0.6-a+\` / \`7ZLAF-Player-V0.0.0.6-a-plus.apk\`).
 
           ### Highlights carried from \`0.0.6.2-b1\`
           - **Single-File Album \`.7ZLAF\` (\`7ZLAF\\x06\`) containers & \`ZCK\\x06\` chunk codec:** lossless multi-track album container format with random-access \`ZCK\\x06\` sample chunks, per-chunk & header/index IEEE CRC-32 + decoded-track PCM SHA-256 verification, deduplicated album/track cover-art blobs, non-throwing JSON manifest validation, and backward-compatible single-track \`.7ZLAF\` v1–v5 playback.

@@ -76,7 +76,8 @@
       <description>
         <p>
           0.0.6.2-b2 Now Playing codec provenance, exact chunk byte accounting,
-          and live 6-stage encoding pipeline stepper: adds codec and
+          live 6-stage encoding pipeline stepper, 49-toggle Settings &amp; Batch
+          remediation, and Android Player 0.0.0.6-a+: adds codec and
           encoder-provenance details plus start-to-finish compression-metrics
           lines (Audio: PCM -&gt; compressed (-XX.X%) | Art [...] | kbps) backed
           by exact per-track ZCK v6 and wrapped-v5 chunk byte accounting via
@@ -84,8 +85,12 @@
           pipeline stepper with real-time granular ZLAF_PHASE_* stage progress
           events across Single track, Batch converter, 7ZLAF v6 Album
           Pack/Merge/Unpack wizard, and CD ripper plus synchronous completion
-          log draining, and synchronises desktop identity (Windows MSI
-          ProductVersion 0.6.20, companion Android Player 0.0.0.6-a).
+          log draining, wires all 16 previously unwired Settings toggles plus
+          Batch ControlledCheckBox toggles and unified sidecar cover art, and
+          synchronises desktop identity (Windows MSI ProductVersion 0.6.20,
+          companion Android Player 0.0.0.6-a+ with ~10-13x faster decode,
+          collapsible Queue, quad-tap OLED Black mode, 384x384 float
+          anti-banding blur, artwork dissolve, and shared-axis transitions).
         </p>
       </description>
     </release>

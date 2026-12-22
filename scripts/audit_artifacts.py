@@ -636,7 +636,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--apk",
         type=Path,
-        default=ROOT / "android" / "dist" / "7ZLAF-Player-V0.0.0.6-a.apk",
+        default=ROOT / "android" / "dist" / "7ZLAF-Player-V0.0.0.6-a-plus.apk",
         help="Path to built Android APK artifact",
     )
     parser.add_argument(

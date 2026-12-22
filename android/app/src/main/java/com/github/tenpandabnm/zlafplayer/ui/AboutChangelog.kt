@@ -10,6 +10,16 @@ internal object AboutChangelog {
 
     val RELEASES: List<ReleaseEntry> = listOf(
         ReleaseEntry(
+            version = "0.0.0.6-a+",
+            title = "OLED Black Mode, Anti-Banding Float Blur, Collapsible Queue & 10x Faster Decode",
+            highlights = listOf(
+                "Accelerated .7ZLAF v5/v6 playback startup by ~10-13x by skipping redundant inner 7ZART inflation during audio decode and moving ArtworkCompactor off the critical path, paired with a VSync-paced 15-band spectrum visualiser, multi-track mmap/Binder/FD crash fixes, and Loop ONE prefetched-PCM retention.",
+                "Redesigned collapsible Queue sheet (Split / Expanded / Collapsed full-screen) featuring a prominent NOW PLAYING hero card, UP NEXT and EARLIER dividers, LRU-cached cover-art thumbnails, and live vertical drag-to-reorder handles.",
+                "Added quad-tap Version unlock in About 7ZLAF Player for Developer options, introducing pure #000000 pixel-off OLED Black mode across all Android 8.0+-16+ dark design schemes (preserving Light mode) and high-contrast SettingsFilterChip selection chips.",
+                "Ported desktop experimental controls to Developer options: 384x384 32-bit float 4-pass B-spline blurred album-art backdrop (4-24 px) with pre-composited float scrim, monochromatic TPDF IGN anti-banding dither, and 1:1 screen-space dither shader; 420/520 ms Now Playing cover and backdrop dissolves; directional shared-axis screen and queue transitions; 24-bin dual-hue visualiser colours; proportional UI scale (90%-125%); direct DSP bypass; V6 chunk CRC-32 toggle; and live session diagnostics & hardware inventory.",
+            ),
+        ),
+        ReleaseEntry(
             version = "0.0.0.6-a",
             title = "7ZLAF v6 Album Containers, Gapless Playback & ReplayGain 2.0",
             highlights = listOf(

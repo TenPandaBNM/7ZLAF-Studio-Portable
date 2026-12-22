@@ -108,7 +108,7 @@ bundled alongside each release package (`licenses/` on Windows,
   `licenses/qtbase-*.spdx`, `licenses/qtimageformats-*.spdx`, and
   `licenses/qtsvg-*.spdx` when Qt runtime libraries are bundled).
 
-3. 7ZLAF Player for Android (`android/`, `7ZLAF-Player-V0.0.0.6-a.apk`)
+3. 7ZLAF Player for Android (`android/`, `7ZLAF-Player-V0.0.0.6-a-plus.apk`)
 -----------------------------------------------------------------------
 - **First-party Kotlin/Compose code & vector artwork** — `MIT` (`LICENSE`).
 - **XZ for Java (`org.tukaani:xz:1.12`)** — Zero-Clause BSD (`0BSD`) / Public Domain.

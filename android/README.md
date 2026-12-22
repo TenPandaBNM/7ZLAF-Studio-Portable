@@ -8,8 +8,9 @@ in `gradle/libs.versions.toml`.
 ./gradlew :app:copyNamedDebugApk
 ```
 
-The command writes a debug-signed APK to `dist/7ZLAF-Player-V0.0.0.6-a.apk`
-with version `0.0.0.6-a`.
+The command writes a debug-signed APK to `dist/7ZLAF-Player-V0.0.0.6-a-plus.apk`
+with version `0.0.0.6-a+` (`versionCode = 7`; `+` is sanitised to `-plus` in the
+filename because GitHub Releases replaces `+` with `.` on upload).
 
 ## Playback
 
@@ -51,7 +52,7 @@ post-EQ mono samples (toggle in Settings).
 `.7ZLAF` v5 metadata and `7ZART` artwork can be edited and saved as a **new**
 SAF document (`Save tagged copy`); the LZMA audio stream is never re-encoded.
 Online lookup (opt-in) queries MusicBrainz, Cover Art Archive, and iTunes over
-HTTPS only, with `User-Agent: 7ZLAF-Player/0.0.0.6-a` and ≥ 1100 ms spacing.
+HTTPS only, with `User-Agent: 7ZLAF-Player/0.0.0.6-a+` and ≥ 1100 ms spacing.
 
 ## Appearance
 
@@ -105,10 +106,25 @@ fails closed with a warning log and no cover image.
 
 ## Changelog
 
-The full offline Android release history (`0.0.0.1-a` through `0.0.0.6-a`) is
+The full offline Android release history (`0.0.0.1-a` through `0.0.0.6-a+`) is
 bundled in `AboutChangelog.kt` and accessible directly in-app via **Settings
 (`⚙️`) → Software changelog** (or **Settings → About 7ZLAF Player**):
 
+- **`0.0.0.6-a+`**: ~10–13× faster `.7ZLAF` v5/v6 decode (skipping redundant inner
+  `7ZART` inflation and moving `ArtworkCompactor` off the critical path),
+  VSync-paced 15-band spectrum visualiser, multi-track mmap/Binder/FD crash fixes,
+  and `Loop ONE` prefetched-PCM retention; redesigned collapsible Queue sheet
+  (`Split` / `Expanded` / `Collapsed` full-screen) with `NOW PLAYING` hero card,
+  LRU-cached cover thumbnails, and vertical drag-to-reorder handles; quad-tap
+  `Version` unlock in **About 7ZLAF Player** for **Developer options** with
+  pure `#000000` pixel-off **OLED Black mode** across all Android 8.0+–16+ dark
+  schemes and high-contrast `SettingsFilterChip` chips; plus ported desktop
+  experimental controls (`384×384` 32-bit float 4-pass B-spline blurred backdrop
+  with pre-composited float scrim, monochromatic TPDF IGN anti-banding dither, and
+  `1:1` screen-space dither shader, `420/520 ms` Now Playing cover and backdrop
+  dissolves, directional shared-axis screen and queue transitions, 24-bin
+  dual-hue visualiser colours, `90%–125%` UI scale, direct DSP bypass, V6 chunk
+  CRC-32 toggle, and live session diagnostics & hardware inventory).
 - **`0.0.0.6-a`**: Pure-Kotlin `.7ZLAF` v6 (`7ZLAF\x06`) Album container
   support with positional `FileChannel` reads, IEEE CRC-32 header and chunk
   validation, and `schema_version=1` JSON manifest parsing (zero full-file heap

@@ -12,8 +12,8 @@ android {
         applicationId = "com.github.tenpandabnm.zlafplayer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.0.0.6-a"
+        versionCode = 7
+        versionName = "0.0.0.6-a+"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -72,5 +72,6 @@ tasks.register<org.gradle.api.tasks.Copy>("copyNamedDebugApk") {
     dependsOn("assembleDebug")
     from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
     into(rootProject.layout.projectDirectory.dir("dist"))
-    rename { "7ZLAF-Player-V${android.defaultConfig.versionName}.apk" }
+    val safeVersionName = android.defaultConfig.versionName.orEmpty().replace("+", "-plus")
+    rename { "7ZLAF-Player-V${safeVersionName}.apk" }
 }
