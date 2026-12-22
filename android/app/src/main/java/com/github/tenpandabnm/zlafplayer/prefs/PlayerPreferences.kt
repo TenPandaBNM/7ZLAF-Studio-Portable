@@ -58,6 +58,45 @@ class PlayerPreferences(context: Context) {
         get() = appearance.getBoolean(KEY_OLED_BLACK, false)
         set(value) = appearance.edit().putBoolean(KEY_OLED_BLACK, value).apply()
 
+    var blurredArtBackground: Boolean
+        get() = appearance.getBoolean(KEY_BLURRED_ART_BG, false)
+        set(value) = appearance.edit().putBoolean(KEY_BLURRED_ART_BG, value).apply()
+
+    var artBlurRadiusPx: Int
+        get() = appearance.getInt(KEY_ART_BLUR_RADIUS, 16).coerceIn(4, 24)
+        set(value) = appearance.edit().putInt(KEY_ART_BLUR_RADIUS, value.coerceIn(4, 24)).apply()
+
+    var visualizerArtColors: Boolean
+        get() = appearance.getBoolean(KEY_VISUALIZER_ART_COLORS, false)
+        set(value) = appearance.edit().putBoolean(KEY_VISUALIZER_ART_COLORS, value).apply()
+
+    var uiScalePercent: Int
+        get() = appearance.getInt(KEY_UI_SCALE_PERCENT, 100).coerceIn(85, 130)
+        set(value) = appearance.edit().putInt(KEY_UI_SCALE_PERCENT, value.coerceIn(85, 130)).apply()
+
+    var dspBypassEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DSP_BYPASS, false)
+        set(value) = prefs.edit().putBoolean(KEY_DSP_BYPASS, value).apply()
+
+    var verifyV6ChunkCrcs: Boolean
+        get() = prefs.getBoolean(KEY_VERIFY_V6_CRCS, true)
+        set(value) = prefs.edit().putBoolean(KEY_VERIFY_V6_CRCS, value).apply()
+
+    var verboseDiagnostics: Boolean
+        get() = prefs.getBoolean(KEY_VERBOSE_DIAGNOSTICS, false)
+        set(value) = prefs.edit().putBoolean(KEY_VERBOSE_DIAGNOSTICS, value).apply()
+
+    fun resetExperimentalControls(resetOled: Boolean = false) {
+        blurredArtBackground = false
+        artBlurRadiusPx = 16
+        visualizerArtColors = false
+        uiScalePercent = 100
+        dspBypassEnabled = false
+        verifyV6ChunkCrcs = true
+        verboseDiagnostics = false
+        if (resetOled) oledBlackEnabled = false
+    }
+
     var spectrumEnabled: Boolean
         get() = prefs.getBoolean(KEY_SPECTRUM, true)
         set(value) = prefs.edit().putBoolean(KEY_SPECTRUM, value).apply()
@@ -130,5 +169,12 @@ class PlayerPreferences(context: Context) {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_DEV_OPTIONS_UNLOCKED = "developer_options_unlocked"
         private const val KEY_OLED_BLACK = "oled_black_enabled"
+        private const val KEY_BLURRED_ART_BG = "blurred_art_background"
+        private const val KEY_ART_BLUR_RADIUS = "art_blur_radius_px"
+        private const val KEY_VISUALIZER_ART_COLORS = "visualizer_art_colors"
+        private const val KEY_UI_SCALE_PERCENT = "ui_scale_percent"
+        private const val KEY_DSP_BYPASS = "dsp_bypass_enabled"
+        private const val KEY_VERIFY_V6_CRCS = "verify_v6_chunk_crcs"
+        private const val KEY_VERBOSE_DIAGNOSTICS = "verbose_diagnostics"
     }
 }

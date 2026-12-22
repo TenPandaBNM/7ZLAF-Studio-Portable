@@ -94,11 +94,18 @@ class AudioEngine {
             currentAudio?.let { equalizer.configure(it.sampleRate, it.channels, value) }
         }
 
+    @Volatile
+    var dspBypass: Boolean = false
+        set(value) {
+            field = value
+            track?.setVolume(effectiveVolume())
+        }
+
     var onPositionChanged: ((Int, Int) -> Unit)? = null
     var onCompleted: (() -> Unit)? = null
     var onPlaybackError: ((Exception) -> Unit)? = null
 
-    private fun effectiveVolume(): Float = if (muted) 0f else volume
+    private fun effectiveVolume(): Float = if (muted) 0f else if (dspBypass) 1f else volume
 
     fun hasActiveTrack(): Boolean =
         track != null && playbackThread?.isAlive == true && stopToken?.get() == false
@@ -630,9 +637,9 @@ class AudioEngine {
         onBeforeWrite: () -> Unit,
         onZeroWrite: () -> Unit,
     ): Boolean {
-        // Bit-exact direct integer fast path when 10-band EQ and ReplayGain are bypassed (avoids redundant
-        // ByteArray -> FloatArray -> ByteArray round-trip on 8/16-bit PCM).
-        if (equalizer.bypassed && ReplayGain.isUnity(activeReplayGainLinear) &&
+        // Bit-exact direct integer fast path when DSP bypass is active or 10-band EQ & ReplayGain are bypassed.
+        val bypassDsp = dspBypass || (equalizer.bypassed && ReplayGain.isUnity(activeReplayGainLinear))
+        if (bypassDsp &&
             (encoding == AudioFormat.ENCODING_PCM_16BIT || encoding == AudioFormat.ENCODING_PCM_8BIT)
         ) {
             if (spectrumEnabled) {
@@ -709,9 +716,11 @@ class AudioEngine {
             }
             else -> throw IOException("Unsupported sample width")
         }
-        val rgLinear = activeReplayGainLinear
-        if (!ReplayGain.isUnity(rgLinear)) ReplayGain.applyInPlace(out, sampleCount, rgLinear)
-        if (!equalizer.bypassed) equalizer.process(out, sampleCount)
+        if (!dspBypass) {
+            val rgLinear = activeReplayGainLinear
+            if (!ReplayGain.isUnity(rgLinear)) ReplayGain.applyInPlace(out, sampleCount, rgLinear)
+            if (!equalizer.bypassed) equalizer.process(out, sampleCount)
+        }
         if (spectrumEnabled) spectrumTap.push(out, sampleCount, channels)
         return sampleCount
     }

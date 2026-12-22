@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.BrightnessAuto
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Equalizer
@@ -46,11 +47,13 @@ import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -58,13 +61,16 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -80,6 +86,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,6 +95,7 @@ import com.github.tenpandabnm.zlafplayer.R
 import com.github.tenpandabnm.zlafplayer.player.EqBands
 import com.github.tenpandabnm.zlafplayer.player.EqPreset
 import com.github.tenpandabnm.zlafplayer.player.ReplayGainMode
+import com.github.tenpandabnm.zlafplayer.player.StudioDiagnosticsLog
 import com.github.tenpandabnm.zlafplayer.queue.LoopMode
 
 private enum class SettingsPage {
@@ -171,6 +179,13 @@ fun SettingsScreen(
     onlineLookupEnabled: Boolean,
     developerOptionsUnlocked: Boolean = false,
     oledBlackEnabled: Boolean = false,
+    blurredArtBackground: Boolean = false,
+    artBlurRadiusPx: Int = 16,
+    visualizerArtColors: Boolean = false,
+    uiScalePercent: Int = 100,
+    dspBypassEnabled: Boolean = false,
+    verifyV6ChunkCrcs: Boolean = true,
+    verboseDiagnostics: Boolean = false,
     onBack: () -> Unit,
     onDesignSchemeChange: (AndroidDesignScheme) -> Unit,
     onThemeModeChange: (AndroidThemeMode) -> Unit,
@@ -185,6 +200,14 @@ fun SettingsScreen(
     onOnlineLookupChange: (Boolean) -> Unit,
     onDeveloperOptionsUnlockedChange: (Boolean) -> Unit = {},
     onOledBlackChange: (Boolean) -> Unit = {},
+    onBlurredArtBackgroundChange: (Boolean) -> Unit = {},
+    onArtBlurRadiusChange: (Int) -> Unit = {},
+    onVisualizerArtColorsChange: (Boolean) -> Unit = {},
+    onUiScalePercentChange: (Int) -> Unit = {},
+    onDspBypassChange: (Boolean) -> Unit = {},
+    onVerifyV6ChunkCrcsChange: (Boolean) -> Unit = {},
+    onVerboseDiagnosticsChange: (Boolean) -> Unit = {},
+    onResetExperimentalControls: () -> Unit = {},
 ) {
     var page by remember { mutableStateOf(SettingsPage.ROOT) }
     var subpageParent by remember { mutableStateOf(SettingsPage.ROOT) }
@@ -781,6 +804,20 @@ fun SettingsScreen(
                     )
                 }
 
+                if (dspBypassEnabled) {
+                    Surface(
+                        shape = singleCardShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Direct DSP bypass is active in Developer options — software volume, 10-band EQ, and ReplayGain 2.0 are currently bypassed.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
+                }
                 SectionLabel("Equalizer preset")
                 Surface(
                     shape = singleCardShape,
@@ -1097,40 +1134,267 @@ fun SettingsScreen(
                 Spacer(Modifier.height(20.dp))
             }
 
-            SettingsPage.DEVELOPER -> Column(
-                Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                SectionLabel("Display")
-                SegmentedSwitchTile(
-                    shape = singleCardShape,
-                    containerColor = cardColor,
-                    border = cardBorder,
-                    icon = Icons.Outlined.DarkMode,
-                    title = "OLED Black mode",
-                    subtitle = "Use pure #000000 pixel-off black surfaces across the player, queue, and settings in dark mode",
-                    checked = oledBlackEnabled,
-                    onCheckedChange = onOledBlackChange,
-                )
+            SettingsPage.DEVELOPER -> {
+                var diagTick by remember { mutableIntStateOf(StudioDiagnosticsLog.revision()) }
+                val logText = remember(diagTick, verboseDiagnostics) {
+                    StudioDiagnosticsLog.snapshotText().ifBlank { "No diagnostics recorded yet." }
+                }
+                val hwReport = remember(diagTick, dspBypassEnabled, verifyV6ChunkCrcs, uiScalePercent, oledBlackEnabled) {
+                    StudioDiagnosticsLog.buildHardwareInventoryReport(
+                        dspBypass = dspBypassEnabled,
+                        verifyV6Crc = verifyV6ChunkCrcs,
+                        uiScalePercent = uiScalePercent,
+                        oledBlack = oledBlackEnabled,
+                    )
+                }
+                fun copyToClipboard(label: String, text: String) {
+                    val cb = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    cb?.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
+                    Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
+                }
+                val scaleOptions = listOf(90 to "90%", 100 to "Auto (100%)", 110 to "110%", 125 to "125%")
 
-                SectionLabel("Developer menu")
-                SegmentedNavTile(
-                    shape = singleCardShape,
-                    containerColor = cardColor,
-                    border = cardBorder,
-                    icon = Icons.Outlined.Close,
-                    title = "Hide Developer options",
-                    subtitle = "Turn off OLED Black mode and lock Developer options until unlocked again in About",
-                    onClick = {
-                        onOledBlackChange(false)
-                        onDeveloperOptionsUnlockedChange(false)
-                        page = SettingsPage.ROOT
-                    },
-                )
-                Spacer(Modifier.height(20.dp))
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    SectionLabel("Display & visuals")
+                    GroupContainer(metrics = metrics, border = cardBorder) {
+                        SegmentedSwitchTile(
+                            shape = metrics.groupItemShape(0, 3),
+                            containerColor = cardColor,
+                            border = segmentedRowBorder,
+                            icon = Icons.Outlined.DarkMode,
+                            title = "OLED Black mode",
+                            subtitle = "Use pure #000000 pixel-off black surfaces across the player, queue, and settings in dark mode",
+                            checked = oledBlackEnabled,
+                            onCheckedChange = onOledBlackChange,
+                        )
+                        if (!metrics.useSegmentedGroups) GroupDivider()
+                        SegmentedSwitchTile(
+                            shape = metrics.groupItemShape(1, 3),
+                            containerColor = cardColor,
+                            border = segmentedRowBorder,
+                            icon = Icons.Outlined.Palette,
+                            title = "Blurred album art background",
+                            subtitle = "Soft-focus cover art wash behind the player screen",
+                            checked = blurredArtBackground,
+                            onCheckedChange = onBlurredArtBackgroundChange,
+                        )
+                        if (!metrics.useSegmentedGroups) GroupDivider()
+                        SegmentedSwitchTile(
+                            shape = metrics.groupItemShape(2, 3),
+                            containerColor = cardColor,
+                            border = segmentedRowBorder,
+                            icon = Icons.Outlined.GraphicEq,
+                            title = "Album art colours for visualiser",
+                            subtitle = "24-bin dual-hue spectrum gradient extracted from active cover art",
+                            checked = visualizerArtColors,
+                            onCheckedChange = onVisualizerArtColorsChange,
+                        )
+                    }
+
+                    if (blurredArtBackground) {
+                        Surface(
+                            shape = singleCardShape,
+                            color = cardColor,
+                            border = cardBorder,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(18.dp)) {
+                                Text(
+                                    "Background blur radius: ${artBlurRadiusPx} px",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Slider(
+                                    value = artBlurRadiusPx.toFloat(),
+                                    onValueChange = { onArtBlurRadiusChange(it.toInt().coerceIn(4, 24)) },
+                                    valueRange = 4f..24f,
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = singleCardShape,
+                        color = cardColor,
+                        border = cardBorder,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("UI scale", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Proportional interface density override (desktop Theme.ui-scale parity).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                scaleOptions.forEach { (pct, label) ->
+                                    SettingsFilterChip(
+                                        selected = uiScalePercent == pct,
+                                        resolvedIsDark = resolvedIsDark,
+                                        onClick = { onUiScalePercentChange(pct) },
+                                        label = label,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    SectionLabel("Audio & container pipeline")
+                    GroupContainer(metrics = metrics, border = cardBorder) {
+                        SegmentedSwitchTile(
+                            shape = metrics.groupItemShape(0, 2),
+                            containerColor = cardColor,
+                            border = segmentedRowBorder,
+                            icon = Icons.Outlined.Equalizer,
+                            title = "Direct DSP bypass",
+                            subtitle = "Bypass software volume, 10-band EQ, and ReplayGain to write untouched PCM frames to AudioTrack (Android AudioFlinger mixer may still resample)",
+                            checked = dspBypassEnabled,
+                            onCheckedChange = onDspBypassChange,
+                        )
+                        if (!metrics.useSegmentedGroups) GroupDivider()
+                        SegmentedSwitchTile(
+                            shape = metrics.groupItemShape(1, 2),
+                            containerColor = cardColor,
+                            border = segmentedRowBorder,
+                            icon = Icons.Outlined.VerifiedUser,
+                            title = "Verify V6 chunk CRC-32",
+                            subtitle = "Validate per-chunk CRC-32 integrity on .7ZLAF v6 album decode",
+                            checked = verifyV6ChunkCrcs,
+                            onCheckedChange = onVerifyV6ChunkCrcsChange,
+                        )
+                    }
+
+                    SectionLabel("Diagnostics & hardware inventory")
+                    SegmentedSwitchTile(
+                        shape = singleCardShape,
+                        containerColor = cardColor,
+                        border = cardBorder,
+                        icon = Icons.Outlined.Build,
+                        title = "Verbose diagnostics logging",
+                        subtitle = "Include progressive unpack timings and gapless transition events",
+                        checked = verboseDiagnostics,
+                        onCheckedChange = {
+                            onVerboseDiagnosticsChange(it)
+                            diagTick++
+                        },
+                    )
+
+                    Surface(
+                        shape = singleCardShape,
+                        color = cardColor,
+                        border = cardBorder,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Session diagnostics log", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.background,
+                                border = cardBorder,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    logText,
+                                    modifier = Modifier.padding(10.dp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { diagTick++ }) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Refresh", maxLines = 1)
+                                }
+                                OutlinedButton(onClick = { copyToClipboard("Diagnostics log", logText) }) {
+                                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Copy", maxLines = 1)
+                                }
+                                TextButton(onClick = { StudioDiagnosticsLog.clear(); diagTick++ }) {
+                                    Text("Clear", maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = singleCardShape,
+                        color = cardColor,
+                        border = cardBorder,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Hardware & decoder inventory", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.background,
+                                border = cardBorder,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    hwReport,
+                                    modifier = Modifier.padding(10.dp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { diagTick++ }) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Refresh", maxLines = 1)
+                                }
+                                OutlinedButton(onClick = { copyToClipboard("Hardware report", hwReport) }) {
+                                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Copy report", maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+
+                    SectionLabel("Developer menu")
+                    GroupContainer(metrics = metrics, border = cardBorder) {
+                        SegmentedNavTile(
+                            shape = metrics.groupItemShape(0, 2),
+                            containerColor = cardColor,
+                            border = segmentedRowBorder,
+                            icon = Icons.Outlined.Refresh,
+                            title = "Reset experimental controls",
+                            subtitle = "Restore default blur, visualiser colours, UI scale, DSP bypass, CRC, and logging",
+                            onClick = {
+                                onResetExperimentalControls()
+                                diagTick++
+                            },
+                        )
+                        if (!metrics.useSegmentedGroups) GroupDivider()
+                        SegmentedNavTile(
+                            shape = metrics.groupItemShape(1, 2),
+                            containerColor = cardColor,
+                            border = segmentedRowBorder,
+                            icon = Icons.Outlined.Close,
+                            title = "Hide Developer options",
+                            subtitle = "Reset experimental controls, turn off OLED Black mode, and lock this menu",
+                            onClick = {
+                                onResetExperimentalControls()
+                                onOledBlackChange(false)
+                                onDeveloperOptionsUnlockedChange(false)
+                                page = SettingsPage.ROOT
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(20.dp))
+                }
             }
         }
     }

@@ -205,6 +205,10 @@ fun PlayerScreen(
     error: String?,
     expressiveEnabled: Boolean,
     isDarkTheme: Boolean = true,
+    dspBypass: Boolean = false,
+    blurredArtBackground: Boolean = false,
+    artBlurRadiusPx: Int = 16,
+    visualizerArtColors: Boolean = false,
     onOpenSettings: () -> Unit,
     onOpenTagEditor: () -> Unit,
     onCycleLoop: () -> Unit,
@@ -268,6 +272,10 @@ fun PlayerScreen(
                     queueCount = queueItems.size,
                     showTopQueueToggle = true,
                     onToggleQueue = { queueState = QueueSheetState.SPLIT },
+                    dspBypass = dspBypass,
+                    blurredArtBackground = blurredArtBackground,
+                    artBlurRadiusPx = artBlurRadiusPx,
+                    visualizerArtColors = visualizerArtColors,
                 )
             } else {
                 Row(Modifier.fillMaxSize()) {
@@ -309,6 +317,10 @@ fun PlayerScreen(
                         queueCount = queueItems.size,
                         showTopQueueToggle = false,
                         onToggleQueue = { queueState = QueueSheetState.COLLAPSED },
+                        dspBypass = dspBypass,
+                        blurredArtBackground = blurredArtBackground,
+                        artBlurRadiusPx = artBlurRadiusPx,
+                        visualizerArtColors = visualizerArtColors,
                     )
                 }
             }
@@ -328,6 +340,10 @@ fun PlayerScreen(
                         queueCount = queueItems.size,
                         showTopQueueToggle = true,
                         onToggleQueue = { queueState = QueueSheetState.SPLIT },
+                        dspBypass = dspBypass,
+                        blurredArtBackground = blurredArtBackground,
+                        artBlurRadiusPx = artBlurRadiusPx,
+                        visualizerArtColors = visualizerArtColors,
                     )
                 }
                 QueueSheetState.EXPANDED -> {
@@ -372,6 +388,10 @@ fun PlayerScreen(
                             queueCount = queueItems.size,
                             showTopQueueToggle = true,
                             onToggleQueue = { queueState = QueueSheetState.COLLAPSED },
+                            dspBypass = dspBypass,
+                            blurredArtBackground = blurredArtBackground,
+                            artBlurRadiusPx = artBlurRadiusPx,
+                            visualizerArtColors = visualizerArtColors,
                         )
                         QueuePanel(
                             queue = queueItems,
@@ -453,6 +473,10 @@ private fun PlayerPanel(
     queueCount: Int = 0,
     showTopQueueToggle: Boolean = true,
     onToggleQueue: () -> Unit = {},
+    dspBypass: Boolean = false,
+    blurredArtBackground: Boolean = false,
+    artBlurRadiusPx: Int = 16,
+    visualizerArtColors: Boolean = false,
 ) {
     var scrubberMode by remember(albumSpan?.containerKey) { mutableStateOf(ScrubberMode.TRACK) }
     val effectiveScrubberMode = if (albumSpan != null) scrubberMode else ScrubberMode.TRACK
@@ -515,6 +539,34 @@ private fun PlayerPanel(
             }
         }
     }
+    val blurredBackdrop by produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = artwork,
+        key2 = blurredArtBackground,
+        key3 = artBlurRadiusPx,
+    ) {
+        value = if (!blurredArtBackground || artwork == null || artwork.isEmpty()) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                ExperimentalVisuals.blurArtworkBytes(artwork, artBlurRadiusPx)
+            }
+        }
+    }
+    val artDualHues by produceState<DualHuePair?>(
+        initialValue = null,
+        key1 = artwork,
+        key2 = visualizerArtColors,
+        key3 = isDarkTheme,
+    ) {
+        value = if (!visualizerArtColors || artwork == null || artwork.isEmpty()) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                ExperimentalVisuals.extractDualHuesFromBytes(artwork, isDarkTheme)
+            }
+        }
+    }
 
     BoxWithConstraints(modifier) {
         val compact = maxHeight < 500.dp
@@ -532,6 +584,19 @@ private fun PlayerPanel(
         }
 
         Box(Modifier.fillMaxSize()) {
+            if (blurredBackdrop != null) {
+                Image(
+                    bitmap = blurredBackdrop!!,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = if (isDarkTheme) 0.72f else 0.78f)),
+                )
+            }
             Column(
                 Modifier
                     .fillMaxSize()
@@ -660,6 +725,7 @@ private fun PlayerPanel(
                         playing = playing,
                         sampleRate = sampleRate,
                         tap = spectrumTap,
+                        dualHues = if (visualizerArtColors) artDualHues else null,
                         modifier = Modifier.fillMaxWidth().height(spectrumHeight).padding(top = if (compact) 4.dp else 8.dp),
                     )
                 }
@@ -793,13 +859,29 @@ private fun PlayerPanel(
                         )
                     }
                     Slider(
-                        value = volumeSlider,
+                        value = if (dspBypass) 1f else volumeSlider,
+                        enabled = !dspBypass,
                         onValueChange = {
                             volumeSlider = it
                             onVolumeChange(it)
                         },
                         modifier = Modifier.weight(1f),
                     )
+                    if (dspBypass) {
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                        ) {
+                            Text(
+                                "DSP bypass",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -861,6 +943,7 @@ private fun SpectrumBars(
     playing: Boolean,
     sampleRate: Int,
     tap: SpectrumTap,
+    dualHues: DualHuePair? = null,
     modifier: Modifier,
 ) {
     val analyzer = remember(tap) { SpectrumAnalyzer(tap) }
@@ -903,7 +986,15 @@ private fun SpectrumBars(
                 cornerRadius = barCorner,
             )
             drawRoundRect(
-                color = color,
+                color = if (dualHues != null) {
+                    ExperimentalVisuals.interpolateArgb(
+                        dualHues.lowArgb,
+                        dualHues.highArgb,
+                        i.toFloat() / (SpectrumAnalyzer.BANDS - 1).coerceAtLeast(1).toFloat(),
+                    )
+                } else {
+                    color
+                },
                 topLeft = Offset(x, size.height - h),
                 size = Size(barWidth, h),
                 cornerRadius = barCorner,

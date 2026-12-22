@@ -22,8 +22,10 @@ import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +33,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
@@ -286,6 +290,13 @@ class MainActivity : ComponentActivity() {
             var onlineLookupPref by remember { mutableStateOf(preferences.onlineLookupEnabled) }
             var devUnlockedPref by remember { mutableStateOf(preferences.developerOptionsUnlocked) }
             var oledBlackPref by remember { mutableStateOf(preferences.oledBlackEnabled) }
+            var blurredArtBgPref by remember { mutableStateOf(preferences.blurredArtBackground) }
+            var artBlurRadiusPref by remember { mutableIntStateOf(preferences.artBlurRadiusPx) }
+            var visualizerArtColorsPref by remember { mutableStateOf(preferences.visualizerArtColors) }
+            var uiScalePref by remember { mutableIntStateOf(preferences.uiScalePercent) }
+            var dspBypassPref by remember { mutableStateOf(preferences.dspBypassEnabled) }
+            var verifyV6CrcsPref by remember { mutableStateOf(preferences.verifyV6ChunkCrcs) }
+            var verboseDiagPref by remember { mutableStateOf(preferences.verboseDiagnostics) }
 
             val systemDark = isSystemInDarkTheme()
             val resolvedDark = themeModePref.resolveIsDark(systemDark)
@@ -294,6 +305,11 @@ class MainActivity : ComponentActivity() {
             var showSettings by remember { mutableStateOf(false) }
 
             PlayerTheme(designScheme = designSchemePref, isDark = resolvedDark, oledBlack = oledBlackPref) {
+                val baseDensity = LocalDensity.current
+                val scaleFactor = (uiScalePref / 100f).coerceIn(0.85f, 1.30f)
+                val scaledDensity = remember(baseDensity, scaleFactor) {
+                    Density(density = baseDensity.density * scaleFactor, fontScale = baseDensity.fontScale)
+                }
                 val barBgArgb = MaterialTheme.colorScheme.background.toArgb()
                 val lightSystemBars = !resolvedDark
                 SideEffect {
@@ -305,6 +321,7 @@ class MainActivity : ComponentActivity() {
                     insetsController.isAppearanceLightStatusBars = lightSystemBars
                     insetsController.isAppearanceLightNavigationBars = lightSystemBars
                 }
+                CompositionLocalProvider(LocalDensity provides scaledDensity) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     when {
                         showSettings -> SettingsScreen(
@@ -322,6 +339,13 @@ class MainActivity : ComponentActivity() {
                             onlineLookupEnabled = onlineLookupPref,
                             developerOptionsUnlocked = devUnlockedPref,
                             oledBlackEnabled = oledBlackPref,
+                            blurredArtBackground = blurredArtBgPref,
+                            artBlurRadiusPx = artBlurRadiusPref,
+                            visualizerArtColors = visualizerArtColorsPref,
+                            uiScalePercent = uiScalePref,
+                            dspBypassEnabled = dspBypassPref,
+                            verifyV6ChunkCrcs = verifyV6CrcsPref,
+                            verboseDiagnostics = verboseDiagPref,
                             onBack = { showSettings = false },
                             onDesignSchemeChange = {
                                 designSchemePref = it
@@ -387,6 +411,50 @@ class MainActivity : ComponentActivity() {
                                     preferences.themeMode = AndroidThemeMode.DARK
                                 }
                             },
+                            onBlurredArtBackgroundChange = {
+                                blurredArtBgPref = it
+                                preferences.blurredArtBackground = it
+                            },
+                            onArtBlurRadiusChange = {
+                                artBlurRadiusPref = it
+                                preferences.artBlurRadiusPx = it
+                            },
+                            onVisualizerArtColorsChange = {
+                                visualizerArtColorsPref = it
+                                preferences.visualizerArtColors = it
+                            },
+                            onUiScalePercentChange = {
+                                uiScalePref = it
+                                preferences.uiScalePercent = it
+                            },
+                            onDspBypassChange = {
+                                dspBypassPref = it
+                                preferences.dspBypassEnabled = it
+                                playerService?.setDspBypass(it)
+                            },
+                            onVerifyV6ChunkCrcsChange = {
+                                verifyV6CrcsPref = it
+                                preferences.verifyV6ChunkCrcs = it
+                                playerService?.setVerifyV6ChunkCrcs(it)
+                            },
+                            onVerboseDiagnosticsChange = {
+                                verboseDiagPref = it
+                                preferences.verboseDiagnostics = it
+                                playerService?.setVerboseDiagnostics(it)
+                            },
+                            onResetExperimentalControls = {
+                                preferences.resetExperimentalControls(resetOled = false)
+                                blurredArtBgPref = false
+                                artBlurRadiusPref = 16
+                                visualizerArtColorsPref = false
+                                uiScalePref = 100
+                                dspBypassPref = false
+                                verifyV6CrcsPref = true
+                                verboseDiagPref = false
+                                playerService?.setDspBypass(false)
+                                playerService?.setVerifyV6ChunkCrcs(true)
+                                playerService?.setVerboseDiagnostics(false)
+                            },
                         )
                         else -> PlayerScreen(
                             queue = queue,
@@ -416,6 +484,10 @@ class MainActivity : ComponentActivity() {
                             error = playback.error,
                             expressiveEnabled = expressiveMotion,
                             isDarkTheme = resolvedDark,
+                            dspBypass = playback.dspBypass || dspBypassPref,
+                            blurredArtBackground = blurredArtBgPref,
+                            artBlurRadiusPx = artBlurRadiusPref,
+                            visualizerArtColors = visualizerArtColorsPref,
                             onOpenSettings = { showSettings = true },
                             onOpenTagEditor = {
                                 if (playback.taggableV5 && !playback.loading) {
@@ -510,6 +582,7 @@ class MainActivity : ComponentActivity() {
                             },
                         )
                     }
+                }
                 }
             }
         }

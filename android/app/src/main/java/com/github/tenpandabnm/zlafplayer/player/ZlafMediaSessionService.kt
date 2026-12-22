@@ -91,6 +91,7 @@ data class PlaybackUiState(
     val replayGainMode: ReplayGainMode = ReplayGainMode.OFF,
     val replayGainPreventClipping: Boolean = true,
     val activeReplayGainDb: Double? = null,
+    val dspBypass: Boolean = false,
     val taggableV5: Boolean = false,
     val error: String? = null,
 )
@@ -160,6 +161,7 @@ class ZlafMediaSessionService : MediaSessionService() {
     private var playWhenReady = false
     private var pausedSeekPending = false
     private var requestedPositionFrames = 0
+    private var verifyV6ChunkCrcs: Boolean = true
     private var becomingNoisyReceiver: BroadcastReceiver? = null
 
     override fun onCreate() {
@@ -181,6 +183,10 @@ class ZlafMediaSessionService : MediaSessionService() {
         setMediaNotificationProvider(notificationProvider)
 
         applyPreferences()
+        StudioDiagnosticsLog.log(
+            "Service",
+            "Session started (dspBypass=${audioEngine.dspBypass}, v6Crc=$verifyV6ChunkCrcs, verbose=${StudioDiagnosticsLog.verbose})",
+        )
         player = ZlafPlayer()
         session = MediaSession.Builder(this, player).build()
         addSession(requireNotNull(session))
@@ -196,6 +202,7 @@ class ZlafMediaSessionService : MediaSessionService() {
         }
         audioEngine.onCompleted = { onTrackCompleted() }
         audioEngine.onPlaybackError = { error ->
+            StudioDiagnosticsLog.log("Audio", "Playback error: ${error.message ?: error.javaClass.simpleName}")
             playWhenReady = false
             uiState = uiState.copy(playing = false, loading = false, error = error.message ?: "Audio playback failed")
             refreshPlayer()
@@ -252,6 +259,9 @@ class ZlafMediaSessionService : MediaSessionService() {
         audioEngine.muted = preferences.muted
         audioEngine.spectrumEnabled = preferences.spectrumEnabled
         audioEngine.eqSettings = EqSettings(preferences.eqEnabled, preferences.effectiveEqGains())
+        audioEngine.dspBypass = preferences.dspBypassEnabled
+        verifyV6ChunkCrcs = preferences.verifyV6ChunkCrcs
+        StudioDiagnosticsLog.verbose = preferences.verboseDiagnostics
         uiState = uiState.copy(
             loopMode = loopMode,
             shuffle = shuffleEnabled,
@@ -261,6 +271,7 @@ class ZlafMediaSessionService : MediaSessionService() {
             spectrumEnabled = preferences.spectrumEnabled,
             replayGainMode = preferences.replayGainMode,
             replayGainPreventClipping = preferences.replayGainPreventClipping,
+            dspBypass = preferences.dspBypassEnabled,
         )
         updateActiveReplayGain()
         playOrder.setShuffle(shuffleEnabled, queue.size, uiState.currentIndex)
@@ -346,6 +357,26 @@ class ZlafMediaSessionService : MediaSessionService() {
         uiState = uiState.copy(replayGainPreventClipping = enabled)
         updateActiveReplayGain()
         publishState()
+    }
+
+    fun setDspBypass(enabled: Boolean) {
+        preferences.dspBypassEnabled = enabled
+        audioEngine.dspBypass = enabled
+        uiState = uiState.copy(dspBypass = enabled)
+        StudioDiagnosticsLog.log("Audio", "Direct DSP bypass ${if (enabled) "enabled" else "disabled"} (shared AudioTrack)")
+        publishState()
+    }
+
+    fun setVerifyV6ChunkCrcs(enabled: Boolean) {
+        preferences.verifyV6ChunkCrcs = enabled
+        verifyV6ChunkCrcs = enabled
+        StudioDiagnosticsLog.log("V6", "Per-chunk CRC-32 verification ${if (enabled) "enabled" else "disabled"}")
+    }
+
+    fun setVerboseDiagnostics(enabled: Boolean) {
+        preferences.verboseDiagnostics = enabled
+        StudioDiagnosticsLog.verbose = enabled
+        StudioDiagnosticsLog.log("Diag", "Verbose diagnostics ${if (enabled) "enabled" else "disabled"}")
     }
 
     private fun resolveReplayGain(item: QueueItem?, metadata: Map<String, Any?>? = null): Pair<Double?, Float> {
@@ -881,6 +912,13 @@ class ZlafMediaSessionService : MediaSessionService() {
                         "cores=${hwSnap.usableLogicalCores} [${hwSnap.performanceCores}P+${hwSnap.efficiencyCores}E, " +
                         "hetero=${hwSnap.isHeterogeneous}, units=${"%.2f".format(hwSnap.normalizedComputeUnits)}])",
                 )
+                StudioDiagnosticsLog.log(
+                    "Decode",
+                    "${item.name} ready in ${playbackReadyMs}ms (${slimDecoded.numFrames}f, " +
+                        "${slimDecoded.sampleRate}Hz/${slimDecoded.sampleWidth * 8}bit, " +
+                        "prog=${slimDecoded.progressive != null}, dspBypass=${audioEngine.dspBypass}, " +
+                        "v6Crc=$verifyV6ChunkCrcs${rgDb?.let { ", rg=${"%.2f".format(it)}dB" }.orEmpty()})",
+                )
                 if (playWhenReady) audioEngine.play(slimDecoded, requestedPositionFrames)
                 slimDecoded.progressive?.let { progHandle ->
                     serviceScope.launch(Dispatchers.IO) {
@@ -888,6 +926,11 @@ class ZlafMediaSessionService : MediaSessionService() {
                             if (progHandle.awaitFrames(slimDecoded.numFrames, cancellation)) {
                                 val totalDecodeMs = android.os.SystemClock.elapsedRealtime() - decodeStartedMs
                                 Log.i(TAG, "Track ${item.name} full decode finished in ${totalDecodeMs} ms")
+                                StudioDiagnosticsLog.log(
+                                    "Decode",
+                                    "${item.name} full progressive unpack done in ${totalDecodeMs}ms",
+                                    verboseOnly = true,
+                                )
                             }
                         }
                     }
@@ -968,6 +1011,7 @@ class ZlafMediaSessionService : MediaSessionService() {
                 publishState()
             } catch (error: Exception) {
                 Log.e(TAG, "Failed to decode ${item.name}", error)
+                StudioDiagnosticsLog.log("Decode", "Failed ${item.name}: ${error.message ?: error.javaClass.simpleName}")
                 if (cancellation.get() || uiState.currentIndex != index) return@launch
                 playWhenReady = false
                 uiState = uiState.copy(
@@ -1223,6 +1267,11 @@ class ZlafMediaSessionService : MediaSessionService() {
             taggableV5 = meta.taggableV5,
         )
         enrichQueueItem(nextIndex, meta, slimNext)
+        StudioDiagnosticsLog.log(
+            "Gapless",
+            "Transitioned to ${meta.title} (${slimNext.numFrames}f, dspBypass=${audioEngine.dspBypass})",
+            verboseOnly = true,
+        )
         refreshPlayer()
         publishState()
         startPrefetch()
@@ -1324,6 +1373,7 @@ class ZlafMediaSessionService : MediaSessionService() {
                         trackIndex = trackIndex,
                         cancelled = cancellation,
                         cacheDir = cacheDir,
+                        verifyChunkCrcs = verifyV6ChunkCrcs,
                         containerUriKey = uri.toString(),
                         includeArtwork = includeArtwork,
                         progressive = progressive,
@@ -1335,6 +1385,8 @@ class ZlafMediaSessionService : MediaSessionService() {
                     cacheDir = cacheDir,
                     progressive = progressive,
                     trackIndex = trackIndex,
+                    includeArtwork = includeArtwork,
+                    verifyChunkCrcs = verifyV6ChunkCrcs,
                 )
             }
         }
@@ -1359,6 +1411,7 @@ class ZlafMediaSessionService : MediaSessionService() {
                                 closeOnExit = autoStream,
                                 containerUriKey = uri.toString(),
                                 includeArtwork = includeArtwork,
+                                verifyChunkCrcs = verifyV6ChunkCrcs,
                             )
                         } catch (t: Throwable) {
                             runCatching { autoStream.close() }
@@ -1406,6 +1459,7 @@ class ZlafMediaSessionService : MediaSessionService() {
                     trackIndex = trackIndex,
                     cancelled = cancellation,
                     cacheDir = cacheDir,
+                    verifyChunkCrcs = verifyV6ChunkCrcs,
                     containerUriKey = uri.toString(),
                     includeArtwork = includeArtwork,
                 )
@@ -1417,6 +1471,7 @@ class ZlafMediaSessionService : MediaSessionService() {
                 progressive = progressive,
                 trackIndex = trackIndex,
                 includeArtwork = includeArtwork,
+                verifyChunkCrcs = verifyV6ChunkCrcs,
             )
         } finally {
             staged.delete()

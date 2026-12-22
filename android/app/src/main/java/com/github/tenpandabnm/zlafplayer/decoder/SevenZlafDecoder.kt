@@ -887,6 +887,7 @@ object SevenZlafDecoder {
         progressive: Boolean = false,
         trackIndex: Int = -1,
         includeArtwork: Boolean = true,
+        verifyChunkCrcs: Boolean = true,
     ): DecodedAudio {
         if (AlbumManifestParser.isV6File(inputFile)) {
             return decodeV6TrackFile(
@@ -894,6 +895,7 @@ object SevenZlafDecoder {
                 trackIndex = trackIndex,
                 cancelled = cancelled,
                 cacheDir = cacheDir,
+                verifyChunkCrcs = verifyChunkCrcs,
                 includeArtwork = includeArtwork,
                 progressive = progressive,
             )
@@ -919,6 +921,7 @@ object SevenZlafDecoder {
         closeOnExit: AutoCloseable? = null,
         containerUriKey: String? = null,
         includeArtwork: Boolean = true,
+        verifyChunkCrcs: Boolean = true,
     ): DecodedAudio {
         var transferred = false
         try {
@@ -931,6 +934,7 @@ object SevenZlafDecoder {
                     trackIndex = trackIndex,
                     cancelled = cancelled,
                     cacheDir = cacheDir,
+                    verifyChunkCrcs = verifyChunkCrcs,
                     containerUriKey = containerUriKey,
                     includeArtwork = includeArtwork,
                     progressive = progressive,
