@@ -115,6 +115,66 @@ class DecoderTest {
     }
 
     @Test
+    fun sequentialEightTrackDecodeLeavesZeroTempFiles() {
+        val file = File("src/main/res/raw/demo_track.7zlaf")
+        assertTrue("Bundled demo track is missing", file.exists())
+        val expectedSha = "d8e25ee42a9d526f10db42875f466d4ba8abdafcb613de4d626e2865b4468e57"
+        val tempDir = Files.createTempDirectory("zlaf-seq-8-test").toFile()
+        try {
+            repeat(4) {
+                val decoded = SevenZlafDecoder.decodeFile(file, AtomicBoolean(false), cacheDir = tempDir)
+                val pcmFile = requireNotNull(decoded.pcmFile)
+                val sha = MessageDigest.getInstance("SHA-256").digest(pcmFile.readBytes())
+                    .joinToString("") { "%02x".format(it) }
+                assertEquals(expectedSha, sha)
+                assertTrue(pcmFile.delete())
+                assertTrue(
+                    "Leftover sync decode temp files: ${tempDir.listFiles()?.toList()}",
+                    tempDir.listFiles().isNullOrEmpty(),
+                )
+            }
+            repeat(4) { idx ->
+                val cancel = AtomicBoolean(false)
+                java.io.RandomAccessFile(file, "r").use { raf ->
+                    val decoded = SevenZlafDecoder.decodeChannel(
+                        channel = raf.channel,
+                        length = file.length(),
+                        cancelled = cancel,
+                        cacheDir = tempDir,
+                        progressive = true,
+                        closeOnExit = null,
+                    )
+                    val pcmFile = requireNotNull(decoded.pcmFile)
+                    val prog = decoded.progressive
+                    if (idx % 2 == 0) {
+                        if (prog != null) assertTrue(prog.awaitFrames(decoded.numFrames))
+                        val sha = MessageDigest.getInstance("SHA-256").digest(pcmFile.readBytes())
+                            .joinToString("") { "%02x".format(it) }
+                        assertEquals(expectedSha, sha)
+                        if (prog != null) prog.cancelAndDeleteFile(pcmFile) else pcmFile.delete()
+                    } else {
+                        if (prog != null) prog.cancelAndDeleteFile(pcmFile) else pcmFile.delete()
+                    }
+                    var clean = false
+                    for (attempt in 0 until 60) {
+                        if (tempDir.listFiles().isNullOrEmpty()) {
+                            clean = true
+                            break
+                        }
+                        Thread.sleep(25)
+                    }
+                    assertTrue(
+                        "Leftover progressive decode temp files on iter=$idx: ${tempDir.listFiles()?.toList()}",
+                        clean,
+                    )
+                }
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun rejectsRiceKAbove32AndOversized7zartPayload() {
         try {
             RiceK.decodeKDelta(byteArrayOf(66)) // zig-zag 66 -> +33 > 32

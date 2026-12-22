@@ -89,10 +89,14 @@ class VirtualTrackAndScrubberTest {
         assertEquals(-7.25, expanded[0].replaygainAlbumDb!!, 1e-6)
         assertEquals(0.99, expanded[0].replaygainAlbumPeak!!, 1e-6)
         assertEquals("Unit Artist", expanded[0].trackArtist)
+        assertEquals(48000, expanded[0].sampleRate)
+        assertEquals(48000L, expanded[0].durationFrames)
 
         assertEquals("$container#track=2", expanded[1].virtualUriString)
         assertEquals("Main #2", expanded[1].displayName)
         assertEquals("Guest", expanded[1].trackArtist)
+        assertEquals(48000, expanded[1].sampleRate)
+        assertEquals(96000L, expanded[1].durationFrames)
         // Missing art_id falls back to front_cover blob.
         assertEquals("cover0", expanded[1].artId)
     }

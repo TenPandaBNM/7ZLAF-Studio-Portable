@@ -55,6 +55,8 @@ class AudioEngine {
     @Volatile
     private var gaplessNext: GaplessEntry? = null
 
+    private var acceptingGapless: Boolean = false
+
     @Volatile
     private var activeReplayGainLinear: Float = 1f
 
@@ -101,18 +103,23 @@ class AudioEngine {
     fun hasActiveTrack(): Boolean =
         track != null && playbackThread?.isAlive == true && stopToken?.get() == false
 
-    fun enqueueGaplessNext(audio: DecodedAudio, replayGainLinear: Float = 1f, onTransition: () -> Unit) {
+    fun enqueueGaplessNext(audio: DecodedAudio, replayGainLinear: Float = 1f, onTransition: () -> Unit): Boolean {
         val cleanGain = if (replayGainLinear.isFinite() && replayGainLinear > 0f) replayGainLinear else 1f
-        stateLock.withLock {
-            gaplessNext = GaplessEntry(audio, cleanGain, onTransition)
+        return stateLock.withLock {
+            if (!acceptingGapless || track == null || stopToken?.get() != false) {
+                false
+            } else {
+                gaplessNext = GaplessEntry(audio, cleanGain, onTransition)
+                true
+            }
         }
     }
 
-    fun clearGaplessNext(): Boolean =
+    fun clearGaplessNext(): DecodedAudio? =
         stateLock.withLock {
-            val had = gaplessNext != null
+            val removed = gaplessNext?.audio
             gaplessNext = null
-            had
+            removed
         }
 
     fun currentPlayedFrame(): Int? {
@@ -209,10 +216,17 @@ class AudioEngine {
             ByteArray(audio.channels * chunkFrames * audio.sampleWidth)
         }
         val cancelled = AtomicBoolean(false)
+        val trackReleased = AtomicBoolean(false)
+        fun releaseTrackOnce() {
+            if (trackReleased.compareAndSet(false, true)) {
+                runCatching { newTrack.release() }
+            }
+        }
         stateLock.withLock {
             stopToken = cancelled
             shouldPlay = true
             gaplessNext = null
+            acceptingGapless = true
         }
 
         val worker = Thread(
@@ -391,7 +405,12 @@ class AudioEngine {
                                 }
                             }
                         }
-                        if (cancelled.get() || writtenFrames < segAudio.numFrames) break
+                        if (cancelled.get() || writtenFrames < segAudio.numFrames) {
+                            stateLock.withLock {
+                                if (stopToken === cancelled) acceptingGapless = false
+                            }
+                            break
+                        }
 
                         // Check if a format-compatible gapless successor is already decoded and queued.
                         val nextEntry = stateLock.withLock {
@@ -404,6 +423,7 @@ class AudioEngine {
                                 gaplessNext = null
                                 candidate
                             } else {
+                                if (stopToken === cancelled) acceptingGapless = false
                                 null
                             }
                         }
@@ -482,13 +502,31 @@ class AudioEngine {
                             if (!cancelled.get() && track === newTrack) onPlaybackError?.invoke(error)
                         }
                     }
+                } finally {
+                    stateLock.withLock {
+                        if (stopToken === cancelled) acceptingGapless = false
+                    }
+                    releaseTrackOnce()
                 }
             },
             "ZlafUrgentAudio",
         )
         worker.isDaemon = true
         playbackThread = worker
-        worker.start()
+        try {
+            worker.start()
+        } catch (t: Throwable) {
+            stateLock.withLock {
+                if (stopToken === cancelled) {
+                    stopToken = null
+                    acceptingGapless = false
+                }
+                if (playbackThread === worker) playbackThread = null
+                if (track === newTrack) track = null
+            }
+            releaseTrackOnce()
+            throw t
+        }
     }
 
     fun pause(): Int? {
@@ -531,6 +569,7 @@ class AudioEngine {
         stateLock.withLock {
             stopToken?.set(true)
             stopToken = null
+            acceptingGapless = false
             gaplessNext = null
             oldThread = playbackThread
             playbackThread = null
@@ -547,9 +586,11 @@ class AudioEngine {
         }
         if (oldThread != null && oldThread !== Thread.currentThread()) {
             oldThread.interrupt()
-            runCatching { oldThread.join(150) }
+            runCatching { oldThread.join(250) }
+            // oldThread's finally block owns newTrack.release() so we never race native AudioTrack JNI.
+        } else {
+            runCatching { oldTrack?.release() }
         }
-        oldTrack?.release()
         if (clearAudio) {
             currentAudio = null
             activeBaseStartFrame = 0

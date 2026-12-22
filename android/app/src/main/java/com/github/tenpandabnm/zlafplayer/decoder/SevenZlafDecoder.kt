@@ -1,7 +1,6 @@
 package com.github.tenpandabnm.zlafplayer.decoder
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.os.Process
 import android.util.LruCache
 import org.tukaani.xz.XZInputStream
@@ -17,9 +16,6 @@ import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.IntBuffer
-import java.nio.LongBuffer
-import java.nio.MappedByteBuffer
 import java.nio.channels.FileChannel
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -109,21 +105,48 @@ object SevenZlafDecoder {
         return numFrames.toInt()
     }
 
-    private fun unmapBuffer(buffer: ByteBuffer) {
-        if (!buffer.isDirect) return
-        runCatching {
-            val unsafeClass = Class.forName("sun.misc.Unsafe")
-            val field = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
-            val unsafe = field.get(null)
-            val invokeCleaner = unsafeClass.getMethod("invokeCleaner", ByteBuffer::class.java)
-            invokeCleaner.invoke(unsafe, buffer)
-            return
+    private fun readFullyFromChannel(
+        channel: FileChannel,
+        position: Long,
+        dest: ByteArray,
+        destOffset: Int,
+        length: Int,
+    ) {
+        if (length <= 0) return
+        val bb = ByteBuffer.wrap(dest, destOffset, length)
+        var pos = position
+        while (bb.hasRemaining()) {
+            val read = channel.read(bb, pos)
+            if (read < 0) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+            if (read == 0) continue
+            pos += read.toLong()
         }
-        runCatching {
-            val cleanerMethod = buffer.javaClass.getMethod("cleaner").apply { isAccessible = true }
-            val cleaner = cleanerMethod.invoke(buffer) ?: return
-            val cleanMethod = cleaner.javaClass.getMethod("clean").apply { isAccessible = true }
-            cleanMethod.invoke(cleaner)
+    }
+
+    private fun readFullyFromChannel(
+        channel: FileChannel,
+        position: Long,
+        buffer: ByteBuffer,
+    ) {
+        var pos = position
+        while (buffer.hasRemaining()) {
+            val read = channel.read(buffer, pos)
+            if (read < 0) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
+            if (read == 0) continue
+            pos += read.toLong()
+        }
+    }
+
+    private fun writeFullyToChannel(
+        channel: FileChannel,
+        position: Long,
+        buffer: ByteBuffer,
+    ) {
+        var pos = position
+        while (buffer.hasRemaining()) {
+            val written = channel.write(buffer, pos)
+            if (written <= 0) throw IOException("Failed to write temporary decoder buffer")
+            pos += written.toLong()
         }
     }
 
@@ -173,16 +196,21 @@ object SevenZlafDecoder {
         override fun openStream(pos: Int, len: Int): InputStream = parent.openStream(baseOffset + pos, len)
     }
 
-    private class ByteBufferSliceInputStream(private val buffer: ByteBuffer) : InputStream() {
-        private val cache = ByteArray(minOf(65536, buffer.remaining().coerceAtLeast(1)))
+    private class ChannelRangeInputStream(
+        private val readRange: (pos: Int, dest: ByteArray, destOffset: Int, len: Int) -> Unit,
+        private var position: Int,
+        private val endPosition: Int,
+    ) : InputStream() {
+        private val cache = ByteArray(minOf(65536, (endPosition - position).coerceAtLeast(1)))
         private var cachePos = 0
         private var cacheLen = 0
 
         private fun refill(): Boolean {
-            val rem = buffer.remaining()
+            val rem = endPosition - position
             if (rem <= 0) return false
             val take = minOf(cache.size, rem)
-            buffer.get(cache, 0, take)
+            readRange(position, cache, 0, take)
+            position += take
             cachePos = 0
             cacheLen = take
             return true
@@ -202,10 +230,11 @@ object SevenZlafDecoder {
                 return avail
             }
             if (len >= cache.size) {
-                val rem = buffer.remaining()
+                val rem = endPosition - position
                 if (rem <= 0) return -1
                 val take = minOf(len, rem)
-                buffer.get(b, off, take)
+                readRange(position, b, off, take)
+                position += take
                 return take
             }
             if (!refill()) return -1
@@ -215,25 +244,26 @@ object SevenZlafDecoder {
             return avail
         }
 
-        override fun available(): Int = (cacheLen - cachePos) + buffer.remaining()
+        override fun available(): Int = (cacheLen - cachePos) + (endPosition - position).coerceAtLeast(0)
     }
 
     /**
      * Streaming [ByteSource] populated progressively by a background [XZInputStream] producer
-     * (either into an in-RAM [ByteArray] when within hardware heap allowance, or into a disk-mapped
-     * temporary file in [cacheDir] when larger), allowing Rice unpacking and early audio playback
-     * to run concurrently in lockstep with LZMA2 decompression.
+     * (either into an in-RAM [ByteArray] when within hardware heap allowance, or into a disk-backed
+     * [FileChannel] temporary file in [cacheDir] when larger), allowing Rice unpacking and early audio
+     * playback to run concurrently in lockstep with LZMA2 decompression without leaking ART `mmap`s.
      */
     private class ProgressiveXzByteSource private constructor(
         override val size: Int,
         private val ramArray: ByteArray?,
         private val raf: RandomAccessFile?,
-        private val mapped: MappedByteBuffer?,
+        private val channel: FileChannel?,
         private val tempFile: File?,
         private val cancelToken: AtomicBoolean,
     ) : ByteSource {
         private val lock = ReentrantLock()
         private val condition = lock.newCondition()
+        private val closed = AtomicBoolean(false)
 
         @Volatile
         var availableBytes: Int = 0
@@ -259,7 +289,7 @@ object SevenZlafDecoder {
             if (availableBytes >= target && producerError == null) return
             lock.withLock {
                 while (availableBytes < target && !producerDone) {
-                    if (cancelToken.get()) throw DecodeCancelled()
+                    if (cancelToken.get() || closed.get()) throw DecodeCancelled()
                     try {
                         condition.await(15L, TimeUnit.MILLISECONDS)
                     } catch (_: InterruptedException) {
@@ -267,7 +297,7 @@ object SevenZlafDecoder {
                         throw DecodeCancelled()
                     }
                 }
-                if (cancelToken.get()) throw DecodeCancelled()
+                if (cancelToken.get() || closed.get()) throw DecodeCancelled()
                 producerError?.let { throw it }
                 if (availableBytes < target) {
                     throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
@@ -277,7 +307,10 @@ object SevenZlafDecoder {
 
         override fun get(pos: Int): Byte {
             if (pos >= availableBytes) awaitBytes(pos + 1)
-            return ramArray?.get(pos) ?: mapped!!.get(pos)
+            if (ramArray != null) return ramArray[pos]
+            val single = ByteArray(1)
+            readFullyFromChannel(channel!!, pos.toLong(), single, 0, 1)
+            return single[0]
         }
 
         override fun readBytes(pos: Int, dest: ByteArray, destOffset: Int, len: Int) {
@@ -287,10 +320,7 @@ object SevenZlafDecoder {
             if (ramArray != null) {
                 System.arraycopy(ramArray, pos, dest, destOffset, len)
             } else {
-                val dup = mapped!!.duplicate()
-                dup.position(pos)
-                dup.limit(end)
-                dup.get(dest, destOffset, len)
+                readFullyFromChannel(channel!!, pos.toLong(), dest, destOffset, len)
             }
         }
 
@@ -302,21 +332,22 @@ object SevenZlafDecoder {
         }
 
         override fun openStream(pos: Int, len: Int): InputStream {
-            awaitBytes(pos + len)
-            if (ramArray != null) return ByteArrayInputStream(ramArray, pos, len)
-            val dup = mapped!!.duplicate()
-            dup.position(pos)
-            dup.limit(pos + len)
-            return ByteBufferSliceInputStream(dup)
+            if (ramArray != null) {
+                awaitBytes(pos + len)
+                return ByteArrayInputStream(ramArray, pos, len)
+            }
+            return ChannelRangeInputStream(::readBytes, pos, pos + len)
         }
 
         override fun close() {
+            closed.set(true)
+            lock.withLock { condition.signalAll() }
             producerThread?.let { t ->
                 if (t !== Thread.currentThread()) {
-                    runCatching { t.join(200) }
+                    runCatching { t.join(500) }
                 }
             }
-            if (mapped != null) unmapBuffer(mapped)
+            runCatching { raf?.setLength(0L) }
             runCatching { raf?.close() }
             if (tempFile != null && !tempFile.delete() && tempFile.exists()) {
                 tempFile.deleteOnExit()
@@ -342,7 +373,7 @@ object SevenZlafDecoder {
                 val useRam = expectedOutputBytes.toLong() <= inMemoryAllowanceBytes
                 val ram: ByteArray?
                 var raf: RandomAccessFile? = null
-                var mapped: MappedByteBuffer? = null
+                var channel: FileChannel? = null
                 var temp: File? = null
                 if (useRam) {
                     ram = ByteArray(expectedOutputBytes)
@@ -352,15 +383,15 @@ object SevenZlafDecoder {
                     try {
                         raf = RandomAccessFile(temp, "rw")
                         raf.setLength(expectedOutputBytes.toLong())
-                        mapped = raf.channel.map(FileChannel.MapMode.READ_WRITE, 0L, expectedOutputBytes.toLong())
+                        channel = raf.channel
                     } catch (t: Throwable) {
-                        if (mapped != null) unmapBuffer(mapped)
+                        runCatching { raf?.setLength(0L) }
                         runCatching { raf?.close() }
                         temp.delete()
                         throw t
                     }
                 }
-                val src = ProgressiveXzByteSource(expectedOutputBytes, ram, raf, mapped, temp, cancelled)
+                val src = ProgressiveXzByteSource(expectedOutputBytes, ram, raf, channel, temp, cancelled)
                 val worker = Thread(
                     {
                         var appliedDelta = Int.MIN_VALUE
@@ -378,7 +409,7 @@ object SevenZlafDecoder {
                             XZInputStream(data.openStream(offset, compressedLength), XZ_MEM_LIMIT_KIB).use { xz ->
                                 val ioBuf = ByteArray(65536)
                                 var written = 0
-                                while (!cancelled.get()) {
+                                while (!cancelled.get() && !src.closed.get()) {
                                     syncPriority()
                                     val n = xz.read(ioBuf)
                                     if (n < 0) break
@@ -390,9 +421,7 @@ object SevenZlafDecoder {
                                             if (ram != null) {
                                                 System.arraycopy(ioBuf, 0, ram, written, keep)
                                             } else {
-                                                val dup = mapped!!.duplicate()
-                                                dup.position(written)
-                                                dup.put(ioBuf, 0, keep)
+                                                writeFullyToChannel(channel!!, written.toLong(), ByteBuffer.wrap(ioBuf, 0, keep))
                                             }
                                             written += keep
                                             src.lock.withLock {
@@ -408,9 +437,7 @@ object SevenZlafDecoder {
                                     if (ram != null) {
                                         System.arraycopy(ioBuf, 0, ram, written, n)
                                     } else {
-                                        val dup = mapped!!.duplicate()
-                                        dup.position(written)
-                                        dup.put(ioBuf, 0, n)
+                                        writeFullyToChannel(channel!!, written.toLong(), ByteBuffer.wrap(ioBuf, 0, n))
                                     }
                                     written += n
                                     src.lock.withLock {
@@ -442,20 +469,27 @@ object SevenZlafDecoder {
         }
     }
 
-    private class MappedFileByteSource private constructor(
-        private val raf: RandomAccessFile?,
-        private val buffer: MappedByteBuffer,
+    private class ChannelByteSource private constructor(
+        private val channel: FileChannel,
+        private val closeTarget: AutoCloseable?,
         override val size: Int,
         private val deleteOnClose: File?,
+        private val headerCache: ByteArray,
     ) : ByteSource {
-        override fun get(pos: Int): Byte = buffer.get(pos)
+        override fun get(pos: Int): Byte {
+            if (pos in 0 until headerCache.size) return headerCache[pos]
+            val single = ByteArray(1)
+            readFullyFromChannel(channel, pos.toLong(), single, 0, 1)
+            return single[0]
+        }
 
         override fun readBytes(pos: Int, dest: ByteArray, destOffset: Int, len: Int) {
             if (len <= 0) return
-            val dup = buffer.duplicate()
-            dup.position(pos)
-            dup.limit(pos + len)
-            dup.get(dest, destOffset, len)
+            if (pos >= 0 && pos + len <= headerCache.size) {
+                System.arraycopy(headerCache, pos, dest, destOffset, len)
+                return
+            }
+            readFullyFromChannel(channel, pos.toLong(), dest, destOffset, len)
         }
 
         override fun copyRange(pos: Int, len: Int): ByteArray {
@@ -465,22 +499,19 @@ object SevenZlafDecoder {
             return out
         }
 
-        override fun openStream(pos: Int, len: Int): InputStream {
-            val dup = buffer.duplicate()
-            dup.position(pos)
-            dup.limit(pos + len)
-            return ByteBufferSliceInputStream(dup)
-        }
+        override fun openStream(pos: Int, len: Int): InputStream =
+            ChannelRangeInputStream(::readBytes, pos, pos + len)
 
         override fun close() {
-            unmapBuffer(buffer)
-            runCatching { raf?.close() }
+            runCatching { closeTarget?.close() }
             if (deleteOnClose != null && !deleteOnClose.delete() && deleteOnClose.exists()) {
                 deleteOnClose.deleteOnExit()
             }
         }
 
         companion object {
+            private const val HEADER_CACHE_BYTES = 4096
+
             fun open(file: File, deleteOnClose: Boolean = false): ByteSource {
                 if (!file.isFile) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
                 val len = file.length()
@@ -495,30 +526,44 @@ object SevenZlafDecoder {
                 }
                 val raf = RandomAccessFile(file, "r")
                 try {
-                    val mapped = raf.channel.map(FileChannel.MapMode.READ_ONLY, 0L, len)
-                    return MappedFileByteSource(raf, mapped, len.toInt(), if (deleteOnClose) file else null)
+                    val headerLen = minOf(len.toInt(), HEADER_CACHE_BYTES)
+                    val header = ByteArray(headerLen)
+                    readFullyFromChannel(raf.channel, 0L, header, 0, headerLen)
+                    return ChannelByteSource(raf.channel, raf, len.toInt(), if (deleteOnClose) file else null, header)
                 } catch (t: Throwable) {
                     runCatching { raf.close() }
                     if (deleteOnClose) file.delete()
-                    if (t is OutOfMemoryError || (t is IOException && t.message?.contains("Map failed", ignoreCase = true) == true)) {
-                        throw DecodeOutOfMemory()
-                    }
+                    if (t is OutOfMemoryError) throw DecodeOutOfMemory()
                     throw t
                 }
             }
 
             /**
-             * Maps a caller-owned seekable [FileDescriptor] directly read-only without copying the file
-             * and without closing [fd] when closed.
+             * Wraps a caller-provided seekable [FileChannel] using positional reads with zero `mmap`.
+             * Closes [closeTarget] (when non-null) once reading completes.
              */
-            fun openDescriptor(fd: FileDescriptor, length: Long): ByteSource {
+            fun openChannel(
+                channel: FileChannel,
+                length: Long,
+                closeTarget: AutoCloseable? = null,
+            ): ByteSource {
                 if (length < 0L) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
                 if (length > Int.MAX_VALUE.toLong()) throw DecodeOutOfMemory()
-                if (length == 0L) return ArrayByteSource(ByteArray(0))
-                val fis = FileInputStream(fd)
-                val mapped = fis.channel.map(FileChannel.MapMode.READ_ONLY, 0L, length)
-                return MappedFileByteSource(raf = null, buffer = mapped, size = length.toInt(), deleteOnClose = null)
+                if (length == 0L) {
+                    runCatching { closeTarget?.close() }
+                    return ArrayByteSource(ByteArray(0))
+                }
+                val headerLen = minOf(length.toInt(), HEADER_CACHE_BYTES)
+                val header = ByteArray(headerLen)
+                readFullyFromChannel(channel, 0L, header, 0, headerLen)
+                return ChannelByteSource(channel, closeTarget, length.toInt(), deleteOnClose = null, headerCache = header)
             }
+
+            /**
+             * Reads a caller-owned seekable [FileDescriptor] using positional reads without closing [fd].
+             */
+            fun openDescriptor(fd: FileDescriptor, length: Long): ByteSource =
+                openChannel(FileInputStream(fd).channel, length, closeTarget = null)
         }
     }
 
@@ -561,21 +606,28 @@ object SevenZlafDecoder {
         private val longs: LongArray? = null,
         private val ints: IntArray? = null,
         private val raf: RandomAccessFile? = null,
+        private val channel: FileChannel? = null,
         private val tempFile: File? = null,
-        private val rawSegments: Array<MappedByteBuffer>? = null,
-        private val intSegments: Array<IntBuffer>? = null,
-        private val longSegments: Array<LongBuffer>? = null,
+        private val compact: Boolean = false,
     ) : AutoCloseable {
+        private val elemBytes: Long = if (compact) 4L else 8L
+        private val ioScratch = ThreadLocal.withInitial {
+            ByteBuffer.allocate(IO_CHUNK_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        }
+        private val scalarScratch = ThreadLocal.withInitial {
+            ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+        }
+
         operator fun get(index: Int): Long {
             if (ints != null) return ints[index].toLong()
             if (longs != null) return longs[index]
-            val seg = index ushr SEGMENT_SHIFT
-            val off = index and SEGMENT_MASK
-            return if (intSegments != null) {
-                intSegments[seg].get(off).toLong()
-            } else {
-                longSegments!![seg].get(off)
-            }
+            val bb = scalarScratch.get()!!
+            bb.clear()
+            val byteLen = if (compact) 4 else 8
+            bb.limit(byteLen)
+            readFullyFromChannel(channel!!, index.toLong() * elemBytes, bb)
+            bb.flip()
+            return if (compact) bb.int.toLong() else bb.long
         }
 
         operator fun set(index: Int, value: Long) {
@@ -587,13 +639,15 @@ object SevenZlafDecoder {
                 longs[index] = value
                 return
             }
-            val seg = index ushr SEGMENT_SHIFT
-            val off = index and SEGMENT_MASK
-            if (intSegments != null) {
-                intSegments[seg].put(off, Math.toIntExact(value))
+            val bb = scalarScratch.get()!!
+            bb.clear()
+            if (compact) {
+                bb.putInt(Math.toIntExact(value))
             } else {
-                longSegments!![seg].put(off, value)
+                bb.putLong(value)
             }
+            bb.flip()
+            writeFullyToChannel(channel!!, index.toLong() * elemBytes, bb)
         }
 
         fun putInts(startIndex: Int, src: IntArray, count: Int) {
@@ -606,21 +660,22 @@ object SevenZlafDecoder {
                 for (i in 0 until count) longs[startIndex + i] = src[i].toLong()
                 return
             }
-            var remaining = count
+            val ch = channel!!
+            val bb = ioScratch.get()!!
             var srcOff = 0
             var dstIdx = startIndex
+            var remaining = count
+            val maxElems = if (compact) IO_CHUNK_INTS else IO_CHUNK_LONGS
             while (remaining > 0) {
-                val seg = dstIdx ushr SEGMENT_SHIFT
-                val off = dstIdx and SEGMENT_MASK
-                val take = minOf(remaining, SEGMENT_SIZE - off)
-                if (intSegments != null) {
-                    val dup = intSegments[seg].duplicate()
-                    dup.position(off)
-                    dup.put(src, srcOff, take)
+                val take = minOf(remaining, maxElems)
+                bb.clear()
+                if (compact) {
+                    for (i in 0 until take) bb.putInt(src[srcOff + i])
                 } else {
-                    val lSeg = longSegments!![seg]
-                    for (i in 0 until take) lSeg.put(off + i, src[srcOff + i].toLong())
+                    for (i in 0 until take) bb.putLong(src[srcOff + i].toLong())
                 }
+                bb.flip()
+                writeFullyToChannel(ch, dstIdx.toLong() * elemBytes, bb)
                 srcOff += take
                 dstIdx += take
                 remaining -= take
@@ -637,28 +692,29 @@ object SevenZlafDecoder {
                 for (i in 0 until count) ints[startIndex + i] = Math.toIntExact(src[i])
                 return
             }
-            var remaining = count
+            val ch = channel!!
+            val bb = ioScratch.get()!!
             var srcOff = 0
             var dstIdx = startIndex
+            var remaining = count
+            val maxElems = if (compact) IO_CHUNK_INTS else IO_CHUNK_LONGS
             while (remaining > 0) {
-                val seg = dstIdx ushr SEGMENT_SHIFT
-                val off = dstIdx and SEGMENT_MASK
-                val take = minOf(remaining, SEGMENT_SIZE - off)
-                if (longSegments != null) {
-                    val dup = longSegments[seg].duplicate()
-                    dup.position(off)
-                    dup.put(src, srcOff, take)
+                val take = minOf(remaining, maxElems)
+                bb.clear()
+                if (compact) {
+                    for (i in 0 until take) bb.putInt(Math.toIntExact(src[srcOff + i]))
                 } else {
-                    val iSeg = intSegments!![seg]
-                    for (i in 0 until take) iSeg.put(off + i, Math.toIntExact(src[srcOff + i]))
+                    for (i in 0 until take) bb.putLong(src[srcOff + i])
                 }
+                bb.flip()
+                writeFullyToChannel(ch, dstIdx.toLong() * elemBytes, bb)
                 srcOff += take
                 dstIdx += take
                 remaining -= take
             }
         }
 
-        fun getToLongs(startIndex: Int, dest: LongArray, count: Int, intScratch: IntArray?) {
+        fun getToLongs(startIndex: Int, dest: LongArray, count: Int, @Suppress("UNUSED_PARAMETER") intScratch: IntArray?) {
             if (count <= 0) return
             if (ints != null) {
                 for (i in 0 until count) dest[i] = ints[startIndex + i].toLong()
@@ -668,25 +724,22 @@ object SevenZlafDecoder {
                 longs.copyInto(dest, 0, startIndex, startIndex + count)
                 return
             }
-            var remaining = count
+            val ch = channel!!
+            val bb = ioScratch.get()!!
             var dstOff = 0
             var srcIdx = startIndex
+            var remaining = count
+            val maxElems = if (compact) IO_CHUNK_INTS else IO_CHUNK_LONGS
             while (remaining > 0) {
-                val seg = srcIdx ushr SEGMENT_SHIFT
-                val off = srcIdx and SEGMENT_MASK
-                val take = minOf(remaining, SEGMENT_SIZE - off)
-                if (intSegments != null && intScratch != null && intScratch.size >= take) {
-                    val dup = intSegments[seg].duplicate()
-                    dup.position(off)
-                    dup.get(intScratch, 0, take)
-                    for (i in 0 until take) dest[dstOff + i] = intScratch[i].toLong()
-                } else if (longSegments != null) {
-                    val dup = longSegments[seg].duplicate()
-                    dup.position(off)
-                    dup.get(dest, dstOff, take)
+                val take = minOf(remaining, maxElems)
+                bb.clear()
+                bb.limit(take * elemBytes.toInt())
+                readFullyFromChannel(ch, srcIdx.toLong() * elemBytes, bb)
+                bb.flip()
+                if (compact) {
+                    for (i in 0 until take) dest[dstOff + i] = bb.int.toLong()
                 } else {
-                    val iSeg = intSegments!![seg]
-                    for (i in 0 until take) dest[dstOff + i] = iSeg.get(off + i).toLong()
+                    for (i in 0 until take) dest[dstOff + i] = bb.long
                 }
                 dstOff += take
                 srcIdx += take
@@ -695,7 +748,7 @@ object SevenZlafDecoder {
         }
 
         override fun close() {
-            rawSegments?.forEach(::unmapBuffer)
+            runCatching { raf?.setLength(0L) }
             runCatching { raf?.close() }
             if (tempFile != null && !tempFile.delete() && tempFile.exists()) {
                 tempFile.deleteOnExit()
@@ -703,68 +756,41 @@ object SevenZlafDecoder {
         }
 
         companion object {
-            private const val SEGMENT_SHIFT = 26
-            private const val SEGMENT_SIZE = 1 shl SEGMENT_SHIFT
-            private const val SEGMENT_MASK = SEGMENT_SIZE - 1
+            private const val IO_CHUNK_BYTES = 64 * 1024
+            private const val IO_CHUNK_INTS = IO_CHUNK_BYTES / 4
+            private const val IO_CHUNK_LONGS = IO_CHUNK_BYTES / 8
 
             fun allocate(count: Int, compact: Boolean, cacheDir: File?): ResidueBuffer {
                 if (count < 0) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
                 if (count == 0) {
-                    return if (compact) ResidueBuffer(ints = IntArray(0)) else ResidueBuffer(longs = LongArray(0))
+                    return if (compact) ResidueBuffer(ints = IntArray(0), compact = true) else ResidueBuffer(longs = LongArray(0), compact = false)
                 }
                 if (cacheDir == null) {
                     return if (compact) {
-                        ResidueBuffer(ints = IntArray(count))
+                        ResidueBuffer(ints = IntArray(count), compact = true)
                     } else {
-                        ResidueBuffer(longs = LongArray(count))
+                        ResidueBuffer(longs = LongArray(count), compact = false)
                     }
                 }
                 val elemBytes = if (compact) 4L else 8L
                 val totalBytes = count.toLong() * elemBytes
                 val tempFile = File.createTempFile("zlaf-res-", ".tmp", cacheDir)
                 var raf: RandomAccessFile? = null
-                val mappedList = ArrayList<MappedByteBuffer>()
                 try {
                     raf = RandomAccessFile(tempFile, "rw")
                     raf.setLength(totalBytes)
-                    val channel = raf.channel
-                    val segCount = ((count - 1) ushr SEGMENT_SHIFT) + 1
-                    val rawSegments = Array(segCount) { s ->
-                        val segStartElem = s.toLong() shl SEGMENT_SHIFT
-                        val segElems = minOf(SEGMENT_SIZE.toLong(), count.toLong() - segStartElem)
-                        val mapped = channel.map(
-                            FileChannel.MapMode.READ_WRITE,
-                            segStartElem * elemBytes,
-                            segElems * elemBytes,
-                        )
-                        mapped.order(ByteOrder.LITTLE_ENDIAN)
-                        mappedList += mapped
-                        mapped
-                    }
-                    return if (compact) {
-                        ResidueBuffer(
-                            raf = raf,
-                            tempFile = tempFile,
-                            rawSegments = rawSegments,
-                            intSegments = Array(segCount) { rawSegments[it].asIntBuffer() },
-                        )
-                    } else {
-                        ResidueBuffer(
-                            raf = raf,
-                            tempFile = tempFile,
-                            rawSegments = rawSegments,
-                            longSegments = Array(segCount) { rawSegments[it].asLongBuffer() },
-                        )
-                    }
+                    return ResidueBuffer(
+                        raf = raf,
+                        channel = raf.channel,
+                        tempFile = tempFile,
+                        compact = compact,
+                    )
                 } catch (t: Throwable) {
-                    mappedList.forEach(::unmapBuffer)
+                    runCatching { raf?.setLength(0L) }
                     runCatching { raf?.close() }
                     tempFile.delete()
                     if (t is OutOfMemoryError ||
-                        (t is IOException && (
-                            t.message?.contains("Map failed", ignoreCase = true) == true ||
-                                t.message?.contains("No space", ignoreCase = true) == true
-                            ))
+                        (t is IOException && t.message?.contains("No space", ignoreCase = true) == true)
                     ) {
                         throw DecodeOutOfMemory()
                     }
@@ -813,8 +839,43 @@ object SevenZlafDecoder {
                 cacheDir = cacheDir,
             )
         }
-        val source = MappedFileByteSource.open(inputFile, deleteOnClose = false)
+        val source = ChannelByteSource.open(inputFile, deleteOnClose = false)
         return decodeSource(source, cancelled, cacheDir, progressive = progressive, closeSourceOnExit = true)
+    }
+
+    fun decodeChannel(
+        channel: FileChannel,
+        length: Long,
+        cancelled: AtomicBoolean = AtomicBoolean(false),
+        cacheDir: File? = null,
+        progressive: Boolean = false,
+        trackIndex: Int = -1,
+        closeOnExit: AutoCloseable? = null,
+        containerUriKey: String? = null,
+        includeArtwork: Boolean = true,
+    ): DecodedAudio {
+        var transferred = false
+        try {
+            if (AlbumManifestParser.isV6Channel(channel)) {
+                val effectiveLen = if (length > 0L) length else channel.size()
+                return decodeV6TrackChannel(
+                    channel = channel,
+                    fileSize = effectiveLen,
+                    trackIndex = trackIndex,
+                    cancelled = cancelled,
+                    cacheDir = cacheDir,
+                    containerUriKey = containerUriKey,
+                    includeArtwork = includeArtwork,
+                )
+            }
+            val source = ChannelByteSource.openChannel(channel, length, closeTarget = closeOnExit)
+            transferred = true
+            return decodeSource(source, cancelled, cacheDir, progressive = progressive, closeSourceOnExit = true)
+        } finally {
+            if (!transferred) {
+                runCatching { closeOnExit?.close() }
+            }
+        }
     }
 
     fun decodeFileDescriptor(
@@ -834,7 +895,7 @@ object SevenZlafDecoder {
                 cacheDir = cacheDir,
             )
         }
-        val source = MappedFileByteSource.openDescriptor(fd, length)
+        val source = ChannelByteSource.openDescriptor(fd, length)
         return decodeSource(source, cancelled, cacheDir, progressive = progressive, closeSourceOnExit = true)
     }
 
@@ -845,6 +906,7 @@ object SevenZlafDecoder {
         cacheDir: File? = inputFile.parentFile,
         verifyChunkCrcs: Boolean = true,
         containerUriKey: String? = null,
+        includeArtwork: Boolean = true,
     ): DecodedAudio =
         RandomAccessFile(inputFile, "r").use { raf ->
             decodeV6TrackChannel(
@@ -855,6 +917,7 @@ object SevenZlafDecoder {
                 cacheDir = cacheDir,
                 verifyChunkCrcs = verifyChunkCrcs,
                 containerUriKey = containerUriKey ?: inputFile.absolutePath,
+                includeArtwork = includeArtwork,
             )
         }
 
@@ -866,6 +929,7 @@ object SevenZlafDecoder {
         cacheDir: File? = null,
         verifyChunkCrcs: Boolean = true,
         containerUriKey: String? = null,
+        includeArtwork: Boolean = true,
     ): DecodedAudio {
         val channel = FileInputStream(fd).channel
         val effectiveLen = if (length > 0L) length else channel.size()
@@ -877,6 +941,7 @@ object SevenZlafDecoder {
             cacheDir = cacheDir,
             verifyChunkCrcs = verifyChunkCrcs,
             containerUriKey = containerUriKey,
+            includeArtwork = includeArtwork,
         )
     }
 
@@ -888,6 +953,7 @@ object SevenZlafDecoder {
         cacheDir: File? = null,
         verifyChunkCrcs: Boolean = true,
         containerUriKey: String? = null,
+        includeArtwork: Boolean = true,
     ): DecodedAudio {
         if (cancelled.get()) throw DecodeCancelled()
         val parsed = AlbumManifestParser.parseChannel(channel, fileSize, verifyAllChunkCrcs = false)
@@ -899,6 +965,7 @@ object SevenZlafDecoder {
             cacheDir = cacheDir,
             verifyChunkCrcs = verifyChunkCrcs,
             containerUriKey = containerUriKey,
+            includeArtwork = includeArtwork,
         )
     }
 
@@ -909,7 +976,8 @@ object SevenZlafDecoder {
         cancelled: AtomicBoolean,
         cacheDir: File?,
         verifyChunkCrcs: Boolean,
-        containerUriKey: String?,
+        @Suppress("UNUSED_PARAMETER") containerUriKey: String?,
+        includeArtwork: Boolean,
     ): DecodedAudio {
         val manifest = parsed.manifest
         val tracks = manifest.tracks
@@ -931,16 +999,13 @@ object SevenZlafDecoder {
         val frameSize = ch * sw
 
         val artBlob = manifest.primaryArtwork(track.artId)
-        val artBytes = if (artBlob != null) {
-            val cached = if (containerUriKey != null) getCachedArtworkBitmap(containerUriKey, artBlob.id) else null
+        val artBytes = if (includeArtwork && artBlob != null) {
             val raw = AlbumManifestParser.readArtworkBytes(channel, parsed.header, artBlob)
-            if (cached == null && containerUriKey != null && raw.isNotEmpty()) {
-                runCatching {
-                    val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
-                    if (bmp != null) putCachedArtworkBitmap(containerUriKey, artBlob.id, bmp)
-                }
+            if (is7zartMagic(raw)) {
+                runCatching { ArtworkDecoder.decompressArtwork(raw) }.getOrNull()
+            } else {
+                raw
             }
-            raw
         } else {
             null
         }
@@ -997,6 +1062,8 @@ object SevenZlafDecoder {
                 var writtenFrames = 0
                 var chunkIdx = track.firstChunkIndex
                 var skipInChunk = track.chunkSampleOffset
+                var pcmScratch = ByteArray(0)
+                var copyBuf: ByteArray? = null
 
                 while (writtenFrames < totalFrames) {
                     if (cancelled.get()) throw DecodeCancelled()
@@ -1042,17 +1109,17 @@ object SevenZlafDecoder {
                             if (v5.pcmFile != null) {
                                 RandomAccessFile(v5.pcmFile, "r").use { v5Raf ->
                                     v5Raf.seek(byteStart)
-                                    val copyBuf = ByteArray(65536)
+                                    val v5CopyBuf = copyBuf ?: ByteArray(65536).also { copyBuf = it }
                                     var left = byteCount
                                     var dstOffset = writtenFrames * frameSize
                                     while (left > 0L) {
                                         if (cancelled.get()) throw DecodeCancelled()
-                                        val want = minOf(copyBuf.size.toLong(), left).toInt()
-                                        v5Raf.readFully(copyBuf, 0, want)
+                                        val want = minOf(v5CopyBuf.size.toLong(), left).toInt()
+                                        v5Raf.readFully(v5CopyBuf, 0, want)
                                         if (fileOut != null) {
-                                            fileOut.write(copyBuf, 0, want)
+                                            fileOut.write(v5CopyBuf, 0, want)
                                         } else {
-                                            System.arraycopy(copyBuf, 0, memOut!!, dstOffset, want)
+                                            System.arraycopy(v5CopyBuf, 0, memOut!!, dstOffset, want)
                                             dstOffset += want
                                         }
                                         left -= want.toLong()
@@ -1100,9 +1167,12 @@ object SevenZlafDecoder {
                             Array(ch) { c -> decodedChunk.channels[c].copyOfRange(skipFrames, skipFrames + takeFrames) }
                         }
                         if (fileOut != null) {
-                            val pcmBuf = ByteArray(takeFrames * frameSize)
-                            PcmCodec.writeInterleavedPcm(chunkChannels, takeFrames, sw, pcmBuf, 0)
-                            fileOut.write(pcmBuf)
+                            val neededBytes = takeFrames * frameSize
+                            if (pcmScratch.size < neededBytes) {
+                                pcmScratch = ByteArray(neededBytes)
+                            }
+                            PcmCodec.writeInterleavedPcm(chunkChannels, takeFrames, sw, pcmScratch, 0)
+                            fileOut.write(pcmScratch, 0, neededBytes)
                         } else {
                             PcmCodec.writeInterleavedPcm(chunkChannels, takeFrames, sw, memOut!!, writtenFrames)
                         }
@@ -1129,6 +1199,14 @@ object SevenZlafDecoder {
             }
         }
     }
+
+    private fun is7zartMagic(data: ByteArray): Boolean =
+        data.size >= 5 &&
+            data[0] == 0x37.toByte() &&
+            data[1] == 0x5A.toByte() &&
+            data[2] == 0x41.toByte() &&
+            data[3] == 0x52.toByte() &&
+            data[4] == 0x54.toByte()
 
     private fun isV5TrackFrameMagic(data: ByteArray): Boolean =
         data.size >= 6 &&
@@ -1304,7 +1382,7 @@ object SevenZlafDecoder {
                                 }
                                 diskOut.flush()
                             }
-                            return MappedFileByteSource.open(tempFile, deleteOnClose = true)
+                            return ChannelByteSource.open(tempFile, deleteOnClose = true)
                         } catch (t: Throwable) {
                             tempFile.delete()
                             throw t
@@ -1333,7 +1411,7 @@ object SevenZlafDecoder {
                     output.flush()
                 }
             }
-            return MappedFileByteSource.open(tempFile, deleteOnClose = true)
+            return ChannelByteSource.open(tempFile, deleteOnClose = true)
         } catch (t: Throwable) {
             tempFile.delete()
             throw t
@@ -1354,6 +1432,7 @@ object SevenZlafDecoder {
         try {
             var planePos = startOffset
             val ioBuf = ByteArray(64 * 1024)
+            val chunkLongs = LongArray(8192)
             val maxPlaneBytes = totalElements.toLong() + 4096L
             for (plane in 0 until planeCount) {
                 if (planePos + 4 > endOffset) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
@@ -1370,20 +1449,40 @@ object SevenZlafDecoder {
                             if (count < 0) break
                             totalRead += count
                             if (totalRead > maxPlaneBytes) throw DecodeOutOfMemory()
-                            val lim = minOf(count, totalElements - elemIdx)
-                            for (i in 0 until lim) {
-                                val z = (ioBuf[i].toLong() and 0xffL) shl shift
-                                zigzag[elemIdx] = zigzag[elemIdx] or z
-                                elemIdx++
+                            var consumed = 0
+                            val totalTake = minOf(count, totalElements - elemIdx)
+                            while (consumed < totalTake) {
+                                val chunk = minOf(chunkLongs.size, totalTake - consumed)
+                                if (plane == 0) {
+                                    for (i in 0 until chunk) {
+                                        chunkLongs[i] = (ioBuf[consumed + i].toLong() and 0xffL)
+                                    }
+                                } else {
+                                    zigzag.getToLongs(elemIdx, chunkLongs, chunk, null)
+                                    for (i in 0 until chunk) {
+                                        chunkLongs[i] = chunkLongs[i] or ((ioBuf[consumed + i].toLong() and 0xffL) shl shift)
+                                    }
+                                }
+                                zigzag.putLongs(elemIdx, chunkLongs, chunk)
+                                elemIdx += chunk
+                                consumed += chunk
                             }
                         }
                     }
                 }
                 planePos += planeLength
             }
-            for (i in 0 until totalElements) {
-                val value = zigzag[i]
-                zigzag[i] = (value ushr 1) xor -(value and 1L)
+            var idx = 0
+            while (idx < totalElements) {
+                check(cancelled)
+                val chunk = minOf(chunkLongs.size, totalElements - idx)
+                zigzag.getToLongs(idx, chunkLongs, chunk, null)
+                for (i in 0 until chunk) {
+                    val value = chunkLongs[i]
+                    chunkLongs[i] = (value ushr 1) xor -(value and 1L)
+                }
+                zigzag.putLongs(idx, chunkLongs, chunk)
+                idx += chunk
             }
             succeeded = true
             return zigzag
@@ -1571,16 +1670,18 @@ object SevenZlafDecoder {
                 val residualScratch = LongArray(blockSize)
                 val revCoeffScratch = IntArray(maxOrder)
                 val historyScratch = LongArray(maxOrder + blockSize)
+                val blockInterleavedScratch = LongArray(blockSize * ch)
                 for (b in 0 until blockCount) {
                     check(cancelled)
                     val len = if (b < fullBlocks) blockSize else tail
                     val baseFrame = b * blockSize
+                    zigzag.getToLongs(baseFrame * ch, blockInterleavedScratch, len * ch, null)
                     for (c in 0 until ch) {
                         val idx = b * ch + c
                         val ord = orders[idx]
                         if (ord > len) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
                         for (t in 0 until len) {
-                            residualScratch[t] = zigzag[(baseFrame + t) * ch + c]
+                            residualScratch[t] = blockInterleavedScratch[t * ch + c]
                         }
                         LpcDecoder.decodeLpcInto(
                             residual = residualScratch,

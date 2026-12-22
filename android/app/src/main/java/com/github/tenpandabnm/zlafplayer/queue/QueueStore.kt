@@ -24,6 +24,8 @@ data class QueueItem(
     val albumTotalSamples: Long = 0L,
     val albumTitle: String? = null,
     val trackArtist: String? = null,
+    val sampleRate: Int = 0,
+    val durationFrames: Long = 0L,
 ) {
     val isVirtualAlbumTrack: Boolean get() = trackIndex != null && containerUri != null
 
@@ -52,6 +54,8 @@ data class ExpandedTrackRecord(
     val albumTotalSamples: Long,
     val albumTitle: String?,
     val trackArtist: String?,
+    val sampleRate: Int = 0,
+    val durationFrames: Long = 0L,
 )
 
 object AlbumQueueExpander {
@@ -90,6 +94,8 @@ object AlbumQueueExpander {
                 albumTotalSamples = totalSamples,
                 albumTitle = albumMeta.album,
                 trackArtist = track.artist ?: albumMeta.albumArtist,
+                sampleRate = manifest.audio.sampleRate,
+                durationFrames = (track.endSample - track.startSample).coerceAtLeast(0L),
             )
         }
     }
@@ -127,6 +133,8 @@ object AlbumQueueExpander {
                 albumTotalSamples = rec.albumTotalSamples,
                 albumTitle = rec.albumTitle,
                 trackArtist = rec.trackArtist,
+                sampleRate = rec.sampleRate,
+                durationFrames = rec.durationFrames,
             )
         }
 }
@@ -180,6 +188,8 @@ class QueueStore(context: Context) {
                         val albumTotalSamples = item.optLong("albumTotalSamples", 0L)
                         val albumTitle = item.optNullableString("albumTitle")
                         val trackArtist = item.optNullableString("trackArtist")
+                        val sampleRate = item.optInt("sampleRate", 0).coerceAtLeast(0)
+                        val durationFrames = item.optLong("durationFrames", 0L).coerceAtLeast(0L)
                         add(
                             QueueItem(
                                 uri = uri,
@@ -199,6 +209,8 @@ class QueueStore(context: Context) {
                                 albumTotalSamples = albumTotalSamples,
                                 albumTitle = albumTitle,
                                 trackArtist = trackArtist,
+                                sampleRate = sampleRate,
+                                durationFrames = durationFrames,
                             ),
                         )
                     }
@@ -231,6 +243,8 @@ class QueueStore(context: Context) {
             if (item.albumTotalSamples != 0L) entry.put("albumTotalSamples", item.albumTotalSamples)
             item.albumTitle?.let { entry.put("albumTitle", it) }
             item.trackArtist?.let { entry.put("trackArtist", it) }
+            if (item.sampleRate > 0) entry.put("sampleRate", item.sampleRate)
+            if (item.durationFrames > 0L) entry.put("durationFrames", item.durationFrames)
             array.put(entry)
         }
         prefs.edit()

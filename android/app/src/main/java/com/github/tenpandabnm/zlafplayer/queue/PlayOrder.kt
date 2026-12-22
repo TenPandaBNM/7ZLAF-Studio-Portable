@@ -51,6 +51,51 @@ class PlayOrder(private val random: Random = Random.Default) {
         }
     }
 
+    /** Updates the play-order permutation in place after removing canonical index [removedIndex]. */
+    fun onItemRemoved(removedIndex: Int, newSize: Int) {
+        if (newSize <= 0) {
+            order = IntArray(0)
+            return
+        }
+        val filtered = IntArray(newSize)
+        var out = 0
+        for (idx in order) {
+            if (idx == removedIndex) continue
+            if (out >= newSize) {
+                sync(newSize, -1)
+                return
+            }
+            filtered[out++] = if (idx > removedIndex) idx - 1 else idx
+        }
+        if (out == newSize && isPermutation(filtered)) {
+            order = filtered
+        } else {
+            sync(newSize, -1)
+        }
+    }
+
+    /** Remaps the play-order permutation after moving a canonical queue item from [fromIndex] to [toIndex]. */
+    fun onItemMoved(fromIndex: Int, toIndex: Int, size: Int) {
+        if (size <= 0) {
+            order = IntArray(0)
+            return
+        }
+        if (fromIndex !in 0 until size || toIndex !in 0 until size || fromIndex == toIndex) return
+        if (order.size != size || !isPermutation(order)) {
+            sync(size, toIndex)
+            return
+        }
+        for (i in order.indices) {
+            val v = order[i]
+            order[i] = when {
+                v == fromIndex -> toIndex
+                fromIndex < toIndex && v in (fromIndex + 1)..toIndex -> v - 1
+                toIndex < fromIndex && v in toIndex until fromIndex -> v + 1
+                else -> v
+            }
+        }
+    }
+
     /** Next canonical index for automatic advance, or null at the end of the queue when [wrap] is false. */
     fun next(current: Int, wrap: Boolean): Int? {
         if (order.isEmpty()) return null

@@ -104,6 +104,12 @@ class MainActivity : ComponentActivity() {
                 service.setStateListener { playback = it }
                 service.setQueue(queue.toList())
             }
+            service.onQueueItemEnriched = { idx, updated ->
+                if (idx in queue.indices && queue[idx].uri == updated.uri) {
+                    queue[idx] = updated
+                    queueStore.save(queue.toList())
+                }
+            }
             if (pendingViewItems.isNotEmpty()) {
                 var firstAddedIndex = -1
                 for (item in pendingViewItems) {
@@ -120,6 +126,7 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
+            playerService?.onQueueItemEnriched = null
             playerService?.setStateListener(null)
             playerService = null
         }
@@ -416,6 +423,8 @@ class MainActivity : ComponentActivity() {
                             onOpenFiles = { openFiles.launch(arrayOf("*/*")) },
                             onOpenFolder = { openTree.launch(null) },
                             onClearQueue = { clearQueue() },
+                            onRemoveQueueItem = { removeQueueItem(it) },
+                            onMoveQueueItem = { from, to -> moveQueueItem(from, to) },
                             onPlayPause = { playerService?.togglePlayback() },
                             onPrevious = { playerService?.skipPrevious() },
                             onNext = { playerService?.skipNext() },
@@ -497,6 +506,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        playerService?.onQueueItemEnriched = null
         playerService?.setStateListener(null)
         if (bound) {
             runCatching { unbindService(serviceConnection) }
@@ -562,11 +572,14 @@ class MainActivity : ComponentActivity() {
             return null
         }
         if (uri.scheme == "content") {
-            return contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                if (!AlbumManifestParser.isV6FileDescriptor(pfd.fileDescriptor)) {
-                    null
-                } else {
-                    AlbumManifestParser.parseFileDescriptor(pfd.fileDescriptor, pfd.statSize).manifest
+            return contentResolver.openFileDescriptor(uri, "r")?.let { pfd ->
+                val len = pfd.statSize
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { fis ->
+                    if (!AlbumManifestParser.isV6Channel(fis.channel)) {
+                        null
+                    } else {
+                        AlbumManifestParser.parseChannel(fis.channel, if (len > 0L) len else fis.channel.size()).manifest
+                    }
                 }
             }
         }
@@ -596,6 +609,21 @@ class MainActivity : ComponentActivity() {
         queue.clear()
         queueStore.save(emptyList())
         playerService?.setQueue(emptyList())
+    }
+
+    private fun removeQueueItem(index: Int) {
+        if (index !in queue.indices) return
+        queue.removeAt(index)
+        queueStore.save(queue.toList())
+        playerService?.removeQueueItem(index)
+    }
+
+    private fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        if (fromIndex !in queue.indices || toIndex !in queue.indices || fromIndex == toIndex) return
+        val moved = queue.removeAt(fromIndex)
+        queue.add(toIndex, moved)
+        queueStore.save(queue.toList())
+        playerService?.moveQueueItem(fromIndex, toIndex)
     }
 
     private fun tryPersistReadPermission(uri: Uri): Boolean =
