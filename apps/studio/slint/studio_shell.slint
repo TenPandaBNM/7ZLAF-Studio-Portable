@@ -125,6 +125,91 @@ component TextLink inherits Rectangle {
     ]
 }
 
+// Controlled checkbox that NEVER mutates root.checked on click, preserving one-way
+// bindings when Slint recycles delegates across `for` loops (same-length Settings tabs,
+// Reset all settings, and CD ripper Select all).
+component ControlledCheckBox inherits Rectangle {
+    in property <bool> checked: false;
+    in property <string> text: "";
+    in property <string> subtitle: "";
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    background: transparent;
+    min-height: 22px * Theme.ui-scale;
+    opacity: root.enabled ? 1.0 : 0.55;
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-label: root.text;
+    accessible-action-default => { if (root.enabled) { root.toggled(!root.checked); } }
+
+    HorizontalLayout {
+        padding-top: 2px * Theme.ui-scale;
+        padding-bottom: 2px * Theme.ui-scale;
+        padding-left: 0px;
+        padding-right: 0px;
+        spacing: (root.text != "" || root.subtitle != "") ? 8px * Theme.ui-scale : 0px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            padding: 0px;
+            Rectangle {
+                width: 18px * Theme.ui-scale;
+                height: 18px * Theme.ui-scale;
+                border-radius: 3px * Theme.ui-scale;
+                background: root.checked ? Theme.accent-button-face : Theme.input-bg;
+                border-width: 1px;
+                border-color: root.checked ? Theme.accent : Theme.steel-border;
+                if root.checked: Text {
+                    text: "✓";
+                    color: Theme.accent-button-fg;
+                    font-size: 12px * Theme.ui-scale;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    width: parent.width;
+                    height: parent.height;
+                }
+            }
+        }
+
+        if root.text != "" || root.subtitle != "": VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 1px * Theme.ui-scale;
+            padding: 0px;
+            alignment: center;
+            if root.text != "": Text {
+                text: root.text;
+                color: Theme.text-primary;
+                font-size: 12px * Theme.ui-scale;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            if root.subtitle != "": Text {
+                text: root.subtitle;
+                color: Theme.text-muted;
+                font-size: 11px * Theme.ui-scale;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if (root.enabled) {
+                root.toggled(!root.checked);
+            }
+        }
+    }
+}
+
 component SidebarNav inherits Rectangle {
     in property <image> icon;
     in property <string> label;
@@ -1268,6 +1353,7 @@ export component StudioShell inherits Window {
     in-out property <string> batch-output-folder: "";
     in-out property <bool> batch-include-subfolders: true;
     in-out property <bool> batch-pack-single-album: false;
+    in-out property <bool> batch-override-tags-enabled: false;
     in-out property <string> meta-source-path: "";
     in-out property <string> meta-output-path: "";
     in-out property <string> meta-artwork-path: "";
@@ -1410,6 +1496,7 @@ export component StudioShell inherits Window {
     callback request-browse-batch-input();
     callback request-browse-batch-output();
     callback request-start-batch-encode();
+    callback batch-options-changed();
     callback request-browse-meta-source();
     callback request-load-metadata();
     callback request-browse-meta-output();
@@ -2501,11 +2588,12 @@ export component StudioShell inherits Window {
                                                 Rectangle {
                                                     width: 38px * Theme.ui-scale;
                                                     background: transparent;
-                                                    CheckBox {
+                                                    ControlledCheckBox {
                                                         x: 0px;
+                                                        y: (parent.height - self.height) / 2;
                                                         checked: track.rip;
                                                         enabled: track.audio && !root.cd-rip-busy;
-                                                        toggled => { root.request-cd-rip-toggle(index); }
+                                                        toggled(next) => { root.request-cd-rip-toggle(index); }
                                                     }
                                                 }
                                                 Text { text: track.track-label; width: 48px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
@@ -2729,25 +2817,35 @@ export component StudioShell inherits Window {
                                 }
                             }
                             CompactPathRow {
-                                label: "Output folder";
+                                label: root.batch-pack-single-album ? "Album output folder" : "Output folder";
                                 value <=> root.batch-output-folder;
                                 placeholder: "Destination folder";
                                 enabled: !root.encode-busy;
                                 browse => { root.request-browse-batch-output(); }
                             }
-                            HorizontalBox {
+                            VerticalBox {
                                 padding: 0px;
-                                spacing: 18px * Theme.ui-scale;
-                                alignment: start;
-                                CheckBox { text: "Include subfolders"; checked <=> root.batch-include-subfolders; enabled: !root.encode-busy; }
-                                CheckBox { text: "Pack into single-file Album .7ZLAF"; checked <=> root.batch-pack-single-album; enabled: !root.encode-busy; }
+                                spacing: 4px * Theme.ui-scale;
+                                HorizontalBox {
+                                    padding: 0px;
+                                    spacing: 18px * Theme.ui-scale;
+                                    alignment: start;
+                                    CheckBox { text: "Include subfolders"; checked <=> root.batch-include-subfolders; enabled: !root.encode-busy; toggled => { root.batch-options-changed(); } }
+                                    CheckBox { text: "Pack into single-file Album .7ZLAF"; checked <=> root.batch-pack-single-album; enabled: !root.encode-busy; toggled => { root.batch-options-changed(); } }
+                                }
+                                CheckBox {
+                                    text: "Override source Artist / Album / Year tags";
+                                    checked <=> root.batch-override-tags-enabled;
+                                    enabled: !root.encode-busy;
+                                    toggled => { root.batch-options-changed(); }
+                                }
                             }
                             HorizontalBox {
                                 spacing: 6px * Theme.ui-scale;
                                 Text { text: "Artist / Album / Year override"; min-width: 170px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
-                                LineEdit { text <=> root.batch-artist; placeholder-text: "Artist"; enabled: !root.encode-busy; horizontal-stretch: 2; height: Theme.input-height * Theme.ui-scale; }
-                                LineEdit { text <=> root.batch-album; placeholder-text: "Album"; enabled: !root.encode-busy; horizontal-stretch: 2; height: Theme.input-height * Theme.ui-scale; }
-                                LineEdit { text <=> root.batch-year; placeholder-text: "Year"; enabled: !root.encode-busy; horizontal-stretch: 1; height: Theme.input-height * Theme.ui-scale; }
+                                LineEdit { text <=> root.batch-artist; placeholder-text: "Artist"; enabled: !root.encode-busy && root.batch-override-tags-enabled; horizontal-stretch: 2; height: Theme.input-height * Theme.ui-scale; }
+                                LineEdit { text <=> root.batch-album; placeholder-text: "Album"; enabled: !root.encode-busy && root.batch-override-tags-enabled; horizontal-stretch: 2; height: Theme.input-height * Theme.ui-scale; }
+                                LineEdit { text <=> root.batch-year; placeholder-text: "Year"; enabled: !root.encode-busy && root.batch-override-tags-enabled; horizontal-stretch: 1; height: Theme.input-height * Theme.ui-scale; }
                             }
                             CompactPathRow {
                                 label: "Album artwork (optional)";
@@ -2757,7 +2855,11 @@ export component StudioShell inherits Window {
                                 browse => { root.request-browse-batch-artwork(); }
                             }
                             Text {
-                                text: root.batch-lookup-status != "" ? root.batch-lookup-status : "Nonempty override fields replace source tags; per-track titles are kept.";
+                                text: root.batch-lookup-status != ""
+                                    ? root.batch-lookup-status
+                                    : (root.batch-override-tags-enabled
+                                        ? "Artist / Album / Year overrides are active and will replace source tags (per-track titles are kept)."
+                                        : "Source Artist / Album / Year tags are preserved (tick Override source Artist / Album / Year tags to replace them).");
                                 color: Theme.text-muted;
                                 font-size: 11px * Theme.ui-scale;
                                 wrap: word-wrap;
@@ -2770,7 +2872,7 @@ export component StudioShell inherits Window {
                             HorizontalBox {
                                 spacing: 8px * Theme.ui-scale;
                                 alignment: start;
-                                Button { text: "Start conversion"; enabled: !root.encode-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-start-batch-encode(); } }
+                                Button { text: root.batch-pack-single-album ? "Pack single-file Album .7ZLAF" : "Start conversion"; enabled: !root.encode-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-start-batch-encode(); } }
                                 Button { text: "Cancel operation"; enabled: root.encode-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-cancel-encode(); } }
                                 Button { text: "Album Pack / Unpack Wizard..."; enabled: !root.encode-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-open-album-tools(0); } }
                             }
@@ -3630,11 +3732,12 @@ export component StudioShell inherits Window {
                                     }
 
                                     if root.settings-category-index >= 1 && root.settings-category-index <= 6: VerticalBox {
-                                        spacing: 4px;
-                                        for toggle in root.category-toggles: CheckBox {
+                                        spacing: 6px * Theme.ui-scale;
+                                        for toggle in root.category-toggles: ControlledCheckBox {
                                             text: toggle.label;
+                                            subtitle: toggle.tooltip;
                                             checked: toggle.checked;
-                                            toggled => { root.setting-toggled(toggle.key, self.checked); }
+                                            toggled(next) => { root.setting-toggled(toggle.key, next); }
                                         }
                                     }
 
