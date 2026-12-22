@@ -1059,6 +1059,33 @@ bool test_v6_virtual_queue_and_markers() {
     REQUIRE_TRUE(!art0.empty() && &art0 == &art1 && shared_handle->cached_artwork_count() == 1,
                  "ContainerHandle cover-art cache should extract once and return shared reference");
 
+    /* Verify ContainerHandle::chunks populated and exact per-track chunk byte accounting */
+    REQUIRE_TRUE(!shared_handle->chunks.empty(),
+                 "ContainerHandle::chunks must be populated by zlaf_album_get_chunks_file");
+    const uint64_t total_container_audio =
+        (shared_handle->probe.chunk_table_offset > shared_handle->probe.audio_section_offset)
+            ? (shared_handle->probe.chunk_table_offset - shared_handle->probe.audio_section_offset)
+            : 0;
+    uint64_t sum_track_audio = 0;
+    for (uint32_t ti = 0; ti < static_cast<uint32_t>(shared_handle->tracks.size()); ++ti) {
+        const TrackMetadataInfo tm = build_container_track_metadata(*shared_handle, ti, false);
+        sum_track_audio += tm.compressed_audio_bytes;
+        const std::string codec_line = format_track_codec_line(tm, true);
+        const std::string metrics_line = format_track_size_metrics(tm);
+        REQUIRE_TRUE(codec_line.find("7ZLAF v6") != std::string::npos &&
+                         codec_line.find("ZCK v6") != std::string::npos &&
+                         codec_line.find("Album ") != std::string::npos &&
+                         codec_line.find("Album Container") == std::string::npos,
+                     "format_track_codec_line missing v6 chunk provenance tokens");
+        REQUIRE_TRUE(metrics_line.find("Audio:") != std::string::npos &&
+                         metrics_line.find("\xE2\x86\x92") != std::string::npos &&
+                         metrics_line.find("Art [") != std::string::npos &&
+                         metrics_line.find("kbps") != std::string::npos,
+                     "format_track_size_metrics missing required audio/art/kbps readout tokens");
+    }
+    REQUIRE_TRUE(sum_track_audio == total_container_audio,
+                 "Sum of per-track compressed_audio_bytes across v6 album must equal total_container_audio");
+
     /* Verify inspect_audio_tags_and_art resolves #track=N virtual track tags & cover art */
     const TrackMetadataInfo inspected_t2 = inspect_audio_tags_and_art(queue.items[1].playlist_uri());
     REQUIRE_TRUE(inspected_t2.container_version == "v6" &&

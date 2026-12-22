@@ -498,6 +498,23 @@ std::shared_ptr<const ContainerHandle> load_container_handle(
     zlaf_free_buffer(raw_tracks);
     if (raw_arts) zlaf_free_buffer(raw_arts);
 
+    zlaf_album_chunk_info_t *raw_chunks = nullptr;
+    uint32_t chunk_count = 0;
+    char chunk_err[256]{};
+    const int chunk_rc = zlaf_album_get_chunks_file(
+        norm_u8.c_str(),
+        &raw_chunks,
+        &chunk_count,
+        chunk_err,
+        sizeof(chunk_err)
+    );
+    if (chunk_rc == ZLAF_OK && raw_chunks && chunk_count > 0) {
+        handle->chunks.assign(raw_chunks, raw_chunks + chunk_count);
+    }
+    if (raw_chunks) {
+        zlaf_free_buffer(raw_chunks);
+    }
+
     return handle;
 }
 
@@ -722,13 +739,147 @@ TrackMetadataInfo build_container_track_metadata(
         (handle.probe.chunk_table_offset > handle.probe.audio_section_offset)
             ? (handle.probe.chunk_table_offset - handle.probe.audio_section_offset)
             : 0;
-    if (handle.probe.total_samples > 0 && total_container_audio > 0) {
-        /* Proportional track audio bytes estimate across container */
+
+    size_t ov_chunks = 0;
+    size_t v5_chunks = 0;
+    bool has_xz = false;
+    bool has_xz_no_raw = false;
+    bool has_lpc_lms = false;
+    bool has_byte_planes = false;
+    bool has_constant = false;
+
+    if (!handle.chunks.empty()) {
+        uint64_t exact_audio_bytes = 0;
+        const uint64_t tr_start = tr.start_sample;
+        const uint64_t tr_end = tr.end_sample;
+        for (const auto &ck : handle.chunks) {
+            const uint64_t ck_start = ck.start_sample;
+            const uint64_t ck_end = ck.start_sample + static_cast<uint64_t>(ck.frame_count);
+            const uint64_t ov_start = std::max(tr_start, ck_start);
+            const uint64_t ov_end = std::min(tr_end, ck_end);
+            if (ov_end <= ov_start) continue;
+
+            const uint64_t ov_frames = ov_end - ov_start;
+            if (ck_start >= tr_start && ck_end <= tr_end) {
+                exact_audio_bytes += static_cast<uint64_t>(ck.byte_length);
+            } else {
+                exact_audio_bytes += static_cast<uint64_t>(std::llround(
+                    static_cast<double>(ck.byte_length) *
+                    static_cast<double>(ov_frames) /
+                    static_cast<double>(std::max<uint32_t>(1, ck.frame_count))
+                ));
+            }
+
+            ++ov_chunks;
+            if (ck.is_v5_frame != 0 || ck.sub_mode == 0xFFu) {
+                ++v5_chunks;
+            } else if (ck.comp_flags == ZLAF_V6_COMP_XZ) {
+                has_xz = true;
+                if (ck.sub_mode == 0xFEu) {
+                    has_xz_no_raw = true;
+                } else if (ck.sub_mode == ZLAF_V6_SUBMODE_LPC_LMS) {
+                    has_lpc_lms = true;
+                } else if (ck.sub_mode == ZLAF_V6_SUBMODE_BYTE_PLANES) {
+                    has_byte_planes = true;
+                } else if (ck.sub_mode == ZLAF_V6_SUBMODE_CONSTANT) {
+                    has_constant = true;
+                } else {
+                    has_xz_no_raw = true;
+                }
+            } else {
+                if (ck.sub_mode == ZLAF_V6_SUBMODE_LPC_LMS) {
+                    has_lpc_lms = true;
+                } else if (ck.sub_mode == ZLAF_V6_SUBMODE_BYTE_PLANES) {
+                    has_byte_planes = true;
+                } else if (ck.sub_mode == ZLAF_V6_SUBMODE_CONSTANT) {
+                    has_constant = true;
+                }
+            }
+        }
+        meta.compressed_audio_bytes = exact_audio_bytes;
+    } else if (handle.probe.total_samples > 0 && total_container_audio > 0) {
+        /* Fallback proportional track audio bytes estimate when chunk table is unavailable */
         meta.compressed_audio_bytes = static_cast<uint64_t>(std::llround(
             static_cast<double>(total_container_audio) *
             (static_cast<double>(frames) / static_cast<double>(handle.probe.total_samples))
         ));
     }
+
+    std::string codec_token = "ZCK v6";
+    if (ov_chunks > 0) {
+        if (v5_chunks == ov_chunks) {
+            codec_token = "V5 Frame";
+        } else if (v5_chunks > 0) {
+            codec_token = "ZCK v6 (Mixed)";
+        } else {
+            const int distinct_raw = (has_lpc_lms ? 1 : 0) +
+                                     (has_byte_planes ? 1 : 0) +
+                                     (has_constant ? 1 : 0);
+            const int distinct_total = distinct_raw + (has_xz_no_raw ? 1 : 0);
+            if (distinct_total > 1) {
+                codec_token = "ZCK v6 (Mixed)";
+            } else if (has_xz_no_raw) {
+                codec_token = "ZCK v6 (LPC-LMS + LZMA2)";
+            } else if (has_lpc_lms) {
+                codec_token = has_xz ? "ZCK v6 (LPC-LMS + LZMA2)" : "ZCK v6 (LPC-LMS)";
+            } else if (has_byte_planes) {
+                codec_token = "ZCK v6 (Byte-Planes)";
+            } else if (has_constant) {
+                codec_token = "ZCK v6 (Constant)";
+            } else if (has_xz) {
+                codec_token = "ZCK v6 (LPC-LMS + LZMA2)";
+            }
+        }
+    }
+    const std::string enc_profile = trim_ascii(handle.probe.encoder_profile);
+    if (!enc_profile.empty()) {
+        codec_token += " [" + enc_profile + "]";
+    }
+    const bool is_album_mode = (handle.probe.is_album != 0 || handle.tracks.size() > 1);
+    if (is_album_mode) {
+        const uint32_t display_track_num = tr.index > 0 ? tr.index : (track_vec_index + 1u);
+        codec_token += " \xC2\xB7 Album " + std::to_string(display_track_num) + "/" +
+                       std::to_string(handle.tracks.size());
+    } else {
+        codec_token += " \xC2\xB7 Single v6";
+    }
+    meta.mode_label = std::move(codec_token);
+
+    if (tr.art_id[0]) {
+        const std::string raw_art_mime = trim_ascii(meta.art_codec);
+        const std::string mime_lower = ascii_to_lower(raw_art_mime);
+        std::string fmt_art_codec;
+        if (mime_lower == "image/png" || mime_lower == "png") {
+            fmt_art_codec = "PNG";
+        } else if (mime_lower == "image/jpeg" || mime_lower == "image/jpg" ||
+                   mime_lower == "jpeg" || mime_lower == "jpg") {
+            fmt_art_codec = "JPEG";
+        } else if (mime_lower == "image/webp" || mime_lower == "webp") {
+            fmt_art_codec = "WebP";
+        } else if (!raw_art_mime.empty()) {
+            const size_t slash = raw_art_mime.find('/');
+            fmt_art_codec = (slash != std::string::npos && slash + 1 < raw_art_mime.size())
+                                ? ascii_to_upper(raw_art_mime.substr(slash + 1))
+                                : raw_art_mime;
+        }
+        if (handle.tracks.size() > 1) {
+            const std::string this_art_id = trim_ascii(tr.art_id);
+            size_t share_count = 0;
+            for (const auto &other : handle.tracks) {
+                if (trim_ascii(other.art_id) == this_art_id) {
+                    ++share_count;
+                }
+            }
+            const std::string share_suffix = (share_count > 1) ? "shared" : "track";
+            if (!fmt_art_codec.empty()) {
+                fmt_art_codec += ", " + share_suffix;
+            } else {
+                fmt_art_codec = share_suffix;
+            }
+        }
+        meta.art_codec = std::move(fmt_art_codec);
+    }
+
     meta.metadata_art_bytes = handle.probe.manifest_length;
     finalize_track_derived_metrics(meta);
     return meta;

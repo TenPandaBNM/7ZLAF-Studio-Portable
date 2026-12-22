@@ -8,12 +8,12 @@ import { TransportOrb } from "transport_chrome.slint";
 import { SpectrumVisualiser } from "visualizer.slint";
 import { Theme } from "theme.slint";
 import { AlbumTrackScrubber, AlbumScrubberMarker } from "album_scrubber.slint";
-import { AlbumToolsDialog, AlbumMetadataDialog, AlbumMetaTrackRow } from "album_dialogs.slint";
+import { AlbumToolsDialog, AlbumMetadataDialog, AlbumMetaTrackRow, EncodeStagePill, EncodePipelineStepper } from "album_dialogs.slint";
 // Same compilation unit as MiniPlayerWindow / AlbumTrackScrubber / AlbumDialogs so Theme stays one Slint library.
 // Do not also list mini_player.slint, album_scrubber.slint, or album_dialogs.slint in slint_target_sources.
 export { MiniPlayerWindow } from "mini_player.slint";
 export { AlbumTrackScrubber, AlbumScrubberMarker } from "album_scrubber.slint";
-export { AlbumToolsDialog, AlbumMetadataDialog, AlbumMetaTrackRow } from "album_dialogs.slint";
+export { AlbumToolsDialog, AlbumMetadataDialog, AlbumMetaTrackRow, EncodeStagePill, EncodePipelineStepper } from "album_dialogs.slint";
 
 component IconGlyph inherits Image {
     in property <image> glyph;
@@ -373,11 +373,24 @@ component TelemetryCard inherits PanelCard {
     in property <string> log-text;
     in property <float> progress;
     in property <string> progress-label;
+    in property <[EncodeStagePill]> stage-pills: [];
+    in property <string> stage-metrics: "";
+    in property <bool> wide-stepper: true;
     title: "Operation telemetry & log";
+    if root.stage-pills.length > 0: EncodePipelineStepper {
+        pills: root.stage-pills;
+        wide: root.wide-stepper;
+    }
     Text {
         text: root.progress-label;
         color: Theme.text-primary;
         font-size: 12px * Theme.ui-scale;
+        wrap: word-wrap;
+    }
+    if root.stage-metrics != "": Text {
+        text: root.stage-metrics;
+        color: Theme.accent;
+        font-size: 11px * Theme.ui-scale;
         wrap: word-wrap;
     }
     Rectangle {
@@ -1009,7 +1022,7 @@ export component StudioShell inherits Window {
     background: Theme.glass-chrome ? transparent : Theme.window-bg;
     default-font-size: 13px * Theme.ui-scale;
 
-    in-out property <string> version-label: "0.0.6.1";
+    in-out property <string> version-label: "0.0.6.2-b2";
     in-out property <string> status-text: "Ready";
     in-out property <string> header-subtitle: "Parallel encoding, metadata/artwork lookup and CD WAV/7ZLAF ripping";
     in-out property <string> footer-status: "Windows taskbar thumbnail media controls connected.";
@@ -1166,6 +1179,15 @@ export component StudioShell inherits Window {
     in-out property <string> encode-log: "";
     in-out property <float> encode-progress: 0;
     in-out property <string> encode-progress-label: "Idle";
+    in-out property <[EncodeStagePill]> encode-stages: [
+        { label: "1. Probe", state: 0 },
+        { label: "2. LPC + LMS", state: 0 },
+        { label: "3. Rice + LZMA2", state: 0 },
+        { label: "4. Tags & Art", state: 0 },
+        { label: "5. SHA-256 Verify", state: 0 },
+        { label: "6. Publish", state: 0 },
+    ];
+    in-out property <string> encode-stage-metrics: "";
 
     in-out property <string> single-title: "";
     in-out property <string> single-artist: "";
@@ -1207,6 +1229,8 @@ export component StudioShell inherits Window {
     in-out property <string> queue-empty-label: "Queue empty — Add audio files or a folder.";
     in-out property <string> now-playing-title: "No track loaded";
     in-out property <string> now-playing-detail: "Select a queued track to play.";
+    in-out property <string> now-playing-codec: "";
+    in-out property <string> now-playing-metrics: "";
     in-out property <image> now-playing-artwork;
     in-out property <bool> now-playing-has-artwork: false;
     in-out property <bool> now-playing-has-track-art: false;
@@ -1297,6 +1321,14 @@ export component StudioShell inherits Window {
     in-out property <float> album-tools-progress: 0.0;
     in-out property <string> album-tools-status: "Ready.";
     in-out property <bool> album-tools-can-load-queue: false;
+    in-out property <[EncodeStagePill]> album-tools-stages: [
+        { label: "1. Probe / CUE", state: 0 },
+        { label: "2. Art & R128", state: 0 },
+        { label: "3. ZCK v6 Chunks", state: 0 },
+        { label: "4. Manifest", state: 0 },
+        { label: "5. CRC-32 Verify", state: 0 },
+        { label: "6. Publish", state: 0 },
+    ];
 
     // AlbumMetadataDialog (Live in-place multi-track metadata, artwork & ReplayGain 2.0 editor)
     in-out property <bool> album-meta-visible: false;
@@ -1913,6 +1945,18 @@ export component StudioShell inherits Window {
                                 body-spacing: 5px * Theme.ui-scale;
                                     Text { text: root.now-playing-title; color: Theme.text-primary; font-weight: 600; overflow: elide; }
                                 Text { text: root.now-playing-detail; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; overflow: elide; }
+                                if root.now-playing-codec != "": Text {
+                                    text: root.now-playing-codec;
+                                    color: Theme.text-primary;
+                                    font-size: 11px * Theme.ui-scale;
+                                    wrap: word-wrap;
+                                }
+                                if root.now-playing-metrics != "": Text {
+                                    text: root.now-playing-metrics;
+                                    color: Theme.text-muted;
+                                    font-size: 11px * Theme.ui-scale;
+                                    wrap: word-wrap;
+                                }
                                 Text { text: "Play queue"; color: Theme.text-primary; font-weight: 600; font-size: 12px * Theme.ui-scale; }
                                 Rectangle {
                                     private property <int> preview-start:
@@ -2609,6 +2653,9 @@ export component StudioShell inherits Window {
                             log-text: root.encode-log;
                             progress: root.encode-progress;
                             progress-label: root.encode-progress-label;
+                            stage-pills: root.encode-stages;
+                            stage-metrics: root.encode-stage-metrics;
+                            wide-stepper: root.width >= 920px * Theme.ui-scale;
                         }
                         if root.manual-search-visible: ManualSearchPanel {
                             query <=> root.manual-search-query;
@@ -2732,6 +2779,9 @@ export component StudioShell inherits Window {
                             log-text: root.encode-log;
                             progress: root.encode-progress;
                             progress-label: root.encode-progress-label;
+                            stage-pills: root.encode-stages;
+                            stage-metrics: root.encode-stage-metrics;
+                            wide-stepper: root.width >= 920px * Theme.ui-scale;
                         }
                         if root.manual-search-visible: ManualSearchPanel {
                             query <=> root.manual-search-query;
@@ -2961,6 +3011,12 @@ export component StudioShell inherits Window {
                         text: root.now-playing-detail;
                         color: #d5e4ee;
                         font-size: 13px * Theme.ui-scale;
+                        overflow: elide;
+                    }
+                    if root.now-playing-codec != "": Text {
+                        text: root.now-playing-codec;
+                        color: #b7ccda;
+                        font-size: 11.5px * Theme.ui-scale;
                         overflow: elide;
                     }
                 }
@@ -4132,6 +4188,7 @@ export component StudioShell inherits Window {
         progress: root.album-tools-progress;
         status-text: root.album-tools-status;
         can-load-in-queue: root.album-tools-can-load-queue;
+        stage-pills: root.album-tools-stages;
         mode-changed(m) => { root.request-album-tools-mode(m); }
         browse-pack-input => { root.request-album-tools-browse-pack-input(); }
         browse-pack-cue => { root.request-album-tools-browse-pack-cue(); }

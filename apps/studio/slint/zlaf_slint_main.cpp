@@ -1893,6 +1893,8 @@ void push_now_playing(
     if (!player.has_loaded_track()) {
         ui.set_now_playing_title(slint::SharedString("No track loaded"));
         ui.set_now_playing_detail(slint::SharedString("Select a queued track to play."));
+        ui.set_now_playing_codec(slint::SharedString(""));
+        ui.set_now_playing_metrics(slint::SharedString(""));
         ui.set_track_status_label(slint::SharedString("No track loaded"));
         return;
     }
@@ -1920,6 +1922,25 @@ void push_now_playing(
     }
     ui.set_now_playing_title(slint::SharedString(title));
     ui.set_now_playing_detail(slint::SharedString(detail));
+    if (item.is_cd_track) {
+        const std::string cd_mode = zlaf::studio::trim_ascii(meta.mode_label).empty()
+                                        ? std::string("Audio CD (16-bit)")
+                                        : zlaf::studio::trim_ascii(meta.mode_label);
+        ui.set_now_playing_codec(slint::SharedString(
+            zlaf::studio::join_middle_dots({cd_mode, "44.1 kHz / 16-bit / Stereo"})
+        ));
+        ui.set_now_playing_metrics(slint::SharedString(""));
+    } else {
+        auto readout_meta = meta;
+        zlaf::studio::finalize_track_derived_metrics(readout_meta);
+        const bool is_7zlaf = !item.is_cd_track && zlaf::studio::ascii_iends_with(item.file_path, ".7zlaf");
+        ui.set_now_playing_codec(slint::SharedString(
+            zlaf::studio::format_track_codec_line(readout_meta, is_7zlaf)
+        ));
+        ui.set_now_playing_metrics(slint::SharedString(
+            zlaf::studio::format_track_size_metrics(readout_meta)
+        ));
+    }
     ui.set_track_status_label(slint::SharedString(title));
 }
 
@@ -4511,6 +4532,402 @@ int self_test_album_v6(zlaf::slint_ui::StudioShell &ui, const std::filesystem::p
     return 0;
 }
 
+void append_encode_log(zlaf::slint_ui::StudioShell &ui, const std::string &line);
+
+enum class EncodePipelineMode {
+    PerFile = 0,
+    AlbumPack = 1,
+    AlbumMergeFast = 2,
+    AlbumUnpack = 3
+};
+
+struct EncodePipelineState {
+    EncodePipelineMode mode = EncodePipelineMode::PerFile;
+    int active_stage = -1;
+    std::string file_prefix;
+    std::string last_metrics;
+};
+
+const std::array<const char *, 6> &encode_stage_labels(EncodePipelineMode mode) {
+    static constexpr std::array<const char *, 6> kPerFile = {
+        "1. Probe", "2. LPC + LMS", "3. Rice + LZMA2", "4. Tags & Art", "5. SHA-256 Verify", "6. Publish"
+    };
+    static constexpr std::array<const char *, 6> kAlbumPack = {
+        "1. Probe / CUE", "2. Art & R128", "3. ZCK v6 Chunks", "4. Manifest", "5. CRC-32 Verify", "6. Publish"
+    };
+    static constexpr std::array<const char *, 6> kAlbumMergeFast = {
+        "1. Probe v6", "2. Art & R128", "3. Fast Merge", "4. Manifest", "5. CRC-32 Verify", "6. Publish"
+    };
+    static constexpr std::array<const char *, 6> kAlbumUnpack = {
+        "1. Probe v6", "2. CRC-32 Verify", "3. Split Tracks", "4. Dedup Art", "5. Write Files", "6. Complete"
+    };
+    switch (mode) {
+    case EncodePipelineMode::AlbumPack: return kAlbumPack;
+    case EncodePipelineMode::AlbumMergeFast: return kAlbumMergeFast;
+    case EncodePipelineMode::AlbumUnpack: return kAlbumUnpack;
+    case EncodePipelineMode::PerFile:
+    default: return kPerFile;
+    }
+}
+
+std::shared_ptr<slint::VectorModel<zlaf::slint_ui::EncodeStagePill>> make_encode_stage_model(
+    EncodePipelineMode mode,
+    int active_stage,
+    bool all_done = false,
+    bool failed = false
+) {
+    const auto &labels = encode_stage_labels(mode);
+    std::vector<zlaf::slint_ui::EncodeStagePill> pills;
+    pills.reserve(6);
+    for (int i = 0; i < 6; ++i) {
+        int st = 0;
+        if (all_done) {
+            st = 2;
+        } else if (active_stage >= 0) {
+            if (i < active_stage) st = 2;
+            else if (i == active_stage) st = failed ? 3 : 1;
+            else st = 0;
+        }
+        pills.push_back(zlaf::slint_ui::EncodeStagePill{slint::SharedString(labels[static_cast<size_t>(i)]), st});
+    }
+    return std::make_shared<slint::VectorModel<zlaf::slint_ui::EncodeStagePill>>(std::move(pills));
+}
+
+int encode_stage_for_entry(const zlaf::studio::EncoderLogEntry &entry, EncodePipelineMode mode) {
+    if (mode == EncodePipelineMode::AlbumPack) {
+        switch (entry.phase) {
+        case ZLAF_PHASE_PROBE: return 0;
+        case ZLAF_PHASE_METADATA_ART: return (entry.progress_01 < 0.50f) ? 1 : 3;
+        case ZLAF_PHASE_CONFIG:
+        case ZLAF_PHASE_STREAM: return 2;
+        case ZLAF_PHASE_VERIFY: return 4;
+        case ZLAF_PHASE_PUBLISH: return 5;
+        case ZLAF_PHASE_WARN:
+        default: return -1;
+        }
+    }
+    switch (entry.phase) {
+    case ZLAF_PHASE_PROBE: return 0;
+    case ZLAF_PHASE_CONFIG: return 1;
+    case ZLAF_PHASE_STREAM: return (entry.progress_01 < 0.46f) ? 1 : 2;
+    case ZLAF_PHASE_METADATA_ART: return 3;
+    case ZLAF_PHASE_VERIFY: return 4;
+    case ZLAF_PHASE_PUBLISH: return 5;
+    case ZLAF_PHASE_WARN:
+    default: return -1;
+    }
+}
+
+void reset_encode_telemetry(
+    zlaf::slint_ui::StudioShell &ui,
+    const std::string &label,
+    EncodePipelineState *state = nullptr,
+    EncodePipelineMode mode = EncodePipelineMode::PerFile
+) {
+    ui.set_encode_log(slint::SharedString(""));
+    ui.set_encode_progress(0);
+    ui.set_encode_progress_label(slint::SharedString(label));
+    ui.set_encode_stage_metrics(slint::SharedString(""));
+    if (state) {
+        state->mode = mode;
+        state->active_stage = 0;
+        state->file_prefix.clear();
+        state->last_metrics.clear();
+    }
+    ui.set_encode_stages(make_encode_stage_model(mode, 0, false, false));
+}
+
+void drain_encoder_log_to_ui(
+    zlaf::slint_ui::StudioShell &ui,
+    zlaf::studio::PlayerController &player,
+    zlaf::studio::SessionDiagnosticsBuffer &diagnostics,
+    EncodePipelineState &state
+) {
+    if (!player.encoder_log().has_pending()) {
+        return;
+    }
+    bool stage_changed = false;
+    for (const auto &entry : player.encoder_log().drain()) {
+        const std::string line = zlaf::studio::EncoderLogBuffer::format_entry(entry);
+        append_encode_log(ui, line);
+        const int mapped = encode_stage_for_entry(entry, state.mode);
+        if (mapped >= 0 && mapped > state.active_stage) {
+            state.active_stage = mapped;
+            stage_changed = true;
+        }
+        ui.set_encode_progress(std::clamp(entry.progress_01 * 100.0f, 0.0f, 100.0f));
+        const std::string label = state.file_prefix.empty() ? entry.message : (state.file_prefix + entry.message);
+        ui.set_encode_progress_label(slint::SharedString(label));
+        if (!entry.detail.empty()) {
+            state.last_metrics = entry.detail;
+            ui.set_encode_stage_metrics(slint::SharedString(
+                state.file_prefix.empty() ? entry.detail : (state.file_prefix + entry.detail)
+            ));
+        } else if (!state.file_prefix.empty() && !state.last_metrics.empty()) {
+            ui.set_encode_stage_metrics(slint::SharedString(state.file_prefix + state.last_metrics));
+        }
+        diagnostics.log_verbose("encoder", line);
+    }
+    if (stage_changed) {
+        ui.set_encode_stages(make_encode_stage_model(state.mode, state.active_stage, false, false));
+    }
+}
+
+void drain_encoder_log_to_ui_basic(
+    zlaf::slint_ui::StudioShell &ui,
+    zlaf::studio::PlayerController &player,
+    EncodePipelineState &state
+) {
+    if (!player.encoder_log().has_pending()) {
+        return;
+    }
+    bool stage_changed = false;
+    for (const auto &entry : player.encoder_log().drain()) {
+        const std::string line = zlaf::studio::EncoderLogBuffer::format_entry(entry);
+        append_encode_log(ui, line);
+        const int mapped = encode_stage_for_entry(entry, state.mode);
+        if (mapped >= 0 && mapped > state.active_stage) {
+            state.active_stage = mapped;
+            stage_changed = true;
+        }
+        ui.set_encode_progress(std::clamp(entry.progress_01 * 100.0f, 0.0f, 100.0f));
+        const std::string label = state.file_prefix.empty() ? entry.message : (state.file_prefix + entry.message);
+        ui.set_encode_progress_label(slint::SharedString(label));
+        if (!entry.detail.empty()) {
+            state.last_metrics = entry.detail;
+            ui.set_encode_stage_metrics(slint::SharedString(
+                state.file_prefix.empty() ? entry.detail : (state.file_prefix + entry.detail)
+            ));
+        }
+    }
+    if (stage_changed) {
+        ui.set_encode_stages(make_encode_stage_model(state.mode, state.active_stage, false, false));
+    }
+}
+
+int self_test_b2(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &tmp_root) {
+    auto fail = [](const char *msg) {
+        std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.2-b2): %s\n", msg);
+        return 1;
+    };
+    struct QueuedUiDispatcher final : zlaf::studio::UiDispatcher {
+        std::mutex mu;
+        std::vector<std::move_only_function<void()>> pending;
+        void post(std::move_only_function<void()> fn) override {
+            std::lock_guard<std::mutex> lk(mu);
+            pending.push_back(std::move(fn));
+        }
+        void drain() {
+            std::vector<std::move_only_function<void()>> batch;
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                batch.swap(pending);
+            }
+            for (auto &fn : batch) {
+                if (fn) fn();
+            }
+        }
+    };
+
+    const auto b2_dir = tmp_root / "b2_selftest";
+    std::error_code ec;
+    std::filesystem::create_directories(b2_dir, ec);
+
+    QueuedUiDispatcher disp;
+    zlaf::studio::AudioQueue q;
+    zlaf::studio::PlayerController p(&q, &disp);
+    NowPlayingArtwork np_art;
+
+    // 1. Unloaded state must clear now_playing_codec and now_playing_metrics
+    push_now_playing(ui, p, np_art);
+    if (!ss(ui.get_now_playing_codec()).empty() || !ss(ui.get_now_playing_metrics()).empty()) {
+        return fail("unloaded state must have empty now_playing_codec and now_playing_metrics");
+    }
+
+    // 2. Encode a real .7ZLAF v5 track and load it
+    const auto v5_path = b2_dir / "v5_sample.7zlaf";
+    {
+        const uint32_t sr = 44100;
+        const uint16_t ch = 2;
+        const uint16_t sw = 2;
+        const uint32_t frames = 4410;
+        std::vector<uint8_t> pcm(static_cast<size_t>(frames) * ch * sw, 0);
+        for (uint32_t i = 0; i < frames; ++i) {
+            const int16_t s = static_cast<int16_t>(std::lround(12000.0 * std::sin(2.0 * 3.14159265358979323846 * 440.0 * i / sr)));
+            const size_t off = static_cast<size_t>(i) * 4;
+            pcm[off] = static_cast<uint8_t>(s & 0xFF);
+            pcm[off + 1] = static_cast<uint8_t>((s >> 8) & 0xFF);
+            pcm[off + 2] = pcm[off];
+            pcm[off + 3] = pcm[off + 1];
+        }
+        zlaf_encode_options_t eopts{};
+        eopts.backend = ZLAF_BACKEND_V6_POTATO;
+        eopts.tags_json = R"({"title":"V5 Sine","artist":"Test Artist","album":"Test Album"})";
+        uint8_t *out_bytes = nullptr;
+        size_t out_len = 0;
+        if (zlaf_encode_pcm_to_v5_buffer(pcm.data(), pcm.size(), ch, sw, sr, &eopts, &out_bytes, &out_len, nullptr) != ZLAF_OK ||
+            !out_bytes || out_len == 0) {
+            if (out_bytes) zlaf_free_buffer(out_bytes);
+            return fail("failed encoding v5 sample track");
+        }
+        std::ofstream ofs(v5_path, std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char *>(out_bytes), static_cast<std::streamsize>(out_len));
+        ofs.close();
+        zlaf_free_buffer(out_bytes);
+    }
+
+    // 3. Build v6 album fixture and add both v5 and v6 tracks to queue
+    DemoV6AlbumFixture fx;
+    std::string fx_err;
+    if (!build_demo_v6_album_fixture(b2_dir, fx, false, fx_err)) {
+        return fail("failed building v6 fixture for b2 self-test");
+    }
+    if (q.add_files({zlaf::studio::path_to_u8(v5_path), zlaf::studio::path_to_u8(fx.album_path)}) < 3) {
+        return fail("failed queuing v5 + v6 album tracks");
+    }
+    p.queue_changed();
+    p.set_volume_percent(0);
+
+    std::atomic<int> loaded_idx{-1};
+    p.set_callbacks(zlaf::studio::PlayerCallbacks{
+        .on_changed = []() {},
+        .on_status = [](const std::string &) {},
+        .on_job_failed = [](const std::string &) {},
+        .on_track_loaded =
+            [&](const zlaf::studio::QueueItem &, const zlaf::studio::TrackMetadataInfo &) {
+                loaded_idx.store(p.current_index());
+            },
+    });
+    auto play_and_wait = [&](int idx) -> bool {
+        loaded_idx.store(-1);
+        p.play_index(idx);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+            disp.drain();
+            if (loaded_idx.load() == idx && p.has_loaded_track() && p.current_index() == idx) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        disp.drain();
+        return p.has_loaded_track() && p.current_index() == idx;
+    };
+
+    // Load v5 track (index 0) and inspect UI readout
+    if (!play_and_wait(0)) {
+        p.shutdown();
+        return fail("timed out loading v5 sample track");
+    }
+    push_now_playing(ui, p, np_art);
+    const std::string v5_codec = ss(ui.get_now_playing_codec());
+    const std::string v5_metrics = ss(ui.get_now_playing_metrics());
+    if (v5_codec.empty() || v5_codec.find("7ZLAF") == std::string::npos ||
+        v5_metrics.empty() || v5_metrics.find("Audio:") == std::string::npos) {
+        std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.2-b2): v5 codec='%s' metrics='%s'\n",
+                     v5_codec.c_str(), v5_metrics.c_str());
+        p.shutdown();
+        return 1;
+    }
+
+    // Load v6 album virtual track (index 1) and verify update + v6 fields
+    if (!play_and_wait(1)) {
+        p.shutdown();
+        return fail("timed out loading v6 album track 1");
+    }
+    push_now_playing(ui, p, np_art);
+    const std::string v6_codec_1 = ss(ui.get_now_playing_codec());
+    const std::string v6_metrics_1 = ss(ui.get_now_playing_metrics());
+    if (v6_codec_1.empty() || v6_codec_1.find("7ZLAF v6") == std::string::npos ||
+        v6_codec_1.find("ZCK v6") == std::string::npos ||
+        v6_codec_1.find("Album ") == std::string::npos ||
+        v6_metrics_1.find("Audio:") == std::string::npos ||
+        v6_codec_1 == v5_codec) {
+        std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.2-b2): v6 t1 codec='%s' metrics='%s'\n",
+                     v6_codec_1.c_str(), v6_metrics_1.c_str());
+        p.shutdown();
+        return 1;
+    }
+
+    // Advance to v6 album track 2 (index 2) and confirm codec readout updates
+    if (!play_and_wait(2)) {
+        p.shutdown();
+        return fail("timed out loading v6 album track 2");
+    }
+    push_now_playing(ui, p, np_art);
+    const std::string v6_codec_2 = ss(ui.get_now_playing_codec());
+    if (v6_codec_2 == v6_codec_1 || v6_codec_2.find("Album 2/") == std::string::npos) {
+        std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.2-b2): v6 t2 did not update codec='%s' (was '%s')\n",
+                     v6_codec_2.c_str(), v6_codec_1.c_str());
+        p.shutdown();
+        return 1;
+    }
+    p.stop();
+    disp.drain();
+
+    // 4. Verify 6-stage encoding stepper advances across all 6 stages and finishes all state == 2
+    EncodePipelineState pipe_state;
+    reset_encode_telemetry(ui, "Encoding test...", &pipe_state, EncodePipelineMode::PerFile);
+    if (!ui.get_encode_stages() || ui.get_encode_stages()->row_count() != 6) {
+        return fail("encode_stages must have 6 pills");
+    }
+    p.encoder_log().clear();
+    const struct {
+        zlaf_encode_phase_t phase;
+        float prog;
+        const char *msg;
+        int expect_stage;
+    } seq[] = {
+        {ZLAF_PHASE_PROBE, 0.0f, "Probe complete", 0},
+        {ZLAF_PHASE_CONFIG, 0.05f, "Config ready", 1},
+        {ZLAF_PHASE_STREAM, 0.25f, "LPC + LMS", 1},
+        {ZLAF_PHASE_STREAM, 0.65f, "Rice + LZMA2", 2},
+        {ZLAF_PHASE_METADATA_ART, 0.85f, "Tags & Art", 3},
+        {ZLAF_PHASE_VERIFY, 0.92f, "SHA-256 Verify", 4},
+        {ZLAF_PHASE_PUBLISH, 1.0f, "Publish", 5},
+    };
+    for (const auto &step : seq) {
+        zlaf_encode_progress_event_t ev{};
+        ev.struct_size = sizeof(ev);
+        ev.phase = step.phase;
+        ev.progress_01 = step.prog;
+        copy_tag_field(ev.message, sizeof(ev.message), step.msg);
+        p.encoder_log().push_event(&ev);
+        drain_encoder_log_to_ui_basic(ui, p, pipe_state);
+        if (pipe_state.active_stage != step.expect_stage) {
+            std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.2-b2): expected stage %d got %d for '%s'\n",
+                         step.expect_stage, pipe_state.active_stage, step.msg);
+            return 1;
+        }
+        const auto pill = ui.get_encode_stages()->row_data(static_cast<size_t>(step.expect_stage));
+        if (!pill || pill->state != 1) {
+            return fail("active encode stage pill must have state == 1");
+        }
+    }
+    // Simulate completion drain + final summary preservation
+    zlaf_encode_progress_event_t trailing{};
+    trailing.struct_size = sizeof(trailing);
+    trailing.phase = ZLAF_PHASE_PUBLISH;
+    trailing.progress_01 = 1.0f;
+    copy_tag_field(trailing.message, sizeof(trailing.message), "Trailing publish event");
+    p.encoder_log().push_event(&trailing);
+    drain_encoder_log_to_ui_basic(ui, p, pipe_state);
+    ui.set_encode_stages(make_encode_stage_model(pipe_state.mode, 5, true, false));
+    ui.set_encode_progress(100.0f);
+    ui.set_encode_progress_label(slint::SharedString("Final Summary OK"));
+    for (size_t i = 0; i < 6; ++i) {
+        const auto pill = ui.get_encode_stages()->row_data(i);
+        if (!pill || pill->state != 2) {
+            return fail("completed encode_stages must all have state == 2");
+        }
+    }
+    if (ss(ui.get_encode_progress_label()) != "Final Summary OK" || p.encoder_log().has_pending()) {
+        return fail("completion drain did not preserve final summary or left pending events");
+    }
+
+    p.shutdown();
+    return 0;
+}
+
 int run_slint_self_test() {
     ScopedTempDir tmp;
     const auto settings_path = tmp.path / "self_test_settings.json";
@@ -5432,6 +5849,9 @@ int run_slint_self_test() {
     if (self_test_album_v6(*ui, tmp.path) != 0) {
         return 1;
     }
+    if (self_test_b2(*ui, tmp.path) != 0) {
+        return 1;
+    }
 
     std::printf(
         "7ZLAF-Studio Slint C++23 self-test passed "
@@ -5495,12 +5915,6 @@ void append_encode_log(zlaf::slint_ui::StudioShell &ui, const std::string &line)
         log.erase(0, cut == std::string::npos ? log.size() - 48000 : cut + 1);
     }
     ui.set_encode_log(slint::SharedString(log));
-}
-
-void reset_encode_telemetry(zlaf::slint_ui::StudioShell &ui, const std::string &label) {
-    ui.set_encode_log(slint::SharedString(""));
-    ui.set_encode_progress(0);
-    ui.set_encode_progress_label(slint::SharedString(label));
 }
 
 // Settings categories 1..6 map onto kStudioLegacyToggles sections (Qt parity).
@@ -6653,6 +7067,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         }
     };
 
+    EncodePipelineState encode_pipe_state;
     player.set_callbacks(zlaf::studio::PlayerCallbacks{
         .on_changed =
             [&]() {
@@ -6666,6 +7081,14 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 if (ui->get_encode_busy()) {
                     append_encode_log(*ui, "» " + msg);
                     ui->set_encode_progress_label(slint::SharedString(msg));
+                    if (msg.rfind("File ", 0) == 0) {
+                        const size_t colon = msg.find(':');
+                        if (colon != std::string::npos) {
+                            encode_pipe_state.file_prefix = msg.substr(0, colon) + " \xC2\xB7 ";
+                            encode_pipe_state.active_stage = 0;
+                            ui->set_encode_stages(make_encode_stage_model(encode_pipe_state.mode, 0, false, false));
+                        }
+                    }
                 }
             },
         .on_job_failed =
@@ -6674,6 +7097,9 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 ui->set_activity_text(slint::SharedString(msg));
                 diagnostics.log("job", "Failed: " + msg);
                 if (ui->get_encode_busy()) {
+                    drain_encoder_log_to_ui(*ui, player, diagnostics, encode_pipe_state);
+                    const int err_stage = std::clamp(encode_pipe_state.active_stage, 0, 5);
+                    ui->set_encode_stages(make_encode_stage_model(encode_pipe_state.mode, err_stage, false, true));
                     append_encode_log(*ui, "FAILED: " + msg);
                     ui->set_encode_progress_label(slint::SharedString("Failed: " + msg));
                 }
@@ -6908,6 +7334,16 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         );
     });
     auto ui_alive = std::make_shared<std::atomic<bool>>(true);
+    std::function<void(std::function<void()>)> safe_post = [ui_alive](std::function<void()> fn) {
+        try {
+            slint::invoke_from_event_loop([ui_alive, fn = std::move(fn)]() {
+                if (ui_alive->load()) {
+                    fn();
+                }
+            });
+        } catch (...) {
+        }
+    };
     auto file_dialog_open = std::make_shared<std::atomic<bool>>(false);
     // Win32 COM dialogs are modal on the UI thread; Linux helper processes block, so they run
     // on a worker and the result comes back through the Slint event loop.
@@ -9017,7 +9453,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         auto summary = std::make_shared<std::string>();
         const std::string name = zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(src).filename());
         player.encoder_log().clear();
-        reset_encode_telemetry(*ui, "Encoding " + name + "...");
+        reset_encode_telemetry(*ui, "Encoding " + name + "...", &encode_pipe_state, EncodePipelineMode::PerFile);
         append_encode_log(*ui, zlaf::studio::format_encoder_budget_notice(settings.backend));
         diagnostics.log("encoder", "Single encode " + src + " -> " + dst + " [" + settings.backend + "]");
         ui->set_encode_busy(true);
@@ -9032,6 +9468,8 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 encode_one_file(src, dst, settings, cancel, progress, player.encoder_log(), *summary, err_out, &overrides);
             },
             [&, summary]() {
+                drain_encoder_log_to_ui(*ui, player, diagnostics, encode_pipe_state);
+                ui->set_encode_stages(make_encode_stage_model(encode_pipe_state.mode, 5, true, false));
                 ui->set_encode_busy(false);
                 ui->set_encode_progress(100);
                 ui->set_encode_progress_label(slint::SharedString(*summary));
@@ -9126,14 +9564,18 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             }
             const bool autoload = model.store.get_bool("placeholders/batch_autoload_var", true);
             auto summary = std::make_shared<std::string>();
-            reset_encode_telemetry(*ui, "Packing single-file 7ZLAF v6 Album...");
+            player.encoder_log().clear();
+            const EncodePipelineMode pack_mode = insp.fast_v6_merge
+                                                     ? EncodePipelineMode::AlbumMergeFast
+                                                     : EncodePipelineMode::AlbumPack;
+            reset_encode_telemetry(*ui, "Packing single-file 7ZLAF v6 Album...", &encode_pipe_state, pack_mode);
             append_encode_log(*ui, insp.headline);
             if (!insp.savings_line.empty()) append_encode_log(*ui, insp.savings_line);
             ui->set_encode_busy(true);
             ui->set_status_text(slint::SharedString("Packing single-file Album .7ZLAF..."));
             player.run_job(
                 "Encode",
-                [insp, album_out, overrides, summary](
+                [&player, insp, album_out, overrides, summary](
                     zlaf::studio::CancellationToken &cancel,
                     const std::function<void(const std::string &)> &progress,
                     std::string &err_out
@@ -9157,6 +9599,13 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
 
                     if (insp.fast_v6_merge) {
                         progress("Zero-reencode chunk concatenation (" + std::to_string(ptrs.size()) + " v6 tracks)...");
+                        zlaf_encode_progress_event_t ev{};
+                        ev.struct_size = sizeof(ev);
+                        ev.phase = ZLAF_PHASE_STREAM;
+                        ev.progress_01 = 0.45f;
+                        copy_tag_field(ev.message, sizeof(ev.message),
+                                       "Fast merge: concatenating " + std::to_string(ptrs.size()) + " v6 tracks");
+                        player.encoder_log().push_event(&ev);
                         if (zlaf_album_merge_fast(
                                 ptrs.data(),
                                 ptrs.size(),
@@ -9170,6 +9619,10 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                             err_out = cerr[0] ? std::string(cerr) : "zlaf_album_merge_fast failed.";
                             return;
                         }
+                        ev.phase = ZLAF_PHASE_VERIFY;
+                        ev.progress_01 = 0.85f;
+                        copy_tag_field(ev.message, sizeof(ev.message), "Tagging ITU-R BS.1770-4 / ReplayGain 2.0...");
+                        player.encoder_log().push_event(&ev);
                         zlaf_album_rg_tag_inplace(album_out.c_str(), nullptr, cerr, sizeof(cerr));
                     } else {
                         auto progress_tramp = [](const char *msg, void *ud) {
@@ -9187,6 +9640,8 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                         popts.cancel_flag = &cancel.c_flag;
                         popts.progress_cb = progress_tramp;
                         popts.progress_user_data = const_cast<void *>(static_cast<const void *>(&progress));
+                        popts.event_cb = zlaf::studio::EncoderLogBuffer::event_trampoline;
+                        popts.event_user_data = &player.encoder_log();
                         if (zlaf_album_pack_files(
                                 ptrs.data(),
                                 ptrs.size(),
@@ -9216,6 +9671,8 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                                zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(album_out).filename()) + ".";
                 },
                 [&, album_out, summary, autoload]() {
+                    drain_encoder_log_to_ui(*ui, player, diagnostics, encode_pipe_state);
+                    ui->set_encode_stages(make_encode_stage_model(encode_pipe_state.mode, 5, true, false));
                     ui->set_encode_busy(false);
                     ui->set_encode_progress(100);
                     ui->set_encode_progress_label(slint::SharedString(*summary));
@@ -9251,7 +9708,8 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         auto completed = std::make_shared<std::vector<std::string>>();
         const bool autoload = model.store.get_bool("placeholders/batch_autoload_var", true);
         player.encoder_log().clear();
-        reset_encode_telemetry(*ui, "Batch converting " + std::to_string(plan->jobs.size()) + " files...");
+        reset_encode_telemetry(*ui, "Batch converting " + std::to_string(plan->jobs.size()) + " files...",
+                               &encode_pipe_state, EncodePipelineMode::PerFile);
         append_encode_log(*ui, zlaf::studio::format_encoder_budget_notice(settings.backend));
         diagnostics.log("encoder", "Batch encode " + src + " -> " + dst + ": " +
                                        std::to_string(plan->jobs.size()) + " files [" + settings.backend + "]");
@@ -9316,6 +9774,8 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 *summary += ".";
             },
             [&, summary, completed, autoload]() {
+                drain_encoder_log_to_ui(*ui, player, diagnostics, encode_pipe_state);
+                ui->set_encode_stages(make_encode_stage_model(encode_pipe_state.mode, 5, true, false));
                 ui->set_encode_busy(false);
                 ui->set_encode_progress(100);
                 ui->set_encode_progress_label(slint::SharedString(*summary));
@@ -9343,12 +9803,17 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         if (ui->get_album_tools_mode() == 0) {
             const auto insp = inspect_album_tools_pack(ss(ui->get_album_tools_pack_input()));
             publish_album_tools_inspection(*ui, insp, fill_empty);
+            ui->set_album_tools_stages(make_encode_stage_model(
+                insp.fast_v6_merge ? EncodePipelineMode::AlbumMergeFast : EncodePipelineMode::AlbumPack,
+                -1, false, false
+            ));
             ui->set_album_tools_status(slint::SharedString(
                 insp.valid ? "Pre-flight inspection ready." : insp.headline
             ));
         } else {
             const auto insp = inspect_album_tools_unpack(ss(ui->get_album_tools_unpack_input()));
             publish_album_tools_inspection(*ui, insp, fill_empty);
+            ui->set_album_tools_stages(make_encode_stage_model(EncodePipelineMode::AlbumUnpack, -1, false, false));
             ui->set_album_tools_status(slint::SharedString(
                 insp.valid ? "Album container verified for zero-reencode track split." : insp.headline
             ));
@@ -9452,16 +9917,20 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             const std::string genre = ss(ui->get_album_tools_pack_genre());
             const bool compute_rg = ui->get_album_tools_pack_rg();
 
+            const EncodePipelineMode tool_mode = insp.fast_v6_merge
+                                                     ? EncodePipelineMode::AlbumMergeFast
+                                                     : EncodePipelineMode::AlbumPack;
             ui->set_album_tools_busy(true);
             ui->set_album_tools_can_load_queue(false);
             ui->set_album_tools_progress(8.0f);
+            ui->set_album_tools_stages(make_encode_stage_model(tool_mode, 0, false, false));
             ui->set_album_tools_status(slint::SharedString(
                 insp.fast_v6_merge ? "Running zero-reencode chunk merge..." : "Packing Album .7ZLAF..."
             ));
             auto summary = std::make_shared<std::string>();
             player.run_job(
                 "AlbumTools",
-                [insp, out_path, title, artist, year, genre, compute_rg, summary](
+                [ui_ptr = ui.operator->(), safe_post, insp, out_path, title, artist, year, genre, compute_rg, tool_mode, summary](
                     zlaf::studio::CancellationToken &cancel,
                     const std::function<void(const std::string &)> &progress,
                     std::string &err_out
@@ -9481,6 +9950,11 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                     char cerr[512]{};
 
                     if (insp.fast_v6_merge) {
+                        safe_post([ui_ptr, tool_mode]() {
+                            ui_ptr->set_album_tools_progress(35.0f);
+                            ui_ptr->set_album_tools_stages(make_encode_stage_model(tool_mode, 2, false, false));
+                            ui_ptr->set_album_tools_status(slint::SharedString("Concatenating compatible v6 ZCK chunks..."));
+                        });
                         if (zlaf_album_merge_fast(
                                 ptrs.data(),
                                 ptrs.size(),
@@ -9495,10 +9969,47 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                             return;
                         }
                         if (compute_rg && !cancel.is_cancelled()) {
+                            safe_post([ui_ptr, tool_mode]() {
+                                ui_ptr->set_album_tools_progress(75.0f);
+                                ui_ptr->set_album_tools_stages(make_encode_stage_model(tool_mode, 4, false, false));
+                                ui_ptr->set_album_tools_status(slint::SharedString("Tagging ITU-R BS.1770-4 / ReplayGain 2.0 in-place..."));
+                            });
                             progress("Tagging ITU-R BS.1770-4 / ReplayGain 2.0 in-place...");
                             zlaf_album_rg_tag_inplace(out_path.c_str(), nullptr, cerr, sizeof(cerr));
                         }
                     } else {
+                        struct ToolEventCtx {
+                            const std::function<void(std::function<void()>)> *post = nullptr;
+                            zlaf::slint_ui::StudioShell *ui_ptr = nullptr;
+                            EncodePipelineMode mode = EncodePipelineMode::AlbumPack;
+                            int last_stage = -1;
+                        } ev_ctx{&safe_post, ui_ptr, tool_mode, 0};
+
+                        auto ev_tramp = [](const zlaf_encode_progress_event_t *ev, void *ud) {
+                            auto *ctx = static_cast<ToolEventCtx *>(ud);
+                            if (!ctx || !ctx->post || !ctx->ui_ptr || !ev) return;
+                            zlaf::studio::EncoderLogEntry entry;
+                            entry.phase = ev->phase;
+                            entry.progress_01 = ev->progress_01;
+                            entry.message = ev->message;
+                            const int mapped = encode_stage_for_entry(entry, ctx->mode);
+                            if (mapped >= 0 && mapped > ctx->last_stage) {
+                                ctx->last_stage = mapped;
+                            }
+                            const int stage_now = ctx->last_stage;
+                            const float pct = std::clamp(ev->progress_01 * 100.0f, 0.0f, 100.0f);
+                            const std::string msg_copy = entry.message;
+                            auto *ui_p = ctx->ui_ptr;
+                            const EncodePipelineMode m = ctx->mode;
+                            (*ctx->post)([ui_p, m, stage_now, pct, msg_copy]() {
+                                ui_p->set_album_tools_progress(pct);
+                                ui_p->set_album_tools_stages(make_encode_stage_model(m, stage_now, false, false));
+                                if (!msg_copy.empty()) {
+                                    ui_p->set_album_tools_status(slint::SharedString(msg_copy));
+                                }
+                            });
+                        };
+
                         auto tramp = [](const char *msg, void *ud) {
                             auto *fn = static_cast<const std::function<void(const std::string &)> *>(ud);
                             if (fn && msg && msg[0]) (*fn)(std::string(msg));
@@ -9514,6 +10025,8 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                         popts.cancel_flag = &cancel.c_flag;
                         popts.progress_cb = tramp;
                         popts.progress_user_data = const_cast<void *>(static_cast<const void *>(&progress));
+                        popts.event_cb = ev_tramp;
+                        popts.event_user_data = &ev_ctx;
                         if (zlaf_album_pack_files(
                                 ptrs.data(),
                                 ptrs.size(),
@@ -9534,9 +10047,10 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                                zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(out_path).filename()) +
                                (insp.fast_v6_merge ? " (zero-reencode fast merge)." : ".");
                 },
-                [&, out_path, summary]() {
+                [&, out_path, tool_mode, summary]() {
                     ui->set_album_tools_busy(false);
                     ui->set_album_tools_progress(100.0f);
+                    ui->set_album_tools_stages(make_encode_stage_model(tool_mode, 5, true, false));
                     ui->set_album_tools_status(slint::SharedString(*summary));
                     album_tools_loadable_paths = {out_path};
                     ui->set_album_tools_can_load_queue(true);
@@ -9560,26 +10074,59 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             ui->set_album_tools_busy(true);
             ui->set_album_tools_can_load_queue(false);
             ui->set_album_tools_progress(10.0f);
+            ui->set_album_tools_stages(make_encode_stage_model(EncodePipelineMode::AlbumUnpack, 0, false, false));
             ui->set_album_tools_status(slint::SharedString("Splitting virtual tracks via zero-reencode fast path..."));
             auto summary = std::make_shared<std::string>();
             auto written_files = std::make_shared<std::vector<std::string>>();
+            const int total_unpack_tracks = std::max(1, static_cast<int>(insp.track_rows.size()));
             player.run_job(
                 "AlbumTools",
-                [in_album, out_dir, verify_crc, summary, written_files](
+                [ui_ptr = ui.operator->(), safe_post, in_album, out_dir, verify_crc, total_unpack_tracks, summary, written_files](
                     zlaf::studio::CancellationToken &cancel,
                     const std::function<void(const std::string &)> &progress,
                     std::string &err_out
                 ) {
+                    struct UnpackProgCtx {
+                        const std::function<void(const std::string &)> *progress = nullptr;
+                        const std::function<void(std::function<void()>)> *post = nullptr;
+                        zlaf::slint_ui::StudioShell *ui_ptr = nullptr;
+                        int total = 1;
+                        int seen = 0;
+                    } uctx{&progress, &safe_post, ui_ptr, total_unpack_tracks, 0};
+
                     auto tramp = [](const char *msg, void *ud) {
-                        auto *fn = static_cast<const std::function<void(const std::string &)> *>(ud);
-                        if (fn && msg && msg[0]) (*fn)(std::string(msg));
+                        auto *ctx = static_cast<UnpackProgCtx *>(ud);
+                        if (!ctx || !msg || !msg[0]) return;
+                        const std::string s(msg);
+                        if (ctx->progress && *ctx->progress) (*ctx->progress)(s);
+                        if (ctx->post && ctx->ui_ptr) {
+                            int stage = 2;
+                            if (s.find("CRC") != std::string::npos || s.find("Verif") != std::string::npos) {
+                                stage = 1;
+                            } else if (s.find("Art") != std::string::npos || s.find("art") != std::string::npos) {
+                                stage = 3;
+                            } else if (s.find("Writ") != std::string::npos || s.find("Track") != std::string::npos) {
+                                ++ctx->seen;
+                                stage = 4;
+                            }
+                            const float pct = std::clamp(
+                                15.0f + 80.0f * (static_cast<float>(ctx->seen) / static_cast<float>(std::max(1, ctx->total))),
+                                15.0f, 95.0f
+                            );
+                            auto *ui_p = ctx->ui_ptr;
+                            (*ctx->post)([ui_p, stage, pct, s]() {
+                                ui_p->set_album_tools_progress(pct);
+                                ui_p->set_album_tools_stages(make_encode_stage_model(EncodePipelineMode::AlbumUnpack, stage, false, false));
+                                ui_p->set_album_tools_status(slint::SharedString(s));
+                            });
+                        }
                     };
                     zlaf_album_unpack_options_t uopts{};
                     uopts.overwrite = 0;
                     uopts.verify_crc = verify_crc ? 1 : 0;
                     uopts.cancel_flag = &cancel.c_flag;
                     uopts.progress_cb = tramp;
-                    uopts.progress_user_data = const_cast<void *>(static_cast<const void *>(&progress));
+                    uopts.progress_user_data = &uctx;
                     uint32_t tracks_written = 0;
                     char cerr[512]{};
                     if (zlaf_album_unpack_fast(
@@ -9613,6 +10160,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 [&, summary, written_files]() {
                     ui->set_album_tools_busy(false);
                     ui->set_album_tools_progress(100.0f);
+                    ui->set_album_tools_stages(make_encode_stage_model(EncodePipelineMode::AlbumUnpack, 5, true, false));
                     ui->set_album_tools_status(slint::SharedString(*summary));
                     album_tools_loadable_paths = *written_files;
                     ui->set_album_tools_can_load_queue(!album_tools_loadable_paths.empty());
@@ -9705,15 +10253,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             if (appearance_retry) {
                 apply_appearance_now();
             }
-            if (player.encoder_log().has_pending()) {
-                for (const auto &entry : player.encoder_log().drain()) {
-                    const std::string line = zlaf::studio::EncoderLogBuffer::format_entry(entry);
-                    append_encode_log(*ui, line);
-                    ui->set_encode_progress(std::clamp(entry.progress_01 * 100.0f, 0.0f, 100.0f));
-                    ui->set_encode_progress_label(slint::SharedString(entry.message));
-                    diagnostics.log_verbose("encoder", line);
-                }
-            }
+            drain_encoder_log_to_ui(*ui, player, diagnostics, encode_pipe_state);
             if (ui->get_settings_visible() && ui->get_settings_category_index() == 6 &&
                 shown_diagnostics_revision != diagnostics.revision()) {
                 shown_diagnostics_revision = diagnostics.revision();
@@ -9987,6 +10527,14 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                         ui->set_now_playing_title(slint::SharedString("Prism Contiguity"));
                         ui->set_now_playing_detail(slint::SharedString(
                             "7ZLAF Studio Ensemble feat. Aurora — Lossless Horizons (v6 Gapless Edition)"
+                        ));
+                        auto demo_meta = zlaf::studio::build_container_track_metadata(*hc, 2, false);
+                        zlaf::studio::finalize_track_derived_metrics(demo_meta);
+                        ui->set_now_playing_codec(slint::SharedString(
+                            zlaf::studio::format_track_codec_line(demo_meta, true)
+                        ));
+                        ui->set_now_playing_metrics(slint::SharedString(
+                            zlaf::studio::format_track_size_metrics(demo_meta)
                         ));
                     }
                 });

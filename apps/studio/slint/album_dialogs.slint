@@ -22,6 +22,90 @@ export struct AlbumMetaTrackRow {
     rg-label: string,
 }
 
+export struct EncodeStagePill {
+    label: string,
+    // 0 = pending, 1 = active, 2 = done, 3 = error
+    state: int,
+}
+
+component StagePillBadge inherits Rectangle {
+    in property <EncodeStagePill> pill;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    height: 22px * Theme.ui-scale;
+    border-radius: 4px;
+    border-width: 1px;
+    clip: true;
+
+    background: root.pill.state == 1 ? Theme.accent-button-face
+              : root.pill.state == 2 ? Theme.notice-bg
+              : root.pill.state == 3 ? (Theme.dark ? #3d1c1c : #fce8e8)
+              : Theme.list-bg;
+    border-color: root.pill.state == 1 ? Theme.accent
+                : root.pill.state == 2 ? Theme.notice-border
+                : root.pill.state == 3 ? #c94a4a
+                : Theme.steel-border;
+
+    HorizontalLayout {
+        padding-left: 6px * Theme.ui-scale;
+        padding-right: 6px * Theme.ui-scale;
+        alignment: center;
+        Text {
+            text: root.pill.state == 2 ? ("\u{2713} " + root.pill.label)
+                : root.pill.state == 1 ? ("\u{25cf} " + root.pill.label)
+                : root.pill.state == 3 ? ("\u{2715} " + root.pill.label)
+                : root.pill.label;
+            color: root.pill.state == 1 ? Theme.accent-button-fg
+                 : root.pill.state == 2 ? Theme.accent
+                 : root.pill.state == 3 ? (Theme.dark ? #ff9e9e : #9e2424)
+                 : Theme.text-muted;
+            font-size: 10.5px * Theme.ui-scale;
+            font-weight: root.pill.state == 1 ? 700 : (root.pill.state == 2 || root.pill.state == 3 ? 600 : 500);
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component EncodePipelineStepper inherits VerticalLayout {
+    in property <[EncodeStagePill]> pills: [];
+    in property <bool> wide: true;
+    spacing: 4px * Theme.ui-scale;
+
+    if root.pills.length > 0 && root.wide: HorizontalLayout {
+        spacing: 4px * Theme.ui-scale;
+        for p in root.pills: StagePillBadge {
+            pill: p;
+        }
+    }
+
+    if root.pills.length > 0 && !root.wide: VerticalLayout {
+        spacing: 4px * Theme.ui-scale;
+        if root.pills.length >= 6: VerticalLayout {
+            spacing: 4px * Theme.ui-scale;
+            HorizontalLayout {
+                spacing: 4px * Theme.ui-scale;
+                StagePillBadge { pill: root.pills[0]; }
+                StagePillBadge { pill: root.pills[1]; }
+                StagePillBadge { pill: root.pills[2]; }
+            }
+            HorizontalLayout {
+                spacing: 4px * Theme.ui-scale;
+                StagePillBadge { pill: root.pills[3]; }
+                StagePillBadge { pill: root.pills[4]; }
+                StagePillBadge { pill: root.pills[5]; }
+            }
+        }
+        if root.pills.length < 6: HorizontalLayout {
+            spacing: 4px * Theme.ui-scale;
+            for p in root.pills: StagePillBadge {
+                pill: p;
+            }
+        }
+    }
+}
+
 component DialogSegmentTab inherits Rectangle {
     in property <string> label;
     in property <bool> selected: false;
@@ -86,6 +170,7 @@ export component AlbumToolsDialog inherits Rectangle {
     in property <float> progress: 0.0;
     in property <string> status-text: "Ready.";
     in property <bool> can-load-in-queue: false;
+    in property <[EncodeStagePill]> stage-pills: [];
 
     callback mode-changed(int);
     callback browse-pack-input();
@@ -494,6 +579,10 @@ export component AlbumToolsDialog inherits Rectangle {
                     VerticalBox {
                         padding: 0px;
                         spacing: 4px * Theme.ui-scale;
+                        if root.stage-pills.length > 0: EncodePipelineStepper {
+                            pills: root.stage-pills;
+                            wide: card.width >= 620px * Theme.ui-scale;
+                        }
                         Text {
                             text: root.status-text;
                             color: Theme.text-primary;

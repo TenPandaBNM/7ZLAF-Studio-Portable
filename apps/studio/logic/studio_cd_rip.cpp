@@ -355,6 +355,10 @@ Step publish_single_file_album_tracks(
     album_meta.has_disc_number = 1;
     album_meta.disc_number = 1;
 
+    struct PackProgCtx {
+        const std::function<void(const std::string &, int, bool)> *note = nullptr;
+    } pack_prog_ctx{&note};
+
     zlaf_album_pack_options_t popts{};
     popts.chunk_frames = ZLAF_V6_DEFAULT_CHUNK_FRAMES;
     popts.worker_threads = std::max<int32_t>(1, budget.effective_workers);
@@ -368,6 +372,14 @@ Step publish_single_file_album_tracks(
     popts.force_submode = -1;
     popts.profile_name = backend.c_str();
     popts.cancel_flag = &cancel.c_flag;
+    popts.progress_cb = [](const char *msg, void *ud) {
+        auto *ctx = static_cast<PackProgCtx *>(ud);
+        if (!ctx || !ctx->note || !(*ctx->note) || !msg || msg[0] == '\0') {
+            return;
+        }
+        (*ctx->note)(std::string(msg), 97, true);
+    };
+    popts.progress_user_data = &pack_prog_ctx;
 
     note("Packing " + std::to_string(n) + " track(s) into single-file 7ZLAF v6 Album container with ReplayGain 2.0...", 97, true);
     char perr[512]{};
