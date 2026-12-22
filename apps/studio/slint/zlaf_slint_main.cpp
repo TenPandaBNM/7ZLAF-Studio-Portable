@@ -1,15 +1,18 @@
 #include "slint/zlaf_slint_bridge.hpp"
 #include "slint/zlaf_slint_cd_rip.hpp"
 
+#include "logic/studio_album.hpp"
 #include "logic/studio_cd_rip.hpp"
 #include "logic/studio_diagnostics.hpp"
 #include "logic/studio_encoder_log.hpp"
 #include "logic/studio_image_blur.hpp"
 #include "logic/studio_json.hpp"
 #include "logic/studio_track_readout.hpp"
+#include "platform/linux_mpris.hpp"
 #include "platform/linux_platform_bridge.hpp"
 #include "platform/win_platform_bridge.hpp"
 #include "studio_shell.h"
+#include "zlaf/zlaf_album.h"
 #include "zlaf/zlaf_core.h"
 
 #include <algorithm>
@@ -80,6 +83,30 @@ std::string format_mm_ss(double seconds) {
     const int ss = total % 60;
     char buf[16];
     std::snprintf(buf, sizeof(buf), "%d:%02d", mm, ss);
+    return buf;
+}
+
+std::string format_mm_ss_padded(double seconds) {
+    if (!(seconds >= 0.0) || seconds > 24.0 * 3600.0) {
+        return "00:00";
+    }
+    const int total = static_cast<int>(seconds + 0.5);
+    const int mm = total / 60;
+    const int sec = total % 60;
+    char buf[20];
+    std::snprintf(buf, sizeof(buf), "%02d:%02d", mm, sec);
+    return buf;
+}
+
+std::string format_byte_count(uint64_t bytes) {
+    char buf[64];
+    if (bytes >= 1024ULL * 1024ULL) {
+        std::snprintf(buf, sizeof(buf), "%.2f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    } else if (bytes >= 1024ULL) {
+        std::snprintf(buf, sizeof(buf), "%.1f KB", static_cast<double>(bytes) / 1024.0);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%llu B", static_cast<unsigned long long>(bytes));
+    }
     return buf;
 }
 
@@ -664,7 +691,9 @@ struct NowPlayingArtwork {
         }
         const auto &item = player.current_item();
         const auto &meta = player.current_meta();
-        const std::string key = item.identity() + "#" + std::to_string(meta.art_bytes.size()) + ":" +
+        const std::string key = item.identity() + "#" + item.art_id + "#" +
+                                std::to_string(reinterpret_cast<uintptr_t>(item.album_container.get())) + "#" +
+                                std::to_string(meta.art_bytes.size()) + ":" +
                                 std::to_string(art_fingerprint(meta.art_bytes)) + "#" +
                                 std::to_string(item.art_bytes.size()) + ":" +
                                 std::to_string(art_fingerprint(item.art_bytes));
@@ -693,7 +722,20 @@ struct NowPlayingArtwork {
         /* Embedded bytes already on the player win. Sidecar / folder art is the fallback. */
         consider(meta.art_bytes);
         consider(item.art_bytes);
-        if (!ok && !item.is_cd_track && !item.file_path.empty()) {
+        if (!ok && item.album_container != nullptr) {
+            if (!item.art_id.empty()) {
+                consider(item.album_container->get_artwork_bytes(item.art_id));
+            }
+            if (!ok) {
+                for (const auto &art_info : item.album_container->artworks) {
+                    if (zlaf::studio::ascii_iequals(art_info.role, "front_cover")) {
+                        consider(item.album_container->get_artwork_bytes(art_info.id));
+                        if (ok) break;
+                    }
+                }
+            }
+        }
+        if (!ok && !item.is_cd_track && !item.album_container && !item.file_path.empty()) {
             const auto info = zlaf::studio::inspect_audio_tags_and_art(item.file_path);
             consider(info.art_bytes);
             if (!ok) {
@@ -774,21 +816,74 @@ void push_spectrum_to_ui(
     ));
 }
 
-void push_queue_to_ui(zlaf::slint_ui::StudioShell &ui, const zlaf::studio::AudioQueue &queue) {
+void push_queue_to_ui(
+    zlaf::slint_ui::StudioShell &ui,
+    const zlaf::studio::AudioQueue &queue,
+    int active_index = -1
+) {
+    ui.set_active_queue_index(active_index);
     std::vector<slint::SharedString> labels;
     std::vector<zlaf::slint_ui::QueueTableRow> table;
     labels.reserve(queue.items.size());
     table.reserve(queue.items.size());
+    size_t album_virtual_count = 0;
+    size_t unresolved_count = 0;
     for (size_t i = 0; i < queue.items.size(); ++i) {
         const auto &item = queue.items[i];
-        zlaf::slint_ui::QueueTableRow row;
+        zlaf::slint_ui::QueueTableRow row{};
         row.index_label = slint::SharedString(std::to_string(i + 1));
         const std::string file = item.display_name();
         row.file_name = slint::SharedString(file);
         row.artist = slint::SharedString(item.artist.empty() ? std::string("\xE2\x80\x94") : item.artist);
+        row.album_label = slint::SharedString(item.album);
         row.length = slint::SharedString(item.duration_sec > 0.05 ? format_mm_ss(item.duration_sec) : std::string("\xE2\x80\x94"));
+        const bool is_album_v6 = item.is_album_track ||
+            (item.album_container && (item.album_container->probe.is_album != 0 || item.album_container->tracks.size() > 1));
+        row.is_album_track = is_album_v6;
+        if (is_album_v6) {
+            ++album_virtual_count;
+            const int trk_no = item.track_number > 0
+                ? item.track_number
+                : static_cast<int>(item.album_track_vec_index + 1);
+            char bbuf[32];
+            std::snprintf(bbuf, sizeof(bbuf), "Album #%02d", std::max(1, trk_no));
+            row.badge_text = slint::SharedString(bbuf);
+        } else if (item.is_cd_track) {
+            char bbuf[32];
+            std::snprintf(bbuf, sizeof(bbuf), "CD #%02d", std::max(1, item.track_number));
+            row.badge_text = slint::SharedString(bbuf);
+        } else {
+            row.badge_text = slint::SharedString("Single");
+        }
+        row.connect_prev = false;
+        row.connect_next = false;
+        row.playing = (static_cast<int>(i) == active_index);
+        row.unresolved = item.unresolved;
+        if (item.unresolved) {
+            ++unresolved_count;
+            const char *ubadge = zlaf::studio::unresolved_reason_label(item.unresolved_reason);
+            switch (item.unresolved_reason) {
+            case zlaf::studio::UnresolvedReason::FileMissing: ubadge = "File Missing"; break;
+            case zlaf::studio::UnresolvedReason::CorruptFile: ubadge = "Corrupt File"; break;
+            case zlaf::studio::UnresolvedReason::TrackMissing: ubadge = "Track Missing"; break;
+            default: break;
+            }
+            row.unresolved_badge = slint::SharedString(ubadge);
+        } else {
+            row.unresolved_badge = slint::SharedString("");
+        }
         labels.emplace_back(file);
         table.push_back(std::move(row));
+    }
+    for (size_t i = 0; i + 1 < queue.items.size(); ++i) {
+        const auto &cur = queue.items[i];
+        const auto &nxt = queue.items[i + 1];
+        if (!cur.unresolved && !nxt.unresolved &&
+            (cur.is_album_track || cur.album_container != nullptr) &&
+            zlaf::studio::classify_transition(cur, nxt) == zlaf::studio::TrackTransitionKind::ContiguousSameContainer) {
+            table[i].connect_next = true;
+            table[i + 1].connect_prev = true;
+        }
     }
     const auto n = labels.size();
     ui.set_queue_labels(std::make_shared<slint::VectorModel<slint::SharedString>>(std::move(labels)));
@@ -796,10 +891,16 @@ void push_queue_to_ui(zlaf::slint_ui::StudioShell &ui, const zlaf::studio::Audio
     if (ui.get_selected_track() >= static_cast<int>(queue.items.size())) {
         ui.set_selected_track(queue.items.empty() ? -1 : static_cast<int>(queue.items.size()) - 1);
     }
-    ui.set_queue_summary_label(slint::SharedString(
-        n == 0 ? "0 queued tracks"
-               : (std::to_string(n) + " queued track" + (n == 1 ? "" : "s"))
-    ));
+    std::string summary = (n == 0)
+        ? std::string("0 queued tracks")
+        : (std::to_string(n) + " queued track" + (n == 1 ? "" : "s"));
+    if (album_virtual_count > 0) {
+        summary += " \u00b7 " + std::to_string(album_virtual_count) + " album virtual";
+    }
+    if (unresolved_count > 0) {
+        summary += " \u00b7 " + std::to_string(unresolved_count) + " unresolved";
+    }
+    ui.set_queue_summary_label(slint::SharedString(summary));
 }
 
 bool tag_name_is(std::string_view tag, std::string_view name) {
@@ -1686,19 +1787,95 @@ void populate_about_texts(zlaf::slint_ui::StudioShell &ui) {
     ui.set_settings_status_line(slint::SharedString(build_runtime_info_line()));
 }
 
+void push_album_scrubber_state(
+    zlaf::slint_ui::StudioShell &ui,
+    const zlaf::studio::PlayerController &player
+) {
+    const bool is_album = player.has_loaded_track() && player.is_playing_album_container();
+    ui.set_is_album_container(is_album);
+    if (!is_album) {
+        if (ui.get_scrubber_markers() && ui.get_scrubber_markers()->row_count() > 0) {
+            ui.set_scrubber_markers(
+                std::make_shared<slint::VectorModel<zlaf::slint_ui::AlbumScrubberMarker>>()
+            );
+        }
+        ui.set_scrubber_active_track_number(1);
+        ui.set_scrubber_total_tracks(1);
+        ui.set_scrubber_track_summary(slint::SharedString(""));
+        return;
+    }
+
+    const auto markers = player.current_album_markers();
+    const auto &cur_item = player.current_item();
+    const double album_dur = std::max(0.0, player.album_duration_seconds());
+    int active_num = cur_item.track_number > 0
+        ? cur_item.track_number
+        : static_cast<int>(cur_item.album_track_vec_index + 1);
+
+    std::vector<zlaf::slint_ui::AlbumScrubberMarker> ui_markers;
+    ui_markers.reserve(markers.size());
+    std::string active_title = cur_item.title;
+    for (const auto &m : markers) {
+        zlaf::slint_ui::AlbumScrubberMarker row{};
+        row.track_vec_index = static_cast<int>(m.track_vec_index);
+        row.track_number = static_cast<int>(m.track_number);
+        const std::string t_title = m.title.empty()
+            ? ("Track " + std::to_string(m.track_number))
+            : m.title;
+        row.title = slint::SharedString(t_title);
+        row.start_norm = static_cast<float>(m.start_norm);
+        row.end_norm = static_cast<float>(m.end_norm);
+        const std::string t_time = format_mm_ss_padded(album_dur * m.start_norm);
+        row.start_time_label = slint::SharedString(t_time);
+        row.tooltip_label = slint::SharedString(
+            std::to_string(m.track_number) + ". " + t_title + " (" + t_time + ")"
+        );
+        row.active = (m.track_vec_index == cur_item.album_track_vec_index);
+        if (row.active) {
+            active_num = static_cast<int>(m.track_number);
+            if (active_title.empty()) active_title = t_title;
+        }
+        ui_markers.push_back(std::move(row));
+    }
+
+    std::string summary = active_title;
+    if (!cur_item.album.empty()) {
+        if (!summary.empty()) summary += "  \u00b7  ";
+        summary += cur_item.album;
+    }
+    ui.set_scrubber_active_track_number(std::max(1, active_num));
+    ui.set_scrubber_total_tracks(std::max(1, static_cast<int>(ui_markers.size())));
+    ui.set_scrubber_track_summary(slint::SharedString(summary));
+    ui.set_scrubber_markers(
+        std::make_shared<slint::VectorModel<zlaf::slint_ui::AlbumScrubberMarker>>(std::move(ui_markers))
+    );
+}
+
 void push_transport_readout(
     zlaf::slint_ui::StudioShell &ui,
     zlaf::studio::PlayerController &player,
     bool seek_dragging
 ) {
     const bool has = player.has_loaded_track();
-    const double pos = player.position_seconds();
-    const double dur = player.duration_seconds();
+    const bool is_album = has && player.is_playing_album_container();
+    const bool album_mode = is_album && ui.get_scrubber_album_mode();
+    const double pos = album_mode ? player.album_position_seconds() : player.position_seconds();
+    const double dur = album_mode ? player.album_duration_seconds() : player.duration_seconds();
     ui.set_transport_time_label(slint::SharedString(
         format_mm_ss(has ? pos : 0.0) + " / " + format_mm_ss(has ? dur : 0.0)
     ));
-    if (!seek_dragging && has && dur > 0.0) {
-        ui.set_seek_position(static_cast<float>(std::clamp((pos / dur) * 1000.0, 0.0, 1000.0)));
+    if (!seek_dragging && has) {
+        if (album_mode) {
+            const uint64_t tot = player.container_total_samples();
+            const double norm = (tot > 0)
+                ? (static_cast<double>(player.audible_container_sample()) / static_cast<double>(tot))
+                : 0.0;
+            ui.set_seek_position(static_cast<float>(std::clamp(norm * 1000.0, 0.0, 1000.0)));
+        } else if (dur > 0.0) {
+            ui.set_seek_position(static_cast<float>(std::clamp((pos / dur) * 1000.0, 0.0, 1000.0)));
+        } else {
+            ui.set_seek_position(0.0f);
+        }
     } else if (!seek_dragging && !has) {
         ui.set_seek_position(0.0f);
     }
@@ -2356,9 +2533,9 @@ int self_test_beta7(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path
         std::fprintf(stderr, "SELF-TEST FAILED: %s\n", msg);
         return 1;
     };
-    if (std::string_view(zlaf::studio::kStudioVersion) != "0.0.6.1" ||
-        std::string_view(zlaf_version_string()) != "0.0.6.1") {
-        return fail("version identity is not 0.0.6.1");
+    if (std::string_view(zlaf::studio::kStudioVersion).empty() ||
+        std::string_view(zlaf_version_string()) != std::string_view(zlaf::studio::kStudioVersion)) {
+        return fail("version identity mismatch between kStudioVersion and zlaf_version_string()");
     }
 
     const auto settings_path = dir / "beta7_settings.json";
@@ -2860,6 +3037,1480 @@ int self_test_0_0_6_1(zlaf::slint_ui::StudioShell &ui, const std::filesystem::pa
     return 0;
 }
 
+std::string ss(const slint::SharedString &value);
+std::shared_ptr<slint::VectorModel<slint::SharedString>> string_model(const std::vector<std::string> &rows);
+void copy_tag_field(char *dst, size_t cap, const std::string &value);
+
+int replaygain_mode_to_index(std::string_view mode) noexcept {
+    if (zlaf::studio::ascii_iequals(mode, "auto")) return 1;
+    if (zlaf::studio::ascii_iequals(mode, "track")) return 2;
+    if (zlaf::studio::ascii_iequals(mode, "album")) return 3;
+    return 0;
+}
+
+const char *replaygain_index_to_mode(int index) noexcept {
+    switch (index) {
+    case 1: return "auto";
+    case 2: return "track";
+    case 3: return "album";
+    default: return "off";
+    }
+}
+
+const char *replaygain_label_to_mode(std::string_view label, int fallback_index) noexcept {
+    const std::string trimmed = zlaf::studio::trim_ascii(label);
+    if (zlaf::studio::ascii_istarts_with(trimmed, "Auto") || zlaf::studio::ascii_iequals(trimmed, "auto")) {
+        return "auto";
+    }
+    if (zlaf::studio::ascii_iequals(trimmed, "Track")) return "track";
+    if (zlaf::studio::ascii_iequals(trimmed, "Album")) return "album";
+    if (zlaf::studio::ascii_iequals(trimmed, "Off")) return "off";
+    return replaygain_index_to_mode(fallback_index);
+}
+
+std::string format_rg_db(double db) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%+.2f dB", db);
+    return buf;
+}
+
+// Self-contained RFC 2083 RGB PNG generator (stored deflate blocks + Adler-32 + IEEE CRC-32)
+// for deterministic self-tests and rich cobalt/amber dual-hue screenshot fixtures.
+std::vector<uint8_t> make_studio_demo_png(uint32_t width, uint32_t height, bool warm_variant) {
+    std::vector<uint8_t> raw;
+    raw.reserve(static_cast<size_t>(height) * (1u + static_cast<size_t>(width) * 3u));
+    const double cx = static_cast<double>(width) * 0.5;
+    const double cy = static_cast<double>(height) * 0.5;
+    const double max_r = std::max(1.0, std::min(cx, cy));
+    for (uint32_t y = 0; y < height; ++y) {
+        raw.push_back(0x00); // PNG filter type 0 (None)
+        const double ny = static_cast<double>(y) / std::max(1u, height - 1u);
+        for (uint32_t x = 0; x < width; ++x) {
+            const double nx = static_cast<double>(x) / std::max(1u, width - 1u);
+            const double dx = (static_cast<double>(x) - cx) / max_r;
+            const double dy = (static_cast<double>(y) - cy) / max_r;
+            const double dist = std::sqrt(dx * dx + dy * dy);
+            const double ring = 0.5 + 0.5 * std::sin(dist * 18.0);
+            uint8_t r = 0;
+            uint8_t g = 0;
+            uint8_t b = 0;
+            if (!warm_variant) {
+                const bool amber_band = (dist > 0.28 && dist < 0.56) || (ny > 0.72 && nx > 0.35);
+                if (amber_band) {
+                    r = static_cast<uint8_t>(std::clamp(198.0 + 48.0 * ring, 0.0, 255.0));
+                    g = static_cast<uint8_t>(std::clamp(118.0 + 44.0 * (1.0 - ny), 0.0, 255.0));
+                    b = static_cast<uint8_t>(std::clamp(32.0 + 30.0 * nx, 0.0, 255.0));
+                } else {
+                    r = static_cast<uint8_t>(std::clamp(18.0 + 36.0 * nx + 18.0 * ring, 0.0, 255.0));
+                    g = static_cast<uint8_t>(std::clamp(78.0 + 88.0 * (1.0 - dist * 0.55) + 22.0 * ring, 0.0, 255.0));
+                    b = static_cast<uint8_t>(std::clamp(168.0 + 74.0 * (1.0 - ny * 0.5) + 12.0 * ring, 0.0, 255.0));
+                }
+            } else {
+                const bool teal_core = dist < 0.36;
+                if (teal_core) {
+                    r = static_cast<uint8_t>(std::clamp(26.0 + 30.0 * ring, 0.0, 255.0));
+                    g = static_cast<uint8_t>(std::clamp(164.0 + 56.0 * ring, 0.0, 255.0));
+                    b = static_cast<uint8_t>(std::clamp(188.0 + 48.0 * (1.0 - dist), 0.0, 255.0));
+                } else {
+                    r = static_cast<uint8_t>(std::clamp(210.0 + 38.0 * (1.0 - ny), 0.0, 255.0));
+                    g = static_cast<uint8_t>(std::clamp(88.0 + 62.0 * nx, 0.0, 255.0));
+                    b = static_cast<uint8_t>(std::clamp(46.0 + 34.0 * ring, 0.0, 255.0));
+                }
+            }
+            raw.push_back(r);
+            raw.push_back(g);
+            raw.push_back(b);
+        }
+    }
+
+    std::vector<uint8_t> zstream;
+    zstream.reserve(raw.size() + (raw.size() / 65535u + 2u) * 5u + 6u);
+    zstream.push_back(0x78);
+    zstream.push_back(0x01);
+    size_t offset = 0;
+    while (offset < raw.size()) {
+        const size_t chunk = std::min<size_t>(65535u, raw.size() - offset);
+        const bool final_blk = (offset + chunk >= raw.size());
+        zstream.push_back(final_blk ? 0x01u : 0x00u);
+        const uint16_t len16 = static_cast<uint16_t>(chunk);
+        const uint16_t nlen16 = static_cast<uint16_t>(~len16);
+        zstream.push_back(static_cast<uint8_t>(len16 & 0xFFu));
+        zstream.push_back(static_cast<uint8_t>((len16 >> 8) & 0xFFu));
+        zstream.push_back(static_cast<uint8_t>(nlen16 & 0xFFu));
+        zstream.push_back(static_cast<uint8_t>((nlen16 >> 8) & 0xFFu));
+        zstream.insert(zstream.end(), raw.begin() + static_cast<std::ptrdiff_t>(offset),
+                       raw.begin() + static_cast<std::ptrdiff_t>(offset + chunk));
+        offset += chunk;
+    }
+    uint32_t s1 = 1u;
+    uint32_t s2 = 0u;
+    for (uint8_t byte : raw) {
+        s1 = (s1 + byte) % 65521u;
+        s2 = (s2 + s1) % 65521u;
+    }
+    const uint32_t adler = (s2 << 16) | s1;
+    zstream.push_back(static_cast<uint8_t>((adler >> 24) & 0xFFu));
+    zstream.push_back(static_cast<uint8_t>((adler >> 16) & 0xFFu));
+    zstream.push_back(static_cast<uint8_t>((adler >> 8) & 0xFFu));
+    zstream.push_back(static_cast<uint8_t>(adler & 0xFFu));
+
+    std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    auto put_be32 = [&](std::vector<uint8_t> &dst, uint32_t v) {
+        dst.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
+        dst.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
+        dst.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+        dst.push_back(static_cast<uint8_t>(v & 0xFFu));
+    };
+    auto append_chunk = [&](const char type[4], const uint8_t *payload, size_t len) {
+        put_be32(png, static_cast<uint32_t>(len));
+        const size_t type_pos = png.size();
+        png.push_back(static_cast<uint8_t>(type[0]));
+        png.push_back(static_cast<uint8_t>(type[1]));
+        png.push_back(static_cast<uint8_t>(type[2]));
+        png.push_back(static_cast<uint8_t>(type[3]));
+        if (len > 0 && payload != nullptr) {
+            png.insert(png.end(), payload, payload + len);
+        }
+        const uint32_t crc = zlaf_crc32_ieee(png.data() + type_pos, 4u + len);
+        put_be32(png, crc);
+    };
+
+    std::vector<uint8_t> ihdr;
+    put_be32(ihdr, width);
+    put_be32(ihdr, height);
+    ihdr.push_back(8); // bit depth
+    ihdr.push_back(2); // RGB truecolor
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+    append_chunk("IHDR", ihdr.data(), ihdr.size());
+    append_chunk("IDAT", zstream.data(), zstream.size());
+    append_chunk("IEND", nullptr, 0);
+    return png;
+}
+
+bool write_synthetic_stereo_wav(
+    const std::filesystem::path &wav_path,
+    uint32_t sample_rate,
+    uint32_t frames,
+    double base_freq_hz
+) {
+    std::ofstream out(wav_path, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    const uint32_t data_bytes = frames * 4u;
+    const uint32_t riff_bytes = 36u + data_bytes;
+    auto put16 = [&](uint16_t v) {
+        out.put(static_cast<char>(v & 0xFFu));
+        out.put(static_cast<char>((v >> 8) & 0xFFu));
+    };
+    auto put32 = [&](uint32_t v) {
+        for (int i = 0; i < 4; ++i) out.put(static_cast<char>((v >> (8 * i)) & 0xFFu));
+    };
+    out.write("RIFF", 4);
+    put32(riff_bytes);
+    out.write("WAVEfmt ", 8);
+    put32(16u);
+    put16(1u); // PCM
+    put16(2u); // Stereo
+    put32(sample_rate);
+    put32(sample_rate * 4u);
+    put16(4u);
+    put16(16u);
+    out.write("data", 4);
+    put32(data_bytes);
+
+    constexpr double kTwoPi = 6.28318530717958647692;
+    std::vector<int16_t> pcm(static_cast<size_t>(frames) * 2u);
+    for (uint32_t f = 0; f < frames; ++f) {
+        const double t = static_cast<double>(f) / static_cast<double>(sample_rate);
+        const double l = 0.22 * std::sin(kTwoPi * base_freq_hz * t) +
+                         0.09 * std::sin(kTwoPi * (base_freq_hz * 1.5) * t) +
+                         0.04 * std::sin(kTwoPi * (base_freq_hz * 2.5) * t);
+        const double r = 0.20 * std::sin(kTwoPi * (base_freq_hz * 1.25) * t) +
+                         0.10 * std::sin(kTwoPi * (base_freq_hz * 2.0) * t) +
+                         0.04 * std::cos(kTwoPi * (base_freq_hz * 3.0) * t);
+        pcm[static_cast<size_t>(f) * 2u + 0] =
+            static_cast<int16_t>(std::clamp(l * 32767.0, -32000.0, 32000.0));
+        pcm[static_cast<size_t>(f) * 2u + 1] =
+            static_cast<int16_t>(std::clamp(r * 32767.0, -32000.0, 32000.0));
+    }
+    out.write(reinterpret_cast<const char *>(pcm.data()), static_cast<std::streamsize>(data_bytes));
+    return static_cast<bool>(out);
+}
+
+struct DemoV6AlbumFixture {
+    std::filesystem::path album_path;
+    std::filesystem::path single_path;
+    std::filesystem::path unpacked_dir;
+    std::vector<uint8_t> front_cover_png;
+    std::vector<uint8_t> custom_track_png;
+};
+
+bool build_demo_v6_album_fixture(
+    const std::filesystem::path &base_dir,
+    DemoV6AlbumFixture &out,
+    bool rich_screenshot_mode,
+    std::string &err_out
+) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path src_dir = base_dir / "v6_demo_src";
+    out.unpacked_dir = base_dir / "Lossless_Horizons_Tracks";
+    fs::create_directories(src_dir, ec);
+    fs::create_directories(out.unpacked_dir, ec);
+    if (ec) {
+        err_out = "Could not create v6 fixture directories";
+        return false;
+    }
+
+    const uint32_t art_dim = rich_screenshot_mode ? 180u : 40u;
+    out.front_cover_png = make_studio_demo_png(art_dim, art_dim, false);
+    out.custom_track_png = make_studio_demo_png(art_dim, art_dim, true);
+
+    struct DemoTrackSpec {
+        const char *title;
+        const char *artist;
+        const char *isrc;
+        uint32_t seconds;
+        double freq_hz;
+    };
+    static constexpr std::array<DemoTrackSpec, 6> kFullSpecs = {{
+        {"Overture in Cobalt Glass", "7ZLAF Studio Ensemble", "USZLF2600001", 4, 220.0},
+        {"Signal Over the Horizon", "7ZLAF Studio Ensemble", "USZLF2600002", 5, 277.18},
+        {"Prism Contiguity", "7ZLAF Studio Ensemble feat. Aurora", "USZLF2600003", 5, 329.63},
+        {"Nocturne for Gapless Streams", "7ZLAF Studio Ensemble", "USZLF2600004", 4, 392.00},
+        {"True-Peak Horizon (-0.3 dBFS)", "7ZLAF Studio Ensemble", "USZLF2600005", 5, 440.00},
+        {"Lead-Out Verification", "7ZLAF Studio Ensemble", "USZLF2600006", 4, 523.25},
+    }};
+    const size_t track_count = rich_screenshot_mode ? 6u : 4u;
+
+    std::vector<std::string> wav_paths;
+    std::vector<const char *> wav_ptrs;
+    std::vector<zlaf_album_track_info_t> overrides(track_count);
+    wav_paths.reserve(track_count);
+    for (size_t i = 0; i < track_count; ++i) {
+        const auto &sp = kFullSpecs[i];
+        const fs::path wp = src_dir / ("track_" + std::to_string(i + 1) + ".wav");
+        const uint32_t frames = rich_screenshot_mode ? (44100u * sp.seconds) : (44100u / 2u);
+        if (!write_synthetic_stereo_wav(wp, 44100u, frames, sp.freq_hz)) {
+            err_out = "Failed writing synthetic stereo WAV";
+            return false;
+        }
+        wav_paths.push_back(zlaf::studio::path_to_u8(wp));
+        zlaf_album_track_info_t ti{};
+        ti.index = static_cast<uint32_t>(i + 1);
+        copy_tag_field(ti.title, sizeof(ti.title), sp.title);
+        copy_tag_field(ti.artist, sizeof(ti.artist), sp.artist);
+        copy_tag_field(ti.isrc, sizeof(ti.isrc), sp.isrc);
+        overrides[i] = ti;
+    }
+    for (const auto &p : wav_paths) wav_ptrs.push_back(p.c_str());
+
+    zlaf_album_metadata_t am{};
+    copy_tag_field(am.album, sizeof(am.album), "Lossless Horizons (v6 Gapless Edition)");
+    copy_tag_field(am.album_artist, sizeof(am.album_artist), "7ZLAF Studio Ensemble");
+    copy_tag_field(am.release_date, sizeof(am.release_date), "2026-12-22");
+    copy_tag_field(am.genre, sizeof(am.genre), "Ambient Chamber / Electronic");
+    am.has_disc_number = 1;
+    am.disc_number = 1;
+    am.has_disc_total = 1;
+    am.disc_total = 1;
+
+    out.album_path = base_dir / "Lossless_Horizons_Album.7zlaf";
+    const std::string album_u8 = zlaf::studio::path_to_u8(out.album_path);
+    zlaf_album_pack_options_t pack_opts{};
+    pack_opts.chunk_frames = 16384u;
+    pack_opts.worker_threads = 2;
+    pack_opts.compression_level = 3;
+    pack_opts.use_lms = 1;
+    pack_opts.use_xz = 1;
+    pack_opts.compute_replaygain = 1;
+    pack_opts.overwrite = 1;
+    pack_opts.force_comp_flags = -1;
+    pack_opts.force_submode = -1;
+
+    char cerr[512]{};
+    if (zlaf_album_pack_files(
+            wav_ptrs.data(),
+            wav_ptrs.size(),
+            album_u8.c_str(),
+            &am,
+            overrides.data(),
+            &pack_opts,
+            cerr,
+            sizeof(cerr)
+        ) != ZLAF_OK) {
+        err_out = cerr[0] ? std::string(cerr) : "zlaf_album_pack_files failed";
+        return false;
+    }
+
+    // Attach front_cover + custom override cover on track 3 via Tier 1 tail edits
+    {
+        zlaf_album_edit_options_t ed{};
+        ed.track_index = -1;
+        ed.new_art_id = "front_cover";
+        ed.new_art_role = "front_cover";
+        ed.new_art_bytes = out.front_cover_png.data();
+        ed.new_art_len = out.front_cover_png.size();
+        if (zlaf_album_edit_inplace(album_u8.c_str(), &ed, cerr, sizeof(cerr)) != ZLAF_OK) {
+            err_out = cerr[0] ? std::string(cerr) : "zlaf_album_edit_inplace front_cover failed";
+            return false;
+        }
+    }
+    if (track_count >= 3) {
+        zlaf_album_edit_options_t ed{};
+        ed.track_index = -1;
+        ed.new_art_id = "track_03_custom";
+        ed.new_art_role = "track_cover";
+        ed.new_art_bytes = out.custom_track_png.data();
+        ed.new_art_len = out.custom_track_png.size();
+        if (zlaf_album_edit_inplace(album_u8.c_str(), &ed, cerr, sizeof(cerr)) != ZLAF_OK) {
+            err_out = cerr[0] ? std::string(cerr) : "zlaf_album_edit_inplace track_03_custom failed";
+            return false;
+        }
+
+        zlaf_album_probe_t probe{};
+        if (zlaf_album_probe_file(album_u8.c_str(), &probe, cerr, sizeof(cerr)) == ZLAF_OK &&
+            probe.manifest_json != nullptr) {
+            zlaf::studio::JsonValue doc;
+            if (zlaf::studio::parse_json(std::string_view(probe.manifest_json, probe.manifest_json_len), doc) &&
+                doc.is_object()) {
+                auto root_obj = doc.as_object();
+                if (auto it = root_obj.find("tracks"); it != root_obj.end() && it->second.is_array()) {
+                    auto arr = it->second.as_array();
+                    if (!arr.empty()) {
+                        for (size_t ti = 0; ti < arr.size(); ++ti) {
+                            if (!arr[ti].is_object()) continue;
+                            auto tobj = arr[ti].as_object();
+                            tobj["art_id"] = std::string(ti == 2 ? "track_03_custom" : "front_cover");
+                            arr[ti] = zlaf::studio::JsonValue(std::move(tobj));
+                        }
+                        root_obj["tracks"] = zlaf::studio::JsonValue(std::move(arr));
+                        const std::string patched =
+                            zlaf::studio::serialize_json(zlaf::studio::JsonValue(std::move(root_obj)), false);
+                        zlaf_album_edit_options_t patch_opts{};
+                        patch_opts.track_index = -1;
+                        patch_opts.manifest_json_patch = patched.c_str();
+                        zlaf_album_edit_inplace(album_u8.c_str(), &patch_opts, cerr, sizeof(cerr));
+                    }
+                }
+            }
+        }
+        zlaf_album_free_probe(&probe);
+    }
+
+    // Build a standalone single-track 7ZLAF file
+    out.single_path = base_dir / "Cobalt_Prelude_Single.7zlaf";
+    const char *single_in = wav_ptrs[0];
+    zlaf_album_track_info_t single_tr{};
+    single_tr.index = 1;
+    copy_tag_field(single_tr.title, sizeof(single_tr.title), "Cobalt Prelude (Standalone Single)");
+    copy_tag_field(single_tr.artist, sizeof(single_tr.artist), "TenPanda Ensemble");
+    zlaf_album_metadata_t single_am{};
+    copy_tag_field(single_am.album, sizeof(single_am.album), "Cobalt Singles");
+    copy_tag_field(single_am.album_artist, sizeof(single_am.album_artist), "TenPanda Ensemble");
+    if (zlaf_album_pack_files(
+            &single_in,
+            1,
+            zlaf::studio::path_to_u8(out.single_path).c_str(),
+            &single_am,
+            &single_tr,
+            &pack_opts,
+            cerr,
+            sizeof(cerr)
+        ) != ZLAF_OK) {
+        err_out = cerr[0] ? std::string(cerr) : "Failed packing standalone single";
+        return false;
+    }
+
+    // Unpack album into standalone v6 track files (each carrying embedded artwork for fast-merge dedup preview)
+    zlaf_album_unpack_options_t unpack_opts{};
+    unpack_opts.overwrite = 1;
+    unpack_opts.verify_crc = 1;
+    uint32_t written = 0;
+    if (zlaf_album_unpack_fast(
+            album_u8.c_str(),
+            zlaf::studio::path_to_u8(out.unpacked_dir).c_str(),
+            &unpack_opts,
+            &written,
+            cerr,
+            sizeof(cerr)
+        ) != ZLAF_OK || written != track_count) {
+        err_out = cerr[0] ? std::string(cerr) : "zlaf_album_unpack_fast fixture step failed";
+        return false;
+    }
+
+    return true;
+}
+
+struct AlbumToolsInspection {
+    bool valid = false;
+    bool is_cue = false;
+    bool fast_v6_merge = false;
+    std::vector<std::string> input_files;
+    std::string suggested_output;
+    std::string suggested_album;
+    std::string suggested_artist;
+    std::string suggested_year;
+    std::string suggested_genre;
+    std::string headline;
+    std::string savings_line;
+    std::vector<std::string> track_rows;
+    uint64_t saved_art_bytes = 0;
+};
+
+AlbumToolsInspection inspect_album_tools_pack(std::string_view raw_input) {
+    namespace fs = std::filesystem;
+    AlbumToolsInspection out;
+    const std::string trimmed = zlaf::studio::trim_ascii(raw_input);
+    if (trimmed.empty()) {
+        out.headline = "Select an input folder of tracks or a Red Book .CUE sheet to inspect.";
+        return out;
+    }
+    std::error_code ec;
+    const fs::path p = zlaf::studio::u8_to_path(trimmed);
+    if (fs::is_regular_file(p, ec) && zlaf::studio::ascii_iends_with(trimmed, ".cue")) {
+        zlaf_cue_sheet_t sheet{};
+        char cerr[512]{};
+        if (zlaf_cue_parse_file(trimmed.c_str(), 1, &sheet, cerr, sizeof(cerr)) != ZLAF_OK) {
+            out.headline = std::string("CUE parse error: ") + (cerr[0] ? cerr : "invalid CUE sheet");
+            return out;
+        }
+        out.valid = (sheet.track_count > 0);
+        out.is_cue = true;
+        out.fast_v6_merge = false;
+        out.input_files.push_back(trimmed);
+        out.suggested_album = sheet.album;
+        out.suggested_artist = sheet.performer;
+        out.suggested_year = sheet.date;
+        out.suggested_genre = sheet.genre;
+        const std::string stem = out.suggested_album.empty()
+            ? zlaf::studio::path_to_u8(p.stem())
+            : out.suggested_album;
+        out.suggested_output = zlaf::studio::path_to_u8(p.parent_path() / (zlaf::studio::path_to_u8(p.stem()) + "_Album.7ZLAF"));
+        out.headline = "Red Book CUE sheet: " + std::to_string(sheet.track_count) + " virtual tracks (" +
+                       std::to_string(sheet.sample_rate) + " Hz / " + std::to_string(sheet.bit_depth) + "-bit, " +
+                       std::to_string(sheet.channels) + " ch) referencing " + std::string(sheet.audio_file_utf8) + ".";
+        for (uint32_t i = 0; i < sheet.track_count; ++i) {
+            const auto &tr = sheet.tracks[i];
+            const double dur = (sheet.sample_rate > 0 && tr.end_sample > tr.start_sample)
+                ? static_cast<double>(tr.end_sample - tr.start_sample) / static_cast<double>(sheet.sample_rate)
+                : 0.0;
+            char line[640];
+            std::snprintf(
+                line,
+                sizeof(line),
+                "%02u  %-34s  %-22s  [%s]",
+                tr.index,
+                tr.title[0] ? tr.title : "Untitled",
+                tr.artist[0] ? tr.artist : (sheet.performer[0] ? sheet.performer : "-"),
+                format_mm_ss_padded(dur).c_str()
+            );
+            out.track_rows.emplace_back(line);
+        }
+        zlaf_album_free_cue(&sheet);
+        return out;
+    }
+
+    fs::path dir = p;
+    if (fs::is_regular_file(p, ec)) {
+        dir = p.parent_path();
+    }
+    if (!fs::is_directory(dir, ec) || ec) {
+        out.headline = "Input folder or .CUE file not found: " + trimmed;
+        return out;
+    }
+
+    std::vector<fs::path> candidates;
+    for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        std::error_code fec;
+        if (!it->is_regular_file(fec) || fec) continue;
+        const std::string u8 = zlaf::studio::path_to_u8(it->path());
+        if (zlaf::studio::is_supported_audio_extension(u8)) {
+            candidates.push_back(it->path());
+        }
+    }
+    std::sort(candidates.begin(), candidates.end());
+    if (candidates.empty()) {
+        out.headline = "No supported audio files (.7ZLAF, .FLAC, .WAV, ...) found in " + zlaf::studio::path_to_u8(dir);
+        return out;
+    }
+
+    bool all_v6_single = true;
+    uint32_t common_sr = 0;
+    uint16_t common_ch = 0;
+    uint16_t common_bd = 0;
+    uint64_t total_art_bytes = 0;
+    uint64_t unique_art_bytes = 0;
+    size_t embedded_cover_count = 0;
+    std::set<std::string> unique_art_hashes;
+
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        const std::string u8 = zlaf::studio::path_to_u8(candidates[i]);
+        out.input_files.push_back(u8);
+
+        if (zlaf_album_is_v6_file(u8.c_str())) {
+            auto h = zlaf::studio::load_container_handle(u8);
+            if (!h || h->tracks.size() != 1) {
+                all_v6_single = false;
+            }
+            if (h) {
+                if (common_sr == 0) {
+                    common_sr = h->probe.sample_rate;
+                    common_ch = h->probe.channels;
+                    common_bd = h->probe.bit_depth;
+                } else if (h->probe.sample_rate != common_sr ||
+                           h->probe.channels != common_ch ||
+                           h->probe.bit_depth != common_bd) {
+                    all_v6_single = false;
+                }
+                if (out.suggested_album.empty() && h->album_meta.album[0]) {
+                    out.suggested_album = h->album_meta.album;
+                }
+                if (out.suggested_artist.empty() && h->album_meta.album_artist[0]) {
+                    out.suggested_artist = h->album_meta.album_artist;
+                }
+                if (out.suggested_year.empty() && h->album_meta.release_date[0]) {
+                    out.suggested_year = h->album_meta.release_date;
+                }
+                if (out.suggested_genre.empty() && h->album_meta.genre[0]) {
+                    out.suggested_genre = h->album_meta.genre;
+                }
+                for (const auto &art : h->artworks) {
+                    const auto &bytes = h->get_artwork_bytes(art.id);
+                    if (!bytes.empty()) {
+                        ++embedded_cover_count;
+                        total_art_bytes += bytes.size();
+                        const std::string digest = zlaf::studio::sha256_hex_bytes(bytes);
+                        if (unique_art_hashes.insert(digest).second) {
+                            unique_art_bytes += bytes.size();
+                        }
+                    }
+                }
+                const auto &t0 = h->tracks.front();
+                const double dur = (h->probe.sample_rate > 0 && t0.end_sample > t0.start_sample)
+                    ? static_cast<double>(t0.end_sample - t0.start_sample) / static_cast<double>(h->probe.sample_rate)
+                    : 0.0;
+                char line[640];
+                std::snprintf(
+                    line,
+                    sizeof(line),
+                    "%02zu  %-32s  %-22s  [%u Hz / %u-bit v6, %s]",
+                    i + 1,
+                    t0.title[0] ? t0.title : zlaf::studio::path_to_u8(candidates[i].stem()).c_str(),
+                    t0.artist[0] ? t0.artist : (h->album_meta.album_artist[0] ? h->album_meta.album_artist : "-"),
+                    h->probe.sample_rate,
+                    static_cast<unsigned>(h->probe.bit_depth),
+                    format_mm_ss_padded(dur).c_str()
+                );
+                out.track_rows.emplace_back(line);
+                continue;
+            }
+        }
+
+        all_v6_single = false;
+        const auto info = zlaf::studio::inspect_audio_tags_and_art(u8);
+        if (out.suggested_album.empty()) out.suggested_album = zlaf::studio::trim_ascii(info.tag_value("album"));
+        if (out.suggested_artist.empty()) out.suggested_artist = zlaf::studio::trim_ascii(info.tag_value("artist"));
+        if (out.suggested_year.empty()) out.suggested_year = zlaf::studio::trim_ascii(info.tag_value("year"));
+        if (!info.art_bytes.empty()) {
+            ++embedded_cover_count;
+            total_art_bytes += info.art_bytes.size();
+            const std::string digest = zlaf::studio::sha256_hex_bytes(info.art_bytes);
+            if (unique_art_hashes.insert(digest).second) {
+                unique_art_bytes += info.art_bytes.size();
+            }
+        }
+        const std::string t_title = zlaf::studio::trim_ascii(info.tag_value("title"));
+        const std::string t_artist = zlaf::studio::trim_ascii(info.tag_value("artist"));
+        char line[640];
+        std::snprintf(
+            line,
+            sizeof(line),
+            "%02zu  %-32s  %-22s  [%u Hz / %u-bit, %s]",
+            i + 1,
+            t_title.empty() ? zlaf::studio::path_to_u8(candidates[i].stem()).c_str() : t_title.c_str(),
+            t_artist.empty() ? "-" : t_artist.c_str(),
+            info.sample_rate,
+            static_cast<unsigned>(info.bits_per_sample > 0 ? info.bits_per_sample : info.sample_width * 8u),
+            format_mm_ss_padded(info.duration_sec).c_str()
+        );
+        out.track_rows.emplace_back(line);
+    }
+
+    out.valid = true;
+    out.fast_v6_merge = all_v6_single && !out.input_files.empty();
+    if (out.suggested_album.empty()) {
+        out.suggested_album = zlaf::studio::path_to_u8(dir.filename());
+    }
+    const std::string safe_stem = zlaf::studio::path_to_u8(dir.filename()).empty()
+        ? std::string("Album_Packed")
+        : zlaf::studio::path_to_u8(dir.filename());
+    out.suggested_output = zlaf::studio::path_to_u8(dir.parent_path() / (safe_stem + "_Album.7ZLAF"));
+
+    if (out.fast_v6_merge) {
+        out.headline = "Found " + std::to_string(out.input_files.size()) + " compatible 7ZLAF v6 tracks (" +
+                       std::to_string(common_sr) + " Hz / " + std::to_string(common_bd) + "-bit, " +
+                       std::to_string(common_ch) + " ch) — eligible for direct zero-reencode chunk concatenation!";
+    } else {
+        out.headline = "Found " + std::to_string(out.input_files.size()) +
+                       " audio tracks — will encode & pack into a single-file 7ZLAF v6 Album container.";
+    }
+
+    if (total_art_bytes > unique_art_bytes && !unique_art_hashes.empty()) {
+        out.saved_art_bytes = total_art_bytes - unique_art_bytes;
+        const double pct = (static_cast<double>(out.saved_art_bytes) * 100.0) / static_cast<double>(total_art_bytes);
+        char sbuf[320];
+        std::snprintf(
+            sbuf,
+            sizeof(sbuf),
+            "SHA-256 Artwork Deduplication: %zu embedded covers (%s) -> %zu unique blob%s (%s), saving %s (%.1f%%)!",
+            embedded_cover_count,
+            format_byte_count(total_art_bytes).c_str(),
+            unique_art_hashes.size(),
+            unique_art_hashes.size() == 1 ? "" : "s",
+            format_byte_count(unique_art_bytes).c_str(),
+            format_byte_count(out.saved_art_bytes).c_str(),
+            pct
+        );
+        out.savings_line = sbuf;
+    } else if (!unique_art_hashes.empty()) {
+        out.savings_line = "Embedded artwork inspected: " + std::to_string(unique_art_hashes.size()) +
+                           " unique blob(s) (" + format_byte_count(unique_art_bytes) + ").";
+    }
+    return out;
+}
+
+AlbumToolsInspection inspect_album_tools_unpack(std::string_view raw_album_path) {
+    namespace fs = std::filesystem;
+    AlbumToolsInspection out;
+    const std::string trimmed = zlaf::studio::trim_ascii(raw_album_path);
+    if (trimmed.empty()) {
+        out.headline = "Select a 7ZLAF v6 Album container to preview zero-reencode track splitting.";
+        return out;
+    }
+    std::string err;
+    auto handle = zlaf::studio::load_container_handle(trimmed, &err);
+    if (!handle) {
+        out.headline = err.empty() ? ("Not a valid 7ZLAF v6 container: " + trimmed) : err;
+        return out;
+    }
+    out.valid = !handle->tracks.empty();
+    out.fast_v6_merge = true;
+    out.input_files.push_back(trimmed);
+    const fs::path p = zlaf::studio::u8_to_path(trimmed);
+    out.suggested_output = zlaf::studio::path_to_u8(p.parent_path() / (zlaf::studio::path_to_u8(p.stem()) + "_Unpacked"));
+    const bool chunk_aligned = (handle->probe.flags & ZLAF_V6_FLAG_CHUNK_ALIGNED_TRACKS) != 0;
+    out.headline = "7ZLAF v6 Album container: " + std::to_string(handle->tracks.size()) + " virtual tracks (" +
+                   std::to_string(handle->probe.sample_rate) + " Hz / " +
+                   std::to_string(handle->probe.bit_depth) + "-bit, " +
+                   std::to_string(handle->probe.chunk_count) + " audio chunks, " +
+                   (chunk_aligned ? "100% chunk-aligned zero-reencode split" : "hybrid boundary chunk split") + ").";
+    if (!handle->artworks.empty()) {
+        uint64_t art_bytes = 0;
+        for (const auto &a : handle->artworks) art_bytes += a.byte_length;
+        out.savings_line = "Container stores " + std::to_string(handle->artworks.size()) +
+                           " deduplicated artwork blob(s) (" + format_byte_count(art_bytes) +
+                           "); each unpacked track receives its resolved cover art.";
+    }
+    for (const auto &tr : handle->tracks) {
+        const double dur = (handle->probe.sample_rate > 0 && tr.end_sample > tr.start_sample)
+            ? static_cast<double>(tr.end_sample - tr.start_sample) / static_cast<double>(handle->probe.sample_rate)
+            : 0.0;
+        const std::string rg = tr.has_replaygain_track_db ? format_rg_db(tr.replaygain_track_db) : "no RG";
+        char line[640];
+        std::snprintf(
+            line,
+            sizeof(line),
+            "%02u  %-32s  %-20s  [%s · %s]",
+            tr.index,
+            tr.title[0] ? tr.title : "Untitled",
+            tr.artist[0] ? tr.artist : (handle->album_meta.album_artist[0] ? handle->album_meta.album_artist : "-"),
+            format_mm_ss_padded(dur).c_str(),
+            rg.c_str()
+        );
+        out.track_rows.emplace_back(line);
+    }
+    return out;
+}
+
+void publish_album_tools_inspection(
+    zlaf::slint_ui::StudioShell &ui,
+    const AlbumToolsInspection &insp,
+    bool fill_empty_fields
+) {
+    ui.set_album_tools_headline(slint::SharedString(insp.headline));
+    ui.set_album_tools_savings(slint::SharedString(insp.savings_line));
+    ui.set_album_tools_tracks(string_model(insp.track_rows));
+    ui.set_album_tools_fast_path(insp.fast_v6_merge);
+    if (!fill_empty_fields || !insp.valid) return;
+    if (ui.get_album_tools_mode() == 0) {
+        if (zlaf::studio::trim_ascii(ss(ui.get_album_tools_pack_output())).empty() && !insp.suggested_output.empty()) {
+            ui.set_album_tools_pack_output(slint::SharedString(insp.suggested_output));
+        }
+        if (zlaf::studio::trim_ascii(ss(ui.get_album_tools_pack_title())).empty() && !insp.suggested_album.empty()) {
+            ui.set_album_tools_pack_title(slint::SharedString(insp.suggested_album));
+        }
+        if (zlaf::studio::trim_ascii(ss(ui.get_album_tools_pack_artist())).empty() && !insp.suggested_artist.empty()) {
+            ui.set_album_tools_pack_artist(slint::SharedString(insp.suggested_artist));
+        }
+        if (zlaf::studio::trim_ascii(ss(ui.get_album_tools_pack_year())).empty() && !insp.suggested_year.empty()) {
+            ui.set_album_tools_pack_year(slint::SharedString(insp.suggested_year));
+        }
+        if (zlaf::studio::trim_ascii(ss(ui.get_album_tools_pack_genre())).empty() && !insp.suggested_genre.empty()) {
+            ui.set_album_tools_pack_genre(slint::SharedString(insp.suggested_genre));
+        }
+    } else {
+        if (zlaf::studio::trim_ascii(ss(ui.get_album_tools_unpack_output())).empty() && !insp.suggested_output.empty()) {
+            ui.set_album_tools_unpack_output(slint::SharedString(insp.suggested_output));
+        }
+    }
+}
+
+struct AlbumMetaEditorState {
+    struct TrackEdit {
+        uint32_t track_number = 1;
+        std::string title;
+        std::string artist;
+        std::string isrc;
+        double duration_sec = 0.0;
+        std::string rg_label;
+        std::string existing_art_id;
+        bool has_override_art = false;
+        bool replace_art = false;
+        bool reset_art = false;
+        std::vector<uint8_t> staged_art_bytes;
+    };
+
+    std::string container_path;
+    std::shared_ptr<const zlaf::studio::ContainerHandle> handle;
+    bool album_cover_replaced = false;
+    bool album_cover_removed = false;
+    std::vector<uint8_t> staged_album_cover;
+    std::vector<TrackEdit> tracks;
+    uint64_t serial = 1;
+
+    static std::string find_front_cover_id(const zlaf::studio::ContainerHandle &h) {
+        for (const auto &a : h.artworks) {
+            if (zlaf::studio::ascii_iequals(a.role, "front_cover")) {
+                return a.id;
+            }
+        }
+        return {};
+    }
+
+    void push_tracks_to_ui(zlaf::slint_ui::StudioShell &ui) const {
+        std::vector<zlaf::slint_ui::AlbumMetaTrackRow> rows;
+        rows.reserve(tracks.size());
+        for (size_t i = 0; i < tracks.size(); ++i) {
+            const auto &tr = tracks[i];
+            zlaf::slint_ui::AlbumMetaTrackRow row{};
+            row.track_vec_index = static_cast<int>(i);
+            row.track_number = static_cast<int>(tr.track_number);
+            char nbuf[16];
+            std::snprintf(nbuf, sizeof(nbuf), "%02u", tr.track_number);
+            row.track_label = slint::SharedString(nbuf);
+            row.duration_label = slint::SharedString(format_mm_ss_padded(tr.duration_sec));
+            row.title = slint::SharedString(tr.title);
+            row.artist = slint::SharedString(tr.artist);
+            row.isrc = slint::SharedString(tr.isrc);
+            row.has_override_art = tr.has_override_art;
+            row.art_status = slint::SharedString(tr.has_override_art ? "Custom cover" : "Album cover");
+            row.rg_label = slint::SharedString(tr.rg_label);
+            rows.push_back(std::move(row));
+        }
+        ui.set_album_meta_tracks(
+            std::make_shared<slint::VectorModel<zlaf::slint_ui::AlbumMetaTrackRow>>(std::move(rows))
+        );
+    }
+
+    void load_from_handle(
+        zlaf::slint_ui::StudioShell &ui,
+        std::shared_ptr<const zlaf::studio::ContainerHandle> h,
+        bool preserve_typed_text = false
+    ) {
+        if (!h) return;
+        handle = std::move(h);
+        container_path = handle->file_path;
+        ui.set_album_meta_path(slint::SharedString(container_path));
+
+        char sum[512];
+        std::snprintf(
+            sum,
+            sizeof(sum),
+            "%s  ·  %u tracks  ·  %u Hz / %u-bit / %u ch  ·  %u chunks",
+            zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(container_path).filename()).c_str(),
+            static_cast<unsigned>(handle->tracks.size()),
+            handle->probe.sample_rate,
+            static_cast<unsigned>(handle->probe.bit_depth),
+            static_cast<unsigned>(handle->probe.channels),
+            handle->probe.chunk_count
+        );
+        ui.set_album_meta_summary(slint::SharedString(sum));
+
+        if (!preserve_typed_text) {
+            album_cover_replaced = false;
+            album_cover_removed = false;
+            staged_album_cover.clear();
+
+            ui.set_album_meta_title(slint::SharedString(handle->album_meta.album));
+            ui.set_album_meta_artist(slint::SharedString(handle->album_meta.album_artist));
+            ui.set_album_meta_date(slint::SharedString(handle->album_meta.release_date));
+            ui.set_album_meta_genre(slint::SharedString(handle->album_meta.genre));
+            ui.set_album_meta_disc_number(slint::SharedString(
+                handle->album_meta.has_disc_number ? std::to_string(handle->album_meta.disc_number) : "1"
+            ));
+            ui.set_album_meta_disc_total(slint::SharedString(
+                handle->album_meta.has_disc_total ? std::to_string(handle->album_meta.disc_total) : "1"
+            ));
+        }
+
+        if (handle->album_meta.has_replaygain_album_db) {
+            char rg[128];
+            if (handle->album_meta.has_replaygain_album_peak) {
+                std::snprintf(
+                    rg,
+                    sizeof(rg),
+                    "Album RG: %+.2f dB · Peak %.3f",
+                    handle->album_meta.replaygain_album_db,
+                    handle->album_meta.replaygain_album_peak
+                );
+            } else {
+                std::snprintf(rg, sizeof(rg), "Album RG: %+.2f dB", handle->album_meta.replaygain_album_db);
+            }
+            ui.set_album_meta_rg_summary(slint::SharedString(rg));
+        } else {
+            ui.set_album_meta_rg_summary(slint::SharedString("ReplayGain 2.0: Not scanned"));
+        }
+
+        const std::string front_id = find_front_cover_id(*handle);
+        if (!preserve_typed_text) {
+            bool has_cov = false;
+            if (!front_id.empty()) {
+                std::string mime;
+                const auto &bytes = handle->get_artwork_bytes(front_id, &mime);
+                slint::Image img;
+                if (!bytes.empty() && decode_cover_image(bytes, img)) {
+                    ui.set_album_meta_cover(img);
+                    has_cov = true;
+                    ui.set_album_meta_cover_summary(slint::SharedString(
+                        "Album cover '" + front_id + "': " + format_byte_count(bytes.size()) +
+                        (mime.empty() ? std::string() : " (" + mime + ")") +
+                        " · shared across tracks without override."
+                    ));
+                }
+            }
+            ui.set_album_meta_has_cover(has_cov);
+            if (!has_cov) {
+                ui.set_album_meta_cover_summary(slint::SharedString("No album cover embedded."));
+            }
+        }
+
+        std::vector<TrackEdit> next_tracks;
+        next_tracks.reserve(handle->tracks.size());
+        for (size_t i = 0; i < handle->tracks.size(); ++i) {
+            const auto &src = handle->tracks[i];
+            TrackEdit te;
+            te.track_number = src.index > 0 ? src.index : static_cast<uint32_t>(i + 1);
+            te.duration_sec = (handle->probe.sample_rate > 0 && src.end_sample > src.start_sample)
+                ? static_cast<double>(src.end_sample - src.start_sample) / static_cast<double>(handle->probe.sample_rate)
+                : 0.0;
+            te.rg_label = src.has_replaygain_track_db ? format_rg_db(src.replaygain_track_db) : "-- dB";
+            if (preserve_typed_text && i < tracks.size()) {
+                te.title = tracks[i].title;
+                te.artist = tracks[i].artist;
+                te.isrc = tracks[i].isrc;
+                te.existing_art_id = tracks[i].existing_art_id;
+                te.has_override_art = tracks[i].has_override_art;
+                te.replace_art = tracks[i].replace_art;
+                te.reset_art = tracks[i].reset_art;
+                te.staged_art_bytes = tracks[i].staged_art_bytes;
+            } else {
+                te.title = src.title;
+                te.artist = src.artist;
+                te.isrc = src.isrc;
+                te.existing_art_id = src.art_id;
+                te.has_override_art = !te.existing_art_id.empty() && te.existing_art_id != front_id;
+            }
+            next_tracks.push_back(std::move(te));
+        }
+        tracks = std::move(next_tracks);
+        push_tracks_to_ui(ui);
+    }
+
+    bool open_container(zlaf::slint_ui::StudioShell &ui, const std::string &path, std::string &err_out) {
+        auto h = zlaf::studio::load_container_handle(path, &err_out);
+        if (!h) {
+            if (err_out.empty()) err_out = "File is not a valid 7ZLAF v6 container.";
+            return false;
+        }
+        load_from_handle(ui, std::move(h), false);
+        ui.set_album_meta_status(slint::SharedString(
+            "Edits rewrite the tail manifest in-place and hot-swap live playback with zero audio interruption."
+        ));
+        ui.set_album_meta_visible(true);
+        return true;
+    }
+
+    void edit_track_text(zlaf::slint_ui::StudioShell &ui, int idx, int field, const std::string &value) {
+        if (idx < 0 || idx >= static_cast<int>(tracks.size())) return;
+        auto &tr = tracks[static_cast<size_t>(idx)];
+        if (field == 0) tr.title = value;
+        else if (field == 1) tr.artist = value;
+        else if (field == 2) tr.isrc = value;
+
+        if (const auto model = ui.get_album_meta_tracks();
+            model && static_cast<size_t>(idx) < model->row_count()) {
+            if (auto row = model->row_data(static_cast<size_t>(idx))) {
+                if (field == 0) row->title = slint::SharedString(value);
+                else if (field == 1) row->artist = slint::SharedString(value);
+                else if (field == 2) row->isrc = slint::SharedString(value);
+                model->set_row_data(static_cast<size_t>(idx), *row);
+            }
+        }
+    }
+
+    bool stage_album_cover(
+        zlaf::slint_ui::StudioShell &ui,
+        std::vector<uint8_t> bytes,
+        const std::string &source_name,
+        std::string &err_out
+    ) {
+        slint::Image preview;
+        if (bytes.empty() || !decode_cover_image(bytes, preview)) {
+            err_out = "Selected cover image could not be decoded (use PNG, JPEG, or WebP).";
+            return false;
+        }
+        const size_t sz = bytes.size();
+        staged_album_cover = std::move(bytes);
+        album_cover_replaced = true;
+        album_cover_removed = false;
+        ui.set_album_meta_cover(preview);
+        ui.set_album_meta_has_cover(true);
+        ui.set_album_meta_cover_summary(slint::SharedString(
+            "Staged new album cover (" + format_byte_count(sz) + " from " + source_name + ") — click Save In-Place."
+        ));
+        return true;
+    }
+
+    void remove_album_cover(zlaf::slint_ui::StudioShell &ui) {
+        staged_album_cover.clear();
+        album_cover_replaced = false;
+        album_cover_removed = true;
+        ui.set_album_meta_has_cover(false);
+        ui.set_album_meta_cover_summary(slint::SharedString(
+            "Album cover marked for removal — click Save In-Place."
+        ));
+    }
+
+    bool stage_track_cover(
+        zlaf::slint_ui::StudioShell &ui,
+        int idx,
+        std::vector<uint8_t> bytes,
+        std::string &err_out
+    ) {
+        if (idx < 0 || idx >= static_cast<int>(tracks.size())) return false;
+        slint::Image preview;
+        if (bytes.empty() || !decode_cover_image(bytes, preview)) {
+            err_out = "Selected track cover could not be decoded.";
+            return false;
+        }
+        auto &tr = tracks[static_cast<size_t>(idx)];
+        tr.staged_art_bytes = std::move(bytes);
+        tr.replace_art = true;
+        tr.reset_art = false;
+        tr.has_override_art = true;
+        push_tracks_to_ui(ui);
+        return true;
+    }
+
+    void reset_track_cover(zlaf::slint_ui::StudioShell &ui, int idx) {
+        if (idx < 0 || idx >= static_cast<int>(tracks.size())) return;
+        auto &tr = tracks[static_cast<size_t>(idx)];
+        tr.staged_art_bytes.clear();
+        tr.replace_art = false;
+        tr.reset_art = true;
+        tr.has_override_art = false;
+        push_tracks_to_ui(ui);
+    }
+};
+
+struct AlbumMetaCommitSnapshot {
+    std::string container_path;
+    std::string album_title;
+    std::string album_artist;
+    std::string release_date;
+    std::string genre;
+    std::string disc_number;
+    std::string disc_total;
+    bool album_cover_replaced = false;
+    bool album_cover_removed = false;
+    std::vector<uint8_t> staged_album_cover;
+    std::vector<AlbumMetaEditorState::TrackEdit> tracks;
+    uint64_t serial = 1;
+};
+
+bool execute_album_meta_commit_inplace(
+    const AlbumMetaCommitSnapshot &snap,
+    std::string &summary_out,
+    std::string &err_out
+) {
+    if (snap.container_path.empty()) {
+        err_out = "No 7ZLAF v6 container selected.";
+        return false;
+    }
+    char cerr[512]{};
+    const uint64_t stamp = static_cast<uint64_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count() & 0xFFFFFFULL
+    ) ^ (snap.serial * 2654435761ULL);
+
+    // 1. Append any new album cover blob at tail (Tier 1 zero-interruption append)
+    std::string new_front_art_id;
+    if (snap.album_cover_replaced && !snap.staged_album_cover.empty()) {
+        new_front_art_id = "front_cover_" + std::to_string(stamp);
+        zlaf_album_edit_options_t ed{};
+        ed.track_index = -1;
+        ed.new_art_id = new_front_art_id.c_str();
+        ed.new_art_role = "front_cover";
+        ed.new_art_bytes = snap.staged_album_cover.data();
+        ed.new_art_len = snap.staged_album_cover.size();
+        if (zlaf_album_edit_inplace(snap.container_path.c_str(), &ed, cerr, sizeof(cerr)) != ZLAF_OK) {
+            err_out = cerr[0] ? std::string(cerr) : "Failed writing replacement album cover in-place.";
+            return false;
+        }
+    }
+
+    // 2. Append any per-track override cover blobs at tail (Tier 1 zero-interruption append)
+    std::vector<std::string> uploaded_track_art_ids(snap.tracks.size());
+    for (size_t i = 0; i < snap.tracks.size(); ++i) {
+        if (snap.tracks[i].replace_art && !snap.tracks[i].staged_art_bytes.empty()) {
+            const std::string tid = "track_" + std::to_string(i + 1) + "_" + std::to_string(stamp);
+            zlaf_album_edit_options_t ed{};
+            ed.track_index = -1;
+            ed.new_art_id = tid.c_str();
+            ed.new_art_role = "track_cover";
+            ed.new_art_bytes = snap.tracks[i].staged_art_bytes.data();
+            ed.new_art_len = snap.tracks[i].staged_art_bytes.size();
+            if (zlaf_album_edit_inplace(snap.container_path.c_str(), &ed, cerr, sizeof(cerr)) != ZLAF_OK) {
+                err_out = cerr[0] ? std::string(cerr) : "Failed writing track override cover in-place.";
+                return false;
+            }
+            uploaded_track_art_ids[i] = tid;
+        }
+    }
+
+    // 3. Probe latest manifest JSON, patch album_metadata + artwork roles + tracks, and write Tier 1 tail patch
+    zlaf_album_probe_t probe{};
+    if (zlaf_album_probe_file(snap.container_path.c_str(), &probe, cerr, sizeof(cerr)) != ZLAF_OK ||
+        probe.manifest_json == nullptr) {
+        zlaf_album_free_probe(&probe);
+        err_out = cerr[0] ? std::string(cerr) : "Failed reading container manifest for in-place patch.";
+        return false;
+    }
+    const std::string raw_manifest(probe.manifest_json, probe.manifest_json_len);
+    zlaf_album_free_probe(&probe);
+
+    zlaf::studio::JsonValue doc;
+    std::string parse_err;
+    if (!zlaf::studio::parse_json(raw_manifest, doc, &parse_err) || !doc.is_object()) {
+        err_out = "Manifest JSON parse error: " + parse_err;
+        return false;
+    }
+    auto root_obj = doc.as_object();
+
+    // Update artwork_blobs roles so only the active front cover carries role "front_cover"
+    std::string active_front_id;
+    std::set<std::string> retired_front_ids;
+    if (auto it_arts = root_obj.find("artwork_blobs"); it_arts != root_obj.end() && it_arts->second.is_array()) {
+        auto arts_arr = it_arts->second.as_array();
+        for (auto &entry : arts_arr) {
+            if (!entry.is_object()) continue;
+            auto aobj = entry.as_object();
+            const std::string id = aobj["id"].as_string();
+            const std::string role = aobj["role"].as_string();
+            if (!new_front_art_id.empty()) {
+                if (id == new_front_art_id) {
+                    aobj["role"] = std::string("front_cover");
+                    active_front_id = id;
+                } else if (zlaf::studio::ascii_iequals(role, "front_cover")) {
+                    aobj["role"] = std::string("archived_cover");
+                    retired_front_ids.insert(id);
+                }
+            } else if (snap.album_cover_removed) {
+                if (zlaf::studio::ascii_iequals(role, "front_cover")) {
+                    aobj["role"] = std::string("archived_cover");
+                    retired_front_ids.insert(id);
+                }
+            } else if (zlaf::studio::ascii_iequals(role, "front_cover") && active_front_id.empty()) {
+                active_front_id = id;
+            }
+            entry = zlaf::studio::JsonValue(std::move(aobj));
+        }
+        root_obj["artwork_blobs"] = zlaf::studio::JsonValue(std::move(arts_arr));
+    }
+
+    // Update album_metadata (preserving ReplayGain fields)
+    zlaf::studio::JsonObject am_obj;
+    if (auto it_am = root_obj.find("album_metadata"); it_am != root_obj.end() && it_am->second.is_object()) {
+        am_obj = it_am->second.as_object();
+    }
+    auto set_nullable_str = [](zlaf::studio::JsonObject &obj, const char *key, const std::string &val) {
+        const std::string t = zlaf::studio::trim_ascii(val);
+        if (t.empty()) obj[key] = zlaf::studio::JsonValue(nullptr);
+        else obj[key] = zlaf::studio::JsonValue(t);
+    };
+    set_nullable_str(am_obj, "album", snap.album_title);
+    set_nullable_str(am_obj, "album_artist", snap.album_artist);
+    set_nullable_str(am_obj, "release_date", snap.release_date);
+    set_nullable_str(am_obj, "genre", snap.genre);
+    const int dn = std::atoi(zlaf::studio::trim_ascii(snap.disc_number).c_str());
+    const int dt = std::atoi(zlaf::studio::trim_ascii(snap.disc_total).c_str());
+    if (dn > 0) am_obj["disc_number"] = zlaf::studio::JsonValue(dn);
+    else am_obj["disc_number"] = zlaf::studio::JsonValue(nullptr);
+    if (dt > 0) am_obj["disc_total"] = zlaf::studio::JsonValue(dt);
+    else am_obj["disc_total"] = zlaf::studio::JsonValue(nullptr);
+    root_obj["album_metadata"] = zlaf::studio::JsonValue(std::move(am_obj));
+
+    // Update tracks array
+    if (auto it_tr = root_obj.find("tracks"); it_tr != root_obj.end() && it_tr->second.is_array()) {
+        auto tr_arr = it_tr->second.as_array();
+        const size_t lim = std::min(tr_arr.size(), snap.tracks.size());
+        for (size_t i = 0; i < lim; ++i) {
+            if (!tr_arr[i].is_object()) continue;
+            auto tobj = tr_arr[i].as_object();
+            const auto &edit = snap.tracks[i];
+            set_nullable_str(tobj, "title", edit.title);
+            set_nullable_str(tobj, "artist", edit.artist);
+            set_nullable_str(tobj, "isrc", edit.isrc);
+            if (!uploaded_track_art_ids[i].empty()) {
+                tobj["art_id"] = zlaf::studio::JsonValue(uploaded_track_art_ids[i]);
+            } else if (edit.reset_art) {
+                if (active_front_id.empty()) tobj["art_id"] = zlaf::studio::JsonValue(nullptr);
+                else tobj["art_id"] = zlaf::studio::JsonValue(active_front_id);
+            } else {
+                const std::string cur_aid = tobj["art_id"].as_string();
+                if (cur_aid.empty() || retired_front_ids.count(cur_aid) > 0) {
+                    if (active_front_id.empty()) tobj["art_id"] = zlaf::studio::JsonValue(nullptr);
+                    else tobj["art_id"] = zlaf::studio::JsonValue(active_front_id);
+                }
+            }
+            tr_arr[i] = zlaf::studio::JsonValue(std::move(tobj));
+        }
+        root_obj["tracks"] = zlaf::studio::JsonValue(std::move(tr_arr));
+    }
+
+    const std::string patched_json =
+        zlaf::studio::serialize_json(zlaf::studio::JsonValue(std::move(root_obj)), false);
+    zlaf_album_edit_options_t patch_opts{};
+    patch_opts.track_index = -1;
+    patch_opts.manifest_json_patch = patched_json.c_str();
+    patch_opts.force_gc = 0;
+    if (zlaf_album_edit_inplace(snap.container_path.c_str(), &patch_opts, cerr, sizeof(cerr)) != ZLAF_OK) {
+        err_out = cerr[0] ? std::string(cerr) : "zlaf_album_edit_inplace manifest patch failed.";
+        return false;
+    }
+
+    summary_out = "Saved multi-track tags & artwork in-place (" +
+                  std::string(patch_opts.used_inplace_tail ? "Tier 1 tail rewrite" : "Tier 2 compacted") +
+                  ") and hot-swapped live queue.";
+    return true;
+}
+
+int self_test_album_v6(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &base_dir) {
+    auto fail = [](const char *msg) {
+        std::fprintf(stderr, "SELF-TEST FAILED (album-v6): %s\n", msg);
+        return 1;
+    };
+
+    const auto v6_dir = base_dir / "album_v6_selftest";
+    DemoV6AlbumFixture fx;
+    std::string fx_err;
+    if (!build_demo_v6_album_fixture(v6_dir, fx, false, fx_err)) {
+        std::fprintf(stderr, "SELF-TEST FAILED (album-v6): fixture build: %s\n", fx_err.c_str());
+        return 1;
+    }
+
+    /* 1. 7ZLAF\x06 virtual queue load, Album #NN badges, gapless connectors & row reorder */
+    zlaf::studio::InlineUiDispatcher disp;
+    zlaf::studio::AudioQueue q;
+    zlaf::studio::PlayerController p(&q, &disp);
+    const auto settings_file = v6_dir / "rg_settings.json";
+    zlaf::studio::SettingsStore store(settings_file, false);
+    p.bind_settings_store(&store);
+
+    const int added = q.add_files({
+        zlaf::studio::path_to_u8(fx.single_path),
+        zlaf::studio::path_to_u8(fx.album_path),
+    });
+    if (added != 5 || q.items.size() != 5) {
+        std::fprintf(stderr, "SELF-TEST FAILED (album-v6): expected 1+4=5 queue items, got %zu (added=%d)\n",
+                     q.items.size(), added);
+        return 1;
+    }
+    push_queue_to_ui(ui, q, 2);
+    const auto q_rows = ui.get_queue_rows();
+    if (!q_rows || q_rows->row_count() != 5) {
+        return fail("queue-rows model count != 5");
+    }
+    const auto r0 = q_rows->row_data(0);
+    const auto r1 = q_rows->row_data(1);
+    const auto r2 = q_rows->row_data(2);
+    const auto r4 = q_rows->row_data(4);
+    if (!r0 || !r1 || !r2 || !r4 ||
+        ss(r0->badge_text) != "Single" || r0->connect_next ||
+        ss(r1->badge_text) != "Album #01" || r1->connect_prev || !r1->connect_next ||
+        ss(r2->badge_text) != "Album #02" || !r2->connect_prev || !r2->connect_next || !r2->playing ||
+        ss(r4->badge_text) != "Album #04" || !r4->connect_prev || r4->connect_next) {
+        return fail("Single vs Album #NN badges or contiguous gapless connectors mismatch");
+    }
+
+    // Reorder track #04 above track #02 -> breaks contiguity at that seam while keeping queue intact
+    if (!q.reorder_row(4, 2)) {
+        return fail("AudioQueue::reorder_row(4, 2) returned false");
+    }
+    p.queue_changed();
+    push_queue_to_ui(ui, q, 1);
+    const auto r1_after = ui.get_queue_rows()->row_data(1);
+    const auto r2_after = ui.get_queue_rows()->row_data(2);
+    if (!r1_after || !r2_after || r1_after->connect_next || r2_after->connect_prev ||
+        ss(r2_after->badge_text) != "Album #04") {
+        return fail("reorder_row did not update gapless contiguity connectors");
+    }
+    // Restore contiguous order 1..4
+    if (!q.reorder_row(2, 4)) {
+        return fail("AudioQueue::reorder_row restore returned false");
+    }
+
+    /* 2. AlbumTrackScrubber properties, tooltips, width/count hitbox gate & callbacks */
+    {
+        const auto markers = zlaf::studio::build_album_markers(q.items[1].album_container);
+        if (markers.size() != 4) {
+            return fail("build_album_markers expected 4 markers");
+        }
+        std::vector<zlaf::slint_ui::AlbumScrubberMarker> ui_markers;
+        for (const auto &m : markers) {
+            zlaf::slint_ui::AlbumScrubberMarker um{};
+            um.track_vec_index = static_cast<int>(m.track_vec_index);
+            um.track_number = static_cast<int>(m.track_number);
+            um.title = slint::SharedString(m.title);
+            um.start_norm = static_cast<float>(m.start_norm);
+            um.end_norm = static_cast<float>(m.end_norm);
+            um.start_time_label = slint::SharedString("00:01");
+            um.tooltip_label = slint::SharedString(
+                std::to_string(m.track_number) + ". " + m.title + " (00:01)"
+            );
+            um.active = (m.track_vec_index == 1);
+            ui_markers.push_back(std::move(um));
+        }
+        ui.set_is_album_container(true);
+        ui.set_scrubber_album_mode(true);
+        ui.set_scrubber_active_track_number(2);
+        ui.set_scrubber_total_tracks(4);
+        ui.set_scrubber_markers(
+            std::make_shared<slint::VectorModel<zlaf::slint_ui::AlbumScrubberMarker>>(std::move(ui_markers))
+        );
+        if (!ui.get_is_album_container() || !ui.get_scrubber_album_mode() ||
+            ui.get_scrubber_markers()->row_count() != 4) {
+            return fail("AlbumTrackScrubber properties did not bind on StudioShell");
+        }
+        bool toggled_mode = false;
+        int jumped_track = -1;
+        ui.on_request_toggle_scrubber_album_mode([&](bool m) {
+            toggled_mode = m;
+            ui.set_scrubber_album_mode(m);
+        });
+        ui.on_request_jump_album_track([&](int idx) { jumped_track = idx; });
+        ui.invoke_request_toggle_scrubber_album_mode(true);
+        ui.invoke_request_jump_album_track(2);
+        if (!toggled_mode || jumped_track != 2) {
+            return fail("AlbumTrackScrubber toggle/jump callbacks did not fire");
+        }
+        ui.set_is_album_container(false);
+        ui.set_scrubber_album_mode(false);
+    }
+
+    /* 3. AlbumMetadataDialog in-place edit, ReplayGain 2.0 tag in-place & live hot_swap_container_handle */
+    {
+        AlbumMetaEditorState editor;
+        std::string open_err;
+        if (!editor.open_container(ui, zlaf::studio::path_to_u8(fx.album_path), open_err)) {
+            std::fprintf(stderr, "SELF-TEST FAILED (album-v6): open_container: %s\n", open_err.c_str());
+            return 1;
+        }
+        if (!ui.get_album_meta_visible() || !ui.get_album_meta_has_cover() ||
+            !ui.get_album_meta_tracks() || ui.get_album_meta_tracks()->row_count() != 4) {
+            return fail("AlbumMetadataDialog did not populate 4 tracks + cover");
+        }
+        ui.set_album_meta_title(slint::SharedString("Lossless Horizons (Remastered Live)"));
+        editor.edit_track_text(ui, 1, 0, "Signal Over the Horizon (Hot-Swapped)");
+        editor.edit_track_text(ui, 1, 2, "USZLF2699999");
+        std::string stage_err;
+        if (!editor.stage_album_cover(ui, fx.custom_track_png, "warm_cover.png", stage_err)) {
+            return fail("AlbumMetaEditorState::stage_album_cover failed");
+        }
+
+        AlbumMetaCommitSnapshot snap;
+        snap.container_path = editor.container_path;
+        snap.album_title = ss(ui.get_album_meta_title());
+        snap.album_artist = ss(ui.get_album_meta_artist());
+        snap.release_date = ss(ui.get_album_meta_date());
+        snap.genre = ss(ui.get_album_meta_genre());
+        snap.disc_number = ss(ui.get_album_meta_disc_number());
+        snap.disc_total = ss(ui.get_album_meta_disc_total());
+        snap.album_cover_replaced = editor.album_cover_replaced;
+        snap.album_cover_removed = editor.album_cover_removed;
+        snap.staged_album_cover = editor.staged_album_cover;
+        snap.tracks = editor.tracks;
+        snap.serial = ++editor.serial;
+
+        std::string commit_sum;
+        std::string commit_err;
+        if (!execute_album_meta_commit_inplace(snap, commit_sum, commit_err)) {
+            std::fprintf(stderr, "SELF-TEST FAILED (album-v6): commit inplace: %s\n", commit_err.c_str());
+            return 1;
+        }
+
+        zlaf_album_metadata_t rg_meta{};
+        char rg_err[512]{};
+        if (zlaf_album_rg_tag_inplace(editor.container_path.c_str(), &rg_meta, rg_err, sizeof(rg_err)) != ZLAF_OK ||
+            !rg_meta.has_replaygain_album_db) {
+            return fail("zlaf_album_rg_tag_inplace failed");
+        }
+
+        auto swapped_handle = zlaf::studio::load_container_handle(editor.container_path, &open_err);
+        if (!swapped_handle) {
+            return fail("load_container_handle after in-place edit failed");
+        }
+        const int swapped_rows = q.hot_swap_container_handle(editor.container_path, swapped_handle);
+        p.queue_changed();
+        push_queue_to_ui(ui, q, 2);
+        if (swapped_rows != 4 ||
+            q.items[2].title != "Signal Over the Horizon (Hot-Swapped)" ||
+            q.items[2].album != "Lossless Horizons (Remastered Live)" ||
+            !q.items[2].replaygain_album_db.has_value()) {
+            return fail("hot_swap_container_handle did not update live queue items & ReplayGain");
+        }
+        editor.load_from_handle(ui, swapped_handle, false);
+        const auto tr1 = ui.get_album_meta_tracks()->row_data(1);
+        if (!tr1 || ss(tr1->isrc) != "USZLF2699999") {
+            return fail("ISRC edit did not round-trip in v6 manifest");
+        }
+        ui.set_album_meta_visible(false);
+    }
+
+    /* 4. AlbumToolsDialog pre-flight inspection, deduplicated artwork byte savings & zero-reencode merge */
+    {
+        const auto insp = inspect_album_tools_pack(zlaf::studio::path_to_u8(fx.unpacked_dir));
+        if (!insp.valid || !insp.fast_v6_merge || insp.input_files.size() != 4 || insp.saved_art_bytes == 0) {
+            return fail("inspect_album_tools_pack did not detect fast v6 merge + artwork deduplication savings");
+        }
+        ui.set_album_tools_mode(0);
+        publish_album_tools_inspection(ui, insp, true);
+        if (!ui.get_album_tools_fast_path() || ss(ui.get_album_tools_savings()).find("SHA-256") == std::string::npos) {
+            return fail("publish_album_tools_inspection did not populate StudioShell properties");
+        }
+        const auto merged_out = v6_dir / "FastMerged.7zlaf";
+        std::vector<const char *> ptrs;
+        for (const auto &f : insp.input_files) ptrs.push_back(f.c_str());
+        char merr[512]{};
+        if (zlaf_album_merge_fast(
+                ptrs.data(),
+                ptrs.size(),
+                zlaf::studio::path_to_u8(merged_out).c_str(),
+                nullptr,
+                1,
+                nullptr,
+                merr,
+                sizeof(merr)
+            ) != ZLAF_OK) {
+            return fail("zlaf_album_merge_fast failed on unpacked tracks");
+        }
+        const auto unpack_insp = inspect_album_tools_unpack(zlaf::studio::path_to_u8(merged_out));
+        if (!unpack_insp.valid || unpack_insp.track_rows.size() != 4) {
+            return fail("inspect_album_tools_unpack failed on fast-merged album");
+        }
+    }
+
+    /* 5. .zlafpl & .m3u8 playlist save/load + moved container File Missing + one-click batch Relink */
+    {
+        const auto zlafpl_path = v6_dir / "mixed_queue.zlafpl";
+        const auto m3u8_path = v6_dir / "mixed_queue.m3u8";
+        std::string pl_err;
+        if (!q.save_playlist(zlaf::studio::path_to_u8(zlafpl_path), "SelfTest Mixed", &pl_err) ||
+            !q.save_playlist(zlaf::studio::path_to_u8(m3u8_path), {}, &pl_err)) {
+            return fail("AudioQueue::save_playlist (.zlafpl / .m3u8) failed");
+        }
+
+        // Move the album container to a sibling subfolder so playlist load marks all 4 virtual tracks unresolved
+        std::error_code ec;
+        const auto moved_dir = v6_dir / "relocated_vault";
+        std::filesystem::create_directories(moved_dir, ec);
+        const auto moved_album = moved_dir / "Relocated_Horizons_Album.7zlaf";
+        std::filesystem::rename(fx.album_path, moved_album, ec);
+        if (ec) {
+            return fail("failed renaming album container for relink test");
+        }
+
+        zlaf::studio::AudioQueue q_loaded;
+        if (!q_loaded.load_playlist(zlaf::studio::path_to_u8(zlafpl_path), {}, false, &pl_err) ||
+            q_loaded.items.size() != 5) {
+            return fail("AudioQueue::load_playlist(.zlafpl) failed");
+        }
+        if (q_loaded.items[0].unresolved || !q_loaded.items[1].unresolved || !q_loaded.items[4].unresolved ||
+            q_loaded.items[1].unresolved_reason != zlaf::studio::UnresolvedReason::FileMissing) {
+            return fail("moved album container should produce unresolved FileMissing virtual rows");
+        }
+        push_queue_to_ui(ui, q_loaded, -1);
+        const auto ur1 = ui.get_queue_rows()->row_data(1);
+        if (!ur1 || !ur1->unresolved || ss(ur1->unresolved_badge) != "File Missing") {
+            return fail("unresolved QueueTableRow did not expose 'File Missing' badge");
+        }
+
+        // Batch relink all 4 virtual tracks in one click
+        std::string relink_err;
+        const int restored = q_loaded.relink_unresolved_container(
+            1, zlaf::studio::path_to_u8(moved_album), &relink_err
+        );
+        if (restored != 4 || q_loaded.items[1].unresolved || q_loaded.items[4].unresolved) {
+            std::fprintf(stderr, "SELF-TEST FAILED (album-v6): relink restored=%d err=%s\n",
+                         restored, relink_err.c_str());
+            return 1;
+        }
+        push_queue_to_ui(ui, q_loaded, -1);
+        if (!ui.get_queue_rows()->row_data(1)->connect_next ||
+            ui.get_queue_rows()->row_data(1)->unresolved) {
+            return fail("batch relink did not restore gapless connectors and resolved state");
+        }
+    }
+
+    /* 6. ReplayGain 2.0 & CD single-file album settings persistence + DSP bypass dimming */
+    {
+        p.set_replaygain_options("auto", false);
+        ui.set_replaygain_mode_index(replaygain_mode_to_index(p.replaygain_mode()));
+        ui.set_true_peak_limiter_enabled(p.true_peak_limiter_enabled());
+        if (ui.get_replaygain_mode_index() != 1 || ui.get_true_peak_limiter_enabled()) {
+            return fail("ReplayGain UI state mismatch for auto / limiter=false");
+        }
+        store.set_bool("cd/single_file_album", true);
+        store.save();
+
+        zlaf::studio::SettingsStore reloaded(settings_file, false);
+        zlaf::studio::PlayerController p2(&q, &disp);
+        p2.bind_settings_store(&reloaded);
+        if (p2.replaygain_mode() != "auto" || p2.true_peak_limiter_enabled() ||
+            !reloaded.get_bool("cd/single_file_album", false)) {
+            return fail("ReplayGain 2.0 or cd/single_file_album settings did not persist across reload");
+        }
+        p.set_replaygain_options("off", true);
+        ui.set_replaygain_mode_index(0);
+        ui.set_true_peak_limiter_enabled(true);
+    }
+
+    p.shutdown();
+    return 0;
+}
+
 int run_slint_self_test() {
     ScopedTempDir tmp;
     const auto settings_path = tmp.path / "self_test_settings.json";
@@ -2971,7 +4622,8 @@ int run_slint_self_test() {
         return scan;
     };
     const ReleaseScan changelog_scan = scan_releases(ui->get_changelog_notes());
-    if (changelog_scan.rows < 50 || changelog_scan.first_heading != "0.0.6.1" ||
+    if (changelog_scan.rows < 50 ||
+        changelog_scan.first_heading != std::string_view(zlaf::studio::kStudioVersion) ||
         changelog_scan.sections < 2 || !changelog_scan.has_rc1 || !changelog_scan.has_slint_parity ||
         !changelog_scan.has_classic_benchmark || changelog_scan.duplicated_title) {
         std::fprintf(stderr, "SELF-TEST FAILED: full change log releases were not loaded (rows=%zu first='%s')\n",
@@ -2993,8 +4645,9 @@ int run_slint_self_test() {
         return 1;
     }
     const ReleaseScan about_scan = scan_releases(ui->get_about_history());
-    if (about_scan.rows < 8 || about_scan.first_heading != "0.0.6.1" || !about_scan.has_rc1 ||
-        about_scan.stale_upp) {
+    if (about_scan.rows < 8 ||
+        about_scan.first_heading != std::string_view(zlaf::studio::kStudioVersion) ||
+        !about_scan.has_rc1 || about_scan.stale_upp) {
         std::fprintf(stderr, "SELF-TEST FAILED: About release history (rows=%zu first='%s')\n",
                      about_scan.rows, about_scan.first_heading.c_str());
         return 1;
@@ -3091,7 +4744,7 @@ int run_slint_self_test() {
         return 1;
     }
 
-    if (model.version.empty() || model.version.find("0.0.6.1") == std::string::npos) {
+    if (model.version.empty() || model.version.find(zlaf::studio::kStudioVersion) == std::string::npos) {
         std::fprintf(stderr, "SELF-TEST FAILED: unexpected version label '%s'\n", model.version.c_str());
         return 1;
     }
@@ -3776,6 +5429,9 @@ int run_slint_self_test() {
     if (self_test_0_0_6_1(*ui, tmp.path) != 0) {
         return 1;
     }
+    if (self_test_album_v6(*ui, tmp.path) != 0) {
+        return 1;
+    }
 
     std::printf(
         "7ZLAF-Studio Slint C++23 self-test passed "
@@ -3791,7 +5447,8 @@ int run_slint_self_test() {
         "6-page Qt/rc1 shell + Settings/About/Changelog overlays; "
         "beta7: appearance/diagnostics round-trip, session log, picker filters, manual search origin; "
         "beta8: workspace soft-focus album-art blur, scrollable 11-track CD ripper table, default auto CD lookup & DiscMonitor; "
-        "0.0.6.1: bit-perfect output routing/migration/DSP-bypass, unified Full Screen 512px blur, dual-hue visualizer & Mini Player auto-hide/vignette).\n");
+        "0.0.6.1: bit-perfect output routing/migration/DSP-bypass, unified Full Screen 512px blur, dual-hue visualizer & Mini Player auto-hide/vignette; "
+        "v6-album: Track|Album scrubber & markers, Album #NN queue gapless connectors/reorder/playlists/relink, live in-place AlbumMetadataDialog hot-swap, zero-reencode AlbumToolsDialog & ReplayGain 2.0).\n");
     return 0;
 }
 
@@ -4683,12 +6340,52 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     migrate_legacy_audio_settings(model.store);
     model.status = "Ready — add audio files, then double-click a queued track to play.";
 
+    std::optional<ScopedTempDir> screenshot_demo_dir;
     zlaf::slint_bridge::SlintUiDispatcher dispatcher;
     zlaf::studio::AudioQueue queue;
     zlaf::studio::PlayerController player(&queue, &dispatcher);
+    player.bind_settings_store(&model.store);
     zlaf::slint_bridge::VisualiserBridge viz(player);
 
     auto ui = zlaf::slint_ui::StudioShell::create();
+    ui->set_replaygain_mode_index(replaygain_mode_to_index(player.replaygain_mode()));
+    ui->set_true_peak_limiter_enabled(player.true_peak_limiter_enabled());
+
+    zlaf::studio::platform::WinPlatformBridge win_platform_bridge(
+        &player,
+        &dispatcher,
+        [&](const std::string &msg) {
+            ui->set_footer_status(slint::SharedString(msg));
+        }
+    );
+    zlaf::studio::platform::LinuxMprisBridge linux_mpris_bridge(
+        &player,
+        &dispatcher,
+        [&](const std::string &) {}
+    );
+    {
+        const auto default_art_path = locate_existing({
+            std::filesystem::path("assets") / "default-album-art.png",
+            std::filesystem::path("default-album-art.png"),
+        });
+        if (!default_art_path.empty()) {
+            auto png_bytes = read_file_bytes(default_art_path);
+            if (!png_bytes.empty()) {
+                win_platform_bridge.set_default_artwork_bytes(png_bytes);
+                linux_mpris_bridge.set_default_artwork_bytes(std::move(png_bytes));
+            }
+        }
+    }
+    linux_mpris_bridge.set_raise_callback([&]() {
+        ui->show();
+    });
+    linux_mpris_bridge.set_quit_callback([&]() {
+        slint::quit_event_loop();
+    });
+    linux_mpris_bridge.start();
+
+    AlbumMetaEditorState album_meta_editor;
+    std::vector<std::string> album_tools_loadable_paths;
     ui->set_version_label(slint::SharedString(model.version));
     ui->set_status_text(slint::SharedString(model.status));
     ui->set_settings_path(slint::SharedString(zlaf::slint_bridge::path_display(model.settings_path)));
@@ -4844,6 +6541,10 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     };
 
     auto refresh_transport = [&]() {
+        if (ui->get_active_queue_index() != player.current_index()) {
+            push_queue_to_ui(*ui, queue, player.current_index());
+        }
+        push_album_scrubber_state(*ui, player);
         push_transport_readout(*ui, player, ui->get_seek_dragging());
         push_now_playing(*ui, player, now_playing_art);
         ui->set_output_status_label(slint::SharedString(output_state.resolve_output_status(player)));
@@ -4851,13 +6552,15 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             player.exclusive_enabled() ||
             (player.has_loaded_track() && player.current_item().is_cd_track && player.cd_dsp_bypass());
         ui->set_dsp_bypassed(bypassed);
+        win_platform_bridge.refresh();
+        linux_mpris_bridge.refresh();
         sync_open_mini(true, false, false);
     };
 
     rebuild_audio_output_ui(model.store.get_string(audio_device_store_key()));
     sync_dsp_and_routing_from_store(false);
     push_spectrum_to_ui(*ui, viz);
-    push_queue_to_ui(*ui, queue);
+    push_queue_to_ui(*ui, queue, player.current_index());
     refresh_transport();
 
     zlaf::studio::AudioDevicePoller audio_poller(&model.store, &dispatcher);
@@ -4976,12 +6679,17 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 }
                 // CD rip workstream: re-enable the form if the worker failed before its UI guard ran.
                 ui->set_cd_rip_busy(false);
+                ui->set_album_tools_busy(false);
+                ui->set_album_meta_busy(false);
                 sync_audio_output_busy();
                 refresh_transport();
             },
         .on_track_loaded =
             [&](const zlaf::studio::QueueItem &, const zlaf::studio::TrackMetadataInfo &) {
+                push_queue_to_ui(*ui, queue, player.current_index());
                 refresh_transport();
+                win_platform_bridge.on_track_loaded();
+                linux_mpris_bridge.on_track_loaded();
             },
     });
 
@@ -5056,6 +6764,24 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         }
         diagnostics.log_verbose("settings", key + " = " + (checked ? "on" : "off"));
         publish_settings_toggles(*ui, model.store);
+    });
+    ui->on_replaygain_mode_selected([&](slint::SharedString value) {
+        const std::string mode = replaygain_label_to_mode(ss(value), ui->get_replaygain_mode_index());
+        ui->set_replaygain_mode_index(replaygain_mode_to_index(mode));
+        player.set_replaygain_options(mode, ui->get_true_peak_limiter_enabled());
+        const std::string msg = "ReplayGain 2.0 mode: " + mode +
+                                (ui->get_true_peak_limiter_enabled() ? " (4x true-peak limiter -0.3 dBFS on)" : " (limiter off)");
+        diagnostics.log("audio", msg);
+        ui->set_settings_status_line(slint::SharedString(msg));
+        ui->set_status_text(slint::SharedString(msg));
+    });
+    ui->on_true_peak_limiter_toggled([&](bool enabled) {
+        const char *mode = replaygain_index_to_mode(ui->get_replaygain_mode_index());
+        player.set_replaygain_options(mode, enabled);
+        const std::string msg = std::string("4x True-Peak Limiter (-0.3 dBFS): ") + (enabled ? "enabled" : "disabled");
+        diagnostics.log("audio", msg);
+        ui->set_settings_status_line(slint::SharedString(msg));
+        ui->set_status_text(slint::SharedString(msg));
     });
     ui->on_audio_output_selected([&](slint::SharedString value) {
         const std::string val_str = ss(value);
@@ -5320,6 +7046,9 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         ui->set_eq_band_7(0.0f);
         ui->set_eq_band_8(0.0f);
         ui->set_eq_band_9(0.0f);
+        player.set_replaygain_options("off", true);
+        ui->set_replaygain_mode_index(0);
+        ui->set_true_peak_limiter_enabled(true);
         model.store.save();
         publish_settings_toggles(*ui, model.store);
         encoder_settings_warning.clear();
@@ -6469,11 +8198,48 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         player.skip(1);
         refresh_transport();
     });
+    ui->on_request_toggle_scrubber_album_mode([&](bool album_mode) {
+        zlaf::slint_bridge::input_trace("scrubber-album-mode", album_mode ? "album" : "track");
+        ui->set_scrubber_album_mode(album_mode);
+        push_album_scrubber_state(*ui, player);
+        push_transport_readout(*ui, player, ui->get_seek_dragging());
+        ui->set_status_text(slint::SharedString(
+            album_mode ? "Scrubber: Whole-album gapless timeline" : "Scrubber: Single virtual track timeline"
+        ));
+    });
+    ui->on_request_jump_album_track([&](int track_vec_idx) {
+        zlaf::slint_bridge::input_trace("jump-album-track", std::to_string(track_vec_idx));
+        if (track_vec_idx < 0) return;
+        player.jump_to_album_track(static_cast<uint32_t>(track_vec_idx));
+        if (player.current_index() >= 0) {
+            ui->set_selected_track(player.current_index());
+        }
+        push_queue_to_ui(*ui, queue, player.current_index());
+        now_playing_art.cache_key.clear();
+        refresh_transport();
+        win_platform_bridge.on_track_loaded();
+        linux_mpris_bridge.on_track_loaded();
+    });
     ui->on_request_seek([&](float v) {
         zlaf::slint_bridge::input_trace("seek", std::to_string(static_cast<int>(v)));
+        if (player.has_loaded_track() && player.is_playing_album_container() && ui->get_scrubber_album_mode()) {
+            player.seek_album_normalized(std::clamp(v / 1000.0f, 0.0f, 1.0f));
+            if (player.current_index() >= 0) {
+                ui->set_selected_track(player.current_index());
+            }
+            push_queue_to_ui(*ui, queue, player.current_index());
+            refresh_transport();
+            linux_mpris_bridge.emit_seeked(
+                static_cast<int64_t>(std::llround(player.position_seconds() * 1000000.0))
+            );
+            return;
+        }
         const double dur = player.current_meta().duration_sec;
         if (dur > 0.0) {
             player.seek_seconds(static_cast<int>(std::lround((v / 1000.0) * dur)));
+            linux_mpris_bridge.emit_seeked(
+                static_cast<int64_t>(std::llround(player.position_seconds() * 1000000.0))
+            );
         }
     });
     ui->on_request_volume([&](float v) {
@@ -6515,7 +8281,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
     });
 
     auto after_queue_change = [&](int added) {
-        push_queue_to_ui(*ui, queue);
+        push_queue_to_ui(*ui, queue, player.current_index());
         player.queue_changed();
         if (added > 0) {
             ui->set_status_text(slint::SharedString(
@@ -6582,10 +8348,154 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             player.stop();
         }
         queue.remove_rows({idx});
-        push_queue_to_ui(*ui, queue);
         player.queue_changed();
+        push_queue_to_ui(*ui, queue, player.current_index());
         refresh_transport();
         ui->set_status_text(slint::SharedString("Removed selected track"));
+    });
+    ui->on_request_reorder_queue([&](int from_idx, int to_idx) {
+        zlaf::slint_bridge::input_trace("reorder-queue", std::to_string(from_idx) + "->" + std::to_string(to_idx));
+        if (from_idx == to_idx) return;
+        if (!queue.reorder_row(from_idx, to_idx)) {
+            return;
+        }
+        ui->set_selected_track(to_idx);
+        player.queue_changed();
+        push_queue_to_ui(*ui, queue, player.current_index());
+        refresh_transport();
+        ui->set_status_text(slint::SharedString(
+            "Moved queue row " + std::to_string(from_idx + 1) + " to " + std::to_string(to_idx + 1) + "."
+        ));
+    });
+    ui->on_request_save_playlist([&]() {
+        if (queue.items.empty()) {
+            ui->set_status_text(slint::SharedString("Queue is empty — add tracks before saving a playlist."));
+            return;
+        }
+        void *owner = shell_owner_hwnd(*ui);
+        run_picker(
+            "Save playlist (.zlafpl / .m3u8)",
+            [owner]() {
+                return zlaf::slint_bridge::pick_save_path(
+                    owner,
+                    "Save playlist (.zlafpl or .m3u8)",
+                    "Studio_Playlist.zlafpl",
+                    "zlafpl",
+                    zlaf::slint_bridge::playlist_save_filters()
+                );
+            },
+            [&](std::string path) {
+                if (path.empty()) {
+                    ui->set_status_text(slint::SharedString("Save playlist cancelled."));
+                    return;
+                }
+                if (!zlaf::studio::ascii_iends_with(path, ".zlafpl") &&
+                    !zlaf::studio::ascii_iends_with(path, ".m3u8") &&
+                    !zlaf::studio::ascii_iends_with(path, ".m3u")) {
+                    path += ".zlafpl";
+                }
+                std::string err;
+                const std::string stem = zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(path).stem());
+                if (!queue.save_playlist(path, stem, &err)) {
+                    ui->set_status_text(slint::SharedString(err.empty() ? "Failed saving playlist." : err));
+                    return;
+                }
+                diagnostics.log("queue", "Saved playlist (" + std::to_string(queue.items.size()) + " rows): " + path);
+                ui->set_status_text(slint::SharedString(
+                    "Saved playlist (" + std::to_string(queue.items.size()) + " rows) to " +
+                    zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(path).filename()) + "."
+                ));
+            }
+        );
+    });
+    ui->on_request_load_playlist([&]() {
+        void *owner = shell_owner_hwnd(*ui);
+        run_picker(
+            "Load playlist (.zlafpl / .m3u8)",
+            [owner]() {
+                return zlaf::slint_bridge::pick_open_paths(
+                    owner,
+                    "Load playlist (.zlafpl or .m3u8)",
+                    {},
+                    zlaf::slint_bridge::playlist_open_filters(),
+                    false
+                );
+            },
+            [&](std::vector<std::string> files) {
+                if (files.empty()) {
+                    ui->set_status_text(slint::SharedString("Load playlist cancelled."));
+                    return;
+                }
+                player.stop();
+                std::string err;
+                if (!queue.load_playlist(files.front(), {}, false, &err)) {
+                    ui->set_status_text(slint::SharedString(err.empty() ? "Failed loading playlist." : err));
+                    return;
+                }
+                ui->set_selected_track(queue.items.empty() ? -1 : 0);
+                player.queue_changed();
+                push_queue_to_ui(*ui, queue, player.current_index());
+                refresh_transport();
+                size_t unresolved = 0;
+                for (const auto &it : queue.items) {
+                    if (it.unresolved) ++unresolved;
+                }
+                std::string msg = "Loaded playlist " +
+                                  zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(files.front()).filename()) +
+                                  " (" + std::to_string(queue.items.size()) + " tracks";
+                if (unresolved > 0) {
+                    msg += ", " + std::to_string(unresolved) + " unresolved — click Relink... to restore";
+                }
+                msg += ").";
+                diagnostics.log("queue", msg);
+                ui->set_status_text(slint::SharedString(msg));
+            }
+        );
+    });
+    ui->on_request_relink_queue_row([&](int row_idx) {
+        if (row_idx < 0 || row_idx >= static_cast<int>(queue.items.size())) {
+            ui->set_status_text(slint::SharedString("Select an unresolved queue row to relink."));
+            return;
+        }
+        if (!queue.items[static_cast<size_t>(row_idx)].unresolved) {
+            ui->set_status_text(slint::SharedString("Selected queue row is already resolved."));
+            return;
+        }
+        void *owner = shell_owner_hwnd(*ui);
+        run_picker(
+            "Relink moved container / audio file",
+            [owner]() {
+                return zlaf::slint_bridge::pick_open_paths(
+                    owner,
+                    "Locate moved 7ZLAF Album container or audio file",
+                    {},
+                    zlaf::slint_bridge::audio_open_filters(),
+                    false
+                );
+            },
+            [&, row_idx](std::vector<std::string> files) {
+                if (files.empty()) {
+                    ui->set_status_text(slint::SharedString("Relink cancelled."));
+                    return;
+                }
+                std::string err;
+                const int restored = queue.relink_unresolved_container(row_idx, files.front(), &err);
+                if (restored <= 0) {
+                    ui->set_status_text(slint::SharedString(
+                        err.empty() ? "Could not relink row from the selected file." : err
+                    ));
+                    return;
+                }
+                player.queue_changed();
+                push_queue_to_ui(*ui, queue, player.current_index());
+                refresh_transport();
+                const std::string msg = "Relinked " + std::to_string(restored) + " track" +
+                                        (restored == 1 ? "" : "s") + " to " +
+                                        zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(files.front()).filename()) + ".";
+                diagnostics.log("queue", msg);
+                ui->set_status_text(slint::SharedString(msg));
+            }
+        );
     });
     // Open / folder / save pickers for Browse... rows. `done` runs on the UI thread.
     auto browse_open = [&](std::string title, std::vector<zlaf::studio::platform::FileDialogFilter> filters,
@@ -6663,13 +8573,59 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         return {};
     };
 
-    auto apply_loaded_tags = [&](const std::string &path) {
+    auto open_album_meta_for_path = [&](const std::string &path) -> bool {
+        std::string open_err;
+        if (!album_meta_editor.open_container(*ui, path, open_err)) {
+            ui->set_status_text(slint::SharedString(open_err));
+            return false;
+        }
+        ui->set_status_text(slint::SharedString(
+            "Opened Multi-Track Album Editor for " +
+            zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(path).filename()) + "."
+        ));
+        return true;
+    };
+
+    auto apply_loaded_tags = [&](const std::string &path, bool auto_open_v6_dialog = false) {
         namespace fs = std::filesystem;
         if (path.empty() || !fs::is_regular_file(zlaf::studio::u8_to_path(path))) {
+            ui->set_meta_source_is_v6_album(false);
             ui->set_meta_status(slint::SharedString("File not found."));
             ui->set_status_text(slint::SharedString("Metadata file not found."));
             return;
         }
+        if (zlaf_album_is_v6_file(path.c_str()) != 0) {
+            std::string v6_err;
+            auto h = zlaf::studio::load_container_handle(path, &v6_err);
+            if (h) {
+                ui->set_meta_source_path(slint::SharedString(path));
+                ui->set_meta_source_is_v6_album(true);
+                ui->set_meta_album(slint::SharedString(h->album_meta.album));
+                ui->set_meta_artist(slint::SharedString(h->album_meta.album_artist));
+                ui->set_meta_year(slint::SharedString(h->album_meta.release_date));
+                ui->set_meta_title(slint::SharedString(
+                    h->tracks.size() == 1 ? std::string(h->tracks[0].title)
+                                          : ("[" + std::to_string(h->tracks.size()) + " virtual album tracks]")
+                ));
+                ui->set_meta_output_path(slint::SharedString(""));
+                ui->set_meta_artwork_path(slint::SharedString(""));
+                ui->set_meta_status(slint::SharedString(
+                    "7ZLAF v6 container (" + std::to_string(h->tracks.size()) + " track" +
+                    (h->tracks.size() == 1 ? "" : "s") + ", " + std::to_string(h->artworks.size()) +
+                    " artwork blob" + (h->artworks.size() == 1 ? "" : "s") +
+                    "). Click 'Edit Album .7ZLAF In-Place...' for live zero-interruption multi-track editing."
+                ));
+                ui->set_status_text(slint::SharedString(
+                    "Loaded 7ZLAF v6 container " +
+                    zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(path).filename()) + "."
+                ));
+                if (auto_open_v6_dialog && (h->probe.is_album != 0 || h->tracks.size() > 1)) {
+                    open_album_meta_for_path(path);
+                }
+                return;
+            }
+        }
+        ui->set_meta_source_is_v6_album(false);
         const auto info = zlaf::studio::inspect_audio_tags_and_art(path);
         ui->set_meta_source_path(slint::SharedString(path));
         ui->set_meta_title(slint::SharedString(tag_text(info, "title")));
@@ -6710,7 +8666,7 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             ui->set_status_text(slint::SharedString("Select a queued audio file, or browse for one."));
             return;
         }
-        apply_loaded_tags(path);
+        apply_loaded_tags(path, true);
     });
     ui->on_request_browse_meta_source([&]() {
         browse_open("Open audio file", zlaf::slint_bridge::audio_open_filters(), [&](const std::string &file) {
@@ -6759,6 +8715,10 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
                 ui->set_meta_source_path(slint::SharedString(src));
             }
         }
+        if (!src.empty() && zlaf_album_is_v6_file(src.c_str()) != 0) {
+            open_album_meta_for_path(src);
+            return;
+        }
         std::string dst = ss(ui->get_meta_output_path());
         if (zlaf::studio::ascii_iends_with(src, ".7zlaf") && dst.empty()) {
             dst = edited_7zlaf_copy(src);
@@ -6793,6 +8753,185 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         player.cancel_job("Metadata");
         ui->set_meta_busy(false);
         ui->set_status_text(slint::SharedString("Metadata save cancelled."));
+    });
+
+    ui->on_request_open_album_metadata([&]() {
+        std::string path = zlaf::studio::trim_ascii(ss(ui->get_meta_source_path()));
+        if (path.empty() || zlaf_album_is_v6_file(path.c_str()) == 0) {
+            bool cd_track = false;
+            const std::string qpath = selected_audio_file(&cd_track);
+            if (!qpath.empty() && zlaf_album_is_v6_file(qpath.c_str()) != 0) {
+                path = qpath;
+            }
+        }
+        if (!path.empty() && zlaf_album_is_v6_file(path.c_str()) != 0) {
+            open_album_meta_for_path(path);
+            return;
+        }
+        browse_open("Open 7ZLAF v6 Album container", zlaf::slint_bridge::zlaf_file_filters(), [&](const std::string &file) {
+            apply_loaded_tags(file, false);
+            open_album_meta_for_path(file);
+        });
+    });
+    ui->on_request_album_meta_replace_cover([&]() {
+        browse_open("Choose album cover image", zlaf::slint_bridge::image_open_filters(), [&](const std::string &file) {
+            std::string err;
+            auto bytes = read_binary_file(zlaf::studio::u8_to_path(file), err);
+            if (!err.empty()) {
+                ui->set_album_meta_status(slint::SharedString(err));
+                return;
+            }
+            const std::string fname = zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(file).filename());
+            if (!album_meta_editor.stage_album_cover(*ui, std::move(bytes), fname, err)) {
+                ui->set_album_meta_status(slint::SharedString(err));
+                return;
+            }
+            ui->set_album_meta_status(slint::SharedString("Staged replacement album cover — click Save In-Place (Hot-Swap)."));
+        });
+    });
+    ui->on_request_album_meta_remove_cover([&]() {
+        album_meta_editor.remove_album_cover(*ui);
+        ui->set_album_meta_status(slint::SharedString("Marked album cover for removal — click Save In-Place (Hot-Swap)."));
+    });
+    ui->on_request_album_meta_edit_track_title([&](int idx, slint::SharedString val) {
+        album_meta_editor.edit_track_text(*ui, idx, 0, ss(val));
+    });
+    ui->on_request_album_meta_edit_track_artist([&](int idx, slint::SharedString val) {
+        album_meta_editor.edit_track_text(*ui, idx, 1, ss(val));
+    });
+    ui->on_request_album_meta_edit_track_isrc([&](int idx, slint::SharedString val) {
+        album_meta_editor.edit_track_text(*ui, idx, 2, ss(val));
+    });
+    ui->on_request_album_meta_replace_track_cover([&](int idx) {
+        browse_open("Choose per-track override cover", zlaf::slint_bridge::image_open_filters(), [&, idx](const std::string &file) {
+            std::string err;
+            auto bytes = read_binary_file(zlaf::studio::u8_to_path(file), err);
+            if (!err.empty() || !album_meta_editor.stage_track_cover(*ui, idx, std::move(bytes), err)) {
+                ui->set_album_meta_status(slint::SharedString(err.empty() ? "Failed reading track cover." : err));
+                return;
+            }
+            ui->set_album_meta_status(slint::SharedString(
+                "Staged custom override cover for Track " + std::to_string(idx + 1) + " — click Save In-Place."
+            ));
+        });
+    });
+    ui->on_request_album_meta_remove_track_cover([&](int idx) {
+        album_meta_editor.reset_track_cover(*ui, idx);
+        ui->set_album_meta_status(slint::SharedString(
+            "Reset Track " + std::to_string(idx + 1) + " to inherit album cover — click Save In-Place."
+        ));
+    });
+    ui->on_request_album_meta_scan_rg([&]() {
+        if (ui->get_album_meta_busy() || player.has_job("AlbumMetaEdit")) return;
+        const std::string path = album_meta_editor.container_path;
+        if (path.empty()) return;
+        ui->set_album_meta_busy(true);
+        ui->set_album_meta_status(slint::SharedString("Scanning ITU-R BS.1770-4 / ReplayGain 2.0 across all virtual tracks..."));
+        auto new_handle = std::make_shared<std::shared_ptr<const zlaf::studio::ContainerHandle>>();
+        auto summary = std::make_shared<std::string>();
+        player.run_job(
+            "AlbumMetaEdit",
+            [path, new_handle, summary](
+                zlaf::studio::CancellationToken &,
+                const std::function<void(const std::string &)> &,
+                std::string &err_out
+            ) {
+                zlaf_album_metadata_t rg{};
+                char cerr[512]{};
+                if (zlaf_album_rg_tag_inplace(path.c_str(), &rg, cerr, sizeof(cerr)) != ZLAF_OK) {
+                    err_out = cerr[0] ? std::string(cerr) : "ReplayGain 2.0 in-place scan failed.";
+                    return;
+                }
+                *new_handle = zlaf::studio::load_container_handle(path, &err_out);
+                if (!*new_handle) {
+                    if (err_out.empty()) err_out = "Failed reloading container after ReplayGain scan.";
+                    return;
+                }
+                char sbuf[160];
+                std::snprintf(
+                    sbuf,
+                    sizeof(sbuf),
+                    "Tagged ReplayGain 2.0 in-place (Album %+.2f dB, Peak %.3f) & hot-swapped live queue.",
+                    rg.replaygain_album_db,
+                    rg.replaygain_album_peak
+                );
+                *summary = sbuf;
+            },
+            [&, path, new_handle, summary]() {
+                ui->set_album_meta_busy(false);
+                if (*new_handle) {
+                    queue.hot_swap_container_handle(path, *new_handle);
+                    player.queue_changed();
+                    album_meta_editor.load_from_handle(*ui, *new_handle, true);
+                    push_queue_to_ui(*ui, queue, player.current_index());
+                    now_playing_art.cache_key.clear();
+                    refresh_transport();
+                    win_platform_bridge.on_track_loaded();
+                    linux_mpris_bridge.on_track_loaded();
+                }
+                ui->set_album_meta_status(slint::SharedString(*summary));
+                ui->set_status_text(slint::SharedString(*summary));
+                diagnostics.log("metadata", *summary);
+            }
+        );
+    });
+    ui->on_request_album_meta_save_inplace([&]() {
+        if (ui->get_album_meta_busy() || player.has_job("AlbumMetaEdit")) return;
+        if (album_meta_editor.container_path.empty()) return;
+        auto snap = std::make_shared<AlbumMetaCommitSnapshot>();
+        snap->container_path = album_meta_editor.container_path;
+        snap->album_title = ss(ui->get_album_meta_title());
+        snap->album_artist = ss(ui->get_album_meta_artist());
+        snap->release_date = ss(ui->get_album_meta_date());
+        snap->genre = ss(ui->get_album_meta_genre());
+        snap->disc_number = ss(ui->get_album_meta_disc_number());
+        snap->disc_total = ss(ui->get_album_meta_disc_total());
+        snap->album_cover_replaced = album_meta_editor.album_cover_replaced;
+        snap->album_cover_removed = album_meta_editor.album_cover_removed;
+        snap->staged_album_cover = album_meta_editor.staged_album_cover;
+        snap->tracks = album_meta_editor.tracks;
+        snap->serial = ++album_meta_editor.serial;
+
+        ui->set_album_meta_busy(true);
+        ui->set_album_meta_status(slint::SharedString("Writing Tier 1 tail manifest in-place..."));
+        auto new_handle = std::make_shared<std::shared_ptr<const zlaf::studio::ContainerHandle>>();
+        auto summary = std::make_shared<std::string>();
+        player.run_job(
+            "AlbumMetaEdit",
+            [snap, new_handle, summary](
+                zlaf::studio::CancellationToken &,
+                const std::function<void(const std::string &)> &,
+                std::string &err_out
+            ) {
+                if (!execute_album_meta_commit_inplace(*snap, *summary, err_out)) {
+                    return;
+                }
+                *new_handle = zlaf::studio::load_container_handle(snap->container_path, &err_out);
+                if (!*new_handle && err_out.empty()) {
+                    err_out = "Failed reloading updated 7ZLAF v6 container.";
+                }
+            },
+            [&, snap, new_handle, summary]() {
+                ui->set_album_meta_busy(false);
+                if (*new_handle) {
+                    const int updated = queue.hot_swap_container_handle(snap->container_path, *new_handle);
+                    player.queue_changed();
+                    album_meta_editor.load_from_handle(*ui, *new_handle, false);
+                    if (paths_equal(ss(ui->get_meta_source_path()), snap->container_path)) {
+                        apply_loaded_tags(snap->container_path, false);
+                    }
+                    push_queue_to_ui(*ui, queue, player.current_index());
+                    now_playing_art.cache_key.clear();
+                    refresh_transport();
+                    win_platform_bridge.on_track_loaded();
+                    linux_mpris_bridge.on_track_loaded();
+                    *summary += " (" + std::to_string(updated) + " queued row" + (updated == 1 ? "" : "s") + " refreshed)";
+                }
+                ui->set_album_meta_status(slint::SharedString(*summary));
+                ui->set_status_text(slint::SharedString(*summary));
+                diagnostics.log("metadata", *summary);
+            }
+        );
     });
 
     ui->on_request_browse_single_source([&]() {
@@ -6908,6 +9047,30 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             ui->set_batch_input_folder(slint::SharedString(folder));
         });
     });
+    ui->on_request_browse_batch_cue([&]() {
+        browse_open("Select Red Book .CUE sheet", zlaf::slint_bridge::cue_file_filters(), [&](const std::string &cue_file) {
+            ui->set_batch_input_folder(slint::SharedString(cue_file));
+            ui->set_batch_pack_single_album(true);
+            if (zlaf::studio::trim_ascii(ss(ui->get_batch_output_folder())).empty()) {
+                ui->set_batch_output_folder(slint::SharedString(
+                    zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(cue_file).parent_path())
+                ));
+            }
+            const auto insp = inspect_album_tools_pack(cue_file);
+            if (insp.valid) {
+                if (zlaf::studio::trim_ascii(ss(ui->get_batch_artist())).empty() && !insp.suggested_artist.empty()) {
+                    ui->set_batch_artist(slint::SharedString(insp.suggested_artist));
+                }
+                if (zlaf::studio::trim_ascii(ss(ui->get_batch_album())).empty() && !insp.suggested_album.empty()) {
+                    ui->set_batch_album(slint::SharedString(insp.suggested_album));
+                }
+                if (zlaf::studio::trim_ascii(ss(ui->get_batch_year())).empty() && !insp.suggested_year.empty()) {
+                    ui->set_batch_year(slint::SharedString(insp.suggested_year));
+                }
+            }
+            ui->set_status_text(slint::SharedString(insp.headline));
+        });
+    });
     ui->on_request_browse_batch_output([&]() {
         browse_folder("Select output folder", ss(ui->get_batch_output_folder()), [&](const std::string &folder) {
             ui->set_batch_output_folder(slint::SharedString(folder));
@@ -6918,10 +9081,157 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             ui->set_status_text(slint::SharedString("Conversion already running."));
             return;
         }
-        const std::string src = ss(ui->get_batch_input_folder());
-        const std::string dst = ss(ui->get_batch_output_folder());
+        const std::string src = zlaf::studio::trim_ascii(ss(ui->get_batch_input_folder()));
+        const std::string dst = zlaf::studio::trim_ascii(ss(ui->get_batch_output_folder()));
         if (src.empty() || dst.empty()) {
-            ui->set_status_text(slint::SharedString("Select both an input folder and an output folder."));
+            ui->set_status_text(slint::SharedString("Select both an input folder/.CUE and an output folder."));
+            return;
+        }
+        const bool is_cue_input = zlaf::studio::ascii_iends_with(src, ".cue");
+        if (ui->get_batch_pack_single_album() || is_cue_input) {
+            const auto insp = inspect_album_tools_pack(src);
+            if (!insp.valid || insp.input_files.empty()) {
+                ui->set_status_text(slint::SharedString(insp.headline));
+                return;
+            }
+            TagOverrides overrides;
+            overrides.artist = zlaf::studio::trim_ascii(ss(ui->get_batch_artist()));
+            overrides.album = zlaf::studio::trim_ascii(ss(ui->get_batch_album()));
+            overrides.year = zlaf::studio::trim_ascii(ss(ui->get_batch_year()));
+            if (!read_override_artwork(ss(ui->get_batch_artwork_path()), overrides)) {
+                return;
+            }
+            namespace fs = std::filesystem;
+            std::string album_out = dst;
+            if (!zlaf::studio::ascii_iends_with(album_out, ".7zlaf")) {
+                const std::string stem = !overrides.album.empty()
+                    ? overrides.album
+                    : (!insp.suggested_album.empty()
+                        ? insp.suggested_album
+                        : zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(src).stem()));
+                std::string clean_stem;
+                for (char c : stem) {
+                    if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>') {
+                        clean_stem.push_back('_');
+                    } else {
+                        clean_stem.push_back(c);
+                    }
+                }
+                if (clean_stem.empty()) clean_stem = "Packed_Album";
+                album_out = zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(dst) / (clean_stem + ".7ZLAF"));
+            }
+            if (fs::exists(zlaf::studio::u8_to_path(album_out))) {
+                ui->set_status_text(slint::SharedString("Output Album .7ZLAF already exists: " + album_out));
+                return;
+            }
+            const bool autoload = model.store.get_bool("placeholders/batch_autoload_var", true);
+            auto summary = std::make_shared<std::string>();
+            reset_encode_telemetry(*ui, "Packing single-file 7ZLAF v6 Album...");
+            append_encode_log(*ui, insp.headline);
+            if (!insp.savings_line.empty()) append_encode_log(*ui, insp.savings_line);
+            ui->set_encode_busy(true);
+            ui->set_status_text(slint::SharedString("Packing single-file Album .7ZLAF..."));
+            player.run_job(
+                "Encode",
+                [insp, album_out, overrides, summary](
+                    zlaf::studio::CancellationToken &cancel,
+                    const std::function<void(const std::string &)> &progress,
+                    std::string &err_out
+                ) {
+                    std::error_code ec;
+                    const auto parent = zlaf::studio::u8_to_path(album_out).parent_path();
+                    if (!parent.empty()) std::filesystem::create_directories(parent, ec);
+
+                    zlaf_album_metadata_t am{};
+                    copy_tag_field(am.album, sizeof(am.album),
+                                   !overrides.album.empty() ? overrides.album : insp.suggested_album);
+                    copy_tag_field(am.album_artist, sizeof(am.album_artist),
+                                   !overrides.artist.empty() ? overrides.artist : insp.suggested_artist);
+                    copy_tag_field(am.release_date, sizeof(am.release_date),
+                                   !overrides.year.empty() ? overrides.year : insp.suggested_year);
+                    copy_tag_field(am.genre, sizeof(am.genre), insp.suggested_genre);
+
+                    std::vector<const char *> ptrs;
+                    for (const auto &f : insp.input_files) ptrs.push_back(f.c_str());
+                    char cerr[512]{};
+
+                    if (insp.fast_v6_merge) {
+                        progress("Zero-reencode chunk concatenation (" + std::to_string(ptrs.size()) + " v6 tracks)...");
+                        if (zlaf_album_merge_fast(
+                                ptrs.data(),
+                                ptrs.size(),
+                                album_out.c_str(),
+                                &am,
+                                0,
+                                &cancel.c_flag,
+                                cerr,
+                                sizeof(cerr)
+                            ) != ZLAF_OK) {
+                            err_out = cerr[0] ? std::string(cerr) : "zlaf_album_merge_fast failed.";
+                            return;
+                        }
+                        zlaf_album_rg_tag_inplace(album_out.c_str(), nullptr, cerr, sizeof(cerr));
+                    } else {
+                        auto progress_tramp = [](const char *msg, void *ud) {
+                            auto *fn = static_cast<const std::function<void(const std::string &)> *>(ud);
+                            if (fn && msg && msg[0]) (*fn)(std::string(msg));
+                        };
+                        zlaf_album_pack_options_t popts{};
+                        popts.compute_replaygain = 1;
+                        popts.overwrite = 0;
+                        popts.use_lms = 1;
+                        popts.use_xz = 1;
+                        popts.compression_level = 6;
+                        popts.force_comp_flags = -1;
+                        popts.force_submode = -1;
+                        popts.cancel_flag = &cancel.c_flag;
+                        popts.progress_cb = progress_tramp;
+                        popts.progress_user_data = const_cast<void *>(static_cast<const void *>(&progress));
+                        if (zlaf_album_pack_files(
+                                ptrs.data(),
+                                ptrs.size(),
+                                album_out.c_str(),
+                                &am,
+                                nullptr,
+                                &popts,
+                                cerr,
+                                sizeof(cerr)
+                            ) != ZLAF_OK) {
+                            if (!cancel.is_cancelled()) {
+                                err_out = cerr[0] ? std::string(cerr) : "zlaf_album_pack_files failed.";
+                            }
+                            return;
+                        }
+                    }
+                    if (!overrides.artwork.empty() && !cancel.is_cancelled()) {
+                        zlaf_album_edit_options_t ed{};
+                        ed.track_index = -1;
+                        ed.new_art_id = "front_cover";
+                        ed.new_art_role = "front_cover";
+                        ed.new_art_bytes = overrides.artwork.data();
+                        ed.new_art_len = overrides.artwork.size();
+                        zlaf_album_edit_inplace(album_out.c_str(), &ed, cerr, sizeof(cerr));
+                    }
+                    *summary = "Packed single-file 7ZLAF v6 Album: " +
+                               zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(album_out).filename()) + ".";
+                },
+                [&, album_out, summary, autoload]() {
+                    ui->set_encode_busy(false);
+                    ui->set_encode_progress(100);
+                    ui->set_encode_progress_label(slint::SharedString(*summary));
+                    append_encode_log(*ui, *summary);
+                    diagnostics.log("encoder", *summary);
+                    if (autoload) {
+                        const int added = queue.add_files({album_out});
+                        if (added > 0) {
+                            player.queue_changed();
+                            push_queue_to_ui(*ui, queue, player.current_index());
+                        }
+                    }
+                    ui->set_status_text(slint::SharedString(*summary));
+                    ui->set_activity_text(slint::SharedString(*summary));
+                }
+            );
             return;
         }
         auto plan = std::make_shared<BatchPlan>(plan_batch_conversion(src, dst, ui->get_batch_include_subfolders()));
@@ -7029,6 +9339,290 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         ui->set_status_text(slint::SharedString("Conversion cancelled. Previously completed output files are retained."));
     });
 
+    auto run_album_tools_inspect = [&](bool fill_empty) {
+        if (ui->get_album_tools_mode() == 0) {
+            const auto insp = inspect_album_tools_pack(ss(ui->get_album_tools_pack_input()));
+            publish_album_tools_inspection(*ui, insp, fill_empty);
+            ui->set_album_tools_status(slint::SharedString(
+                insp.valid ? "Pre-flight inspection ready." : insp.headline
+            ));
+        } else {
+            const auto insp = inspect_album_tools_unpack(ss(ui->get_album_tools_unpack_input()));
+            publish_album_tools_inspection(*ui, insp, fill_empty);
+            ui->set_album_tools_status(slint::SharedString(
+                insp.valid ? "Album container verified for zero-reencode track split." : insp.headline
+            ));
+        }
+    };
+
+    ui->on_request_open_album_tools([&](int mode) {
+        const int clamped = (mode == 1) ? 1 : 0;
+        ui->set_album_tools_mode(clamped);
+        if (clamped == 0 && zlaf::studio::trim_ascii(ss(ui->get_album_tools_pack_input())).empty()) {
+            const std::string batch_src = zlaf::studio::trim_ascii(ss(ui->get_batch_input_folder()));
+            if (!batch_src.empty()) {
+                ui->set_album_tools_pack_input(slint::SharedString(batch_src));
+            }
+        }
+        bool cd_track = false;
+        const std::string sel_path = selected_audio_file(&cd_track);
+        if (!sel_path.empty() && zlaf_album_is_v6_file(sel_path.c_str()) != 0 &&
+            zlaf::studio::trim_ascii(ss(ui->get_album_tools_unpack_input())).empty()) {
+            ui->set_album_tools_unpack_input(slint::SharedString(sel_path));
+        }
+        run_album_tools_inspect(true);
+        ui->set_album_tools_visible(true);
+    });
+    ui->on_request_album_tools_mode([&](int mode) {
+        ui->set_album_tools_mode(mode == 1 ? 1 : 0);
+        run_album_tools_inspect(true);
+    });
+    ui->on_request_album_tools_browse_pack_input([&]() {
+        browse_folder("Select folder of tracks to pack", ss(ui->get_album_tools_pack_input()), [&](const std::string &folder) {
+            ui->set_album_tools_pack_input(slint::SharedString(folder));
+            ui->set_album_tools_pack_output(slint::SharedString(""));
+            run_album_tools_inspect(true);
+        });
+    });
+    ui->on_request_album_tools_browse_pack_cue([&]() {
+        browse_open("Select Red Book .CUE sheet", zlaf::slint_bridge::cue_file_filters(), [&](const std::string &cue) {
+            ui->set_album_tools_pack_input(slint::SharedString(cue));
+            ui->set_album_tools_pack_output(slint::SharedString(""));
+            run_album_tools_inspect(true);
+        });
+    });
+    ui->on_request_album_tools_browse_pack_output([&]() {
+        browse_save_7zlaf("Save packed Album .7ZLAF", ss(ui->get_album_tools_pack_output()), [&](const std::string &out) {
+            ui->set_album_tools_pack_output(slint::SharedString(out));
+        });
+    });
+    ui->on_request_album_tools_browse_unpack_input([&]() {
+        browse_open("Select Album .7ZLAF container", zlaf::slint_bridge::zlaf_file_filters(), [&](const std::string &file) {
+            ui->set_album_tools_unpack_input(slint::SharedString(file));
+            ui->set_album_tools_unpack_output(slint::SharedString(""));
+            run_album_tools_inspect(true);
+        });
+    });
+    ui->on_request_album_tools_browse_unpack_output([&]() {
+        browse_folder("Select destination folder for unpacked tracks", ss(ui->get_album_tools_unpack_output()), [&](const std::string &folder) {
+            ui->set_album_tools_unpack_output(slint::SharedString(folder));
+        });
+    });
+    ui->on_request_album_tools_inspect([&]() {
+        run_album_tools_inspect(true);
+    });
+    ui->on_request_album_tools_cancel([&]() {
+        player.cancel_job("AlbumTools");
+        ui->set_album_tools_busy(false);
+        ui->set_album_tools_status(slint::SharedString("Cancelled."));
+    });
+    ui->on_request_album_tools_load_queue([&]() {
+        if (album_tools_loadable_paths.empty()) return;
+        const int added = queue.add_files(album_tools_loadable_paths);
+        player.queue_changed();
+        push_queue_to_ui(*ui, queue, player.current_index());
+        refresh_transport();
+        ui->set_album_tools_visible(false);
+        ui->invoke_go_to_page(1);
+        ui->set_status_text(slint::SharedString(
+            "Loaded " + std::to_string(added) + " track" + (added == 1 ? "" : "s") + " into Play Queue."
+        ));
+    });
+    ui->on_request_album_tools_run([&]() {
+        if (ui->get_album_tools_busy() || player.has_job("AlbumTools")) return;
+        const int mode = ui->get_album_tools_mode();
+        if (mode == 0) {
+            const auto insp = inspect_album_tools_pack(ss(ui->get_album_tools_pack_input()));
+            publish_album_tools_inspection(*ui, insp, true);
+            if (!insp.valid || insp.input_files.empty()) {
+                ui->set_album_tools_status(slint::SharedString(insp.headline));
+                return;
+            }
+            std::string out_path = zlaf::studio::trim_ascii(ss(ui->get_album_tools_pack_output()));
+            if (out_path.empty()) out_path = insp.suggested_output;
+            if (!zlaf::studio::ascii_iends_with(out_path, ".7zlaf")) out_path += ".7ZLAF";
+            ui->set_album_tools_pack_output(slint::SharedString(out_path));
+            if (std::filesystem::exists(zlaf::studio::u8_to_path(out_path))) {
+                ui->set_album_tools_status(slint::SharedString("Output file already exists: " + out_path));
+                return;
+            }
+            const std::string title = ss(ui->get_album_tools_pack_title());
+            const std::string artist = ss(ui->get_album_tools_pack_artist());
+            const std::string year = ss(ui->get_album_tools_pack_year());
+            const std::string genre = ss(ui->get_album_tools_pack_genre());
+            const bool compute_rg = ui->get_album_tools_pack_rg();
+
+            ui->set_album_tools_busy(true);
+            ui->set_album_tools_can_load_queue(false);
+            ui->set_album_tools_progress(8.0f);
+            ui->set_album_tools_status(slint::SharedString(
+                insp.fast_v6_merge ? "Running zero-reencode chunk merge..." : "Packing Album .7ZLAF..."
+            ));
+            auto summary = std::make_shared<std::string>();
+            player.run_job(
+                "AlbumTools",
+                [insp, out_path, title, artist, year, genre, compute_rg, summary](
+                    zlaf::studio::CancellationToken &cancel,
+                    const std::function<void(const std::string &)> &progress,
+                    std::string &err_out
+                ) {
+                    std::error_code ec;
+                    const auto parent = zlaf::studio::u8_to_path(out_path).parent_path();
+                    if (!parent.empty()) std::filesystem::create_directories(parent, ec);
+
+                    zlaf_album_metadata_t am{};
+                    copy_tag_field(am.album, sizeof(am.album), title);
+                    copy_tag_field(am.album_artist, sizeof(am.album_artist), artist);
+                    copy_tag_field(am.release_date, sizeof(am.release_date), year);
+                    copy_tag_field(am.genre, sizeof(am.genre), genre);
+
+                    std::vector<const char *> ptrs;
+                    for (const auto &f : insp.input_files) ptrs.push_back(f.c_str());
+                    char cerr[512]{};
+
+                    if (insp.fast_v6_merge) {
+                        if (zlaf_album_merge_fast(
+                                ptrs.data(),
+                                ptrs.size(),
+                                out_path.c_str(),
+                                &am,
+                                0,
+                                &cancel.c_flag,
+                                cerr,
+                                sizeof(cerr)
+                            ) != ZLAF_OK) {
+                            err_out = cerr[0] ? std::string(cerr) : "zlaf_album_merge_fast failed.";
+                            return;
+                        }
+                        if (compute_rg && !cancel.is_cancelled()) {
+                            progress("Tagging ITU-R BS.1770-4 / ReplayGain 2.0 in-place...");
+                            zlaf_album_rg_tag_inplace(out_path.c_str(), nullptr, cerr, sizeof(cerr));
+                        }
+                    } else {
+                        auto tramp = [](const char *msg, void *ud) {
+                            auto *fn = static_cast<const std::function<void(const std::string &)> *>(ud);
+                            if (fn && msg && msg[0]) (*fn)(std::string(msg));
+                        };
+                        zlaf_album_pack_options_t popts{};
+                        popts.compute_replaygain = compute_rg ? 1 : 0;
+                        popts.overwrite = 0;
+                        popts.use_lms = 1;
+                        popts.use_xz = 1;
+                        popts.compression_level = 6;
+                        popts.force_comp_flags = -1;
+                        popts.force_submode = -1;
+                        popts.cancel_flag = &cancel.c_flag;
+                        popts.progress_cb = tramp;
+                        popts.progress_user_data = const_cast<void *>(static_cast<const void *>(&progress));
+                        if (zlaf_album_pack_files(
+                                ptrs.data(),
+                                ptrs.size(),
+                                out_path.c_str(),
+                                &am,
+                                nullptr,
+                                &popts,
+                                cerr,
+                                sizeof(cerr)
+                            ) != ZLAF_OK) {
+                            if (!cancel.is_cancelled()) {
+                                err_out = cerr[0] ? std::string(cerr) : "zlaf_album_pack_files failed.";
+                            }
+                            return;
+                        }
+                    }
+                    *summary = "Created Album container " +
+                               zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(out_path).filename()) +
+                               (insp.fast_v6_merge ? " (zero-reencode fast merge)." : ".");
+                },
+                [&, out_path, summary]() {
+                    ui->set_album_tools_busy(false);
+                    ui->set_album_tools_progress(100.0f);
+                    ui->set_album_tools_status(slint::SharedString(*summary));
+                    album_tools_loadable_paths = {out_path};
+                    ui->set_album_tools_can_load_queue(true);
+                    ui->set_status_text(slint::SharedString(*summary));
+                    diagnostics.log("album", *summary);
+                }
+            );
+        } else {
+            const std::string in_album = zlaf::studio::trim_ascii(ss(ui->get_album_tools_unpack_input()));
+            const auto insp = inspect_album_tools_unpack(in_album);
+            publish_album_tools_inspection(*ui, insp, true);
+            if (!insp.valid) {
+                ui->set_album_tools_status(slint::SharedString(insp.headline));
+                return;
+            }
+            std::string out_dir = zlaf::studio::trim_ascii(ss(ui->get_album_tools_unpack_output()));
+            if (out_dir.empty()) out_dir = insp.suggested_output;
+            ui->set_album_tools_unpack_output(slint::SharedString(out_dir));
+            const bool verify_crc = ui->get_album_tools_unpack_verify();
+
+            ui->set_album_tools_busy(true);
+            ui->set_album_tools_can_load_queue(false);
+            ui->set_album_tools_progress(10.0f);
+            ui->set_album_tools_status(slint::SharedString("Splitting virtual tracks via zero-reencode fast path..."));
+            auto summary = std::make_shared<std::string>();
+            auto written_files = std::make_shared<std::vector<std::string>>();
+            player.run_job(
+                "AlbumTools",
+                [in_album, out_dir, verify_crc, summary, written_files](
+                    zlaf::studio::CancellationToken &cancel,
+                    const std::function<void(const std::string &)> &progress,
+                    std::string &err_out
+                ) {
+                    auto tramp = [](const char *msg, void *ud) {
+                        auto *fn = static_cast<const std::function<void(const std::string &)> *>(ud);
+                        if (fn && msg && msg[0]) (*fn)(std::string(msg));
+                    };
+                    zlaf_album_unpack_options_t uopts{};
+                    uopts.overwrite = 0;
+                    uopts.verify_crc = verify_crc ? 1 : 0;
+                    uopts.cancel_flag = &cancel.c_flag;
+                    uopts.progress_cb = tramp;
+                    uopts.progress_user_data = const_cast<void *>(static_cast<const void *>(&progress));
+                    uint32_t tracks_written = 0;
+                    char cerr[512]{};
+                    if (zlaf_album_unpack_fast(
+                            in_album.c_str(),
+                            out_dir.c_str(),
+                            &uopts,
+                            &tracks_written,
+                            cerr,
+                            sizeof(cerr)
+                        ) != ZLAF_OK) {
+                        if (!cancel.is_cancelled()) {
+                            err_out = cerr[0] ? std::string(cerr) : "zlaf_album_unpack_fast failed.";
+                        }
+                        return;
+                    }
+                    std::error_code ec;
+                    for (std::filesystem::directory_iterator it(zlaf::studio::u8_to_path(out_dir), ec), end;
+                         !ec && it != end; it.increment(ec)) {
+                        if (it->is_regular_file(ec)) {
+                            const std::string u8 = zlaf::studio::path_to_u8(it->path());
+                            if (zlaf::studio::ascii_iends_with(u8, ".7zlaf")) {
+                                written_files->push_back(u8);
+                            }
+                        }
+                    }
+                    std::sort(written_files->begin(), written_files->end());
+                    *summary = "Unpacked " + std::to_string(tracks_written) +
+                               " standalone .7ZLAF tracks (zero-reencode" +
+                               (verify_crc ? ", IEEE CRC-32 verified)." : ").");
+                },
+                [&, summary, written_files]() {
+                    ui->set_album_tools_busy(false);
+                    ui->set_album_tools_progress(100.0f);
+                    ui->set_album_tools_status(slint::SharedString(*summary));
+                    album_tools_loadable_paths = *written_files;
+                    ui->set_album_tools_can_load_queue(!album_tools_loadable_paths.empty());
+                    ui->set_status_text(slint::SharedString(*summary));
+                    diagnostics.log("album", *summary);
+                }
+            );
+        }
+    });
+
     ui->on_request_install_xdg([&](bool opt_in) {
         if (!opt_in) {
             ui->set_status_text(slint::SharedString("XDG install unchecked"));
@@ -7085,6 +9679,25 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             if (!screenshot_mode) {
                 refresh_optical();
             }
+        }
+#ifdef _WIN32
+        if (!win_platform_bridge.is_attached()) {
+            if (void *hwnd = shell_owner_hwnd(*ui); hwnd != nullptr) {
+                if (win_platform_bridge.attach(hwnd)) {
+                    win_platform_bridge.on_track_loaded();
+                }
+            }
+        }
+#endif
+        if (player.poll_audible_track_changes() > 0) {
+            if (player.current_index() >= 0) {
+                ui->set_selected_track(player.current_index());
+            }
+            push_queue_to_ui(*ui, queue, player.current_index());
+            now_playing_art.cache_key.clear();
+            refresh_transport();
+            win_platform_bridge.on_track_loaded();
+            linux_mpris_bridge.on_track_loaded();
         }
         if (++telemetry_tick >= 6) {
             telemetry_tick = 0;
@@ -7290,6 +9903,159 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
             ui->invoke_go_to_page(4);
         } else if (page == "metadata" || page == "5") {
             ui->invoke_go_to_page(5);
+        } else if (page == "album-player" || page == "album-queue" || page == "album-meta" || page == "album-tools") {
+            DemoV6AlbumFixture demo_fx;
+            bool have_fx = false;
+            if (queue.items.empty() || page == "album-queue" || page == "album-meta" || page == "album-tools") {
+                screenshot_demo_dir.emplace();
+                std::string fx_err;
+                have_fx = build_demo_v6_album_fixture(screenshot_demo_dir->path, demo_fx, true, fx_err);
+            }
+            if (page == "album-player") {
+                ui->invoke_go_to_page(0);
+                if (queue.items.empty() && have_fx) {
+                    queue.add_files({zlaf::studio::path_to_u8(demo_fx.album_path)});
+                }
+                player.queue_changed();
+                player.set_volume_percent(0);
+                ui->set_volume_percent(0.0f);
+                const int target_idx = queue.items.size() >= 3 ? 2 : 0;
+                ui->set_selected_track(target_idx);
+                ui->set_scrubber_album_mode(true);
+                ui->set_scrubber_preview_hover_marker(3);
+                if (!queue.items.empty()) {
+                    player.play_index(target_idx);
+                }
+                push_queue_to_ui(*ui, queue, target_idx);
+                refresh_transport();
+                slint::Timer::single_shot(std::chrono::milliseconds(650), [&]() {
+                    ui->set_scrubber_album_mode(true);
+                    ui->set_scrubber_preview_hover_marker(3);
+                    if (player.is_playing_album_container()) {
+                        player.seek_album_normalized(0.42f);
+                    }
+                    push_album_scrubber_state(*ui, player);
+                    refresh_transport();
+                    // Ensure vivid spectrum bars even on headless / silent CI runners without an active audio sink
+                    if (viz.spectrum_bands()[3] == 0 && viz.spectrum_bands()[6] == 0) {
+                        std::vector<int> demo_bands = {34, 52, 68, 81, 74, 63, 86, 79, 64, 58, 71, 55, 44, 33, 24};
+                        ui->set_spectrum_bands(std::make_shared<slint::VectorModel<int>>(std::move(demo_bands)));
+                        ui->set_waveform_rms_l(0.64f);
+                        ui->set_waveform_rms_r(0.61f);
+                        ui->set_audible_position_label(slint::SharedString("Audible: 0:11"));
+                    }
+                    if (!ui->get_is_album_container() && !queue.items.empty() && queue.items[static_cast<size_t>(target_idx)].album_container) {
+                        const auto &hc = queue.items[static_cast<size_t>(target_idx)].album_container;
+                        const auto markers = zlaf::studio::build_album_markers(hc);
+                        const double tot_dur = hc->probe.sample_rate > 0
+                            ? static_cast<double>(hc->probe.total_samples) / static_cast<double>(hc->probe.sample_rate)
+                            : 27.0;
+                        std::vector<zlaf::slint_ui::AlbumScrubberMarker> uim;
+                        for (const auto &m : markers) {
+                            zlaf::slint_ui::AlbumScrubberMarker row{};
+                            row.track_vec_index = static_cast<int>(m.track_vec_index);
+                            row.track_number = static_cast<int>(m.track_number);
+                            row.title = slint::SharedString(m.title);
+                            row.start_norm = static_cast<float>(m.start_norm);
+                            row.end_norm = static_cast<float>(m.end_norm);
+                            const std::string tl = format_mm_ss_padded(tot_dur * m.start_norm);
+                            row.start_time_label = slint::SharedString(tl);
+                            row.tooltip_label = slint::SharedString(
+                                std::to_string(m.track_number) + ". " + m.title + " (" + tl + ")"
+                            );
+                            row.active = (m.track_vec_index == 2);
+                            uim.push_back(std::move(row));
+                        }
+                        ui->set_is_album_container(true);
+                        ui->set_scrubber_active_track_number(3);
+                        ui->set_scrubber_total_tracks(static_cast<int>(uim.size()));
+                        ui->set_scrubber_track_summary(slint::SharedString(
+                            "Prism Contiguity  \u00b7  Lossless Horizons (v6 Gapless Edition)"
+                        ));
+                        ui->set_scrubber_markers(
+                            std::make_shared<slint::VectorModel<zlaf::slint_ui::AlbumScrubberMarker>>(std::move(uim))
+                        );
+                        ui->set_seek_position(420.0f);
+                        ui->set_transport_time_label(slint::SharedString("0:11 / 0:27"));
+                        ui->set_transport_playing(true);
+                        slint::Image cov;
+                        if (decode_cover_image(demo_fx.custom_track_png, cov)) {
+                            ui->set_now_playing_artwork(cov);
+                            ui->set_now_playing_has_artwork(true);
+                            ui->set_now_playing_has_track_art(true);
+                        }
+                        ui->set_now_playing_title(slint::SharedString("Prism Contiguity"));
+                        ui->set_now_playing_detail(slint::SharedString(
+                            "7ZLAF Studio Ensemble feat. Aurora — Lossless Horizons (v6 Gapless Edition)"
+                        ));
+                    }
+                });
+            } else if (page == "album-queue" && have_fx) {
+                ui->invoke_go_to_page(1);
+                queue.clear();
+                queue.add_files({
+                    zlaf::studio::path_to_u8(demo_fx.single_path),
+                    zlaf::studio::path_to_u8(demo_fx.album_path),
+                });
+                for (int missing_tr = 1; missing_tr <= 2; ++missing_tr) {
+                    zlaf::studio::QueueItem miss{};
+                    miss.is_album_track = true;
+                    miss.unresolved = true;
+                    miss.unresolved_reason = zlaf::studio::UnresolvedReason::FileMissing;
+                    miss.file_path = "D:/Moved_Archive/Night_Sessions_Album.7zlaf";
+                    miss.track_number = missing_tr;
+                    miss.album_track_vec_index = static_cast<uint32_t>(missing_tr - 1);
+                    miss.title = (missing_tr == 1)
+                        ? "Midnight Tape Calibration (Moved Container)"
+                        : "Subframe Drift Study (Moved Container)";
+                    miss.artist = "Archive Quartet";
+                    miss.album = "Night Sessions (v6 Album)";
+                    miss.duration_sec = (missing_tr == 1) ? 214.0 : 189.0;
+                    queue.items.push_back(std::move(miss));
+                }
+                player.queue_changed();
+                player.set_volume_percent(0);
+                ui->set_volume_percent(0.0f);
+                ui->set_selected_track(7);
+                ui->set_scrubber_album_mode(true);
+                player.play_index(3);
+                push_queue_to_ui(*ui, queue, 3);
+                refresh_transport();
+                slint::Timer::single_shot(std::chrono::milliseconds(550), [&]() {
+                    push_queue_to_ui(*ui, queue, 3);
+                    ui->set_status_text(slint::SharedString(
+                        "Mixed queue: Single + 6 gapless Album #01..#06 virtual tracks + 2 moved File Missing rows ready to Relink."
+                    ));
+                });
+            } else if (page == "album-meta" && have_fx) {
+                ui->invoke_go_to_page(5);
+                const std::string album_u8 = zlaf::studio::path_to_u8(demo_fx.album_path);
+                queue.clear();
+                queue.add_files({album_u8});
+                player.queue_changed();
+                player.set_volume_percent(0);
+                ui->set_volume_percent(0.0f);
+                ui->set_scrubber_album_mode(true);
+                player.play_index(2);
+                apply_loaded_tags(album_u8, false);
+                open_album_meta_for_path(album_u8);
+            } else if (page == "album-tools" && have_fx) {
+                ui->invoke_go_to_page(4);
+                ui->set_album_tools_mode(0);
+                ui->set_album_tools_pack_input(slint::SharedString(zlaf::studio::path_to_u8(demo_fx.unpacked_dir)));
+                ui->set_album_tools_pack_output(slint::SharedString(""));
+                ui->set_album_tools_pack_title(slint::SharedString(""));
+                ui->set_album_tools_pack_artist(slint::SharedString(""));
+                ui->set_album_tools_pack_year(slint::SharedString(""));
+                ui->set_album_tools_pack_genre(slint::SharedString(""));
+                run_album_tools_inspect(true);
+                ui->set_album_tools_can_load_queue(true);
+                ui->set_album_tools_progress(100.0f);
+                ui->set_album_tools_status(slint::SharedString(
+                    "Pre-flight complete: 6 compatible 7ZLAF v6 tracks ready for zero-reencode chunk concatenation."
+                ));
+                ui->set_album_tools_visible(true);
+            }
         } else if (page == "add-files") {
             ui->invoke_request_add_files();
         } else if (page == "add-folder") {
@@ -7376,8 +10142,12 @@ int run_interactive(int /*argc*/, char ** /*argv*/) {
         (*mini_window)->hide();
     }
     viz.set_visualizer_wanted(false);
+    win_platform_bridge.close();
+    linux_mpris_bridge.close();
     audio_poller.stop();
     player.shutdown();
+    queue.clear();
+    screenshot_demo_dir.reset();
     return 0;
 }
 

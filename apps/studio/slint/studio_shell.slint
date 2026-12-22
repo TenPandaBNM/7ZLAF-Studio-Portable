@@ -7,9 +7,13 @@ import { DragSlider, QueueTrackRow } from "touch_controls.slint";
 import { TransportOrb } from "transport_chrome.slint";
 import { SpectrumVisualiser } from "visualizer.slint";
 import { Theme } from "theme.slint";
-// Same compilation unit as MiniPlayerWindow so Theme stays one Slint library.
-// Do not also list mini_player.slint in slint_target_sources.
+import { AlbumTrackScrubber, AlbumScrubberMarker } from "album_scrubber.slint";
+import { AlbumToolsDialog, AlbumMetadataDialog, AlbumMetaTrackRow } from "album_dialogs.slint";
+// Same compilation unit as MiniPlayerWindow / AlbumTrackScrubber / AlbumDialogs so Theme stays one Slint library.
+// Do not also list mini_player.slint, album_scrubber.slint, or album_dialogs.slint in slint_target_sources.
 export { MiniPlayerWindow } from "mini_player.slint";
+export { AlbumTrackScrubber, AlbumScrubberMarker } from "album_scrubber.slint";
+export { AlbumToolsDialog, AlbumMetadataDialog, AlbumMetaTrackRow } from "album_dialogs.slint";
 
 component IconGlyph inherits Image {
     in property <image> glyph;
@@ -422,56 +426,237 @@ component QueueGridRow inherits Rectangle {
     in property <string> index-label;
     in property <string> file-name;
     in property <string> artist;
+    in property <string> album-label: "";
     in property <string> length;
+    in property <string> badge-text: "Single";
+    in property <bool> is-album-track: false;
+    in property <bool> connect-prev: false;
+    in property <bool> connect-next: false;
+    in property <bool> playing: false;
+    in property <bool> unresolved: false;
+    in property <string> unresolved-badge: "";
     in property <bool> selected: false;
+    in property <int> row-index: 0;
+    in property <int> total-rows: 1;
     callback select-clicked();
     callback activate-double-clicked();
+    callback relink-clicked();
+    callback drag-reorder(int, int);
 
-    height: 30px * Theme.ui-scale;
-    background: root.selected ? Theme.list-selected : transparent;
+    private property <bool> dragging-row: false;
+    private property <length> drag-start-y: 0px;
+
+    height: 34px * Theme.ui-scale;
+    background: root.dragging-row
+        ? Theme.nav-selected
+        : (root.selected
+            ? Theme.list-selected
+            : (root.playing ? Theme.nav-hover.with-alpha(0.55) : transparent));
+
+    row-ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.select-clicked(); }
+        double-clicked => { root.activate-double-clicked(); }
+    }
 
     HorizontalBox {
-        padding-left: 8px * Theme.ui-scale;
+        padding-left: 4px * Theme.ui-scale;
         padding-right: 8px * Theme.ui-scale;
-        spacing: 8px * Theme.ui-scale;
+        padding-top: 0px;
+        padding-bottom: 0px;
+        spacing: 6px * Theme.ui-scale;
+
+        // Pointer drag-to-reorder handle
+        Rectangle {
+            width: 18px * Theme.ui-scale;
+            height: 100%;
+            background: transparent;
+
+            Rectangle {
+                width: 10px * Theme.ui-scale;
+                height: 1.5px;
+                x: (parent.width - self.width) / 2;
+                y: parent.height / 2 - 4px * Theme.ui-scale;
+                background: (grip-ta.has-hover || root.dragging-row) ? Theme.accent : Theme.text-muted.with-alpha(0.65);
+            }
+            Rectangle {
+                width: 10px * Theme.ui-scale;
+                height: 1.5px;
+                x: (parent.width - self.width) / 2;
+                y: parent.height / 2;
+                background: (grip-ta.has-hover || root.dragging-row) ? Theme.accent : Theme.text-muted.with-alpha(0.65);
+            }
+            Rectangle {
+                width: 10px * Theme.ui-scale;
+                height: 1.5px;
+                x: (parent.width - self.width) / 2;
+                y: parent.height / 2 + 4px * Theme.ui-scale;
+                background: (grip-ta.has-hover || root.dragging-row) ? Theme.accent : Theme.text-muted.with-alpha(0.65);
+            }
+
+            grip-ta := TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: move;
+                pointer-event(event) => {
+                    if event.button != PointerEventButton.left {
+                        return;
+                    }
+                    if event.kind == PointerEventKind.down {
+                        root.dragging-row = true;
+                        root.drag-start-y = self.mouse-y;
+                        root.select-clicked();
+                    } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                        if root.dragging-row {
+                            let step = max(1px, 34px * Theme.ui-scale);
+                            let delta = round((self.mouse-y - root.drag-start-y) / step);
+                            let dst = max(0, min(root.total-rows - 1, root.row-index + delta));
+                            root.dragging-row = false;
+                            if dst != root.row-index {
+                                root.drag-reorder(root.row-index, dst);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Vertical accent/blue gapless connector line between contiguous virtual tracks of same album container
+        Rectangle {
+            width: 12px * Theme.ui-scale;
+            height: 100%;
+            background: transparent;
+            if root.connect-prev: Rectangle {
+                width: 2.5px * Theme.ui-scale;
+                x: (parent.width - self.width) / 2;
+                y: 0px;
+                height: parent.height / 2;
+                background: Theme.accent;
+            }
+            if root.connect-next: Rectangle {
+                width: 2.5px * Theme.ui-scale;
+                x: (parent.width - self.width) / 2;
+                y: parent.height / 2;
+                height: parent.height / 2;
+                background: Theme.accent;
+            }
+            if root.connect-prev || root.connect-next: Rectangle {
+                width: 7px * Theme.ui-scale;
+                height: 7px * Theme.ui-scale;
+                border-radius: 3.5px * Theme.ui-scale;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: root.playing ? Theme.eq-amber : Theme.accent;
+                border-width: 1px;
+                border-color: Theme.table-bg;
+            }
+        }
+
         Text {
-            text: root.index-label;
-            min-width: 40px * Theme.ui-scale;
-            color: Theme.text-primary;
+            text: root.playing ? ("\u{25B6} " + root.index-label) : root.index-label;
+            min-width: 34px * Theme.ui-scale;
+            color: root.playing ? Theme.eq-amber : (root.unresolved ? Theme.text-muted : Theme.text-primary);
+            opacity: root.unresolved ? 0.58 : 1.0;
             font-size: 12px * Theme.ui-scale;
+            font-weight: root.playing ? 700 : 400;
             vertical-alignment: center;
         }
+
+        // Single vs Album #NN badge
+        DockCell {
+            Rectangle {
+                height: 20px * Theme.ui-scale;
+                min-width: 76px * Theme.ui-scale;
+                border-radius: 3px;
+                border-width: 1px;
+                border-color: root.unresolved
+                    ? Theme.steel-border
+                    : (root.is-album-track ? Theme.accent : Theme.steel-border);
+                background: root.unresolved
+                    ? Theme.button-face-disabled
+                    : (root.is-album-track ? Theme.accent-button-face : Theme.panel-bg);
+                opacity: root.unresolved ? 0.62 : 1.0;
+
+                HorizontalLayout {
+                    padding-left: 6px * Theme.ui-scale;
+                    padding-right: 6px * Theme.ui-scale;
+                    alignment: center;
+                    Text {
+                        text: root.badge-text;
+                        color: root.unresolved
+                            ? Theme.button-fg-disabled
+                            : (root.is-album-track ? Theme.accent-button-fg : Theme.text-muted);
+                        font-size: 10.5px * Theme.ui-scale;
+                        font-weight: root.is-album-track ? 700 : 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
         Text {
             text: root.file-name;
             horizontal-stretch: 2;
-            color: Theme.text-primary;
+            color: root.unresolved ? Theme.text-muted : (root.playing ? Theme.accent : Theme.text-primary);
+            opacity: root.unresolved ? 0.58 : 1.0;
             font-size: 12px * Theme.ui-scale;
+            font-weight: root.playing ? 600 : 400;
             vertical-alignment: center;
             overflow: elide;
         }
+
+        if root.unresolved && root.unresolved-badge != "": DockCell {
+            Rectangle {
+                height: 20px * Theme.ui-scale;
+                border-radius: 3px;
+                border-width: 1px;
+                border-color: #d98750;
+                background: Theme.dark ? #3d2318 : #fff0e6;
+                HorizontalLayout {
+                    padding-left: 6px * Theme.ui-scale;
+                    padding-right: 6px * Theme.ui-scale;
+                    alignment: center;
+                    Text {
+                        text: root.unresolved-badge;
+                        color: Theme.dark ? #ffba8a : #9c3b00;
+                        font-size: 10.5px * Theme.ui-scale;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        if root.unresolved: DockCell {
+            Button {
+                text: "Relink...";
+                height: 24px * Theme.ui-scale;
+                clicked => { root.relink-clicked(); }
+            }
+        }
+
         Text {
             text: root.artist;
             horizontal-stretch: 1;
-            min-width: 100px * Theme.ui-scale;
+            min-width: 96px * Theme.ui-scale;
             color: Theme.text-muted;
+            opacity: root.unresolved ? 0.58 : 1.0;
             font-size: 12px * Theme.ui-scale;
             vertical-alignment: center;
             overflow: elide;
         }
+
         Text {
             text: root.length;
-            min-width: 64px * Theme.ui-scale;
+            min-width: 56px * Theme.ui-scale;
             color: Theme.text-primary;
+            opacity: root.unresolved ? 0.58 : 1.0;
             font-size: 12px * Theme.ui-scale;
             vertical-alignment: center;
             horizontal-alignment: right;
         }
-    }
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.select-clicked(); }
-        double-clicked => { root.activate-double-clicked(); }
     }
 }
 
@@ -665,7 +850,15 @@ export struct QueueTableRow {
     index-label: string,
     file-name: string,
     artist: string,
+    album-label: string,
     length: string,
+    badge-text: string,
+    is-album-track: bool,
+    connect-prev: bool,
+    connect-next: bool,
+    playing: bool,
+    unresolved: bool,
+    unresolved-badge: string,
 }
 
 // One persisted Settings checkbox (Qt kStudioLegacyToggles parity), filled per category by C++.
@@ -878,6 +1071,7 @@ export component StudioShell inherits Window {
     in-out property <bool> cd-use-c2: false;
     in-out property <bool> cd-use-ctdb: false;
     in-out property <bool> cd-embed-art: true;
+    in-out property <bool> cd-single-file-album: false;
     in-out property <bool> cd-rip-busy: false;
     in-out property <float> cd-rip-progress: 0;
     in-out property <string> cd-rip-progress-label: "Idle";
@@ -896,6 +1090,10 @@ export component StudioShell inherits Window {
     in-out property <string> audio-output-notice: "";
     in-out property <bool> dsp-bypassed: false;
     in-out property <bool> eq-enabled: true;
+    in-out property <int> replaygain-mode-index: 0;
+    in-out property <bool> true-peak-limiter-enabled: true;
+    callback replaygain-mode-selected(string);
+    callback true-peak-limiter-toggled(bool);
     callback audio-output-selected(string);
     callback request-refresh-audio-outputs();
     callback request-verify-bitperfect();
@@ -1045,6 +1243,7 @@ export component StudioShell inherits Window {
     in-out property <string> batch-input-folder: "";
     in-out property <string> batch-output-folder: "";
     in-out property <bool> batch-include-subfolders: true;
+    in-out property <bool> batch-pack-single-album: false;
     in-out property <string> meta-source-path: "";
     in-out property <string> meta-output-path: "";
     in-out property <string> meta-artwork-path: "";
@@ -1055,7 +1254,67 @@ export component StudioShell inherits Window {
     in-out property <string> meta-status: "Select a queued file or browse a .7ZLAF to load tags.";
     in-out property <bool> meta-remove-artwork: false;
     in-out property <bool> meta-busy: false;
+    in-out property <bool> meta-source-is-v6-album: false;
     in-out property <bool> encode-busy: false;
+
+    // 7ZLAF\x06 Album Track | Album Scrubber state
+    in-out property <bool> is-album-container: false;
+    in-out property <bool> scrubber-album-mode: false;
+    in-out property <int> scrubber-active-track-number: 1;
+    in-out property <int> scrubber-total-tracks: 1;
+    in-out property <string> scrubber-track-summary: "";
+    in-out property <[AlbumScrubberMarker]> scrubber-markers: [];
+    in-out property <int> scrubber-preview-hover-marker: -1;
+    out property <bool> scrubber-tick-hitboxes-enabled:
+        root.is-album-container &&
+        root.scrubber-album-mode &&
+        root.scrubber-markers.length > 0 &&
+        root.scrubber-markers.length <= 24 &&
+        !root.seek-dragging &&
+        root.width >= 720px * Theme.ui-scale;
+
+    // Active playing queue cursor & playlist / relink / reorder controls
+    in-out property <int> active-queue-index: -1;
+
+    // AlbumToolsDialog (Pack Folder / CUE | Unpack Album zero-reencode wizard)
+    in-out property <bool> album-tools-visible: false;
+    in-out property <int> album-tools-mode: 0;
+    in-out property <string> album-tools-pack-input: "";
+    in-out property <string> album-tools-pack-output: "";
+    in-out property <string> album-tools-pack-title: "";
+    in-out property <string> album-tools-pack-artist: "";
+    in-out property <string> album-tools-pack-year: "";
+    in-out property <string> album-tools-pack-genre: "";
+    in-out property <bool> album-tools-pack-rg: true;
+    in-out property <string> album-tools-unpack-input: "";
+    in-out property <string> album-tools-unpack-output: "";
+    in-out property <bool> album-tools-unpack-verify: true;
+    in-out property <string> album-tools-headline: "Select a folder, CUE sheet, or Album .7ZLAF container to inspect.";
+    in-out property <string> album-tools-savings: "";
+    in-out property <[string]> album-tools-tracks: [];
+    in-out property <bool> album-tools-fast-path: false;
+    in-out property <bool> album-tools-busy: false;
+    in-out property <float> album-tools-progress: 0.0;
+    in-out property <string> album-tools-status: "Ready.";
+    in-out property <bool> album-tools-can-load-queue: false;
+
+    // AlbumMetadataDialog (Live in-place multi-track metadata, artwork & ReplayGain 2.0 editor)
+    in-out property <bool> album-meta-visible: false;
+    in-out property <string> album-meta-path: "";
+    in-out property <string> album-meta-summary: "";
+    in-out property <string> album-meta-title: "";
+    in-out property <string> album-meta-artist: "";
+    in-out property <string> album-meta-date: "";
+    in-out property <string> album-meta-genre: "";
+    in-out property <string> album-meta-disc-number: "1";
+    in-out property <string> album-meta-disc-total: "1";
+    in-out property <string> album-meta-rg-summary: "ReplayGain 2.0: Not scanned";
+    in-out property <image> album-meta-cover;
+    in-out property <bool> album-meta-has-cover: false;
+    in-out property <string> album-meta-cover-summary: "No album cover embedded";
+    in-out property <[AlbumMetaTrackRow]> album-meta-tracks: [];
+    in-out property <bool> album-meta-busy: false;
+    in-out property <string> album-meta-status: "Edits rewrite the tail manifest in-place and hot-swap live playback with zero interruption.";
 
     callback select-page(int);
     callback request-about-slint();
@@ -1128,6 +1387,36 @@ export component StudioShell inherits Window {
     callback color-theme-changed(string);
     callback request-install-xdg(bool);
     callback first-run-completed(bool);
+
+    // 7ZLAF\x06 Scrubber, Queue, Batch CUE, Album Tools & Album Metadata callbacks
+    callback request-toggle-scrubber-album-mode(bool);
+    callback request-jump-album-track(int);
+    callback request-reorder-queue(int, int);
+    callback request-save-playlist();
+    callback request-load-playlist();
+    callback request-relink-queue-row(int);
+    callback request-browse-batch-cue();
+    callback request-open-album-tools(int);
+    callback request-album-tools-mode(int);
+    callback request-album-tools-browse-pack-input();
+    callback request-album-tools-browse-pack-cue();
+    callback request-album-tools-browse-pack-output();
+    callback request-album-tools-browse-unpack-input();
+    callback request-album-tools-browse-unpack-output();
+    callback request-album-tools-inspect();
+    callback request-album-tools-run();
+    callback request-album-tools-cancel();
+    callback request-album-tools-load-queue();
+    callback request-open-album-metadata();
+    callback request-album-meta-replace-cover();
+    callback request-album-meta-remove-cover();
+    callback request-album-meta-edit-track-title(int, string);
+    callback request-album-meta-edit-track-artist(int, string);
+    callback request-album-meta-edit-track-isrc(int, string);
+    callback request-album-meta-replace-track-cover(int);
+    callback request-album-meta-remove-track-cover(int);
+    callback request-album-meta-scan-rg();
+    callback request-album-meta-save-inplace();
 
     public function sync-art-backdrop-visible() {
         Theme.art-backdrop-visible = root.album-art-background && root.main-has-art-backdrop;
@@ -1641,8 +1930,9 @@ export component StudioShell inherits Window {
                                         if root.queue-rows.length > 0: VerticalBox {
                                             spacing: 0px;
                                             for row in root.queue-rows: Text {
-                                                text: row.index-label + "  " + row.file-name;
-                                                color: Theme.text-muted;
+                                                text: (row.playing ? "\u{25B6} " : "") + row.index-label + "  [" + row.badge-text + "]  " + row.file-name;
+                                                color: row.playing ? Theme.accent : Theme.text-muted;
+                                                font-weight: row.playing ? 600 : 400;
                                                 font-size: 12px * Theme.ui-scale;
                                                 height: 18px * Theme.ui-scale;
                                                 overflow: elide;
@@ -1763,7 +2053,7 @@ export component StudioShell inherits Window {
                     VerticalBox {
                         padding: 12px * Theme.ui-scale;
                         spacing: 8px * Theme.ui-scale;
-                        PageHeading { title: "Play queue"; subtitle: "Double-click a track to play. Single-tap selects."; }
+                        PageHeading { title: "Play queue"; subtitle: "Double-click a track to play. Drag grip or Move up/down to reorder. Gapless connector links contiguous 7ZLAF v6 album tracks."; }
                         Rectangle {
                             vertical-stretch: 1;
                             background: Theme.table-bg;
@@ -1778,13 +2068,16 @@ export component StudioShell inherits Window {
                                     height: 28px * Theme.ui-scale;
                                     background: Theme.table-header-bg;
                                     HorizontalBox {
-                                        padding-left: 8px * Theme.ui-scale;
+                                        padding-left: 4px * Theme.ui-scale;
                                         padding-right: 8px * Theme.ui-scale;
-                                        spacing: 8px * Theme.ui-scale;
-                                        Text { text: "#"; min-width: 40px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
-                                        Text { text: "File"; horizontal-stretch: 2; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
-                                        Text { text: "Artist"; horizontal-stretch: 1; min-width: 100px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
-                                        Text { text: "Length"; min-width: 64px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; horizontal-alignment: right; }
+                                        spacing: 6px * Theme.ui-scale;
+                                        Rectangle { width: 18px * Theme.ui-scale; background: transparent; }
+                                        Rectangle { width: 12px * Theme.ui-scale; background: transparent; }
+                                        Text { text: "#"; min-width: 34px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
+                                        Text { text: "Source"; min-width: 76px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
+                                        Text { text: "Track / File"; horizontal-stretch: 2; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
+                                        Text { text: "Artist"; horizontal-stretch: 1; min-width: 96px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
+                                        Text { text: "Length"; min-width: 56px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; horizontal-alignment: right; }
                                     }
                                 }
                                 Rectangle {
@@ -1811,10 +2104,22 @@ export component StudioShell inherits Window {
                                                     index-label: row.index-label;
                                                     file-name: row.file-name;
                                                     artist: row.artist;
+                                                    album-label: row.album-label;
                                                     length: row.length;
+                                                    badge-text: row.badge-text;
+                                                    is-album-track: row.is-album-track;
+                                                    connect-prev: row.connect-prev;
+                                                    connect-next: row.connect-next;
+                                                    playing: row.playing;
+                                                    unresolved: row.unresolved;
+                                                    unresolved-badge: row.unresolved-badge;
                                                     selected: root.selected-track == index;
+                                                    row-index: index;
+                                                    total-rows: root.queue-rows.length;
                                                     select-clicked => { root.selected-track = index; root.request-select-track(index); }
                                                     activate-double-clicked => { root.selected-track = index; root.request-activate-track(index); }
+                                                    relink-clicked => { root.selected-track = index; root.request-relink-queue-row(index); }
+                                                    drag-reorder(from-idx, to-idx) => { root.request-reorder-queue(from-idx, to-idx); }
                                                 }
                                             }
                                             if root.queue-rows.length == 0: VerticalBox {
@@ -1825,6 +2130,8 @@ export component StudioShell inherits Window {
                                                     artist: "—";
                                                     length: "—";
                                                     selected: root.selected-track == index;
+                                                    row-index: index;
+                                                    total-rows: root.queue-labels.length;
                                                     select-clicked => { root.selected-track = index; root.request-select-track(index); }
                                                     activate-double-clicked => { root.selected-track = index; root.request-activate-track(index); }
                                                 }
@@ -1835,25 +2142,62 @@ export component StudioShell inherits Window {
                             }
                         }
                         HorizontalBox {
-                            spacing: 8px * Theme.ui-scale;
+                            spacing: 6px * Theme.ui-scale;
                             alignment: start;
+                            Button {
+                                text: "Move up";
+                                enabled: root.selected-track > 0 && root.selected-track < root.queue-rows.length;
+                                min-width: 0px;
+                                height: Theme.dialog-button-height * Theme.ui-scale;
+                                clicked => { root.request-reorder-queue(root.selected-track, root.selected-track - 1); }
+                            }
+                            Button {
+                                text: "Move down";
+                                enabled: root.selected-track >= 0 && root.selected-track + 1 < root.queue-rows.length;
+                                min-width: 0px;
+                                height: Theme.dialog-button-height * Theme.ui-scale;
+                                clicked => { root.request-reorder-queue(root.selected-track, root.selected-track + 1); }
+                            }
                             Button {
                                 text: "Remove";
                                 enabled: root.selected-track >= 0;
-                                min-width: 90px * Theme.ui-scale;
+                                min-width: 0px;
                                 height: Theme.dialog-button-height * Theme.ui-scale;
-                                horizontal-stretch: 0;
                                 clicked => { root.request-remove-selected(); }
                             }
                             Button {
                                 text: "Clear queue";
                                 enabled: root.queue-labels.length > 0 || root.queue-rows.length > 0;
-                                min-width: 108px * Theme.ui-scale;
+                                min-width: 0px;
                                 height: Theme.dialog-button-height * Theme.ui-scale;
-                                horizontal-stretch: 0;
                                 clicked => { root.request-clear-queue(); }
                             }
+                            if root.selected-track >= 0 && root.selected-track < root.queue-rows.length && root.queue-rows[root.selected-track].unresolved: Button {
+                                text: "Relink...";
+                                min-width: 0px;
+                                height: Theme.dialog-button-height * Theme.ui-scale;
+                                clicked => { root.request-relink-queue-row(root.selected-track); }
+                            }
                             Rectangle { horizontal-stretch: 1; background: transparent; }
+                            Button {
+                                text: "Load playlist...";
+                                min-width: 0px;
+                                height: Theme.dialog-button-height * Theme.ui-scale;
+                                clicked => { root.request-load-playlist(); }
+                            }
+                            Button {
+                                text: "Save playlist...";
+                                enabled: root.queue-rows.length > 0;
+                                min-width: 0px;
+                                height: Theme.dialog-button-height * Theme.ui-scale;
+                                clicked => { root.request-save-playlist(); }
+                            }
+                            Button {
+                                text: "Album Pack / Unpack...";
+                                min-width: 0px;
+                                height: Theme.dialog-button-height * Theme.ui-scale;
+                                clicked => { root.request-open-album-tools(0); }
+                            }
                         }
                     }
                 }
@@ -2022,6 +2366,12 @@ export component StudioShell inherits Window {
                             spacing: 16px * Theme.ui-scale;
                             alignment: start;
                             CheckBox { text: "Embed cover art"; checked <=> root.cd-embed-art; enabled: !root.cd-rip-busy; toggled => { root.request-cd-rip-options-changed(); } }
+                            CheckBox {
+                                text: "Pack selected tracks into single-file Album .7ZLAF";
+                                checked <=> root.cd-single-file-album;
+                                enabled: !root.cd-rip-busy && root.cd-output-format-index != 0;
+                                toggled => { root.request-cd-rip-options-changed(); }
+                            }
                             CheckBox {
                                 text: "Select all";
                                 checked <=> root.cd-rip-select-all;
@@ -2283,12 +2633,36 @@ export component StudioShell inherits Window {
                                 font-size: 12px * Theme.ui-scale;
                                 wrap: word-wrap;
                             }
-                            CompactPathRow {
-                                label: "Input folder";
-                                value <=> root.batch-input-folder;
-                                placeholder: "Folder containing source audio";
-                                enabled: !root.encode-busy;
-                                browse => { root.request-browse-batch-input(); }
+                            HorizontalBox {
+                                spacing: 6px * Theme.ui-scale;
+                                Text {
+                                    text: "Input folder / CUE";
+                                    min-width: 170px * Theme.ui-scale;
+                                    color: Theme.text-primary;
+                                    font-size: 12px * Theme.ui-scale;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit {
+                                    text <=> root.batch-input-folder;
+                                    placeholder-text: "Folder containing source audio or .cue sheet";
+                                    enabled: !root.encode-busy;
+                                    horizontal-stretch: 1;
+                                    height: Theme.input-height * Theme.ui-scale;
+                                }
+                                Button {
+                                    text: "Folder...";
+                                    enabled: !root.encode-busy;
+                                    min-width: 80px * Theme.ui-scale;
+                                    height: Theme.input-height * Theme.ui-scale;
+                                    clicked => { root.request-browse-batch-input(); }
+                                }
+                                Button {
+                                    text: ".CUE...";
+                                    enabled: !root.encode-busy;
+                                    min-width: 72px * Theme.ui-scale;
+                                    height: Theme.input-height * Theme.ui-scale;
+                                    clicked => { root.request-browse-batch-cue(); }
+                                }
                             }
                             CompactPathRow {
                                 label: "Output folder";
@@ -2297,7 +2671,13 @@ export component StudioShell inherits Window {
                                 enabled: !root.encode-busy;
                                 browse => { root.request-browse-batch-output(); }
                             }
-                            CheckBox { text: "Include subfolders"; checked <=> root.batch-include-subfolders; enabled: !root.encode-busy; }
+                            HorizontalBox {
+                                padding: 0px;
+                                spacing: 18px * Theme.ui-scale;
+                                alignment: start;
+                                CheckBox { text: "Include subfolders"; checked <=> root.batch-include-subfolders; enabled: !root.encode-busy; }
+                                CheckBox { text: "Pack into single-file Album .7ZLAF"; checked <=> root.batch-pack-single-album; enabled: !root.encode-busy; }
+                            }
                             HorizontalBox {
                                 spacing: 6px * Theme.ui-scale;
                                 Text { text: "Artist / Album / Year override"; min-width: 170px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
@@ -2328,6 +2708,7 @@ export component StudioShell inherits Window {
                                 alignment: start;
                                 Button { text: "Start conversion"; enabled: !root.encode-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-start-batch-encode(); } }
                                 Button { text: "Cancel operation"; enabled: root.encode-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-cancel-encode(); } }
+                                Button { text: "Album Pack / Unpack Wizard..."; enabled: !root.encode-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-open-album-tools(0); } }
                             }
                         }
                         TelemetryCard {
@@ -2431,6 +2812,18 @@ export component StudioShell inherits Window {
                                 Button { text: "Manual online search..."; height: Theme.button-height * Theme.ui-scale; clicked => { root.open-manual-online-search(); } }
                                 Button { text: "Save edited copy"; enabled: !root.meta-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-save-metadata(); } }
                                 Button { text: "Cancel operation"; enabled: root.meta-busy; height: Theme.button-height * Theme.ui-scale; clicked => { root.request-cancel-metadata(); } }
+                                Button {
+                                    text: "Edit Album .7ZLAF In-Place...";
+                                    enabled: !root.meta-busy;
+                                    height: Theme.button-height * Theme.ui-scale;
+                                    clicked => { root.request-open-album-metadata(); }
+                                }
+                                Button {
+                                    text: "Album Pack / Unpack...";
+                                    enabled: !root.meta-busy;
+                                    height: Theme.button-height * Theme.ui-scale;
+                                    clicked => { root.request-open-album-tools(0); }
+                                }
                             }
                         }
                         if root.manual-search-visible: ManualSearchPanel {
@@ -2752,19 +3145,22 @@ export component StudioShell inherits Window {
                 padding-top: 6px * Theme.ui-scale;
                 padding-bottom: 4px * Theme.ui-scale;
                 spacing: 2px * Theme.ui-scale;
-                DragSlider {
+                AlbumTrackScrubber {
                     minimum: 0;
                     maximum: 1000;
                     value <=> root.seek-position;
-                    fill: Theme.accent;
-                    groove: Theme.input-bg;
-                    border: Theme.panel-border;
-                    thumb: Theme.button-face;
-                    groove-thickness: 5px * Theme.ui-scale;
-                    thumb-diameter: 11px * Theme.ui-scale;
-                    preferred-height: 18px * Theme.ui-scale;
+                    is-album-container: root.is-album-container;
+                    album-mode <=> root.scrubber-album-mode;
+                    active-track-number: root.scrubber-active-track-number;
+                    total-tracks: root.scrubber-total-tracks;
+                    active-track-summary: root.scrubber-track-summary;
+                    markers: root.scrubber-markers;
+                    host-width: root.width;
+                    preview-hover-marker <=> root.scrubber-preview-hover-marker;
                     changed(v) => { root.seek-dragging = true; root.request-seek(v); }
                     released(v) => { root.seek-dragging = false; root.request-seek(v); }
+                    toggle-album-mode(album-on) => { root.request-toggle-scrubber-album-mode(album-on); }
+                    jump-to-track(vec-idx) => { root.request-jump-album-track(vec-idx); }
                 }
                 HorizontalBox {
                     padding: 0px;
@@ -3130,6 +3526,33 @@ export component StudioShell inherits Window {
                                             color: Theme.text-muted;
                                             font-size: 11px * Theme.ui-scale;
                                             wrap: word-wrap;
+                                        }
+                                        Rectangle { height: 1px; background: Theme.steel-border; }
+                                        VerticalBox {
+                                            padding: 0px;
+                                            spacing: 4px * Theme.ui-scale;
+                                            opacity: root.dsp-bypassed ? 0.55 : 1.0;
+                                            Text {
+                                                text: root.dsp-bypassed
+                                                    ? "ReplayGain 2.0 loudness normalization (Bypassed — bit-perfect / CD DSP bypass active)"
+                                                    : "ReplayGain 2.0 loudness normalization (ITU-R BS.1770-4 / -18 LUFS)";
+                                                color: Theme.text-primary;
+                                                font-weight: 600;
+                                                wrap: word-wrap;
+                                            }
+                                            ComboBox {
+                                                model: ["Off", "Auto (Album / Track)", "Track", "Album"];
+                                                current-index <=> root.replaygain-mode-index;
+                                                enabled: !root.dsp-bypassed;
+                                                horizontal-stretch: 1;
+                                                selected(value) => { root.replaygain-mode-selected(value); }
+                                            }
+                                            CheckBox {
+                                                text: "4x True-Peak Limiter (-0.3 dBFS)";
+                                                checked <=> root.true-peak-limiter-enabled;
+                                                enabled: !root.dsp-bypassed;
+                                                toggled => { root.true-peak-limiter-toggled(self.checked); }
+                                            }
                                         }
                                     }
 
@@ -3670,5 +4093,66 @@ export component StudioShell inherits Window {
                 clicked => { root.close-licenses(); }
             }
         }
+    }
+
+    if root.album-tools-visible: AlbumToolsDialog {
+        mode <=> root.album-tools-mode;
+        pack-input-path <=> root.album-tools-pack-input;
+        pack-output-path <=> root.album-tools-pack-output;
+        pack-album-title <=> root.album-tools-pack-title;
+        pack-album-artist <=> root.album-tools-pack-artist;
+        pack-year <=> root.album-tools-pack-year;
+        pack-genre <=> root.album-tools-pack-genre;
+        pack-compute-rg <=> root.album-tools-pack-rg;
+        unpack-input-path <=> root.album-tools-unpack-input;
+        unpack-output-dir <=> root.album-tools-unpack-output;
+        unpack-verify-crc <=> root.album-tools-unpack-verify;
+        preflight-headline: root.album-tools-headline;
+        preflight-savings: root.album-tools-savings;
+        preflight-tracks: root.album-tools-tracks;
+        fast-zero-reencode: root.album-tools-fast-path;
+        busy: root.album-tools-busy;
+        progress: root.album-tools-progress;
+        status-text: root.album-tools-status;
+        can-load-in-queue: root.album-tools-can-load-queue;
+        mode-changed(m) => { root.request-album-tools-mode(m); }
+        browse-pack-input => { root.request-album-tools-browse-pack-input(); }
+        browse-pack-cue => { root.request-album-tools-browse-pack-cue(); }
+        browse-pack-output => { root.request-album-tools-browse-pack-output(); }
+        browse-unpack-input => { root.request-album-tools-browse-unpack-input(); }
+        browse-unpack-output => { root.request-album-tools-browse-unpack-output(); }
+        inspect-requested => { root.request-album-tools-inspect(); }
+        run-requested => { root.request-album-tools-run(); }
+        cancel-requested => { root.request-album-tools-cancel(); }
+        load-in-queue-requested => { root.request-album-tools-load-queue(); }
+        close-requested => { root.album-tools-visible = false; }
+    }
+
+    if root.album-meta-visible: AlbumMetadataDialog {
+        container-path: root.album-meta-path;
+        container-summary: root.album-meta-summary;
+        album-title <=> root.album-meta-title;
+        album-artist <=> root.album-meta-artist;
+        release-date <=> root.album-meta-date;
+        genre <=> root.album-meta-genre;
+        disc-number <=> root.album-meta-disc-number;
+        disc-total <=> root.album-meta-disc-total;
+        replaygain-summary: root.album-meta-rg-summary;
+        album-cover: root.album-meta-cover;
+        has-album-cover: root.album-meta-has-cover;
+        album-cover-summary: root.album-meta-cover-summary;
+        tracks: root.album-meta-tracks;
+        busy: root.album-meta-busy;
+        status-text: root.album-meta-status;
+        replace-album-cover => { root.request-album-meta-replace-cover(); }
+        remove-album-cover => { root.request-album-meta-remove-cover(); }
+        edit-track-title(idx, val) => { root.request-album-meta-edit-track-title(idx, val); }
+        edit-track-artist(idx, val) => { root.request-album-meta-edit-track-artist(idx, val); }
+        edit-track-isrc(idx, val) => { root.request-album-meta-edit-track-isrc(idx, val); }
+        replace-track-cover(idx) => { root.request-album-meta-replace-track-cover(idx); }
+        remove-track-cover(idx) => { root.request-album-meta-remove-track-cover(idx); }
+        scan-replaygain-inplace => { root.request-album-meta-scan-rg(); }
+        save-inplace => { root.request-album-meta-save-inplace(); }
+        close-requested => { root.album-meta-visible = false; }
     }
 }

@@ -103,6 +103,7 @@ void persist_cd_rip_options(zlaf::slint_ui::StudioShell &ui, zlaf::studio::Setti
     store.set_bool("cd/use_c2", ui.get_cd_use_c2());
     store.set_bool("placeholders/cd_ctdb_var", ui.get_cd_use_ctdb());
     store.set_bool("placeholders/cd_embed_art_var", ui.get_cd_embed_art());
+    store.set_bool("cd/single_file_album", ui.get_cd_single_file_album());
     sync_profile_selectable(ui, store);
     store.save();
 }
@@ -284,6 +285,7 @@ void bind_cd_rip_controls(
     ui->set_cd_use_c2(store.get_bool("cd/use_c2", false));
     ui->set_cd_use_ctdb(store.get_bool("placeholders/cd_ctdb_var", false));
     ui->set_cd_embed_art(store.get_bool("placeholders/cd_embed_art_var", true));
+    ui->set_cd_single_file_album(store.get_bool("cd/single_file_album", false));
     if (!ui->get_cd_rip_tracks() || ui->get_cd_rip_tracks()->row_count() == 0) {
         ui->set_cd_rip_tracks(empty_tracks());
     }
@@ -422,6 +424,7 @@ void bind_cd_rip_controls(
             job->encoder_backend,
             profile_name_from_index(ui->get_cd_profile_index())
         );
+        job->single_file_album = ui->get_cd_single_file_album() && (ui->get_cd_output_format_index() != 0);
         {
             std::lock_guard<std::mutex> lock(g_cover_mu);
             const bool device_ok = g_cover_device.empty() ||

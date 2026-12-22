@@ -1,0 +1,900 @@
+// Modal dialogs for 7ZLAF\x06 Single-File Album containers:
+// 1) AlbumToolsDialog — Pack Folder / CUE | Unpack Album zero-reencode wizard
+// 2) AlbumMetadataDialog — Live multi-track metadata, artwork & ReplayGain 2.0 in-place editor
+//
+// Sizing adheres strictly to #55: capped to min(..., root.width - 24px) / min(..., root.height - 24px)
+// with inner ScrollViews (min-height: 0px) so Close is always reachable at 100%-200% Theme.ui-scale.
+
+import { Button, CheckBox, HorizontalBox, LineEdit, ScrollView, VerticalBox } from "std-widgets.slint";
+import { BrandAssets } from "icons.slint";
+import { Theme } from "theme.slint";
+
+export struct AlbumMetaTrackRow {
+    track-vec-index: int,
+    track-number: int,
+    track-label: string,
+    duration-label: string,
+    title: string,
+    artist: string,
+    isrc: string,
+    art-status: string,
+    has-override-art: bool,
+    rg-label: string,
+}
+
+component DialogSegmentTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 30px * Theme.ui-scale;
+    border-radius: 4px;
+    border-width: root.selected ? 1px : 0px;
+    border-color: root.selected ? Theme.accent : transparent;
+    background: root.selected ? Theme.accent-button-face : transparent;
+    horizontal-stretch: 1;
+
+    HorizontalBox {
+        padding-left: 10px * Theme.ui-scale;
+        padding-right: 10px * Theme.ui-scale;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.selected ? Theme.accent-button-fg : Theme.text-primary;
+            font-size: 12px * Theme.ui-scale;
+            font-weight: root.selected ? 700 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    states [
+        hover when ta.has-hover && root.enabled && !root.selected: {
+            background: Theme.nav-hover;
+        }
+    ]
+}
+
+export component AlbumToolsDialog inherits Rectangle {
+    // 0 = Pack Folder / CUE -> Single-File Album .7ZLAF, 1 = Unpack Album .7ZLAF -> Folder
+    in-out property <int> mode: 0;
+    in-out property <string> pack-input-path: "";
+    in-out property <string> pack-output-path: "";
+    in-out property <string> pack-album-title: "";
+    in-out property <string> pack-album-artist: "";
+    in-out property <string> pack-year: "";
+    in-out property <string> pack-genre: "";
+    in-out property <bool> pack-compute-rg: true;
+
+    in-out property <string> unpack-input-path: "";
+    in-out property <string> unpack-output-dir: "";
+    in-out property <bool> unpack-verify-crc: true;
+
+    in property <string> preflight-headline: "Select a folder, CUE sheet, or Album .7ZLAF container to inspect.";
+    in property <string> preflight-savings: "";
+    in property <[string]> preflight-tracks: [];
+    in property <bool> fast-zero-reencode: false;
+
+    in property <bool> busy: false;
+    in property <float> progress: 0.0;
+    in property <string> status-text: "Ready.";
+    in property <bool> can-load-in-queue: false;
+
+    callback mode-changed(int);
+    callback browse-pack-input();
+    callback browse-pack-cue();
+    callback browse-pack-output();
+    callback browse-unpack-input();
+    callback browse-unpack-output();
+    callback inspect-requested();
+    callback run-requested();
+    callback cancel-requested();
+    callback load-in-queue-requested();
+    callback close-requested();
+
+    width: 100%;
+    height: 100%;
+    background: Theme.overlay-scrim;
+
+    TouchArea { }
+
+    card := Rectangle {
+        width: min(780px * Theme.ui-scale, root.width - 24px);
+        height: min(640px * Theme.ui-scale, root.height - 24px);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.dialog-bg;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.panel-border;
+        clip: true;
+
+        VerticalBox {
+            height: 100%;
+            padding: 14px * Theme.ui-scale;
+            spacing: 8px * Theme.ui-scale;
+
+            HorizontalBox {
+                padding: 0px;
+                spacing: 10px * Theme.ui-scale;
+                vertical-stretch: 0;
+                Image {
+                    source: BrandAssets.app-logo;
+                    width: 24px * Theme.ui-scale;
+                    height: 24px * Theme.ui-scale;
+                    image-fit: contain;
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: "7ZLAF v6 Album Pack / Unpack Wizard";
+                        color: Theme.text-title;
+                        font-size: 16px * Theme.ui-scale;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "Zero-reencode chunk merging/splitting, SHA-256 deduplicated artwork & ReplayGain 2.0.";
+                        color: Theme.text-muted;
+                        font-size: 11px * Theme.ui-scale;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            // Segmented Pack Folder | Unpack Album bar
+            Rectangle {
+                height: 34px * Theme.ui-scale;
+                border-radius: 5px;
+                border-width: 1px;
+                border-color: Theme.steel-border;
+                background: Theme.sidebar-bg;
+                vertical-stretch: 0;
+
+                HorizontalLayout {
+                    padding: 2px;
+                    spacing: 4px;
+                    DialogSegmentTab {
+                        label: "Pack Folder / CUE → Album .7ZLAF";
+                        selected: root.mode == 0;
+                        enabled: !root.busy;
+                        clicked => {
+                            root.mode = 0;
+                            root.mode-changed(0);
+                        }
+                    }
+                    DialogSegmentTab {
+                        label: "Unpack Album .7ZLAF → Tracks";
+                        selected: root.mode == 1;
+                        enabled: !root.busy;
+                        clicked => {
+                            root.mode = 1;
+                            root.mode-changed(1);
+                        }
+                    }
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+                horizontal-stretch: 1;
+                min-height: 0px;
+                min-width: 0px;
+
+                VerticalBox {
+                    padding: 4px * Theme.ui-scale;
+                    spacing: 8px * Theme.ui-scale;
+                    alignment: start;
+
+                    if root.mode == 0: VerticalBox {
+                        padding: 0px;
+                        spacing: 6px * Theme.ui-scale;
+
+                        HorizontalBox {
+                            padding: 0px;
+                            spacing: 6px * Theme.ui-scale;
+                            Text {
+                                text: "Input folder / CUE";
+                                min-width: 132px * Theme.ui-scale;
+                                color: Theme.text-primary;
+                                font-size: 12px * Theme.ui-scale;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.pack-input-path;
+                                placeholder-text: "Folder of .7ZLAF / FLAC / WAV tracks or .cue sheet";
+                                enabled: !root.busy;
+                                horizontal-stretch: 1;
+                                height: Theme.input-height * Theme.ui-scale;
+                            }
+                            Button {
+                                text: "Folder...";
+                                enabled: !root.busy;
+                                height: Theme.input-height * Theme.ui-scale;
+                                clicked => { root.browse-pack-input(); }
+                            }
+                            Button {
+                                text: ".CUE...";
+                                enabled: !root.busy;
+                                height: Theme.input-height * Theme.ui-scale;
+                                clicked => { root.browse-pack-cue(); }
+                            }
+                        }
+
+                        HorizontalBox {
+                            padding: 0px;
+                            spacing: 6px * Theme.ui-scale;
+                            Text {
+                                text: "Output Album .7ZLAF";
+                                min-width: 132px * Theme.ui-scale;
+                                color: Theme.text-primary;
+                                font-size: 12px * Theme.ui-scale;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.pack-output-path;
+                                placeholder-text: "Destination single-file Album .7ZLAF";
+                                enabled: !root.busy;
+                                horizontal-stretch: 1;
+                                height: Theme.input-height * Theme.ui-scale;
+                            }
+                            Button {
+                                text: "Browse...";
+                                enabled: !root.busy;
+                                height: Theme.input-height * Theme.ui-scale;
+                                clicked => { root.browse-pack-output(); }
+                            }
+                            Button {
+                                text: "Inspect";
+                                enabled: !root.busy;
+                                height: Theme.input-height * Theme.ui-scale;
+                                clicked => { root.inspect-requested(); }
+                            }
+                        }
+
+                        HorizontalBox {
+                            padding: 0px;
+                            spacing: 6px * Theme.ui-scale;
+                            Text {
+                                text: "Album / Artist";
+                                min-width: 132px * Theme.ui-scale;
+                                color: Theme.text-primary;
+                                font-size: 12px * Theme.ui-scale;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.pack-album-title;
+                                placeholder-text: "Album title";
+                                enabled: !root.busy;
+                                horizontal-stretch: 1;
+                                height: Theme.input-height * Theme.ui-scale;
+                            }
+                            LineEdit {
+                                text <=> root.pack-album-artist;
+                                placeholder-text: "Album artist";
+                                enabled: !root.busy;
+                                horizontal-stretch: 1;
+                                height: Theme.input-height * Theme.ui-scale;
+                            }
+                        }
+
+                        HorizontalBox {
+                            padding: 0px;
+                            spacing: 6px * Theme.ui-scale;
+                            Text {
+                                text: "Date / Genre";
+                                min-width: 132px * Theme.ui-scale;
+                                color: Theme.text-primary;
+                                font-size: 12px * Theme.ui-scale;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.pack-year;
+                                placeholder-text: "YYYY";
+                                enabled: !root.busy;
+                                width: 96px * Theme.ui-scale;
+                                height: Theme.input-height * Theme.ui-scale;
+                            }
+                            LineEdit {
+                                text <=> root.pack-genre;
+                                placeholder-text: "Genre";
+                                enabled: !root.busy;
+                                horizontal-stretch: 1;
+                                height: Theme.input-height * Theme.ui-scale;
+                            }
+                            CheckBox {
+                                text: "Tag ReplayGain 2.0 (-18 LUFS)";
+                                checked <=> root.pack-compute-rg;
+                                enabled: !root.busy;
+                            }
+                        }
+                    }
+
+                    if root.mode == 1: VerticalBox {
+                        padding: 0px;
+                        spacing: 6px * Theme.ui-scale;
+
+                        HorizontalBox {
+                            padding: 0px;
+                            spacing: 6px * Theme.ui-scale;
+                            Text {
+                                text: "Album .7ZLAF file";
+                                min-width: 132px * Theme.ui-scale;
+                                color: Theme.text-primary;
+                                font-size: 12px * Theme.ui-scale;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.unpack-input-path;
+                                placeholder-text: "Path to 7ZLAF v6 Album container";
+                                enabled: !root.busy;
+                                horizontal-stretch: 1;
+                                height: Theme.input-height * Theme.ui-scale;
+                            }
+                            Button {
+                                text: "Browse...";
+                                enabled: !root.busy;
+                                height: Theme.input-height * Theme.ui-scale;
+                                clicked => { root.browse-unpack-input(); }
+                            }
+                            Button {
+                                text: "Inspect";
+                                enabled: !root.busy;
+                                height: Theme.input-height * Theme.ui-scale;
+                                clicked => { root.inspect-requested(); }
+                            }
+                        }
+
+                        HorizontalBox {
+                            padding: 0px;
+                            spacing: 6px * Theme.ui-scale;
+                            Text {
+                                text: "Output directory";
+                                min-width: 132px * Theme.ui-scale;
+                                color: Theme.text-primary;
+                                font-size: 12px * Theme.ui-scale;
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.unpack-output-dir;
+                                placeholder-text: "Destination folder for standalone .7ZLAF tracks";
+                                enabled: !root.busy;
+                                horizontal-stretch: 1;
+                                height: Theme.input-height * Theme.ui-scale;
+                            }
+                            Button {
+                                text: "Browse...";
+                                enabled: !root.busy;
+                                height: Theme.input-height * Theme.ui-scale;
+                                clicked => { root.browse-unpack-output(); }
+                            }
+                        }
+
+                        CheckBox {
+                            text: "Verify IEEE CRC-32 on every audio chunk during zero-reencode unpack";
+                            checked <=> root.unpack-verify-crc;
+                            enabled: !root.busy;
+                        }
+                    }
+
+                    // Pre-flight inspection & deduplicated artwork savings card
+                    Rectangle {
+                        border-radius: 5px;
+                        border-width: 1px;
+                        border-color: root.fast-zero-reencode ? Theme.notice-border : Theme.panel-border;
+                        background: Theme.panel-bg;
+
+                        VerticalBox {
+                            padding: 10px * Theme.ui-scale;
+                            spacing: 6px * Theme.ui-scale;
+
+                            HorizontalBox {
+                                padding: 0px;
+                                spacing: 8px * Theme.ui-scale;
+                                Text {
+                                    text: "Pre-flight inspection";
+                                    color: Theme.text-title;
+                                    font-size: 13px * Theme.ui-scale;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                if root.fast-zero-reencode: Rectangle {
+                                    height: 20px * Theme.ui-scale;
+                                    border-radius: 3px;
+                                    background: Theme.accent-button-face;
+                                    HorizontalLayout {
+                                        padding-left: 8px * Theme.ui-scale;
+                                        padding-right: 8px * Theme.ui-scale;
+                                        alignment: center;
+                                        Text {
+                                            text: "ZERO-REENCODE FAST PATH";
+                                            color: Theme.accent-button-fg;
+                                            font-size: 10px * Theme.ui-scale;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+
+                            Text {
+                                text: root.preflight-headline;
+                                color: Theme.text-primary;
+                                font-size: 12px * Theme.ui-scale;
+                                wrap: word-wrap;
+                            }
+
+                            if root.preflight-savings != "": Rectangle {
+                                border-radius: 4px;
+                                border-width: 1px;
+                                border-color: Theme.notice-border;
+                                background: Theme.notice-bg;
+                                HorizontalBox {
+                                    padding: 7px * Theme.ui-scale;
+                                    Text {
+                                        text: root.preflight-savings;
+                                        color: Theme.accent;
+                                        font-size: 12px * Theme.ui-scale;
+                                        font-weight: 600;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                            }
+
+                            track-list-well := Rectangle {
+                                height: 148px * Theme.ui-scale;
+                                background: Theme.table-bg;
+                                border-radius: 4px;
+                                border-width: 1px;
+                                border-color: Theme.steel-border;
+                                clip: true;
+
+                                if root.preflight-tracks.length == 0: Text {
+                                    text: "Click Inspect (or choose a folder / Album .7ZLAF) to preview tracks and artwork deduplication savings.";
+                                    color: Theme.text-muted;
+                                    font-size: 12px * Theme.ui-scale;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                    width: parent.width;
+                                }
+
+                                if root.preflight-tracks.length > 0: ScrollView {
+                                    width: 100%;
+                                    height: 100%;
+                                    VerticalBox {
+                                        width: max(120px, track-list-well.width - 20px);
+                                        padding: 6px * Theme.ui-scale;
+                                        spacing: 3px * Theme.ui-scale;
+                                        alignment: start;
+                                        for row in root.preflight-tracks: Text {
+                                            text: row;
+                                            color: Theme.text-primary;
+                                            font-size: 11px * Theme.ui-scale;
+                                            font-family: "monospace";
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Progress bar & live status
+                    VerticalBox {
+                        padding: 0px;
+                        spacing: 4px * Theme.ui-scale;
+                        Text {
+                            text: root.status-text;
+                            color: Theme.text-primary;
+                            font-size: 12px * Theme.ui-scale;
+                            wrap: word-wrap;
+                        }
+                        Rectangle {
+                            height: 9px * Theme.ui-scale;
+                            background: Theme.list-bg;
+                            border-radius: 4px;
+                            border-width: 1px;
+                            border-color: Theme.list-border;
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                height: parent.height;
+                                width: parent.width * (max(0.0, min(100.0, root.progress)) / 100.0);
+                                background: Theme.accent;
+                                border-radius: 4px;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Footer action row (pinned vertical-stretch: 0 so Close is always reachable at 100%-200% #55)
+            HorizontalBox {
+                padding: 0px;
+                spacing: 8px * Theme.ui-scale;
+                vertical-stretch: 0;
+                Button {
+                    text: root.mode == 0 ? "Run Pack Album" : "Run Unpack Album";
+                    enabled: !root.busy;
+                    height: Theme.dialog-button-height * Theme.ui-scale;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    clicked => { root.run-requested(); }
+                }
+                if root.busy: Button {
+                    text: "Cancel";
+                    height: Theme.dialog-button-height * Theme.ui-scale;
+                    min-width: 0px;
+                    clicked => { root.cancel-requested(); }
+                }
+                Button {
+                    text: "Load in Queue";
+                    enabled: !root.busy && root.can-load-in-queue;
+                    height: Theme.dialog-button-height * Theme.ui-scale;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    clicked => { root.load-in-queue-requested(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: "Close";
+                    enabled: !root.busy;
+                    height: Theme.dialog-button-height * Theme.ui-scale;
+                    min-width: 0px;
+                    clicked => { root.close-requested(); }
+                }
+            }
+        }
+    }
+}
+
+export component AlbumMetadataDialog inherits Rectangle {
+    in property <string> container-path: "";
+    in property <string> container-summary: "";
+    in-out property <string> album-title: "";
+    in-out property <string> album-artist: "";
+    in-out property <string> release-date: "";
+    in-out property <string> genre: "";
+    in-out property <string> disc-number: "1";
+    in-out property <string> disc-total: "1";
+    in property <string> replaygain-summary: "ReplayGain 2.0: Not scanned";
+
+    in property <image> album-cover;
+    in property <bool> has-album-cover: false;
+    in property <string> album-cover-summary: "No album cover embedded";
+
+    in property <[AlbumMetaTrackRow]> tracks: [];
+    in property <bool> busy: false;
+    in property <string> status-text: "Edits rewrite the tail manifest in-place and hot-swap live playback with zero interruption.";
+
+    callback replace-album-cover();
+    callback remove-album-cover();
+    callback edit-track-title(int, string);
+    callback edit-track-artist(int, string);
+    callback edit-track-isrc(int, string);
+    callback replace-track-cover(int);
+    callback remove-track-cover(int);
+    callback scan-replaygain-inplace();
+    callback save-inplace();
+    callback close-requested();
+
+    width: 100%;
+    height: 100%;
+    background: Theme.overlay-scrim;
+
+    TouchArea { }
+
+    card := Rectangle {
+        width: min(880px * Theme.ui-scale, root.width - 24px);
+        height: min(660px * Theme.ui-scale, root.height - 24px);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.dialog-bg;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.panel-border;
+        clip: true;
+
+        VerticalBox {
+            height: 100%;
+            padding: 14px * Theme.ui-scale;
+            spacing: 8px * Theme.ui-scale;
+
+            HorizontalBox {
+                padding: 0px;
+                spacing: 10px * Theme.ui-scale;
+                vertical-stretch: 0;
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: "Multi-Track Album Metadata, Artwork & ReplayGain 2.0 Editor";
+                        color: Theme.text-title;
+                        font-size: 16px * Theme.ui-scale;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.container-summary != "" ? root.container-summary : root.container-path;
+                        color: Theme.text-muted;
+                        font-size: 11px * Theme.ui-scale;
+                        overflow: elide;
+                    }
+                }
+                Rectangle {
+                    height: 24px * Theme.ui-scale;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: Theme.notice-border;
+                    background: Theme.notice-bg;
+                    HorizontalLayout {
+                        padding-left: 8px * Theme.ui-scale;
+                        padding-right: 8px * Theme.ui-scale;
+                        alignment: center;
+                        Text {
+                            text: root.replaygain-summary;
+                            color: Theme.accent;
+                            font-size: 11px * Theme.ui-scale;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+                horizontal-stretch: 1;
+                min-height: 0px;
+                min-width: 0px;
+
+                VerticalBox {
+                    padding: 2px * Theme.ui-scale;
+                    spacing: 8px * Theme.ui-scale;
+                    alignment: start;
+
+                    // Top card: Album Cover + Album-level Metadata
+                    Rectangle {
+                        border-radius: 5px;
+                        border-width: 1px;
+                        border-color: Theme.panel-border;
+                        background: Theme.panel-bg;
+
+                        HorizontalBox {
+                            padding: 10px * Theme.ui-scale;
+                            spacing: 12px * Theme.ui-scale;
+                            alignment: start;
+
+                            // Album cover preview + buttons
+                            VerticalBox {
+                                padding: 0px;
+                                spacing: 6px * Theme.ui-scale;
+                                horizontal-stretch: 0;
+                                Rectangle {
+                                    width: 108px * Theme.ui-scale;
+                                    height: 108px * Theme.ui-scale;
+                                    background: #142433;
+                                    border-radius: 4px;
+                                    border-width: 1px;
+                                    border-color: Theme.panel-border;
+                                    clip: true;
+                                    if root.has-album-cover: Image {
+                                        source: root.album-cover;
+                                        width: 100%;
+                                        height: 100%;
+                                        image-fit: contain;
+                                    }
+                                    if !root.has-album-cover: Image {
+                                        source: BrandAssets.app-logo;
+                                        width: parent.width * 0.68;
+                                        height: self.width;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        image-fit: contain;
+                                    }
+                                }
+                                Button {
+                                    text: "Replace Cover...";
+                                    enabled: !root.busy;
+                                    height: 26px * Theme.ui-scale;
+                                    clicked => { root.replace-album-cover(); }
+                                }
+                                Button {
+                                    text: "Remove Cover";
+                                    enabled: !root.busy && root.has-album-cover;
+                                    height: 26px * Theme.ui-scale;
+                                    clicked => { root.remove-album-cover(); }
+                                }
+                            }
+
+                            // Album fields
+                            VerticalBox {
+                                padding: 0px;
+                                spacing: 6px * Theme.ui-scale;
+                                horizontal-stretch: 1;
+
+                                HorizontalBox {
+                                    padding: 0px;
+                                    spacing: 6px * Theme.ui-scale;
+                                    Text { text: "Album title"; min-width: 86px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                    LineEdit { text <=> root.album-title; placeholder-text: "Album title"; enabled: !root.busy; horizontal-stretch: 1; height: Theme.input-height * Theme.ui-scale; }
+                                }
+                                HorizontalBox {
+                                    padding: 0px;
+                                    spacing: 6px * Theme.ui-scale;
+                                    Text { text: "Album artist"; min-width: 86px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                    LineEdit { text <=> root.album-artist; placeholder-text: "Album artist"; enabled: !root.busy; horizontal-stretch: 1; height: Theme.input-height * Theme.ui-scale; }
+                                }
+                                HorizontalBox {
+                                    padding: 0px;
+                                    spacing: 6px * Theme.ui-scale;
+                                    Text { text: "Date / Genre"; min-width: 86px * Theme.ui-scale; color: Theme.text-primary; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                    LineEdit { text <=> root.release-date; placeholder-text: "YYYY-MM-DD"; enabled: !root.busy; width: 112px * Theme.ui-scale; height: Theme.input-height * Theme.ui-scale; }
+                                    LineEdit { text <=> root.genre; placeholder-text: "Genre"; enabled: !root.busy; horizontal-stretch: 1; height: Theme.input-height * Theme.ui-scale; }
+                                    Text { text: "Disc"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                    LineEdit { text <=> root.disc-number; placeholder-text: "1"; enabled: !root.busy; width: 46px * Theme.ui-scale; height: Theme.input-height * Theme.ui-scale; }
+                                    Text { text: "/"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                    LineEdit { text <=> root.disc-total; placeholder-text: "1"; enabled: !root.busy; width: 46px * Theme.ui-scale; height: Theme.input-height * Theme.ui-scale; }
+                                }
+                                Text {
+                                    text: root.album-cover-summary;
+                                    color: Theme.text-muted;
+                                    font-size: 11px * Theme.ui-scale;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    // Per-track table header + editable track rows
+                    Rectangle {
+                        border-radius: 5px;
+                        border-width: 1px;
+                        border-color: Theme.steel-border;
+                        background: Theme.table-bg;
+                        clip: true;
+
+                        VerticalBox {
+                            padding: 0px;
+                            spacing: 0px;
+
+                            Rectangle {
+                                height: 28px * Theme.ui-scale;
+                                background: Theme.table-header-bg;
+                                HorizontalBox {
+                                    padding-left: 8px * Theme.ui-scale;
+                                    padding-right: 8px * Theme.ui-scale;
+                                    spacing: 6px * Theme.ui-scale;
+                                    Text { text: "#"; width: 28px * Theme.ui-scale; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
+                                    Text { text: "Track title"; horizontal-stretch: 2; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
+                                    Text { text: "Track artist"; horizontal-stretch: 1; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
+                                    Text { text: "ISRC"; width: 98px * Theme.ui-scale; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
+                                    Text { text: "Len / RG"; width: 96px * Theme.ui-scale; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
+                                    Text { text: "Cover art"; width: 144px * Theme.ui-scale; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
+                                }
+                            }
+
+                            VerticalBox {
+                                padding: 6px * Theme.ui-scale;
+                                spacing: 4px * Theme.ui-scale;
+                                for tr[idx] in root.tracks: HorizontalBox {
+                                    padding: 0px;
+                                    spacing: 6px * Theme.ui-scale;
+                                    Text {
+                                        text: tr.track-label;
+                                        width: 28px * Theme.ui-scale;
+                                        color: Theme.accent;
+                                        font-size: 12px * Theme.ui-scale;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                    LineEdit {
+                                        text: tr.title;
+                                        placeholder-text: "Title";
+                                        enabled: !root.busy;
+                                        horizontal-stretch: 2;
+                                        height: 26px * Theme.ui-scale;
+                                        edited(val) => { root.edit-track-title(idx, val); }
+                                    }
+                                    LineEdit {
+                                        text: tr.artist;
+                                        placeholder-text: "Album artist";
+                                        enabled: !root.busy;
+                                        horizontal-stretch: 1;
+                                        height: 26px * Theme.ui-scale;
+                                        edited(val) => { root.edit-track-artist(idx, val); }
+                                    }
+                                    LineEdit {
+                                        text: tr.isrc;
+                                        placeholder-text: "ISRC";
+                                        enabled: !root.busy;
+                                        width: 98px * Theme.ui-scale;
+                                        height: 26px * Theme.ui-scale;
+                                        edited(val) => { root.edit-track-isrc(idx, val); }
+                                    }
+                                    Text {
+                                        text: tr.duration-label + " · " + tr.rg-label;
+                                        width: 96px * Theme.ui-scale;
+                                        color: Theme.text-muted;
+                                        font-size: 11px * Theme.ui-scale;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    HorizontalLayout {
+                                        width: 144px * Theme.ui-scale;
+                                        spacing: 4px * Theme.ui-scale;
+                                        Button {
+                                            text: tr.has-override-art ? "Custom..." : "Art...";
+                                            enabled: !root.busy;
+                                            height: 26px * Theme.ui-scale;
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            clicked => { root.replace-track-cover(idx); }
+                                        }
+                                        if tr.has-override-art: Button {
+                                            text: "Reset";
+                                            enabled: !root.busy;
+                                            height: 26px * Theme.ui-scale;
+                                            min-width: 0px;
+                                            clicked => { root.remove-track-cover(idx); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: root.status-text;
+                color: Theme.accent;
+                font-size: 11px * Theme.ui-scale;
+                wrap: word-wrap;
+                vertical-stretch: 0;
+            }
+
+            // Pinned footer (#55 reachable at 100%-200%)
+            HorizontalBox {
+                padding: 0px;
+                spacing: 8px * Theme.ui-scale;
+                vertical-stretch: 0;
+                Button {
+                    text: root.busy ? "Working..." : "Scan ReplayGain 2.0 in-place";
+                    enabled: !root.busy;
+                    height: Theme.dialog-button-height * Theme.ui-scale;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    clicked => { root.scan-replaygain-inplace(); }
+                }
+                Button {
+                    text: "Save In-Place (Hot-Swap)";
+                    enabled: !root.busy;
+                    height: Theme.dialog-button-height * Theme.ui-scale;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    clicked => { root.save-inplace(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: "Close";
+                    enabled: !root.busy;
+                    height: Theme.dialog-button-height * Theme.ui-scale;
+                    min-width: 0px;
+                    clicked => { root.close-requested(); }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,366 @@
+// 7ZLAF v6 Single-File Album & Track Scrubber for StudioShell bottom transport dock.
+// Uses Theme tokens & Theme.ui-scale lengths (#50 contrast, #55 scaling).
+
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export struct AlbumScrubberMarker {
+    track-vec-index: int,
+    track-number: int,
+    title: string,
+    start-norm: float,
+    end-norm: float,
+    start-time-label: string,
+    tooltip-label: string,
+    active: bool,
+}
+
+component ModeSegmentBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 20px * Theme.ui-scale;
+    min-width: 52px * Theme.ui-scale;
+    border-radius: 3px;
+    background: root.active ? Theme.accent-button-face : transparent;
+
+    HorizontalBox {
+        padding-left: 8px * Theme.ui-scale;
+        padding-right: 8px * Theme.ui-scale;
+        padding-top: 0px;
+        padding-bottom: 0px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: root.active ? Theme.accent-button-fg : Theme.button-fg;
+            font-size: 11px * Theme.ui-scale;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    states [
+        hover when ta.has-hover && root.enabled && !root.active: {
+            background: Theme.nav-hover;
+        }
+    ]
+}
+
+export component AlbumTrackScrubber inherits VerticalLayout {
+    in-out property <float> value: 0.0;
+    in property <float> minimum: 0.0;
+    in property <float> maximum: 1000.0;
+    in property <bool> enabled: true;
+
+    in property <bool> is-album-container: false;
+    in-out property <bool> album-mode: false;
+    in property <int> active-track-number: 1;
+    in property <int> total-tracks: 1;
+    in property <string> active-track-summary: "";
+    in property <[AlbumScrubberMarker]> markers: [];
+    in property <length> host-width: 1200px;
+    in-out property <int> preview-hover-marker: -1;
+
+    out property <bool> dragging: false;
+    out property <int> hovered-marker-index: -1;
+    out property <int> effective-hover-index:
+        root.preview-hover-marker >= 0 && root.preview-hover-marker < root.markers.length
+            ? root.preview-hover-marker
+            : root.hovered-marker-index;
+    out property <bool> tick-hitboxes-enabled:
+        root.is-album-container &&
+        root.album-mode &&
+        root.markers.length > 0 &&
+        root.markers.length <= 24 &&
+        !root.dragging &&
+        root.host-width >= 720px * Theme.ui-scale;
+
+    callback changed(float);
+    callback released(float);
+    callback toggle-album-mode(bool);
+    callback jump-to-track(int);
+
+    spacing: root.is-album-container ? 3px * Theme.ui-scale : 0px;
+    padding: 0px;
+    horizontal-stretch: 1;
+
+    private property <float> span: max(0.0001, root.maximum - root.minimum);
+    private property <float> ratio: max(0.0, min(1.0, (root.value - root.minimum) / root.span));
+
+    function set-from-pointer(mx: length, pad: length, usable: length) {
+        if !root.enabled {
+            return;
+        }
+        let t = max(0.0, min(1.0, (mx - pad) / max(1px, usable)));
+        let next = max(root.minimum, min(root.maximum, root.minimum + t * root.span));
+        if abs(next - root.value) >= 0.0001 {
+            root.value = next;
+            root.changed(next);
+        }
+    }
+
+    if root.is-album-container: HorizontalLayout {
+        height: 22px * Theme.ui-scale;
+        spacing: 8px * Theme.ui-scale;
+        alignment: stretch;
+
+        // Compact Track | Album segmented toggle
+        Rectangle {
+            height: 22px * Theme.ui-scale;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: Theme.refraction-border;
+            background: Theme.input-bg;
+            horizontal-stretch: 0;
+
+            HorizontalLayout {
+                padding: 1px;
+                spacing: 2px;
+                ModeSegmentBtn {
+                    label: "Track";
+                    active: !root.album-mode;
+                    enabled: root.enabled;
+                    clicked => {
+                        if root.album-mode {
+                            root.album-mode = false;
+                            root.hovered-marker-index = -1;
+                            root.toggle-album-mode(false);
+                        }
+                    }
+                }
+                ModeSegmentBtn {
+                    label: "Album";
+                    active: root.album-mode;
+                    enabled: root.enabled;
+                    clicked => {
+                        if !root.album-mode {
+                            root.album-mode = true;
+                            root.toggle-album-mode(true);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Track N / M badge
+        Rectangle {
+            height: 20px * Theme.ui-scale;
+            border-radius: 3px;
+            border-width: 1px;
+            border-color: Theme.panel-border;
+            background: Theme.panel-bg;
+            horizontal-stretch: 0;
+
+            HorizontalLayout {
+                padding-left: 7px * Theme.ui-scale;
+                padding-right: 7px * Theme.ui-scale;
+                alignment: center;
+                Text {
+                    text: "Track " + root.active-track-number + " / " + max(1, root.total-tracks);
+                    color: Theme.accent;
+                    font-size: 11px * Theme.ui-scale;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Text {
+            text: (root.album-mode && root.effective-hover-index >= 0 && root.effective-hover-index < root.markers.length)
+                ? ("Jump to: " + root.markers[root.effective-hover-index].tooltip-label)
+                : (root.active-track-summary != ""
+                    ? root.active-track-summary
+                    : (root.album-mode ? "Whole-album gapless timeline (click marker to jump)" : "Single virtual track timeline"));
+            color: (root.album-mode && root.effective-hover-index >= 0) ? Theme.accent : Theme.text-muted;
+            font-size: 11px * Theme.ui-scale;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+            min-width: 0px;
+        }
+    }
+
+    rail := Rectangle {
+        private property <length> pad: 8px * Theme.ui-scale;
+        private property <length> groove-h: 5px * Theme.ui-scale;
+        private property <length> thumb-d: 12px * Theme.ui-scale;
+        private property <length> track-w: max(2px, self.width - 2 * self.pad);
+
+        height: (root.is-album-container && root.album-mode) ? 22px * Theme.ui-scale : 18px * Theme.ui-scale;
+        min-width: 64px;
+        background: transparent;
+
+        // Groove
+        Rectangle {
+            x: rail.pad;
+            y: (parent.height - rail.groove-h) / 2;
+            width: rail.track-w;
+            height: rail.groove-h;
+            border-radius: rail.groove-h / 2;
+            background: Theme.input-bg;
+            border-width: 1px;
+            border-color: Theme.panel-border;
+        }
+
+        // Active track range highlight in Album mode
+        if root.is-album-container && root.album-mode: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: transparent;
+            for marker in root.markers: Rectangle {
+                visible: marker.active;
+                x: rail.pad + rail.track-w * max(0.0, min(1.0, marker.start-norm));
+                y: (rail.height - rail.groove-h) / 2;
+                width: max(2px, rail.track-w * max(0.0, min(1.0, marker.end-norm) - max(0.0, min(1.0, marker.start-norm))));
+                height: rail.groove-h;
+                background: Theme.accent.with-alpha(0.24);
+                border-radius: rail.groove-h / 2;
+            }
+        }
+
+        // Progress fill
+        Rectangle {
+            x: rail.pad;
+            y: (parent.height - rail.groove-h) / 2;
+            width: rail.track-w * root.ratio;
+            height: rail.groove-h;
+            border-radius: rail.groove-h / 2;
+            background: root.enabled ? Theme.accent : Theme.panel-border;
+        }
+
+        // Track boundary ticks in Album mode
+        if root.is-album-container && root.album-mode: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: transparent;
+            for marker[idx] in root.markers: Rectangle {
+                private property <bool> is-hovered: root.effective-hover-index == idx;
+                private property <length> tick-w: (marker.active || self.is-hovered) ? 3px * Theme.ui-scale : 2px * Theme.ui-scale;
+                private property <length> tick-h: marker.active ? 15px * Theme.ui-scale : (self.is-hovered ? 14px * Theme.ui-scale : 11px * Theme.ui-scale);
+                x: rail.pad + rail.track-w * max(0.0, min(1.0, marker.start-norm)) - self.tick-w / 2;
+                y: (rail.height - self.tick-h) / 2;
+                width: self.tick-w;
+                height: self.tick-h;
+                border-radius: 1.5px;
+                background: marker.active
+                    ? Theme.eq-amber
+                    : (self.is-hovered ? Theme.accent : Theme.text-primary.with-alpha(0.82));
+            }
+        }
+
+        // Playhead thumb
+        Rectangle {
+            width: rail.thumb-d;
+            height: rail.thumb-d;
+            border-radius: rail.thumb-d / 2;
+            background: root.enabled ? Theme.transport-thumb : Theme.panel-border;
+            border-width: 1.4px;
+            border-color: root.enabled ? Theme.accent : Theme.panel-border;
+            x: rail.pad + rail.track-w * root.ratio - self.width / 2;
+            y: (parent.height - self.height) / 2;
+        }
+
+        // Main seek TouchArea (continuous drag / click anywhere along rail)
+        rail-ta := TouchArea {
+            width: 100%;
+            height: 100%;
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+
+            pointer-event(event) => {
+                if event.button != PointerEventButton.left {
+                    return;
+                }
+                if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    if root.dragging {
+                        root.dragging = false;
+                        root.released(root.value);
+                    }
+                    return;
+                }
+                if event.kind == PointerEventKind.down {
+                    root.dragging = true;
+                    root.hovered-marker-index = -1;
+                    root.set-from-pointer(self.mouse-x, rail.pad, rail.track-w);
+                }
+            }
+
+            moved => {
+                if root.dragging && root.enabled {
+                    root.set-from-pointer(self.mouse-x, rail.pad, rail.track-w);
+                }
+            }
+        }
+
+        // Individual clickable/hoverable tick hitboxes (<= 24 tracks, auto-disabled mid-drag or < 720px * Theme.ui-scale)
+        if root.tick-hitboxes-enabled: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: transparent;
+            for marker[idx] in root.markers: TouchArea {
+                private property <length> hit-w: 12px * Theme.ui-scale;
+                x: max(0px, min(rail.width - self.hit-w, rail.pad + rail.track-w * max(0.0, min(1.0, marker.start-norm)) - self.hit-w / 2));
+                y: 0px;
+                width: self.hit-w;
+                height: rail.height;
+                mouse-cursor: pointer;
+
+                moved => {
+                    root.hovered-marker-index = idx;
+                }
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.cancel {
+                        if root.hovered-marker-index == idx {
+                            root.hovered-marker-index = -1;
+                        }
+                    }
+                }
+                changed has-hover => {
+                    if self.has-hover {
+                        root.hovered-marker-index = idx;
+                    } else if root.hovered-marker-index == idx {
+                        root.hovered-marker-index = -1;
+                    }
+                }
+                clicked => {
+                    root.jump-to-track(marker.track-vec-index);
+                }
+            }
+        }
+
+        // Clamped floating hover tooltip bubble ("3. Title (08:42)") above the hovered tick
+        if root.is-album-container && root.album-mode && root.effective-hover-index >= 0 && root.effective-hover-index < root.markers.length: tooltip-box := Rectangle {
+            private property <AlbumScrubberMarker> hm: root.markers[root.effective-hover-index];
+            private property <length> raw-x: rail.pad + rail.track-w * max(0.0, min(1.0, self.hm.start-norm)) - self.width / 2;
+            width: min(rail.width - 8px, tip-label.preferred-width + 16px * Theme.ui-scale);
+            height: 22px * Theme.ui-scale;
+            x: max(4px, min(rail.width - self.width - 4px, self.raw-x));
+            y: -self.height - 2px * Theme.ui-scale;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: Theme.accent;
+            background: Theme.dialog-bg;
+            clip: true;
+
+            tip-label := Text {
+                x: 8px * Theme.ui-scale;
+                width: parent.width - 16px * Theme.ui-scale;
+                height: parent.height;
+                text: tooltip-box.hm.tooltip-label;
+                color: Theme.text-title;
+                font-size: 11px * Theme.ui-scale;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}

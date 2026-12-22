@@ -146,6 +146,9 @@ void clamp_shell_min_size(int &min_width, int &min_height);
 std::vector<zlaf::studio::platform::FileDialogFilter> audio_open_filters();
 std::vector<zlaf::studio::platform::FileDialogFilter> image_open_filters();
 std::vector<zlaf::studio::platform::FileDialogFilter> zlaf_file_filters();
+std::vector<zlaf::studio::platform::FileDialogFilter> cue_file_filters();
+std::vector<zlaf::studio::platform::FileDialogFilter> playlist_open_filters();
+std::vector<zlaf::studio::platform::FileDialogFilter> playlist_save_filters();
 
 /**
  * Win32 COM dialogs are modal on the UI thread and pump messages themselves. Linux

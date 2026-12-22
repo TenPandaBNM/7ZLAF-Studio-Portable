@@ -375,7 +375,14 @@ std::vector<FileDialogFilter> audio_open_filters() {
         if (!pattern.empty()) pattern.push_back(';');
         pattern += globs;
     }
-    return {FileDialogFilter{"Audio files", pattern}, all_files_filter()};
+    const std::string cue_globs = both_case_globs({".cue"});
+    if (!pattern.empty()) pattern.push_back(';');
+    pattern += cue_globs;
+    return {
+        FileDialogFilter{"Audio & CUE files", pattern},
+        FileDialogFilter{"CUE sheets", cue_globs},
+        all_files_filter(),
+    };
 }
 
 std::vector<FileDialogFilter> image_open_filters() {
@@ -387,6 +394,29 @@ std::vector<FileDialogFilter> image_open_filters() {
 
 std::vector<FileDialogFilter> zlaf_file_filters() {
     return {FileDialogFilter{"7ZLAF files", both_case_globs({".7zlaf"})}};
+}
+
+std::vector<FileDialogFilter> cue_file_filters() {
+    return {
+        FileDialogFilter{"CUE sheets", both_case_globs({".cue"})},
+        all_files_filter(),
+    };
+}
+
+std::vector<FileDialogFilter> playlist_open_filters() {
+    return {
+        FileDialogFilter{"Playlists (.zlafpl, .m3u8)", both_case_globs({".zlafpl", ".m3u8", ".m3u"})},
+        FileDialogFilter{"7ZLAF JSON playlist (.zlafpl)", both_case_globs({".zlafpl"})},
+        FileDialogFilter{"M3U8 playlist (.m3u8)", both_case_globs({".m3u8", ".m3u"})},
+        all_files_filter(),
+    };
+}
+
+std::vector<FileDialogFilter> playlist_save_filters() {
+    return {
+        FileDialogFilter{"7ZLAF JSON playlist (.zlafpl)", both_case_globs({".zlafpl"})},
+        FileDialogFilter{"Extended M3U8 playlist (.m3u8)", both_case_globs({".m3u8"})},
+    };
 }
 
 bool file_dialogs_run_on_worker() noexcept {

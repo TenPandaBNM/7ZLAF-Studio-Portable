@@ -7,6 +7,12 @@ endif()
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/studio/slint/studio_shell.slint")
     message(FATAL_ERROR "Missing apps/studio/slint/studio_shell.slint")
 endif()
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/studio/slint/album_scrubber.slint")
+    message(FATAL_ERROR "Missing apps/studio/slint/album_scrubber.slint")
+endif()
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/apps/studio/slint/album_dialogs.slint")
+    message(FATAL_ERROR "Missing apps/studio/slint/album_dialogs.slint")
+endif()
 
 find_package(Slint QUIET)
 set(ZLAF_SLINT_VIA_FETCH FALSE)
@@ -84,8 +90,9 @@ if(WIN32)
     if(MSVC)
         target_compile_options(7ZLAF-Studio PRIVATE /W4 /utf-8 $<$<NOT:$<CONFIG:Debug>>:/O2> /EHsc)
     endif()
-    # mini_player.slint is re-exported by studio_shell.slint (one compilation
-    # unit). Do not add it as a second root or Theme/Palette will split.
+    # mini_player.slint, album_scrubber.slint, and album_dialogs.slint are imported and
+    # re-exported by studio_shell.slint (one compilation unit). Do not add them as extra
+    # roots or Theme/Palette will split.
     slint_target_sources(7ZLAF-Studio
         apps/studio/slint/studio_shell.slint
         NAMESPACE zlaf::slint_ui
@@ -124,7 +131,7 @@ else()
         target_link_libraries(7zlaf-studio PRIVATE Fontconfig::Fontconfig)
     endif()
     target_compile_options(7zlaf-studio PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
-    # mini_player.slint is re-exported by studio_shell.slint (one compilation unit).
+    # mini_player.slint, album_scrubber.slint, and album_dialogs.slint are re-exported by studio_shell.slint (one compilation unit).
     slint_target_sources(7zlaf-studio
         apps/studio/slint/studio_shell.slint
         NAMESPACE zlaf::slint_ui
