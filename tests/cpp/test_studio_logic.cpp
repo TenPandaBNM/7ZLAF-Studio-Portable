@@ -1,6 +1,7 @@
 #include "logic/aero_backdrop_renderer.hpp"
 #include "logic/studio_album.hpp"
 #include "logic/studio_cd_rip.hpp"
+#include "logic/studio_diagnostics.hpp"
 #include "logic/studio_dispatcher.hpp"
 #include "logic/studio_encoder_log.hpp"
 #include "logic/studio_hydrator.hpp"
@@ -1469,6 +1470,194 @@ bool test_replaygain_and_exclusive_bypass() {
     return true;
 }
 
+bool test_studio_diagnostics() {
+    ScopedTempDir tmp;
+
+    /* 1. terminal_toggle_key_for_subsystem mapping (case-insensitive) */
+    REQUIRE_TRUE(SessionDiagnosticsBuffer::terminal_toggle_key_for_subsystem("cd") == "terminal_cd_all", "cd mapping");
+    REQUIRE_TRUE(SessionDiagnosticsBuffer::terminal_toggle_key_for_subsystem("CD") == "terminal_cd_all", "CD mapping");
+    REQUIRE_TRUE(SessionDiagnosticsBuffer::terminal_toggle_key_for_subsystem("Cd") == "terminal_cd_all", "Cd mapping");
+    REQUIRE_TRUE(SessionDiagnosticsBuffer::terminal_toggle_key_for_subsystem("batch") == "terminal_batch_all", "batch mapping");
+    REQUIRE_TRUE(SessionDiagnosticsBuffer::terminal_toggle_key_for_subsystem("BATCH") == "terminal_batch_all", "BATCH mapping");
+    REQUIRE_TRUE(SessionDiagnosticsBuffer::terminal_toggle_key_for_subsystem("encoder") == "terminal_encoder_all", "encoder mapping");
+    REQUIRE_TRUE(SessionDiagnosticsBuffer::terminal_toggle_key_for_subsystem("Encoder") == "terminal_encoder_all", "Encoder mapping");
+    REQUIRE_TRUE(SessionDiagnosticsBuffer::terminal_toggle_key_for_subsystem("metadata") == "terminal_encoder_all", "metadata mapping");
+    REQUIRE_TRUE(SessionDiagnosticsBuffer::terminal_toggle_key_for_subsystem("METADATA") == "terminal_encoder_all", "METADATA mapping");
+    REQUIRE_TRUE(SessionDiagnosticsBuffer::terminal_toggle_key_for_subsystem("album") == "terminal_encoder_all", "album mapping");
+    REQUIRE_TRUE(SessionDiagnosticsBuffer::terminal_toggle_key_for_subsystem("Album") == "terminal_encoder_all", "Album mapping");
+    REQUIRE_TRUE(SessionDiagnosticsBuffer::terminal_toggle_key_for_subsystem("changelog") == "terminal_changelog_all", "changelog mapping");
+    REQUIRE_TRUE(SessionDiagnosticsBuffer::terminal_toggle_key_for_subsystem("ChangeLog") == "terminal_changelog_all", "ChangeLog mapping");
+    for (std::string_view sub : {"player", "audio", "queue", "online", "status", "job", "diagnostics", "settings", "", "other"}) {
+        REQUIRE_TRUE(SessionDiagnosticsBuffer::terminal_toggle_key_for_subsystem(sub) == "terminal_player_all",
+                     "default terminal_player_all mapping mismatch");
+    }
+
+    /* 2. resolve_auto_export_logs_dir: writable exe_dir, empty exe_dir, unwritable exe_dir */
+    const auto writable_exe = tmp.path / "portable_exe";
+    const auto fallback_dir = tmp.path / "app_fallback";
+    bool used_fallback = true;
+    const auto resolved_primary = SessionDiagnosticsBuffer::resolve_auto_export_logs_dir(
+        writable_exe, fallback_dir, &used_fallback
+    );
+    REQUIRE_TRUE(!used_fallback && resolved_primary == writable_exe / "ZLAF Logs" &&
+                     std::filesystem::is_directory(resolved_primary) &&
+                     !std::filesystem::exists(resolved_primary / ".zlaf_write_probe"),
+                 "writable exe_dir should resolve to exe_dir/ZLAF Logs without leftover probe");
+
+    const auto resolved_empty = SessionDiagnosticsBuffer::resolve_auto_export_logs_dir(
+        {}, fallback_dir, &used_fallback
+    );
+    REQUIRE_TRUE(used_fallback && resolved_empty == fallback_dir / "ZLAF Logs" &&
+                     std::filesystem::is_directory(resolved_empty),
+                 "empty exe_dir should fall back to fallback_app_dir/ZLAF Logs");
+
+    const auto file_as_dir = tmp.path / "not_a_dir";
+    {
+        std::ofstream blocker(file_as_dir, std::ios::binary | std::ios::trunc);
+        blocker << "block";
+    }
+    used_fallback = false;
+    const auto resolved_unwritable = SessionDiagnosticsBuffer::resolve_auto_export_logs_dir(
+        file_as_dir, fallback_dir, &used_fallback
+    );
+    REQUIRE_TRUE(used_fallback && resolved_unwritable == fallback_dir / "ZLAF Logs",
+                 "unwritable exe_dir should fall back to fallback_app_dir/ZLAF Logs");
+
+    auto read_all = [](const std::filesystem::path &p) -> std::string {
+        std::ifstream ifs(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    };
+    auto count_occurrences = [](const std::string &haystack, const std::string &needle) -> size_t {
+        size_t count = 0;
+        size_t pos = 0;
+        while ((pos = haystack.find(needle, pos)) != std::string::npos) {
+            ++count;
+            pos += needle.size();
+        }
+        return count;
+    };
+
+    /* 3. set_auto_export mid-session flush, verbose gating, live append, disable & re-enable */
+    SessionDiagnosticsBuffer buf;
+    REQUIRE_TRUE(!buf.auto_export_enabled() && buf.auto_export_path().empty(),
+                 "auto-export should start disabled");
+
+    buf.log("player", "pre-enable line");
+    buf.log_verbose("audio", "dropped verbose pre-enable");
+    REQUIRE_TRUE(buf.size() == 1, "verbose line should be dropped when verbose is false");
+
+    std::filesystem::path active_file;
+    bool fb_out = true;
+    REQUIRE_TRUE(buf.set_auto_export(true, writable_exe, fallback_dir, &active_file, &fb_out),
+                 "set_auto_export(true) failed");
+    REQUIRE_TRUE(!fb_out && buf.auto_export_enabled() && buf.auto_export_path() == active_file &&
+                     active_file.parent_path() == writable_exe / "ZLAF Logs",
+                 "auto-export state mismatch after enable");
+    const std::string fname = path_to_u8(active_file.filename());
+    REQUIRE_TRUE(fname.rfind("zlaf_studio_", 0) == 0 && fname.size() == std::strlen("zlaf_studio_YYYY-MM-DD.log"),
+                 "auto-export filename format mismatch");
+
+    std::string contents = read_all(active_file);
+    const std::string expected_header = std::string("=== 7ZLAF Studio ") + kStudioVersion + " Session ";
+    REQUIRE_TRUE(contents.find(expected_header) != std::string::npos &&
+                     contents.find("[PLAYER] pre-enable line\n") != std::string::npos &&
+                     contents.find("dropped verbose pre-enable") == std::string::npos,
+                 "mid-session enable must flush header + buffered lines without dropped verbose lines");
+
+    buf.log("cd", "live cd event");
+    buf.log_verbose("cd", "dropped verbose live");
+    buf.set_verbose(true);
+    buf.log_verbose("encoder", "kept verbose live");
+    contents = read_all(active_file);
+    REQUIRE_TRUE(contents.find("[CD] live cd event\n") != std::string::npos &&
+                     contents.find("dropped verbose live") == std::string::npos &&
+                     contents.find("[ENCODER] kept verbose live\n") != std::string::npos,
+                 "live append / verbose gating mismatch");
+
+    /* Disable stops further live file writes */
+    REQUIRE_TRUE(buf.set_auto_export(false, writable_exe, fallback_dir, nullptr, nullptr),
+                 "set_auto_export(false) failed");
+    REQUIRE_TRUE(!buf.auto_export_enabled() && buf.auto_export_path().empty(),
+                 "auto-export should be disabled after set_auto_export(false)");
+    buf.log("batch", "while disabled");
+    contents = read_all(active_file);
+    REQUIRE_TRUE(contents.find("while disabled") == std::string::npos,
+                 "disabling auto-export must stop further writes");
+
+    /* Re-enable flushes only newly buffered line without duplicating previously flushed lines */
+    REQUIRE_TRUE(buf.set_auto_export(true, writable_exe, fallback_dir, &active_file, &fb_out),
+                 "re-enabling auto-export failed");
+    contents = read_all(active_file);
+    REQUIRE_TRUE(count_occurrences(contents, "pre-enable line") == 1 &&
+                     count_occurrences(contents, "live cd event") == 1 &&
+                     count_occurrences(contents, "while disabled") == 1,
+                 "re-enabling auto-export should flush only un-flushed lines");
+    REQUIRE_TRUE(buf.set_auto_export(false, writable_exe, fallback_dir),
+                 "cleanup disable failed");
+
+    /* 4. set_listener fires outside mutex_ (re-entrant read calls must not deadlock) */
+    buf.set_verbose(false);
+    int listener_calls = 0;
+    std::string last_sub;
+    std::string last_line;
+    size_t observed_size = 0;
+    buf.set_listener([&](std::string_view sub, std::string_view line) {
+        ++listener_calls;
+        last_sub.assign(sub);
+        last_line.assign(line);
+        observed_size = buf.size();
+        (void)buf.text(1);
+    });
+    buf.log_verbose("audio", "ignored while verbose off");
+    REQUIRE_TRUE(listener_calls == 0, "listener must not fire for dropped verbose line");
+    const uint64_t rev_before = buf.revision();
+    buf.log("metadata", "tag saved");
+    REQUIRE_TRUE(listener_calls == 1 && last_sub == "metadata" &&
+                     last_line.find("[METADATA] tag saved") != std::string::npos &&
+                     observed_size == buf.size() && buf.revision() == rev_before + 1,
+                 "listener payload or lock-free re-entrancy mismatch");
+    buf.set_listener({});
+    buf.log("player", "after listener cleared");
+    REQUIRE_TRUE(listener_calls == 1, "cleared listener must not fire");
+
+    /* 5. latest_line_for_enabled_terminals & clear() & export_to() */
+    buf.clear();
+    REQUIRE_TRUE(buf.size() == 0 && buf.text().empty(), "clear() did not empty buffer");
+    REQUIRE_TRUE(buf.latest_line_for_enabled_terminals([](std::string_view) { return true; }).empty(),
+                 "latest_line_for_enabled_terminals should return empty on empty buffer");
+
+    buf.log("cd", "cd line 1");
+    buf.log("batch", "batch line 2");
+    buf.log("Metadata", "meta line 3");
+    buf.log("changelog", "changelog line 4");
+    buf.log("queue", "queue line 5");
+
+    REQUIRE_TRUE(buf.latest_line_for_enabled_terminals([](std::string_view) { return false; }).empty(),
+                 "all disabled must return empty");
+    REQUIRE_TRUE(buf.latest_line_for_enabled_terminals([](std::string_view k) { return k == "terminal_cd_all"; })
+                     .find("cd line 1") != std::string::npos,
+                 "only cd enabled should return cd line 1");
+    REQUIRE_TRUE(buf.latest_line_for_enabled_terminals([](std::string_view k) {
+                     return k == "terminal_cd_all" || k == "terminal_encoder_all";
+                 }).find("meta line 3") != std::string::npos,
+                 "cd + encoder enabled should return newest matching meta line 3");
+    REQUIRE_TRUE(buf.latest_line_for_enabled_terminals([](std::string_view) { return true; })
+                     .find("queue line 5") != std::string::npos,
+                 "all enabled should return newest queue line 5");
+
+    const auto manual_export = tmp.path / "manual_diag.log";
+    std::string export_err;
+    REQUIRE_TRUE(buf.export_to(manual_export, export_err) &&
+                     read_all(manual_export).find("meta line 3") != std::string::npos,
+                 "export_to compatibility check failed");
+
+    buf.clear();
+    REQUIRE_TRUE(buf.latest_line_for_enabled_terminals([](std::string_view) { return true; }).empty(),
+                 "latest_line_for_enabled_terminals must return empty after clear()");
+
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -1495,6 +1684,8 @@ int main() {
     std::printf("  [PASS] test_hot_swap_container_handle\n");
     if (!test_replaygain_and_exclusive_bypass()) return 1;
     std::printf("  [PASS] test_replaygain_and_exclusive_bypass\n");
+    if (!test_studio_diagnostics()) return 1;
+    std::printf("  [PASS] test_studio_diagnostics\n");
     std::printf("All zlaf_studio_logic tests passed.\n");
     return 0;
 }
