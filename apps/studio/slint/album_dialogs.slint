@@ -596,7 +596,7 @@ export component AlbumMetadataDialog inherits Rectangle {
     TouchArea { }
 
     card := Rectangle {
-        width: min(880px * Theme.ui-scale, root.width - 24px);
+        width: min(912px * Theme.ui-scale, root.width - 24px);
         height: min(660px * Theme.ui-scale, root.height - 24px);
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
@@ -770,17 +770,19 @@ export component AlbumMetadataDialog inherits Rectangle {
                             spacing: 0px;
 
                             Rectangle {
-                                height: 28px * Theme.ui-scale;
+                                height: 30px * Theme.ui-scale;
                                 background: Theme.table-header-bg;
                                 HorizontalBox {
                                     padding-left: 8px * Theme.ui-scale;
                                     padding-right: 8px * Theme.ui-scale;
+                                    padding-top: 0px;
+                                    padding-bottom: 0px;
                                     spacing: 6px * Theme.ui-scale;
                                     Text { text: "#"; width: 28px * Theme.ui-scale; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
                                     Text { text: "Track title"; horizontal-stretch: 2; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
                                     Text { text: "Track artist"; horizontal-stretch: 1; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
-                                    Text { text: "ISRC"; width: 98px * Theme.ui-scale; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
-                                    Text { text: "Len / RG"; width: 96px * Theme.ui-scale; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
+                                    Text { text: "ISRC"; width: 132px * Theme.ui-scale; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
+                                    Text { text: "Len / RG"; width: 98px * Theme.ui-scale; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
                                     Text { text: "Cover art"; width: 144px * Theme.ui-scale; color: Theme.text-muted; font-size: 11px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
                                 }
                             }
@@ -819,13 +821,13 @@ export component AlbumMetadataDialog inherits Rectangle {
                                         text: tr.isrc;
                                         placeholder-text: "ISRC";
                                         enabled: !root.busy;
-                                        width: 98px * Theme.ui-scale;
+                                        width: 132px * Theme.ui-scale;
                                         height: 26px * Theme.ui-scale;
                                         edited(val) => { root.edit-track-isrc(idx, val); }
                                     }
                                     Text {
                                         text: tr.duration-label + " · " + tr.rg-label;
-                                        width: 96px * Theme.ui-scale;
+                                        width: 98px * Theme.ui-scale;
                                         color: Theme.text-muted;
                                         font-size: 11px * Theme.ui-scale;
                                         vertical-alignment: center;

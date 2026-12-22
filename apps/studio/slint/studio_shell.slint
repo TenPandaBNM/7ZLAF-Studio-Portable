@@ -1915,36 +1915,51 @@ export component StudioShell inherits Window {
                                 Text { text: root.now-playing-detail; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; overflow: elide; }
                                 Text { text: "Play queue"; color: Theme.text-primary; font-weight: 600; font-size: 12px * Theme.ui-scale; }
                                 Rectangle {
-                                    height: 28px * Theme.ui-scale;
+                                    private property <int> preview-start:
+                                        root.active-queue-index > 0 && root.queue-rows.length > 2
+                                            ? min(root.active-queue-index, root.queue-rows.length - 2)
+                                            : 0;
+                                    height: 42px * Theme.ui-scale;
                                     clip: true;
                                     background: transparent;
                                     if root.queue-rows.length == 0 && root.queue-labels.length == 0: Text {
                                         text: root.queue-empty-label;
                                         color: Theme.text-muted;
                                         font-size: 12px * Theme.ui-scale;
+                                        vertical-alignment: center;
                                         wrap: word-wrap;
                                     }
-                                    VerticalBox {
+                                    if root.queue-rows.length > 0: VerticalLayout {
+                                        padding: 0px;
+                                        spacing: 2px * Theme.ui-scale;
                                         alignment: start;
-                                        spacing: 0px;
-                                        if root.queue-rows.length > 0: VerticalBox {
+                                        for row[ridx] in root.queue-rows: VerticalLayout {
+                                            padding: 0px;
                                             spacing: 0px;
-                                            for row in root.queue-rows: Text {
+                                            if ridx >= preview-start && ridx < preview-start + 2: Text {
                                                 text: (row.playing ? "\u{25B6} " : "") + row.index-label + "  [" + row.badge-text + "]  " + row.file-name;
                                                 color: row.playing ? Theme.accent : Theme.text-muted;
                                                 font-weight: row.playing ? 600 : 400;
                                                 font-size: 12px * Theme.ui-scale;
-                                                height: 18px * Theme.ui-scale;
+                                                height: 20px * Theme.ui-scale;
+                                                vertical-alignment: center;
                                                 overflow: elide;
                                             }
                                         }
-                                        if root.queue-rows.length == 0: VerticalBox {
+                                    }
+                                    if root.queue-rows.length == 0 && root.queue-labels.length > 0: VerticalLayout {
+                                        padding: 0px;
+                                        spacing: 2px * Theme.ui-scale;
+                                        alignment: start;
+                                        for label[lidx] in root.queue-labels: VerticalLayout {
+                                            padding: 0px;
                                             spacing: 0px;
-                                            for label in root.queue-labels: Text {
+                                            if lidx < 2: Text {
                                                 text: label;
                                                 color: Theme.text-muted;
                                                 font-size: 12px * Theme.ui-scale;
-                                                height: 18px * Theme.ui-scale;
+                                                height: 20px * Theme.ui-scale;
+                                                vertical-alignment: center;
                                                 overflow: elide;
                                             }
                                         }
@@ -2065,11 +2080,13 @@ export component StudioShell inherits Window {
                                 spacing: 0px;
                                 padding: 0px;
                                 Rectangle {
-                                    height: 28px * Theme.ui-scale;
+                                    height: 30px * Theme.ui-scale;
                                     background: Theme.table-header-bg;
                                     HorizontalBox {
                                         padding-left: 4px * Theme.ui-scale;
                                         padding-right: 8px * Theme.ui-scale;
+                                        padding-top: 0px;
+                                        padding-bottom: 0px;
                                         spacing: 6px * Theme.ui-scale;
                                         Rectangle { width: 18px * Theme.ui-scale; background: transparent; }
                                         Rectangle { width: 12px * Theme.ui-scale; background: transparent; }
