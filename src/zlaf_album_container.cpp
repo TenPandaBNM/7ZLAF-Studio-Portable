@@ -282,6 +282,41 @@ zlaf::json::Value str_or_null(std::string_view s) {
     return s.empty() ? zlaf::json::Value::make_null() : zlaf::json::Value::make_string(std::string(s));
 }
 
+bool is_valid_audio_format(uint32_t sample_rate, uint16_t channels, uint16_t bit_depth) noexcept {
+    return sample_rate >= 1u && sample_rate <= 768000u &&
+           channels >= 1u && channels <= 8u &&
+           (bit_depth == 8u || bit_depth == 16u || bit_depth == 24u || bit_depth == 32u);
+}
+
+void resolve_track_format(
+    const zlaf_album_track_info_t &t,
+    uint32_t def_sr,
+    uint16_t def_ch,
+    uint16_t def_bd,
+    uint32_t &out_sr,
+    uint16_t &out_ch,
+    uint16_t &out_bd
+) noexcept {
+    out_sr = (t.sample_rate != 0u) ? t.sample_rate : def_sr;
+    out_ch = (t.channels != 0u) ? t.channels : def_ch;
+    out_bd = (t.bit_depth != 0u) ? t.bit_depth : def_bd;
+}
+
+bool has_heterogeneous_tracks(
+    const std::vector<zlaf_album_track_info_t> &tracks,
+    uint32_t def_sr,
+    uint16_t def_ch,
+    uint16_t def_bd
+) noexcept {
+    for (const auto &t : tracks) {
+        uint32_t tsr = 0;
+        uint16_t tch = 0, tbd = 0;
+        resolve_track_format(t, def_sr, def_ch, def_bd, tsr, tch, tbd);
+        if (tsr != def_sr || tch != def_ch || tbd != def_bd) return true;
+    }
+    return false;
+}
+
 zlaf::json::Value build_manifest_json(
     bool is_album,
     std::string_view profile,
@@ -351,6 +386,14 @@ zlaf::json::Value build_manifest_json(
         to.object_val["art_id"] = str_or_null(t.art_id);
         to.object_val["replaygain_track_db"] = t.has_replaygain_track_db ? Value::make_double(t.replaygain_track_db) : Value::make_null();
         to.object_val["replaygain_track_peak"] = t.has_replaygain_track_peak ? Value::make_double(t.replaygain_track_peak) : Value::make_null();
+        uint32_t tsr = 0;
+        uint16_t tch = 0, tbd = 0;
+        resolve_track_format(t, sample_rate, channels, bit_depth, tsr, tch, tbd);
+        if (tsr != sample_rate || tch != channels || tbd != bit_depth) {
+            to.object_val["sample_rate"] = Value::make_uint(tsr);
+            to.object_val["channels"] = Value::make_uint(tch);
+            to.object_val["bit_depth"] = Value::make_uint(tbd);
+        }
         trk_arr.array_val.push_back(std::move(to));
     }
     root.object_val["tracks"] = std::move(trk_arr);
@@ -392,10 +435,22 @@ void populate_album_meta_from_json(const zlaf::json::Value &root, zlaf_album_met
 void populate_tracks_and_art_from_json(
     const zlaf::json::Value &root,
     std::vector<zlaf_album_track_info_t> &tracks,
-    std::vector<zlaf_album_artwork_info_t> &arts
+    std::vector<zlaf_album_artwork_info_t> &arts,
+    uint32_t fallback_sr = 0,
+    uint16_t fallback_ch = 0,
+    uint16_t fallback_bd = 0
 ) {
     tracks.clear();
     arts.clear();
+    uint32_t def_sr = fallback_sr;
+    uint16_t def_ch = fallback_ch;
+    uint16_t def_bd = fallback_bd;
+    if (const auto *vaud = root.find("audio"); vaud && vaud->is_object()) {
+        uint64_t u = 0;
+        if (const auto *v = vaud->find("sample_rate"); v && v->as_uint64(u)) def_sr = static_cast<uint32_t>(u);
+        if (const auto *v = vaud->find("channels"); v && v->as_uint64(u)) def_ch = static_cast<uint16_t>(u);
+        if (const auto *v = vaud->find("bit_depth"); v && v->as_uint64(u)) def_bd = static_cast<uint16_t>(u);
+    }
     if (const auto *va = root.find("artwork_blobs"); va && va->is_array()) {
         for (const auto &a : va->array_val) {
             zlaf_album_artwork_info_t ai{};
@@ -433,6 +488,12 @@ void populate_tracks_and_art_from_json(
                 ti.has_replaygain_track_peak = 1;
                 ti.replaygain_track_peak = d;
             }
+            ti.sample_rate = def_sr;
+            ti.channels = def_ch;
+            ti.bit_depth = def_bd;
+            if (const auto *v = t.find("sample_rate"); v && v->as_uint64(u)) ti.sample_rate = static_cast<uint32_t>(u);
+            if (const auto *v = t.find("channels"); v && v->as_uint64(u)) ti.channels = static_cast<uint16_t>(u);
+            if (const auto *v = t.find("bit_depth"); v && v->as_uint64(u)) ti.bit_depth = static_cast<uint16_t>(u);
             tracks.push_back(ti);
         }
     }
@@ -884,7 +945,19 @@ struct zlaf_album_reader_s {
     uint32_t cached_chunk_frames = 0;
     std::vector<uint8_t> cached_pcm;
     std::vector<uint64_t> chunk_start_samples;
+    std::vector<zlaf_album_track_info_t> tracks;
 };
+
+static const zlaf_album_track_info_t *find_track_for_sample(
+    const zlaf_album_reader_s *reader,
+    uint64_t sample_idx
+) noexcept {
+    if (!reader) return nullptr;
+    for (const auto &t : reader->tracks) {
+        if (sample_idx >= t.start_sample && sample_idx < t.end_sample) return &t;
+    }
+    return nullptr;
+}
 
 extern "C" {
 
@@ -1504,8 +1577,11 @@ ZLAF_API int zlaf_album_pack_files(
     uint32_t sample_rate = 0;
     uint16_t channels = 0;
     uint16_t bit_depth = 0;
+    size_t max_frame_bytes = 0;
     uint64_t total_samples = 0;
     uint64_t total_pcm_bytes = 0;
+    double total_audio_sec = 0.0;
+    bool is_heterogeneous = false;
     size_t total_chunks = 0;
 
     ArtworkDeduplicator art_dedup;
@@ -1528,6 +1604,15 @@ ZLAF_API int zlaf_album_pack_files(
             stage1_rc = rc;
             break;
         }
+        if (!is_valid_audio_format(loaded.sample_rate, loaded.channels, loaded.bit_depth)) {
+            stage1_err = "Invalid audio format for track " + std::to_string(ti + 1) +
+                         " ('" + zlaf::path_to_utf8(jobs[ti].audio_path) + "'): " +
+                         std::to_string(loaded.sample_rate) + " Hz, " +
+                         std::to_string(loaded.bit_depth) + "-bit, " +
+                         std::to_string(loaded.channels) + " ch";
+            stage1_rc = ZLAF_ERR_INVALID_ARG;
+            break;
+        }
         if (ti == 0) {
             sample_rate = loaded.sample_rate;
             channels = loaded.channels;
@@ -1536,13 +1621,15 @@ ZLAF_API int zlaf_album_pack_files(
                 album_meter_init = album_meter.init(sample_rate, channels);
             }
         } else if (loaded.sample_rate != sample_rate || loaded.channels != channels || loaded.bit_depth != bit_depth) {
-            stage1_err = "All tracks in an album container must share sample rate, channel count, and bit depth";
-            stage1_rc = ZLAF_ERR_INVALID_ARG;
-            break;
+            is_heterogeneous = true;
         }
 
-        const size_t fb = static_cast<size_t>(channels) * (bit_depth / 8);
+        const size_t fb = static_cast<size_t>(loaded.channels) * (loaded.bit_depth / 8);
+        max_frame_bytes = std::max(max_frame_bytes, fb);
         const uint64_t track_frames = (fb > 0) ? (loaded.pcm.size() / fb) : 0;
+        loaded.meta.sample_rate = loaded.sample_rate;
+        loaded.meta.channels = loaded.channels;
+        loaded.meta.bit_depth = loaded.bit_depth;
         {
             zlaf_encode_progress_event_t ev{};
             ev.phase = ZLAF_PHASE_PROBE;
@@ -1561,8 +1648,8 @@ ZLAF_API int zlaf_album_pack_files(
 
         if (opts.compute_replaygain && album_meter_init) {
             zlaf::r128::Meter tm;
-            if (tm.init(sample_rate, channels)) {
-                tm.feed_pcm(loaded.pcm.data(), static_cast<size_t>(track_frames), bit_depth);
+            if (tm.init(loaded.sample_rate, loaded.channels)) {
+                tm.feed_pcm(loaded.pcm.data(), static_cast<size_t>(track_frames), loaded.bit_depth);
                 const auto tr = tm.finalize();
                 loaded.meta.has_replaygain_track_db = 1;
                 loaded.meta.replaygain_track_db = tr.gain_db;
@@ -1586,6 +1673,7 @@ ZLAF_API int zlaf_album_pack_files(
         out_tracks.push_back(loaded.meta);
         total_samples += track_frames;
         total_pcm_bytes += loaded.pcm.size();
+        total_audio_sec += static_cast<double>(track_frames) / static_cast<double>(loaded.sample_rate);
         total_chunks += static_cast<size_t>((track_frames + chunk_frames - 1) / chunk_frames);
         loaded_tracks.push_back(std::move(loaded));
     }
@@ -1619,7 +1707,9 @@ ZLAF_API int zlaf_album_pack_files(
     }
 
     // Stage 3: Configure ZCK v6 parallel pipeline
-    const size_t frame_bytes = static_cast<size_t>(channels) * (bit_depth / 8);
+    const size_t frame_bytes = (max_frame_bytes > 0)
+        ? max_frame_bytes
+        : (static_cast<size_t>(channels) * (bit_depth / 8));
     {
         zlaf_encode_progress_event_t ev{};
         ev.phase = ZLAF_PHASE_CONFIG;
@@ -1637,6 +1727,7 @@ ZLAF_API int zlaf_album_pack_files(
     struct WorkItem {
         size_t seq_idx = 0;
         uint32_t frames = 0;
+        uint32_t sample_rate = 0;
         uint8_t channels = 0;
         uint8_t bit_depth = 0;
         std::vector<uint8_t> pcm;
@@ -1660,6 +1751,8 @@ ZLAF_API int zlaf_album_pack_files(
     std::atomic<int> err_code{ZLAF_OK};
     std::atomic<int> active_workers{workers};
     std::atomic<uint64_t> pcm_bytes_encoded{0};
+    std::atomic<uint64_t> pcm_frames_encoded{0};
+    std::atomic<uint64_t> audio_us_encoded{0};
     std::atomic<uint64_t> comp_bytes_encoded{0};
     std::atomic<size_t> chunks_encoded{0};
 
@@ -1755,7 +1848,13 @@ ZLAF_API int zlaf_album_pack_files(
                 }
                 o_cv.notify_one();
 
+                const uint64_t item_audio_us = item.sample_rate > 0
+                    ? static_cast<uint64_t>(std::llround(
+                        static_cast<double>(item.frames) * 1e6 / static_cast<double>(item.sample_rate)))
+                    : 0;
                 pcm_bytes_encoded.fetch_add(item_pcm_len, std::memory_order_relaxed);
+                pcm_frames_encoded.fetch_add(item.frames, std::memory_order_relaxed);
+                audio_us_encoded.fetch_add(item_audio_us, std::memory_order_relaxed);
                 comp_bytes_encoded.fetch_add(item_comp_len, std::memory_order_relaxed);
                 chunks_encoded.fetch_add(1, std::memory_order_relaxed);
 
@@ -1765,6 +1864,8 @@ ZLAF_API int zlaf_album_pack_files(
                     if (now - last_stream_emit >= std::chrono::milliseconds(60)) {
                         last_stream_emit = now;
                         const uint64_t p_done = pcm_bytes_encoded.load(std::memory_order_relaxed);
+                        const uint64_t f_done = pcm_frames_encoded.load(std::memory_order_relaxed);
+                        const uint64_t a_us = audio_us_encoded.load(std::memory_order_relaxed);
                         const uint64_t b_done = comp_bytes_encoded.load(std::memory_order_relaxed);
                         const size_t c_done = chunks_encoded.load(std::memory_order_relaxed);
                         const float frac = total_chunks > 0
@@ -1777,13 +1878,12 @@ ZLAF_API int zlaf_album_pack_files(
                         ev.worker_threads = workers;
                         ev.pcm_bytes_read = p_done;
                         ev.compressed_bytes_written = b_done;
-                        ev.pcm_frames_done = frame_bytes > 0 ? (p_done / frame_bytes) : 0;
+                        ev.pcm_frames_done = f_done;
                         ev.compression_ratio = p_done > 0
                             ? static_cast<double>(b_done) / static_cast<double>(p_done) : 0.0;
                         const double secs = std::max(1e-6, static_cast<double>(elapsed_ms()) / 1000.0);
                         ev.throughput_mb_s = (static_cast<double>(p_done) / (1024.0 * 1024.0)) / secs;
-                        const double audio_sec = sample_rate > 0
-                            ? static_cast<double>(ev.pcm_frames_done) / static_cast<double>(sample_rate) : 0.0;
+                        const double audio_sec = static_cast<double>(a_us) / 1e6;
                         ev.realtime_x = audio_sec > 0.0 ? (audio_sec / secs) : 0.0;
                         ev.bitrate_kbps = audio_sec > 0.0
                             ? (static_cast<double>(b_done) * 8.0 / 1000.0) / audio_sec : 0.0;
@@ -1812,17 +1912,19 @@ ZLAF_API int zlaf_album_pack_files(
             err_code.compare_exchange_strong(expected, ZLAF_ERR_CANCELLED);
             break;
         }
-        const uint64_t track_frames = (frame_bytes > 0) ? (loaded.pcm.size() / frame_bytes) : 0;
+        const size_t t_fb = static_cast<size_t>(loaded.channels) * (loaded.bit_depth / 8);
+        const uint64_t track_frames = (t_fb > 0) ? (loaded.pcm.size() / t_fb) : 0;
         uint64_t offset = 0;
         while (offset < track_frames) {
             const uint32_t take = static_cast<uint32_t>(std::min<uint64_t>(chunk_frames, track_frames - offset));
             WorkItem wi;
             wi.seq_idx = chunk_seq++;
             wi.frames = take;
-            wi.channels = static_cast<uint8_t>(channels);
-            wi.bit_depth = static_cast<uint8_t>(bit_depth);
-            const size_t b0 = static_cast<size_t>(offset) * frame_bytes;
-            const size_t bl = static_cast<size_t>(take) * frame_bytes;
+            wi.sample_rate = loaded.sample_rate;
+            wi.channels = static_cast<uint8_t>(loaded.channels);
+            wi.bit_depth = static_cast<uint8_t>(loaded.bit_depth);
+            const size_t b0 = static_cast<size_t>(offset) * t_fb;
+            const size_t bl = static_cast<size_t>(take) * t_fb;
             wi.pcm.assign(loaded.pcm.data() + b0, loaded.pcm.data() + b0 + bl);
             offset += take;
 
@@ -1867,11 +1969,9 @@ ZLAF_API int zlaf_album_pack_files(
             ? static_cast<double>(rel_offset) / static_cast<double>(total_pcm_bytes) : 0.0;
         const double secs = std::max(1e-6, static_cast<double>(elapsed_ms()) / 1000.0);
         ev.throughput_mb_s = (static_cast<double>(total_pcm_bytes) / (1024.0 * 1024.0)) / secs;
-        const double audio_sec = sample_rate > 0
-            ? static_cast<double>(total_samples) / static_cast<double>(sample_rate) : 0.0;
-        ev.realtime_x = audio_sec > 0.0 ? (audio_sec / secs) : 0.0;
-        ev.bitrate_kbps = audio_sec > 0.0
-            ? (static_cast<double>(rel_offset) * 8.0 / 1000.0) / audio_sec : 0.0;
+        ev.realtime_x = total_audio_sec > 0.0 ? (total_audio_sec / secs) : 0.0;
+        ev.bitrate_kbps = total_audio_sec > 0.0
+            ? (static_cast<double>(rel_offset) * 8.0 / 1000.0) / total_audio_sec : 0.0;
         copy_cstr(ev.container_version, sizeof(ev.container_version), "V6");
         copy_cstr(ev.message, sizeof(ev.message),
                   "Stage 3/6 Encoded " + std::to_string(chunk_table.size()) + "/" +
@@ -1904,7 +2004,9 @@ ZLAF_API int zlaf_album_pack_files(
 
     const bool is_album = (out_tracks.size() > 1);
     const uint16_t flags = static_cast<uint16_t>(
-        ZLAF_V6_FLAG_CHUNK_ALIGNED_TRACKS | (is_album ? ZLAF_V6_FLAG_ALBUM_CONTAINER : 0u));
+        ZLAF_V6_FLAG_CHUNK_ALIGNED_TRACKS |
+        (is_album ? ZLAF_V6_FLAG_ALBUM_CONTAINER : 0u) |
+        (is_heterogeneous ? ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS : 0u));
 
     const auto manifest_val = build_manifest_json(
         is_album,
@@ -1936,11 +2038,9 @@ ZLAF_API int zlaf_album_pack_files(
             ? static_cast<double>(rel_offset) / static_cast<double>(total_pcm_bytes) : 0.0;
         const double secs = std::max(1e-6, static_cast<double>(elapsed_ms()) / 1000.0);
         ev.throughput_mb_s = (static_cast<double>(total_pcm_bytes) / (1024.0 * 1024.0)) / secs;
-        const double audio_sec = sample_rate > 0
-            ? static_cast<double>(total_samples) / static_cast<double>(sample_rate) : 0.0;
-        ev.realtime_x = audio_sec > 0.0 ? (audio_sec / secs) : 0.0;
-        ev.bitrate_kbps = audio_sec > 0.0
-            ? (static_cast<double>(rel_offset) * 8.0 / 1000.0) / audio_sec : 0.0;
+        ev.realtime_x = total_audio_sec > 0.0 ? (total_audio_sec / secs) : 0.0;
+        ev.bitrate_kbps = total_audio_sec > 0.0
+            ? (static_cast<double>(rel_offset) * 8.0 / 1000.0) / total_audio_sec : 0.0;
         copy_cstr(ev.container_version, sizeof(ev.container_version), "V6");
         copy_cstr(ev.message, sizeof(ev.message), "Stage 6/6 Published 7ZLAF v6 container");
         emit_pack(ev);
@@ -1970,6 +2070,7 @@ ZLAF_API int zlaf_album_merge_fast(
     uint64_t rel_offset = 0;
     uint32_t chunk_seq = 0;
     bool has_v5_frames = false;
+    bool is_heterogeneous = false;
 
     std::vector<std::vector<uint8_t>> all_chunks;
     std::vector<ChunkTableEntry> chunk_table;
@@ -2010,13 +2111,14 @@ ZLAF_API int zlaf_album_merge_fast(
             root.find("audio")->find("sample_rate")->as_uint64(sr);
             root.find("audio")->find("channels")->as_uint64(ch);
             root.find("audio")->find("bit_depth")->as_uint64(bd);
+            if (!is_valid_audio_format(static_cast<uint32_t>(sr), static_cast<uint16_t>(ch), static_cast<uint16_t>(bd))) {
+                copy_cstr(err_out, err_cap, "Invalid audio format in merged v6 input");
+                return ZLAF_ERR_INVALID_ARG;
+            }
             if (sample_rate == 0) {
                 sample_rate = static_cast<uint32_t>(sr);
                 channels = static_cast<uint16_t>(ch);
                 bit_depth = static_cast<uint16_t>(bd);
-            } else if (sample_rate != sr || channels != ch || bit_depth != bd) {
-                copy_cstr(err_out, err_cap, "Audio format mismatch between merged inputs");
-                return ZLAF_ERR_INVALID_ARG;
             }
 
             std::vector<zlaf_album_track_info_t> in_tracks;
@@ -2049,6 +2151,19 @@ ZLAF_API int zlaf_album_merge_fast(
             }
 
             for (auto t : in_tracks) {
+                uint32_t tsr = 0;
+                uint16_t tch = 0, tbd = 0;
+                resolve_track_format(t, static_cast<uint32_t>(sr), static_cast<uint16_t>(ch), static_cast<uint16_t>(bd), tsr, tch, tbd);
+                if (!is_valid_audio_format(tsr, tch, tbd)) {
+                    copy_cstr(err_out, err_cap, "Invalid per-track audio format in merged v6 input");
+                    return ZLAF_ERR_INVALID_ARG;
+                }
+                t.sample_rate = tsr;
+                t.channels = tch;
+                t.bit_depth = tbd;
+                if (tsr != sample_rate || tch != channels || tbd != bit_depth) {
+                    is_heterogeneous = true;
+                }
                 const uint64_t dur = t.end_sample - t.start_sample;
                 t.index = static_cast<uint32_t>(out_tracks.size() + 1);
                 t.start_sample = total_samples;
@@ -2070,18 +2185,24 @@ ZLAF_API int zlaf_album_merge_fast(
                 return prc;
             }
             const uint16_t bd = static_cast<uint16_t>(pi.sample_width * 8);
+            if (!is_valid_audio_format(pi.sample_rate, pi.channels, bd)) {
+                zlaf_free_probe_info(&pi);
+                copy_cstr(err_out, err_cap, "Invalid audio format in merged v5 input");
+                return ZLAF_ERR_INVALID_ARG;
+            }
             if (sample_rate == 0) {
                 sample_rate = pi.sample_rate;
                 channels = pi.channels;
                 bit_depth = bd;
             } else if (sample_rate != pi.sample_rate || channels != pi.channels || bit_depth != bd) {
-                zlaf_free_probe_info(&pi);
-                copy_cstr(err_out, err_cap, "Audio format mismatch between merged v5/v6 inputs");
-                return ZLAF_ERR_INVALID_ARG;
+                is_heterogeneous = true;
             }
 
             zlaf_album_track_info_t t{};
             t.index = static_cast<uint32_t>(out_tracks.size() + 1);
+            t.sample_rate = pi.sample_rate;
+            t.channels = pi.channels;
+            t.bit_depth = bd;
             copy_cstr(t.title, sizeof(t.title), zlaf::path_to_utf8(in_path.stem()));
             if (pi.tags_json && pi.tags_json_len > 0) {
                 zlaf::TagMap tm;
@@ -2127,7 +2248,8 @@ ZLAF_API int zlaf_album_merge_fast(
     const uint16_t flags = static_cast<uint16_t>(
         ZLAF_V6_FLAG_CHUNK_ALIGNED_TRACKS |
         (is_album ? ZLAF_V6_FLAG_ALBUM_CONTAINER : 0u) |
-        (has_v5_frames ? ZLAF_V6_FLAG_V5_TRACK_FRAMES : 0u));
+        (has_v5_frames ? ZLAF_V6_FLAG_V5_TRACK_FRAMES : 0u) |
+        (is_heterogeneous ? ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS : 0u));
 
     const auto manifest_val = build_manifest_json(
         is_album, "fast-merge", sample_rate, channels, bit_depth, total_samples,
@@ -2265,9 +2387,14 @@ ZLAF_API int zlaf_album_unpack_fast(
                 }
             }
         }
+        uint32_t tsr = 0;
+        uint16_t tch = 0, tbd = 0;
+        resolve_track_format(ot, static_cast<uint32_t>(sr), static_cast<uint16_t>(ch), static_cast<uint16_t>(bd), tsr, tch, tbd);
+        ot.sample_rate = tsr;
+        ot.channels = tch;
+        ot.bit_depth = tbd;
         const auto mval = build_manifest_json(
-            false, "fast-unpack", static_cast<uint32_t>(sr), static_cast<uint16_t>(ch),
-            static_cast<uint16_t>(bd), dur, am, ad.blobs(), {ot});
+            false, "fast-unpack", tsr, tch, tbd, dur, am, ad.blobs(), {ot});
         const std::string ms = zlaf::json::serialize(mval, true);
         std::string werr;
         rc = write_v6_container_file(
@@ -2306,8 +2433,6 @@ ZLAF_API int zlaf_album_export_wav(
     rc = zlaf_album_open(utf8_in_album_path, &reader, err_out, err_cap);
     if (rc != ZLAF_OK) { std::free(tracks); return rc; }
 
-    const uint16_t sw = reader->bit_depth / 8;
-    const size_t fb = static_cast<size_t>(reader->channels) * sw;
     const std::filesystem::path out_base = zlaf::path_from_utf8(utf8_out_path_or_dir);
     std::error_code ec;
 
@@ -2316,6 +2441,11 @@ ZLAF_API int zlaf_album_export_wav(
         for (uint32_t i = 0; i < tcnt; ++i) {
             if (opts.cancel_flag && *opts.cancel_flag) { rc = ZLAF_ERR_CANCELLED; break; }
             const auto &t = tracks[i];
+            uint32_t tsr = 0;
+            uint16_t tch = 0, tbd = 0;
+            resolve_track_format(t, reader->sample_rate, reader->channels, reader->bit_depth, tsr, tch, tbd);
+            const uint16_t tsw = tbd / 8;
+            const size_t tfb = static_cast<size_t>(tch) * tsw;
             const uint64_t dur = t.end_sample - t.start_sample;
             char safe_title[256]{};
             zlaf_sanitize_path_component(t.title[0] ? t.title : "Track", safe_title, sizeof(safe_title));
@@ -2323,15 +2453,46 @@ ZLAF_API int zlaf_album_export_wav(
             std::snprintf(fname, sizeof(fname), "%02u - %s.wav", t.index, safe_title[0] ? safe_title : "Track");
             const auto dst = out_base / zlaf::path_from_utf8(fname);
 
-            std::vector<uint8_t> pcm(static_cast<size_t>(dur) * fb);
+            std::vector<uint8_t> pcm(static_cast<size_t>(dur) * tfb);
             zlaf_album_reader_seek(reader, t.start_sample);
-            uint32_t got = 0;
-            rc = zlaf_album_reader_read(reader, pcm.data(), static_cast<uint32_t>(dur), &got);
+            uint64_t off = 0;
+            while (off < dur) {
+                if (opts.cancel_flag && *opts.cancel_flag) { rc = ZLAF_ERR_CANCELLED; break; }
+                const uint32_t ask = static_cast<uint32_t>(std::min<uint64_t>(65536, dur - off));
+                uint32_t got = 0;
+                rc = zlaf_album_reader_read(reader, pcm.data() + off * tfb, ask, &got);
+                if (rc != ZLAF_OK) break;
+                if (got == 0) break;
+                off += got;
+            }
             if (rc != ZLAF_OK) break;
-            rc = zlaf::write_riff_wav_pcm(dst, reader->channels, sw, reader->sample_rate, pcm.data(), static_cast<size_t>(got) * fb, opts.force_rf64 != 0);
+            rc = zlaf::write_riff_wav_pcm(dst, tch, tsw, tsr, pcm.data(), static_cast<size_t>(off) * tfb, opts.force_rf64 != 0);
             if (rc != ZLAF_OK) break;
         }
     } else {
+        for (uint32_t i = 0; i < tcnt; ++i) {
+            const auto &t = tracks[i];
+            uint32_t tsr = 0;
+            uint16_t tch = 0, tbd = 0;
+            resolve_track_format(t, reader->sample_rate, reader->channels, reader->bit_depth, tsr, tch, tbd);
+            if (tsr != reader->sample_rate || tch != reader->channels || tbd != reader->bit_depth) {
+                char msg[320];
+                std::snprintf(
+                    msg, sizeof(msg),
+                    "Cannot export heterogeneous-track container as a single monolithic WAV/CUE: "
+                    "track %u (%s) is %u Hz / %u-bit / %u ch (container default is %u Hz / %u-bit / %u ch). "
+                    "Use split-track WAV export (--split) to preserve each track losslessly.",
+                    t.index, t.title[0] ? t.title : "Track",
+                    tsr, tbd, tch,
+                    reader->sample_rate, reader->bit_depth, reader->channels);
+                copy_cstr(err_out, err_cap, msg);
+                zlaf_album_close(reader);
+                std::free(tracks);
+                return ZLAF_ERR_INVALID_ARG;
+            }
+        }
+        const uint16_t sw = reader->bit_depth / 8;
+        const size_t fb = static_cast<size_t>(reader->channels) * sw;
         const uint64_t total_bytes = reader->total_samples * fb;
         uint8_t hdr_buf[80]{};
         size_t hdr_len = 0;
@@ -2559,6 +2720,12 @@ ZLAF_API int zlaf_album_edit_inplace(
         aoff += a.byte_length;
     }
 
+    if (has_heterogeneous_tracks(tracks, static_cast<uint32_t>(sr), static_cast<uint16_t>(ch), static_cast<uint16_t>(bd))) {
+        hdr.flags |= ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS;
+    } else {
+        hdr.flags &= static_cast<uint16_t>(~ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS);
+    }
+
     const auto new_manifest = build_manifest_json(
         is_album, profile, static_cast<uint32_t>(sr), static_cast<uint16_t>(ch),
         static_cast<uint16_t>(bd), ts, am, arts, tracks);
@@ -2586,17 +2753,32 @@ ZLAF_API int zlaf_album_rg_tag_inplace(
     rc = zlaf_album_open(utf8_path, &reader, err_out, err_cap);
     if (rc != ZLAF_OK) { std::free(tracks); return rc; }
 
+    uint32_t init_sr = reader->sample_rate;
+    uint16_t init_ch = reader->channels;
+    if (tcnt > 0) {
+        uint16_t init_bd = reader->bit_depth;
+        resolve_track_format(tracks[0], reader->sample_rate, reader->channels, reader->bit_depth, init_sr, init_ch, init_bd);
+    }
     zlaf::r128::Meter album_meter;
-    album_meter.init(reader->sample_rate, reader->channels);
-    const uint16_t sw = reader->bit_depth / 8;
-    const size_t fb = static_cast<size_t>(reader->channels) * sw;
-    std::vector<uint8_t> chunk_buf(65536 * fb);
+    album_meter.init(init_sr, init_ch);
+
+    size_t max_fb = static_cast<size_t>(reader->channels) * (reader->bit_depth / 8);
+    for (uint32_t i = 0; i < tcnt; ++i) {
+        uint32_t tsr = 0;
+        uint16_t tch = 0, tbd = 0;
+        resolve_track_format(tracks[i], reader->sample_rate, reader->channels, reader->bit_depth, tsr, tch, tbd);
+        max_fb = std::max(max_fb, static_cast<size_t>(tch) * (tbd / 8));
+    }
+    std::vector<uint8_t> chunk_buf(65536 * std::max<size_t>(1, max_fb));
 
     std::vector<zlaf_album_track_info_t> updated_tracks(tracks, tracks + tcnt);
     for (uint32_t i = 0; i < tcnt; ++i) {
         auto &t = updated_tracks[i];
+        uint32_t tsr = 0;
+        uint16_t tch = 0, tbd = 0;
+        resolve_track_format(t, reader->sample_rate, reader->channels, reader->bit_depth, tsr, tch, tbd);
         zlaf::r128::Meter tm;
-        tm.init(reader->sample_rate, reader->channels);
+        tm.init(tsr, tch);
         zlaf_album_reader_seek(reader, t.start_sample);
         uint64_t rem = t.end_sample - t.start_sample;
         while (rem > 0) {
@@ -2604,7 +2786,7 @@ ZLAF_API int zlaf_album_rg_tag_inplace(
             uint32_t got = 0;
             rc = zlaf_album_reader_read(reader, chunk_buf.data(), ask, &got);
             if (rc != ZLAF_OK || got == 0) break;
-            tm.feed_pcm(chunk_buf.data(), got, reader->bit_depth);
+            tm.feed_pcm(chunk_buf.data(), got, tbd);
             rem -= got;
         }
         const auto tr = tm.finalize();
@@ -2718,6 +2900,9 @@ ZLAF_API int zlaf_album_open(
     r->bit_depth = static_cast<uint16_t>(bd);
     r->total_samples = ts;
 
+    std::vector<zlaf_album_artwork_info_t> unused_arts;
+    populate_tracks_and_art_from_json(root, r->tracks, unused_arts, r->sample_rate, r->channels, r->bit_depth);
+
     r->chunk_start_samples.resize(r->table.size());
     uint64_t acc = 0;
     for (size_t i = 0; i < r->table.size(); ++i) {
@@ -2738,6 +2923,27 @@ ZLAF_API int zlaf_album_reader_seek(zlaf_album_reader_t *reader, uint64_t sample
     return ZLAF_OK;
 }
 
+ZLAF_API int zlaf_album_reader_current_format(
+    const zlaf_album_reader_t *reader,
+    uint32_t *out_sample_rate,
+    uint16_t *out_channels,
+    uint16_t *out_bit_depth
+) {
+    if (!reader) return ZLAF_ERR_INVALID_ARG;
+    uint32_t sr = reader->sample_rate;
+    uint16_t ch = reader->channels;
+    uint16_t bd = reader->bit_depth;
+    if (const auto *t = find_track_for_sample(reader, reader->cur_sample)) {
+        resolve_track_format(*t, sr, ch, bd, sr, ch, bd);
+    } else if (!reader->tracks.empty() && reader->cur_sample >= reader->total_samples) {
+        resolve_track_format(reader->tracks.back(), sr, ch, bd, sr, ch, bd);
+    }
+    if (out_sample_rate) *out_sample_rate = sr;
+    if (out_channels) *out_channels = ch;
+    if (out_bit_depth) *out_bit_depth = bd;
+    return ZLAF_OK;
+}
+
 ZLAF_API int zlaf_album_reader_read(
     zlaf_album_reader_t *reader,
     uint8_t *out_pcm,
@@ -2748,10 +2954,29 @@ ZLAF_API int zlaf_album_reader_read(
     *out_frames_read = 0;
     if (max_frames == 0 || reader->cur_sample >= reader->total_samples) return ZLAF_OK;
 
-    const size_t fb = static_cast<size_t>(reader->channels) * (reader->bit_depth / 8);
+    uint32_t cur_sr = 0;
+    uint16_t cur_ch = 0, cur_bd = 0;
+    size_t cur_fb = 0;
     uint32_t done = 0;
 
     while (done < max_frames && reader->cur_sample < reader->total_samples) {
+        const auto *trk = find_track_for_sample(reader, reader->cur_sample);
+        uint32_t trk_sr = reader->sample_rate;
+        uint16_t trk_ch = reader->channels;
+        uint16_t trk_bd = reader->bit_depth;
+        if (trk) {
+            resolve_track_format(*trk, reader->sample_rate, reader->channels, reader->bit_depth, trk_sr, trk_ch, trk_bd);
+        }
+        if (done > 0 && (trk_sr != cur_sr || trk_ch != cur_ch || trk_bd != cur_bd)) {
+            break; // Never mix two track formats/frame strides in one read call
+        }
+        if (done == 0) {
+            cur_sr = trk_sr;
+            cur_ch = trk_ch;
+            cur_bd = trk_bd;
+            cur_fb = static_cast<size_t>(cur_ch) * (cur_bd / 8);
+        }
+
         // Locate chunk containing reader->cur_sample
         auto it = std::upper_bound(reader->chunk_start_samples.begin(), reader->chunk_start_samples.end(), reader->cur_sample);
         if (it == reader->chunk_start_samples.begin()) break;
@@ -2769,7 +2994,7 @@ ZLAF_API int zlaf_album_reader_read(
                 return ZLAF_ERR_VERIFY_FAILED;
             }
             uint32_t df = 0;
-            int rc = decode_any_chunk_bytes(cbuf.data(), cbuf.size(), reader->channels, reader->bit_depth, reader->cached_pcm, df, nullptr);
+            int rc = decode_any_chunk_bytes(cbuf.data(), cbuf.size(), trk_ch, trk_bd, reader->cached_pcm, df, nullptr);
             if (rc != ZLAF_OK) return rc;
             reader->cached_chunk_idx = static_cast<int64_t>(ci);
             reader->cached_chunk_start = reader->chunk_start_samples[ci];
@@ -2778,11 +3003,14 @@ ZLAF_API int zlaf_album_reader_read(
 
         const uint64_t in_chunk_off = reader->cur_sample - reader->cached_chunk_start;
         if (in_chunk_off >= reader->cached_chunk_frames) break;
-        const uint32_t avail = static_cast<uint32_t>(reader->cached_chunk_frames - in_chunk_off);
+        uint32_t avail = static_cast<uint32_t>(reader->cached_chunk_frames - in_chunk_off);
+        if (trk && trk->end_sample > reader->cur_sample) {
+            avail = std::min(avail, static_cast<uint32_t>(std::min<uint64_t>(avail, trk->end_sample - reader->cur_sample)));
+        }
         const uint32_t take = std::min(avail, max_frames - done);
-        std::memcpy(out_pcm + static_cast<size_t>(done) * fb,
-                    reader->cached_pcm.data() + static_cast<size_t>(in_chunk_off) * fb,
-                    static_cast<size_t>(take) * fb);
+        std::memcpy(out_pcm + static_cast<size_t>(done) * cur_fb,
+                    reader->cached_pcm.data() + static_cast<size_t>(in_chunk_off) * cur_fb,
+                    static_cast<size_t>(take) * cur_fb);
         done += take;
         reader->cur_sample += take;
     }
@@ -2825,9 +3053,12 @@ ZLAF_API int zlaf_album_decode_track_to_pcm(
     rc = zlaf_album_open(utf8_path, &reader, err_out, err_cap);
     if (rc != ZLAF_OK) return rc;
 
+    uint32_t tsr = 0;
+    uint16_t tch = 0, tbd = 0;
+    resolve_track_format(t, reader->sample_rate, reader->channels, reader->bit_depth, tsr, tch, tbd);
     const uint64_t dur = t.end_sample - t.start_sample;
-    const uint16_t sw = reader->bit_depth / 8;
-    const size_t fb = static_cast<size_t>(reader->channels) * sw;
+    const uint16_t sw = tbd / 8;
+    const size_t fb = static_cast<size_t>(tch) * sw;
     const uint64_t total_bytes = dur * fb;
     rc = zlaf_decoder_check_ram_budget(total_bytes);
     if (rc != ZLAF_OK) {
@@ -2861,11 +3092,11 @@ ZLAF_API int zlaf_album_decode_track_to_pcm(
     out_decoded->pcm_data = buf;
     out_decoded->pcm_len = static_cast<size_t>(off) * fb;
     out_decoded->info.version = 6;
-    out_decoded->info.channels = reader->channels;
+    out_decoded->info.channels = tch;
     out_decoded->info.sample_width = sw;
-    out_decoded->info.sample_rate = reader->sample_rate;
+    out_decoded->info.sample_rate = tsr;
     out_decoded->info.num_frames = off;
-    out_decoded->info.duration_sec = static_cast<double>(off) / static_cast<double>(reader->sample_rate);
+    out_decoded->info.duration_sec = tsr > 0 ? (static_cast<double>(off) / static_cast<double>(tsr)) : 0.0;
     copy_cstr(out_decoded->info.encoder_generation, sizeof(out_decoded->info.encoder_generation), "V6");
     copy_cstr(out_decoded->info.mode_label, sizeof(out_decoded->info.mode_label), "7ZLAF v6 Container");
 

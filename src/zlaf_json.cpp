@@ -646,7 +646,8 @@ bool validate_album_manifest(const Value &root, std::string &err_out) noexcept {
         static const std::set<std::string_view> kTrackKeys = {
             "index", "title", "artist", "isrc", "start_sample", "end_sample",
             "pregap_samples", "first_chunk_index", "chunk_sample_offset",
-            "art_id", "replaygain_track_db", "replaygain_track_peak"
+            "art_id", "replaygain_track_db", "replaygain_track_peak",
+            "sample_rate", "channels", "bit_depth"
         };
         for (const auto &t : v_tracks->array_val) {
             if (!t.is_object()) {
@@ -690,6 +691,15 @@ bool validate_album_manifest(const Value &root, std::string &err_out) noexcept {
             }
             if (!check_nullable_number(t.find("replaygain_track_db"), "tracks[].replaygain_track_db", err_out)) return false;
             if (!check_nullable_number(t.find("replaygain_track_peak"), "tracks[].replaygain_track_peak", err_out)) return false;
+            if (!check_nullable_uint(t.find("sample_rate"), 1, 768000, "tracks[].sample_rate", err_out)) return false;
+            if (!check_nullable_uint(t.find("channels"), 1, 8, "tracks[].channels", err_out)) return false;
+            if (const Value *v_tbd = t.find("bit_depth"); v_tbd && !v_tbd->is_null()) {
+                uint64_t tbd = 0;
+                if (!v_tbd->as_uint64(tbd, 8, 32) || (tbd != 8 && tbd != 16 && tbd != 24 && tbd != 32)) {
+                    err_out = "tracks[].bit_depth must be 8, 16, 24, or 32";
+                    return false;
+                }
+            }
         }
 
         return true;

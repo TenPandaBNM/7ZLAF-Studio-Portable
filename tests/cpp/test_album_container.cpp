@@ -1,6 +1,7 @@
 #include "zlaf/zlaf_album.h"
 #include "zlaf/zlaf_core.h"
 
+#include "sha256.hpp"
 #include "wav_io.hpp"
 #include "zlaf_json.hpp"
 #include "zlaf_v6_chunk.hpp"
@@ -215,6 +216,18 @@ void test_json_schema() {
     CHECK(parse(R"({"schema_version":2,"container_mode":"single","encoder":{"name":"t","version":"1"},"audio":{"sample_rate":44100,"channels":2,"bit_depth":16,"total_samples":1},"artwork_blobs":[],"tracks":[{"index":1,"start_sample":0,"end_sample":1,"first_chunk_index":0,"chunk_sample_offset":0}]})", bad, err), "Parse schema_version 2");
     CHECK(!validate_album_manifest(bad, err), "Reject schema_version != 1");
 
+    // Valid per-track format overrides
+    CHECK(parse(R"({"schema_version":1,"container_mode":"album","encoder":{"name":"t","version":"1"},"audio":{"sample_rate":44100,"channels":2,"bit_depth":24,"total_samples":20},"artwork_blobs":[],"tracks":[{"index":1,"start_sample":0,"end_sample":10,"first_chunk_index":0,"chunk_sample_offset":0},{"index":2,"start_sample":10,"end_sample":20,"first_chunk_index":1,"chunk_sample_offset":0,"sample_rate":96000,"channels":1,"bit_depth":16}]})", v, err), "Parse hetero manifest");
+    CHECK(validate_album_manifest(v, err), std::string("Valid hetero manifest: ") + err);
+
+    // Invalid per-track sample_rate / channels / bit_depth
+    CHECK(parse(R"({"schema_version":1,"container_mode":"album","encoder":{"name":"t","version":"1"},"audio":{"sample_rate":44100,"channels":2,"bit_depth":16,"total_samples":1},"artwork_blobs":[],"tracks":[{"index":1,"start_sample":0,"end_sample":1,"first_chunk_index":0,"chunk_sample_offset":0,"sample_rate":999999}]})", bad, err), "Parse bad track sr");
+    CHECK(!validate_album_manifest(bad, err), "Reject track sample_rate > 768000");
+    CHECK(parse(R"({"schema_version":1,"container_mode":"album","encoder":{"name":"t","version":"1"},"audio":{"sample_rate":44100,"channels":2,"bit_depth":16,"total_samples":1},"artwork_blobs":[],"tracks":[{"index":1,"start_sample":0,"end_sample":1,"first_chunk_index":0,"chunk_sample_offset":0,"channels":9}]})", bad, err), "Parse bad track ch");
+    CHECK(!validate_album_manifest(bad, err), "Reject track channels > 8");
+    CHECK(parse(R"({"schema_version":1,"container_mode":"album","encoder":{"name":"t","version":"1"},"audio":{"sample_rate":44100,"channels":2,"bit_depth":16,"total_samples":1},"artwork_blobs":[],"tracks":[{"index":1,"start_sample":0,"end_sample":1,"first_chunk_index":0,"chunk_sample_offset":0,"bit_depth":20}]})", bad, err), "Parse bad track bd");
+    CHECK(!validate_album_manifest(bad, err), "Reject track bit_depth not in {8,16,24,32}");
+
     // Trailing junk
     CHECK(!parse("{\"a\":1} junk", bad, err), "Reject trailing garbage");
 }
@@ -327,8 +340,20 @@ void test_pack_determinism_dedup_verify_edit(const std::filesystem::path &tmp) {
     zlaf_album_probe_t probe{};
     CHECK(zlaf_album_probe_file(out1.string().c_str(), &probe, err, sizeof(err)) == ZLAF_OK, "probe v6 album");
     CHECK(probe.is_album == 1 && probe.track_count == 3, "album has 3 tracks");
+    CHECK((probe.flags & ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS) == 0u, "uniform album must NOT set HETEROGENEOUS_TRACKS flag");
     CHECK(probe.artwork_count == 1, "artwork deduplicated from 3 -> 1 blob");
     CHECK(probe.album_meta.has_replaygain_album_db == 1, "album ReplayGain populated");
+    if (probe.manifest_json) {
+        zlaf::json::Value mval;
+        std::string jerr;
+        CHECK(zlaf::json::parse(std::string_view(probe.manifest_json, probe.manifest_json_len), mval, jerr), "parse uniform manifest");
+        if (const auto *vt = mval.find("tracks"); vt && vt->is_array()) {
+            for (const auto &to : vt->array_val) {
+                CHECK(!to.find("sample_rate") && !to.find("channels") && !to.find("bit_depth"),
+                      "uniform album omits per-track format keys in manifest JSON");
+            }
+        }
+    }
     zlaf_album_free_probe(&probe);
 
     // Decode virtual track 2 and compare exact PCM
@@ -718,6 +743,253 @@ void test_rfc9639_flac_synthetic(const std::filesystem::path &tmp) {
     zlaf_free_decoded_audio(&dec);
 }
 
+void test_heterogeneous_compilation(const std::filesystem::path &tmp) {
+    struct TrackSpec {
+        uint32_t sample_rate;
+        uint16_t channels;
+        uint16_t bit_depth;
+        uint32_t frames;
+        double freq;
+        double amp;
+        const char *title;
+        const char *filename;
+        std::vector<uint8_t> pcm;
+        std::string sha256;
+        std::filesystem::path wav_path;
+    };
+
+    TrackSpec specs[4] = {
+        {44100, 2, 24, 22050, 440.0, 0.50, "CD HiRes",   "m1.wav", {}, {}, {}},
+        {48000, 2, 24, 24000, 554.37, 0.45, "Studio 48", "m2.wav", {}, {}, {}},
+        {44100, 2, 16, 22050, 659.25, 0.40, "Red Book",  "m3.wav", {}, {}, {}},
+        {96000, 1, 24, 48000, 880.0, 0.35, "Mono 96k",   "m4.wav", {}, {}, {}},
+    };
+
+    auto png = make_test_png(24, 24, 15, 110, 210);
+    std::string path_strs[4];
+    const char *inputs[4]{};
+    zlaf_album_track_info_t overrides[4]{};
+
+    for (size_t i = 0; i < 4; ++i) {
+        specs[i].pcm = make_sine_pcm(
+            specs[i].sample_rate, specs[i].channels, specs[i].bit_depth,
+            specs[i].frames, specs[i].freq, specs[i].amp);
+        specs[i].sha256 = zlaf::Sha256::hex_of(specs[i].pcm.data(), specs[i].pcm.size());
+        specs[i].wav_path = tmp / specs[i].filename;
+        CHECK(zlaf::write_riff_wav_pcm(
+            specs[i].wav_path, specs[i].channels, specs[i].bit_depth / 8,
+            specs[i].sample_rate, specs[i].pcm.data(), specs[i].pcm.size()) == ZLAF_OK,
+            "write hetero source WAV");
+        zlaf_media_tags_t mt{};
+        mt.artwork_data = png.data();
+        mt.artwork_len = png.size();
+        zlaf_write_media_tags(specs[i].wav_path.string().c_str(), &mt, 0, 1, 0);
+
+        path_strs[i] = specs[i].wav_path.string();
+        inputs[i] = path_strs[i].c_str();
+        overrides[i].index = static_cast<uint32_t>(i + 1);
+        std::strcpy(overrides[i].title, specs[i].title);
+        std::strcpy(overrides[i].artist, "Various Artists");
+        // Leave sample_rate/channels/bit_depth = 0 to verify probed format usage
+    }
+
+    zlaf_album_metadata_t am{};
+    std::strcpy(am.album, "Mixed Format Compilation");
+    std::strcpy(am.album_artist, "Various Artists");
+
+    zlaf_album_pack_options_t po{};
+    po.chunk_frames = 8192;
+    po.worker_threads = 4;
+    po.compression_level = 5;
+    po.use_lms = 1;
+    po.use_xz = 1;
+    po.force_comp_flags = -1;
+    po.force_submode = -1;
+    po.compute_replaygain = 1;
+    po.overwrite = 1;
+
+    auto comp_path = tmp / "hetero_comp.7zlaf";
+    char err[512]{};
+    CHECK(zlaf_album_pack_files(inputs, 4, comp_path.string().c_str(), &am, overrides, &po, err, sizeof(err)) == ZLAF_OK,
+          std::string("pack 4-track heterogeneous compilation: ") + err);
+
+    // Probe flags & artwork deduplication
+    zlaf_album_probe_t probe{};
+    CHECK(zlaf_album_probe_file(comp_path.string().c_str(), &probe, err, sizeof(err)) == ZLAF_OK, "probe hetero comp");
+    CHECK(probe.is_album == 1 && probe.track_count == 4, "hetero comp has 4 tracks");
+    CHECK((probe.flags & ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS) != 0u, "HETEROGENEOUS_TRACKS flag set on mixed comp");
+    CHECK(probe.artwork_count == 1, "shared cover art deduped to 1 blob across mixed tracks");
+    CHECK(probe.sample_rate == 44100 && probe.channels == 2 && probe.bit_depth == 24, "container default = Track 1 format");
+    CHECK(probe.album_meta.has_replaygain_album_db == 1 && probe.album_meta.has_replaygain_album_peak == 1,
+          "album ReplayGain computed across mixed rates/channels");
+    zlaf_album_free_probe(&probe);
+
+    // Per-track metadata resolved accurately
+    zlaf_album_track_info_t *trks = nullptr;
+    uint32_t tcnt = 0;
+    CHECK(zlaf_album_get_tracks_file(comp_path.string().c_str(), &trks, &tcnt, nullptr, nullptr, nullptr, err, sizeof(err)) == ZLAF_OK,
+          "get tracks hetero comp");
+    CHECK(tcnt == 4 && trks != nullptr, "got 4 tracks");
+    for (size_t i = 0; i < 4 && i < tcnt; ++i) {
+        CHECK(trks[i].sample_rate == specs[i].sample_rate, "resolved track sample_rate matches");
+        CHECK(trks[i].channels == specs[i].channels, "resolved track channels matches");
+        CHECK(trks[i].bit_depth == specs[i].bit_depth, "resolved track bit_depth matches");
+        CHECK(trks[i].has_replaygain_track_db == 1 && trks[i].has_replaygain_track_peak == 1,
+              "per-track ReplayGain populated");
+    }
+    std::free(trks);
+
+    // Full verify PASS
+    zlaf_album_verify_report_t vr{};
+    CHECK(zlaf_album_verify_file(comp_path.string().c_str(), 0, nullptr, &vr) == ZLAF_OK && vr.ok == 1,
+          std::string("verify hetero comp: ") + vr.error_message);
+    CHECK(vr.tracks_checked == 4 && vr.chunks_checked > 0, "verify checked all 4 tracks & chunks");
+
+    // Per-track decode bit-exact PCM + SHA-256 match against all 4 masters
+    for (size_t i = 0; i < 4; ++i) {
+        zlaf_decoded_audio_t dec{};
+        CHECK(zlaf_album_decode_track_to_pcm(comp_path.string().c_str(), static_cast<uint32_t>(i + 1), 1, nullptr, &dec, err, sizeof(err)) == ZLAF_OK,
+              std::string("decode hetero track ") + std::to_string(i + 1) + ": " + err);
+        CHECK(dec.info.sample_rate == specs[i].sample_rate, "decoded sample_rate exact");
+        CHECK(dec.info.channels == specs[i].channels, "decoded channels exact");
+        CHECK(dec.info.sample_width * 8u == specs[i].bit_depth, "decoded bit_depth exact");
+        CHECK(dec.info.num_frames == specs[i].frames, "decoded frame count exact");
+        CHECK(dec.pcm_len == specs[i].pcm.size(), "decoded PCM byte length exact");
+        CHECK(std::memcmp(dec.pcm_data, specs[i].pcm.data(), specs[i].pcm.size()) == 0, "decoded PCM bit-exact");
+        CHECK(specs[i].sha256 == dec.pcm_sha256, "decoded PCM SHA-256 matches source master");
+        zlaf_free_decoded_audio(&dec);
+    }
+
+    // Streaming reader never mixes frame strides across track boundaries
+    {
+        zlaf_album_reader_t *reader = nullptr;
+        CHECK(zlaf_album_open(comp_path.string().c_str(), &reader, err, sizeof(err)) == ZLAF_OK, "open hetero reader");
+        zlaf_album_reader_seek(reader, 0);
+        std::vector<uint8_t> rbuf(131072 * 8); // comfortably larger than any single track
+        for (size_t i = 0; i < 4; ++i) {
+            uint32_t rsr = 0; uint16_t rch = 0, rbd = 0;
+            CHECK(zlaf_album_reader_current_format(reader, &rsr, &rch, &rbd) == ZLAF_OK, "query reader current format");
+            CHECK(rsr == specs[i].sample_rate && rch == specs[i].channels && rbd == specs[i].bit_depth,
+                  "reader current format matches track");
+            const size_t tfb = static_cast<size_t>(rch) * (rbd / 8u);
+            uint32_t got = 0;
+            // Deliberately request more frames than remain in this track to confirm boundary clamp
+            CHECK(zlaf_album_reader_read(reader, rbuf.data(), specs[i].frames + 5000u, &got) == ZLAF_OK,
+                  "stream read track");
+            CHECK(got == specs[i].frames, "reader clamped read at track format boundary");
+            CHECK(std::memcmp(rbuf.data(), specs[i].pcm.data(), specs[i].frames * tfb) == 0,
+                  "stream read PCM bit-exact");
+        }
+        zlaf_album_close(reader);
+    }
+
+    // Zero-reencode unpack round-trip
+    auto unpack_dir = tmp / "hetero_unpacked";
+    uint32_t unpacked = 0;
+    CHECK(zlaf_album_unpack_fast(comp_path.string().c_str(), unpack_dir.string().c_str(), nullptr, &unpacked, err, sizeof(err)) == ZLAF_OK,
+          std::string("unpack hetero fast: ") + err);
+    CHECK(unpacked == 4, "unpacked 4 standalone tracks");
+    std::string unpacked_paths[4];
+    const char *merge_inputs[4]{};
+    for (size_t i = 0; i < 4; ++i) {
+        char fname[128];
+        std::snprintf(fname, sizeof(fname), "%02zu - %s.7zlaf", i + 1, specs[i].title);
+        auto up = unpack_dir / fname;
+        unpacked_paths[i] = up.string();
+        merge_inputs[i] = unpacked_paths[i].c_str();
+
+        zlaf_album_probe_t up_probe{};
+        CHECK(zlaf_album_probe_file(up.string().c_str(), &up_probe, err, sizeof(err)) == ZLAF_OK, "probe unpacked track");
+        CHECK(up_probe.sample_rate == specs[i].sample_rate &&
+              up_probe.channels == specs[i].channels &&
+              up_probe.bit_depth == specs[i].bit_depth,
+              "unpacked track manifest preserves native format");
+        CHECK((up_probe.flags & ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS) == 0u,
+              "unpacked single-track container clears HETEROGENEOUS_TRACKS");
+        zlaf_album_free_probe(&up_probe);
+
+        zlaf_decoded_audio_t udec{};
+        CHECK(zlaf_album_decode_track_to_pcm(up.string().c_str(), static_cast<uint32_t>(i + 1), 1, nullptr, &udec, err, sizeof(err)) == ZLAF_OK,
+              "decode unpacked track");
+        CHECK(udec.pcm_len == specs[i].pcm.size() &&
+              std::memcmp(udec.pcm_data, specs[i].pcm.data(), specs[i].pcm.size()) == 0,
+              "unpacked track PCM bit-exact");
+        zlaf_free_decoded_audio(&udec);
+    }
+
+    // Mixed fast merge round-trip
+    auto remerged = tmp / "hetero_remerged.7zlaf";
+    CHECK(zlaf_album_merge_fast(merge_inputs, 4, remerged.string().c_str(), &am, 1, nullptr, err, sizeof(err)) == ZLAF_OK,
+          std::string("merge_fast mixed v6 inputs: ") + err);
+    zlaf_album_probe_t rprobe{};
+    CHECK(zlaf_album_probe_file(remerged.string().c_str(), &rprobe, err, sizeof(err)) == ZLAF_OK, "probe remerged hetero");
+    CHECK((rprobe.flags & ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS) != 0u, "remerged sets HETEROGENEOUS_TRACKS");
+    CHECK(rprobe.artwork_count == 1, "remerged deduped artwork");
+    zlaf_album_free_probe(&rprobe);
+    CHECK(zlaf_album_verify_file(remerged.string().c_str(), 0, nullptr, &vr) == ZLAF_OK && vr.ok == 1,
+          "verify remerged hetero passes");
+    for (size_t i = 0; i < 4; ++i) {
+        zlaf_decoded_audio_t dec{};
+        CHECK(zlaf_album_decode_track_to_pcm(remerged.string().c_str(), static_cast<uint32_t>(i + 1), 1, nullptr, &dec, err, sizeof(err)) == ZLAF_OK,
+              "decode remerged track");
+        CHECK(specs[i].sha256 == dec.pcm_sha256, "remerged track SHA-256 bit-exact");
+        zlaf_free_decoded_audio(&dec);
+    }
+
+    // Split-track WAV export round-trip
+    auto split_dir = tmp / "hetero_split_wav";
+    zlaf_album_export_options_t xo{};
+    xo.split_tracks = 1;
+    xo.overwrite = 1;
+    CHECK(zlaf_album_export_wav(comp_path.string().c_str(), split_dir.string().c_str(), &xo, err, sizeof(err)) == ZLAF_OK,
+          std::string("export split WAV hetero: ") + err);
+    for (size_t i = 0; i < 4; ++i) {
+        char fname[128];
+        std::snprintf(fname, sizeof(fname), "%02zu - %s.wav", i + 1, specs[i].title);
+        zlaf::WavPcmData w{};
+        CHECK(zlaf::read_riff_wav_pcm(split_dir / fname, w) == ZLAF_OK, "read exported split WAV");
+        CHECK(w.sample_rate == specs[i].sample_rate &&
+              w.channels == specs[i].channels &&
+              static_cast<uint16_t>(w.sample_width * 8u) == specs[i].bit_depth,
+              "exported split WAV format exact");
+        CHECK(w.pcm.size() == specs[i].pcm.size() &&
+              std::memcmp(w.pcm.data(), specs[i].pcm.data(), specs[i].pcm.size()) == 0,
+              "exported split WAV PCM bit-exact");
+    }
+
+    // Single monolithic WAV+CUE must fail cleanly with descriptive message
+    auto mono_wav = tmp / "hetero_mono.wav";
+    xo.split_tracks = 0;
+    xo.write_cue = 1;
+    err[0] = '\0';
+    int mono_rc = zlaf_album_export_wav(comp_path.string().c_str(), mono_wav.string().c_str(), &xo, err, sizeof(err));
+    CHECK(mono_rc == ZLAF_ERR_INVALID_ARG, "monolithic WAV export rejected on hetero comp");
+    std::string mono_err(err);
+    CHECK(mono_err.find("--split") != std::string::npos && mono_err.find("48000") != std::string::npos,
+          std::string("monolithic WAV error advises --split and names differing track format: ") + mono_err);
+
+    // Edit in-place preserves per-track formats & HETEROGENEOUS_TRACKS flag
+    zlaf_album_edit_options_t eo{};
+    zlaf_album_metadata_t new_am = am;
+    std::strcpy(new_am.album, "Edited Mixed Compilation");
+    eo.album_meta_override = &new_am;
+    eo.apply_album_meta = 1;
+    CHECK(zlaf_album_edit_inplace(comp_path.string().c_str(), &eo, err, sizeof(err)) == ZLAF_OK,
+          std::string("edit inplace hetero: ") + err);
+    CHECK(zlaf_album_probe_file(comp_path.string().c_str(), &probe, err, sizeof(err)) == ZLAF_OK, "probe edited hetero");
+    CHECK((probe.flags & ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS) != 0u, "edit inplace preserved HETEROGENEOUS_TRACKS");
+    zlaf_album_free_probe(&probe);
+
+    // In-place ReplayGain tagging works across heterogeneous tracks
+    zlaf_album_metadata_t rg_out{};
+    CHECK(zlaf_album_rg_tag_inplace(comp_path.string().c_str(), &rg_out, err, sizeof(err)) == ZLAF_OK,
+          std::string("rg-tag inplace hetero: ") + err);
+    CHECK(rg_out.has_replaygain_album_db == 1 && rg_out.has_replaygain_album_peak == 1,
+          "rg-tag inplace populated album RG on hetero comp");
+    CHECK(zlaf_album_verify_file(comp_path.string().c_str(), 0, nullptr, &vr) == ZLAF_OK && vr.ok == 1,
+          "post-rg-tag verify hetero passes");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -735,6 +1007,7 @@ int main(int argc, char **argv) {
     test_v6_chunk_codec_matrix();
     test_pack_determinism_dedup_verify_edit(tmp);
     test_v5_zero_reencode_merge_unpack(tmp);
+    test_heterogeneous_compilation(tmp);
     test_get_chunks_and_pack_events(tmp);
     test_replaygain_and_limiter();
     test_rfc9639_flac_synthetic(tmp);

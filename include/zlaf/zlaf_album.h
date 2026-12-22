@@ -23,6 +23,7 @@ extern "C" {
 #define ZLAF_V6_FLAG_ALBUM_CONTAINER      0x0001u
 #define ZLAF_V6_FLAG_CHUNK_ALIGNED_TRACKS 0x0002u
 #define ZLAF_V6_FLAG_V5_TRACK_FRAMES      0x0004u
+#define ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS 0x0008u
 
 /* Chunk decorrelation modes (when channels == 2) */
 #define ZLAF_V6_DECORR_INDEPENDENT 0u
@@ -73,6 +74,9 @@ typedef struct {
     double   replaygain_track_db;
     int32_t  has_replaygain_track_peak;
     double   replaygain_track_peak;
+    uint32_t sample_rate; /* 0 on pack input = use probed track format; always resolved non-zero on output */
+    uint16_t channels;
+    uint16_t bit_depth;
 } zlaf_album_track_info_t;
 
 typedef struct {
@@ -419,6 +423,14 @@ ZLAF_API int zlaf_album_open(
 ZLAF_API void zlaf_album_close(zlaf_album_reader_t *reader);
 
 ZLAF_API int zlaf_album_reader_seek(zlaf_album_reader_t *reader, uint64_t sample_index);
+
+/* Returns the resolved audio format of the track owning reader->cur_sample */
+ZLAF_API int zlaf_album_reader_current_format(
+    const zlaf_album_reader_t *reader,
+    uint32_t *out_sample_rate,
+    uint16_t *out_channels,
+    uint16_t *out_bit_depth
+);
 
 /* Reads up to max_frames interleaved PCM frames (8-bit unsigned [0..255], 16/24/32 signed LE) */
 ZLAF_API int zlaf_album_reader_read(

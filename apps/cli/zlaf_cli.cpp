@@ -308,6 +308,30 @@ int verify_v6_container(const std::string &path_utf8, bool quick, bool tamper, b
     bool ok = (vrc == ZLAF_OK && rep.ok != 0 && prc == ZLAF_OK);
     std::string err_msg = rep.error_message[0] ? rep.error_message : (perr[0] ? perr : "");
     std::string decoded_sha;
+    uint64_t exact_pcm_bytes = probe.total_samples * probe.channels * (probe.bit_depth / 8u);
+    double exact_duration = probe.sample_rate
+        ? (static_cast<double>(probe.total_samples) / probe.sample_rate)
+        : 0.0;
+
+    if (ok) {
+        zlaf_album_track_info_t *vtrks = nullptr;
+        uint32_t vtcnt = 0;
+        if (zlaf_album_get_tracks_file(path_utf8.c_str(), &vtrks, &vtcnt, nullptr, nullptr, nullptr, nullptr, 0) == ZLAF_OK &&
+            vtcnt > 0 && vtrks) {
+            exact_pcm_bytes = 0;
+            exact_duration = 0.0;
+            for (uint32_t i = 0; i < vtcnt; ++i) {
+                const uint64_t dur = (vtrks[i].end_sample >= vtrks[i].start_sample)
+                    ? (vtrks[i].end_sample - vtrks[i].start_sample) : 0;
+                const uint32_t tsr = vtrks[i].sample_rate ? vtrks[i].sample_rate : probe.sample_rate;
+                const uint16_t tch = vtrks[i].channels ? vtrks[i].channels : probe.channels;
+                const uint16_t tbd = vtrks[i].bit_depth ? vtrks[i].bit_depth : probe.bit_depth;
+                exact_pcm_bytes += dur * static_cast<uint64_t>(tch) * (tbd / 8u);
+                if (tsr > 0) exact_duration += static_cast<double>(dur) / static_cast<double>(tsr);
+            }
+        }
+        std::free(vtrks);
+    }
 
     if (ok && !quick) {
         zlaf_album_reader_t *reader = nullptr;
@@ -317,13 +341,21 @@ int verify_v6_container(const std::string &path_utf8, bool quick, bool tamper, b
             ok = false;
             err_msg = rerr[0] ? rerr : zlaf_status_message(rrc);
         } else {
-            const uint16_t sw = static_cast<uint16_t>(probe.bit_depth / 8u);
-            const size_t fb = static_cast<size_t>(probe.channels) * sw;
-            std::vector<uint8_t> buf(65536u * std::max<size_t>(1, fb));
+            // Max valid frame stride is 8 ch * 4 bytes = 32 bytes/frame
+            std::vector<uint8_t> buf(65536u * 32u);
             zlaf::Sha256 sha;
             uint64_t decoded_frames = 0;
             zlaf_album_reader_seek(reader, 0);
             while (decoded_frames < probe.total_samples) {
+                uint32_t cur_sr = probe.sample_rate;
+                uint16_t cur_ch = probe.channels;
+                uint16_t cur_bd = probe.bit_depth;
+                if (zlaf_album_reader_current_format(reader, &cur_sr, &cur_ch, &cur_bd) != ZLAF_OK) {
+                    ok = false;
+                    err_msg = "Failed querying current track format during verify";
+                    break;
+                }
+                const size_t cur_fb = static_cast<size_t>(cur_ch) * (cur_bd / 8u);
                 const uint32_t ask = static_cast<uint32_t>(
                     std::min<uint64_t>(65536u, probe.total_samples - decoded_frames));
                 uint32_t got = 0;
@@ -334,7 +366,7 @@ int verify_v6_container(const std::string &path_utf8, bool quick, bool tamper, b
                     break;
                 }
                 if (got == 0) break;
-                sha.update(buf.data(), static_cast<size_t>(got) * fb);
+                sha.update(buf.data(), static_cast<size_t>(got) * cur_fb);
                 decoded_frames += got;
             }
             zlaf_album_close(reader);
@@ -379,8 +411,9 @@ int verify_v6_container(const std::string &path_utf8, bool quick, bool tamper, b
     const uint16_t channels = probe.channels;
     const uint16_t sample_width = static_cast<uint16_t>(probe.bit_depth / 8u);
     const uint32_t sample_rate = probe.sample_rate;
-    const uint64_t pcm_bytes = probe.total_samples * channels * sample_width;
-    const double duration = sample_rate ? (static_cast<double>(probe.total_samples) / sample_rate) : 0.0;
+    const uint64_t pcm_bytes = exact_pcm_bytes;
+    const double duration = exact_duration;
+    const bool is_mixed = (probe.flags & ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS) != 0;
     const double ratio = pcm_bytes ? (static_cast<double>(encoded_bytes) / static_cast<double>(pcm_bytes)) : 0.0;
     const std::string backend_str = probe.encoder_profile[0]
         ? probe.encoder_profile
@@ -435,19 +468,19 @@ int verify_v6_container(const std::string &path_utf8, bool quick, bool tamper, b
         if (quick) {
             std::printf(
                 "%s[PASS] 7ZLAF v6 quick verify (header + manifest)  %s\n"
-                "  %u ch, %u-bit, %u Hz, %.2f s | %u track(s), %u chunk(s) | .7ZLAF %llu B (%.3f s)\n",
+                "  %u ch, %u-bit, %u Hz%s, %.2f s | %u track(s), %u chunk(s) | .7ZLAF %llu B (%.3f s)\n",
                 success_mark().c_str(), path_utf8.c_str(),
-                channels, probe.bit_depth, sample_rate, duration,
+                channels, probe.bit_depth, sample_rate, is_mixed ? " [mixed formats]" : "", duration,
                 rep.tracks_checked, probe.chunk_count,
                 static_cast<unsigned long long>(encoded_bytes), dec_sec
             );
         } else {
             std::printf(
                 "%s[PASS] bit-exact 7ZLAF v6 container  %s\n"
-                "  %u ch, %u-bit, %u Hz, %.2f s | %u track(s), %u chunk(s) | PCM %llu B -> .7ZLAF %llu B (%.2f%% of PCM)\n"
+                "  %u ch, %u-bit, %u Hz%s, %.2f s | %u track(s), %u chunk(s) | PCM %llu B -> .7ZLAF %llu B (%.2f%% of PCM)\n"
                 "  verify+decode %.3f s (%.1fx real time) | PCM SHA-256 %s\n",
                 success_mark().c_str(), path_utf8.c_str(),
-                channels, probe.bit_depth, sample_rate, duration,
+                channels, probe.bit_depth, sample_rate, is_mixed ? " [mixed formats]" : "", duration,
                 rep.tracks_checked, rep.chunks_checked,
                 static_cast<unsigned long long>(pcm_bytes), static_cast<unsigned long long>(encoded_bytes),
                 ratio * 100.0, dec_sec, dec_sec > 0.0 ? duration / dec_sec : 0.0,
@@ -2194,25 +2227,37 @@ int dispatch_normalized(int argc, char **argv) {
                 return 2;
             }
 
-            const double dur = probe.sample_rate
+            const bool is_mixed = (probe.flags & ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS) != 0;
+            double dur = probe.sample_rate
                 ? (static_cast<double>(probe.total_samples) / probe.sample_rate)
                 : 0.0;
+            if (is_mixed && track_count > 0) {
+                dur = 0.0;
+                for (uint32_t i = 0; i < track_count; ++i) {
+                    const uint64_t tsamp = (tracks[i].end_sample >= tracks[i].start_sample)
+                        ? (tracks[i].end_sample - tracks[i].start_sample) : 0;
+                    const uint32_t tsr = tracks[i].sample_rate ? tracks[i].sample_rate : probe.sample_rate;
+                    if (tsr > 0) dur += static_cast<double>(tsamp) / static_cast<double>(tsr);
+                }
+            }
             const char *mode_label = probe.is_album ? "Album" : "Single";
             std::printf(
                 "File:       %s\n"
-                "Container: .7ZLAF v6 (%s, %u track%s, %u chunk%s)\n"
-                "Audio:      %u Hz, %u-bit, %u ch, %llu samples (%.3f s)\n",
+                "Container: .7ZLAF v6 (%s, %u track%s, %u chunk%s)%s\n"
+                "Audio:      %u Hz, %u-bit, %u ch, %llu samples (%.3f s)%s\n",
                 argv[2],
                 mode_label,
                 probe.track_count,
                 probe.track_count == 1 && !probe.is_album ? "" : "s",
                 probe.chunk_count,
                 probe.chunk_count == 1 && !probe.is_album ? "" : "s",
+                is_mixed ? " [mixed formats]" : "",
                 probe.sample_rate,
                 probe.bit_depth,
                 probe.channels,
                 static_cast<unsigned long long>(probe.total_samples),
-                dur
+                dur,
+                is_mixed ? " [mixed formats]" : ""
             );
 
             std::string enc_line = probe.encoder_name[0] ? probe.encoder_name : "7ZLAF-Studio";
@@ -2270,9 +2315,12 @@ int dispatch_normalized(int argc, char **argv) {
                         "#", "Title", "Duration", "Samples (start..end)", "Chunk", "Track ReplayGain");
             for (uint32_t i = 0; i < track_count; ++i) {
                 const auto &t = tracks[i];
+                const uint32_t tsr = t.sample_rate ? t.sample_rate : probe.sample_rate;
+                const uint16_t tch = t.channels ? t.channels : probe.channels;
+                const uint16_t tbd = t.bit_depth ? t.bit_depth : probe.bit_depth;
                 const uint64_t tdur_samp = (t.end_sample >= t.start_sample) ? (t.end_sample - t.start_sample) : 0;
-                const double tdur = probe.sample_rate
-                    ? (static_cast<double>(tdur_samp) / probe.sample_rate)
+                const double tdur = tsr
+                    ? (static_cast<double>(tdur_samp) / tsr)
                     : 0.0;
                 char srange[64];
                 std::snprintf(srange, sizeof(srange), "%llu..%llu",
@@ -2301,6 +2349,11 @@ int dispatch_normalized(int argc, char **argv) {
                     title_col += " [ISRC:";
                     title_col += t.isrc;
                     title_col += "]";
+                }
+                if (is_mixed) {
+                    char fmt_tag[64];
+                    std::snprintf(fmt_tag, sizeof(fmt_tag), " [%u Hz / %u-bit / %u ch]", tsr, tbd, tch);
+                    title_col += fmt_tag;
                 }
                 std::printf("  %02u   %-28s %8.3f s  %-22s %6u  %s\n",
                             t.index, title_col.c_str(), tdur, srange, t.first_chunk_index, rg_str);
@@ -2794,16 +2847,25 @@ int dispatch_normalized(int argc, char **argv) {
                     print_error_prefix(); std::fprintf(stderr, "rg-tag: open failed: %s\n", err);
                     return 2;
                 }
-                const uint16_t sw = static_cast<uint16_t>(pr.bit_depth / 8u);
-                const size_t fb = static_cast<size_t>(pr.channels) * sw;
-                std::vector<uint8_t> cbuf(65536u * std::max<size_t>(1, fb));
+                size_t max_fb = static_cast<size_t>(pr.channels) * (pr.bit_depth / 8u);
+                for (uint32_t k = 0; k < tcnt; ++k) {
+                    const uint16_t tch = trks[k].channels ? trks[k].channels : pr.channels;
+                    const uint16_t tbd = trks[k].bit_depth ? trks[k].bit_depth : pr.bit_depth;
+                    max_fb = std::max(max_fb, static_cast<size_t>(tch) * (tbd / 8u));
+                }
+                std::vector<uint8_t> cbuf(65536u * std::max<size_t>(1, max_fb));
+                const uint32_t init_sr = (tcnt > 0 && trks[0].sample_rate) ? trks[0].sample_rate : pr.sample_rate;
+                const uint16_t init_ch = (tcnt > 0 && trks[0].channels) ? trks[0].channels : pr.channels;
                 zlaf::r128::Meter album_meter;
-                album_meter.init(pr.sample_rate, pr.channels);
+                album_meter.init(init_sr, init_ch);
                 std::vector<zlaf::r128::LoudnessResult> tres(tcnt);
 
                 for (uint32_t k = 0; k < tcnt; ++k) {
+                    const uint32_t tsr = trks[k].sample_rate ? trks[k].sample_rate : pr.sample_rate;
+                    const uint16_t tch = trks[k].channels ? trks[k].channels : pr.channels;
+                    const uint16_t tbd = trks[k].bit_depth ? trks[k].bit_depth : pr.bit_depth;
                     zlaf::r128::Meter tm;
-                    tm.init(pr.sample_rate, pr.channels);
+                    tm.init(tsr, tch);
                     zlaf_album_reader_seek(reader, trks[k].start_sample);
                     uint64_t rem = trks[k].end_sample - trks[k].start_sample;
                     while (rem > 0) {
@@ -2819,7 +2881,7 @@ int dispatch_normalized(int argc, char **argv) {
                             return rrc == ZLAF_ERR_VERIFY_FAILED ? 3 : 2;
                         }
                         if (got == 0) break;
-                        tm.feed_pcm(cbuf.data(), got, pr.bit_depth);
+                        tm.feed_pcm(cbuf.data(), got, tbd);
                         rem -= got;
                     }
                     tres[k] = tm.finalize();
