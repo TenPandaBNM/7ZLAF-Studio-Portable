@@ -186,6 +186,7 @@ class ZckV6AndAlbumContainerTest {
                 PcmCodec.int64ToPcm(Array(20) { i -> longArrayOf(ch0L[i], ch0R[i]) }, 2),
                 t1.pcmFile!!.readBytes(),
             )
+            assertArrayEquals(artBytes, SevenZlafDecoder.extractEmbeddedArtworkFile(containerFile, trackIndex = 2))
             t1.pcmFile.delete()
 
             val t2 = SevenZlafDecoder.decodeV6TrackFile(containerFile, trackIndex = 2, cacheDir = tempDir)
@@ -264,6 +265,17 @@ class ZckV6AndAlbumContainerTest {
             val sha = sha256Hex(decoded.pcmFile!!.readBytes())
             decoded.pcmFile.delete()
             assertEquals("d8e25ee42a9d526f10db42875f466d4ba8abdafcb613de4d626e2865b4468e57", sha)
+
+            val decodedNoArt = SevenZlafDecoder.decodeFile(demoFile, cacheDir = tempDir, includeArtwork = false)
+            val noArtSha = sha256Hex(decodedNoArt.pcmFile!!.readBytes())
+            decodedNoArt.pcmFile.delete()
+            assertEquals("d8e25ee42a9d526f10db42875f466d4ba8abdafcb613de4d626e2865b4468e57", noArtSha)
+            assertTrue((decodedNoArt.metadata["art_bytes"] as ByteArray).isEmpty())
+            assertEquals(null, SevenZlafDecoder.extractEmbeddedArtworkFile(containerFile, trackIndex = 1))
+            val demoWithArt = SevenZlafDecoder.decodeFile(demoFile, cacheDir = tempDir, includeArtwork = true)
+            val expectedDemoArt = (demoWithArt.metadata["art_bytes"] as? ByteArray)?.takeIf { it.isNotEmpty() }
+            demoWithArt.pcmFile!!.delete()
+            assertArrayEquals(expectedDemoArt, SevenZlafDecoder.extractEmbeddedArtworkFile(demoFile))
         } finally {
             tempDir.deleteRecursively()
         }
@@ -301,6 +313,168 @@ class ZckV6AndAlbumContainerTest {
                 pcmFile.delete()
             }
         } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun decodesMultiChunkLpcLmsRiceParallelProgressiveAndBoundaryCacheBitIdentically() {
+        val tempDir = Files.createTempDirectory("zlaf-v6-multichunk").toFile()
+        try {
+            val chunkCount = 6
+            val chunkFrames = 24_576 // >= 16_384 to exercise parallel stereo channel decode as well
+            val totalFrames = chunkCount * chunkFrames
+            val partSize = 4096
+            val qlpc = shortArrayOf(3072, -1536, 1024, -512, 256, -128, 64, -32) // order 8, Q12
+            val allLeft = LongArray(totalFrames)
+            val allRight = LongArray(totalFrames)
+
+            val chunks = ArrayList<Pair<ByteArray, Int>>(chunkCount)
+            for (c in 0 until chunkCount) {
+                val chL = LongArray(chunkFrames)
+                val chR = LongArray(chunkFrames)
+                val mid = LongArray(chunkFrames)
+                val side = LongArray(chunkFrames)
+                for (i in 0 until chunkFrames) {
+                    val g = c * chunkFrames + i
+                    val base = ((g * 37) % 1200 - 600).toLong()
+                    val spike = if (i % 5000 == 1234) 14000L else if (i % 5000 == 1235) -13500L else 0L
+                    val l = (base + spike + ((g / 17) % 150 - 75)).coerceIn(-32768L, 32767L)
+                    val r = (-base / 2 + spike / 2 + ((g * 13) % 700 - 350)).coerceIn(-32768L, 32767L)
+                    chL[i] = l
+                    chR[i] = r
+                    allLeft[g] = l
+                    allRight[g] = r
+                    val s = l - r
+                    mid[i] = r + (s shr 1)
+                    side[i] = s
+                }
+                val numParts = (chunkFrames - qlpc.size + partSize - 1) / partSize
+                val riceK = IntArray(numParts) { p -> (p + c) % 6 }
+                val inner = ByteArrayOutputStream().apply {
+                    write(encodeLpcLmsRiceChannel(mid, qlpc, useLms = 1, partSize = partSize, riceK = riceK))
+                    write(encodeLpcLmsRiceChannel(side, qlpc, useLms = 1, partSize = partSize, riceK = riceK))
+                }.toByteArray()
+                val chunkBytes = wrapZckChunk(
+                    frameCount = chunkFrames,
+                    channels = 2,
+                    bitDepth = 16,
+                    decorrMode = 3, // MidSide
+                    compFlags = 1, // XZ
+                    inner = inner,
+                )
+                // Also cross-check single-chunk decode with parallel stereo channels enabled.
+                if (c == 0) {
+                    val singleDecoded = ZckV6ChunkDecoder.decodeChunk(chunkBytes, allowParallelChannels = true)
+                    assertArrayEquals("chunk0 parallel stereo L", chL, singleDecoded.channels[0])
+                    assertArrayEquals("chunk0 parallel stereo R", chR, singleDecoded.channels[1])
+                }
+                chunks += chunkBytes to chunkFrames
+            }
+
+            // Track 1 covers full album (all 6 chunks) for sync vs progressive comparison.
+            // Track 2 & Track 3 split right inside Chunk 2 to verify boundary-chunk cache hits.
+            val splitSample = 2 * chunkFrames + 12_345
+            val manifestJson = """
+                {
+                  "schema_version": 1,
+                  "container_mode": "album",
+                  "encoder": {"name": "test-multichunk", "version": "0.0.0.6", "profile": "lossless"},
+                  "audio": {"sample_rate": 48000, "channels": 2, "bit_depth": 16, "total_samples": $totalFrames},
+                  "album_metadata": {"album": "MultiChunk Stress"},
+                  "artwork_blobs": [],
+                  "tracks": [
+                    {"index": 1, "title": "Full", "start_sample": 0, "end_sample": $totalFrames, "pregap_samples": 0, "first_chunk_index": 0, "chunk_sample_offset": 0},
+                    {"index": 2, "title": "SplitA", "start_sample": ${2 * chunkFrames}, "end_sample": $splitSample, "pregap_samples": 0, "first_chunk_index": 2, "chunk_sample_offset": 0},
+                    {"index": 3, "title": "SplitB", "start_sample": $splitSample, "end_sample": ${3 * chunkFrames}, "pregap_samples": 0, "first_chunk_index": 2, "chunk_sample_offset": 12345}
+                  ]
+                }
+            """.trimIndent()
+
+            val containerFile = File(tempDir, "multichunk.7zlaf")
+            containerFile.writeBytes(
+                buildV6Container(
+                    flags = AlbumManifestParser.FLAG_ALBUM_CONTAINER,
+                    chunks = chunks,
+                    artworkSection = ByteArray(0),
+                    manifestJson = manifestJson,
+                ),
+            )
+
+            // Build exact reference PCM for full track.
+            val refPcm = ByteArray(totalFrames * 4)
+            for (i in 0 until totalFrames) {
+                val l = allLeft[i].toInt()
+                val r = allRight[i].toInt()
+                val off = i * 4
+                refPcm[off] = (l and 0xFF).toByte()
+                refPcm[off + 1] = ((l ushr 8) and 0xFF).toByte()
+                refPcm[off + 2] = (r and 0xFF).toByte()
+                refPcm[off + 3] = ((r ushr 8) and 0xFF).toByte()
+            }
+            val refSha = sha256Hex(refPcm)
+
+            // 1. Parallel synchronous decode
+            val sync = SevenZlafDecoder.decodeV6TrackFile(
+                inputFile = containerFile,
+                trackIndex = 1,
+                cacheDir = tempDir,
+                progressive = false,
+            )
+            assertEquals(totalFrames, sync.numFrames)
+            val syncFile = requireNotNull(sync.pcmFile)
+            assertEquals(refSha, sha256Hex(syncFile.readBytes()))
+            assertTrue(syncFile.delete())
+
+            // 2. Progressive decode
+            val prog = SevenZlafDecoder.decodeV6TrackFile(
+                inputFile = containerFile,
+                trackIndex = 1,
+                cacheDir = tempDir,
+                progressive = true,
+            )
+            assertEquals(totalFrames, prog.numFrames)
+            val progFile = requireNotNull(prog.pcmFile)
+            val handle = prog.progressive
+            if (handle != null) {
+                val initialReady = handle.readyFrames
+                assertTrue("Expected initialReady in 1..$totalFrames, got $initialReady", initialReady in 1..totalFrames)
+                assertTrue(handle.awaitFrames(totalFrames))
+            }
+            assertEquals(refSha, sha256Hex(progFile.readBytes()))
+            var cleaned = false
+            for (attempt in 0 until 40) {
+                val extra = tempDir.listFiles()?.filter { it.name != progFile.name && it.name != containerFile.name }.orEmpty()
+                if (extra.isEmpty()) {
+                    cleaned = true
+                    break
+                }
+                Thread.sleep(20)
+            }
+            assertTrue("Expected zero leftover progressive temp files", cleaned)
+            assertTrue(progFile.delete())
+
+            // 3. Boundary-chunk cache hit across SplitA + SplitB straddling Chunk 2
+            val splitA = SevenZlafDecoder.decodeV6TrackFile(
+                inputFile = containerFile,
+                trackIndex = 2,
+                cacheDir = tempDir,
+                progressive = false,
+            )
+            val splitB = SevenZlafDecoder.decodeV6TrackFile(
+                inputFile = containerFile,
+                trackIndex = 3,
+                cacheDir = tempDir,
+                progressive = false,
+            )
+            val bytesA = requireNotNull(splitA.pcmFile).readBytes()
+            val bytesB = requireNotNull(splitB.pcmFile).readBytes()
+            assertTrue(requireNotNull(splitA.pcmFile).delete())
+            assertTrue(requireNotNull(splitB.pcmFile).delete())
+            val expectedChunk2 = refPcm.copyOfRange(2 * chunkFrames * 4, 3 * chunkFrames * 4)
+            assertArrayEquals("Boundary-cached SplitA+SplitB mismatch", expectedChunk2, bytesA + bytesB)
+        } finally {
+            SevenZlafDecoder.clearV6Caches()
             tempDir.deleteRecursively()
         }
     }

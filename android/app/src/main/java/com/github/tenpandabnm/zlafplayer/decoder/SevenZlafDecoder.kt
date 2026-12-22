@@ -56,6 +56,36 @@ object SevenZlafDecoder {
 
     fun clearArtworkCache() {
         runCatching { coverArtCache.evictAll() }
+        clearV6Caches()
+    }
+
+    private data class CachedV6BoundaryChunk(
+        val key: String,
+        val chunkIndex: Int,
+        val decoded: ZckV6ChunkDecoder.DecodedChunk,
+    )
+
+    private const val PARSED_V6_CACHE_MAX_ENTRIES = 4
+    private val parsedV6CacheLock = Any()
+    private val parsedV6Cache = object : LinkedHashMap<String, AlbumManifestParser.ParsedContainer>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AlbumManifestParser.ParsedContainer>?): Boolean =
+            size > PARSED_V6_CACHE_MAX_ENTRIES
+    }
+    @Volatile
+    private var lastV6BoundaryChunk: CachedV6BoundaryChunk? = null
+
+    fun clearV6Caches() {
+        synchronized(parsedV6CacheLock) {
+            parsedV6Cache.clear()
+        }
+        lastV6BoundaryChunk = null
+    }
+
+    private fun getCachedParsedV6(containerUriKey: String, fileSize: Long): AlbumManifestParser.ParsedContainer? =
+        synchronized(parsedV6CacheLock) { parsedV6Cache["$containerUriKey\u0000$fileSize"] }
+
+    private fun putCachedParsedV6(containerUriKey: String, fileSize: Long, parsed: AlbumManifestParser.ParsedContainer) {
+        synchronized(parsedV6CacheLock) { parsedV6Cache["$containerUriKey\u0000$fileSize"] = parsed }
     }
 
     private fun jvmMaxHeapCapBytes(): Long {
@@ -670,7 +700,8 @@ object SevenZlafDecoder {
                 val take = minOf(remaining, maxElems)
                 bb.clear()
                 if (compact) {
-                    for (i in 0 until take) bb.putInt(src[srcOff + i])
+                    bb.asIntBuffer().put(src, srcOff, take)
+                    bb.position(take * 4)
                 } else {
                     for (i in 0 until take) bb.putLong(src[srcOff + i].toLong())
                 }
@@ -704,7 +735,8 @@ object SevenZlafDecoder {
                 if (compact) {
                     for (i in 0 until take) bb.putInt(Math.toIntExact(src[srcOff + i]))
                 } else {
-                    for (i in 0 until take) bb.putLong(src[srcOff + i])
+                    bb.asLongBuffer().put(src, srcOff, take)
+                    bb.position(take * 8)
                 }
                 bb.flip()
                 writeFullyToChannel(ch, dstIdx.toLong() * elemBytes, bb)
@@ -714,7 +746,7 @@ object SevenZlafDecoder {
             }
         }
 
-        fun getToLongs(startIndex: Int, dest: LongArray, count: Int, @Suppress("UNUSED_PARAMETER") intScratch: IntArray?) {
+        fun getToLongs(startIndex: Int, dest: LongArray, count: Int, intScratch: IntArray?) {
             if (count <= 0) return
             if (ints != null) {
                 for (i in 0 until count) dest[i] = ints[startIndex + i].toLong()
@@ -737,9 +769,14 @@ object SevenZlafDecoder {
                 readFullyFromChannel(ch, srcIdx.toLong() * elemBytes, bb)
                 bb.flip()
                 if (compact) {
-                    for (i in 0 until take) dest[dstOff + i] = bb.int.toLong()
+                    if (intScratch != null && intScratch.size >= take) {
+                        bb.asIntBuffer().get(intScratch, 0, take)
+                        for (i in 0 until take) dest[dstOff + i] = intScratch[i].toLong()
+                    } else {
+                        for (i in 0 until take) dest[dstOff + i] = bb.int.toLong()
+                    }
                 } else {
-                    for (i in 0 until take) dest[dstOff + i] = bb.long
+                    bb.asLongBuffer().get(dest, dstOff, take)
                 }
                 dstOff += take
                 srcIdx += take
@@ -760,20 +797,30 @@ object SevenZlafDecoder {
             private const val IO_CHUNK_INTS = IO_CHUNK_BYTES / 4
             private const val IO_CHUNK_LONGS = IO_CHUNK_BYTES / 8
 
-            fun allocate(count: Int, compact: Boolean, cacheDir: File?): ResidueBuffer {
+            fun allocate(
+                count: Int,
+                compact: Boolean,
+                cacheDir: File?,
+                inMemoryAllowanceBytes: Long = 0L,
+            ): ResidueBuffer {
                 if (count < 0) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
                 if (count == 0) {
                     return if (compact) ResidueBuffer(ints = IntArray(0), compact = true) else ResidueBuffer(longs = LongArray(0), compact = false)
                 }
-                if (cacheDir == null) {
-                    return if (compact) {
-                        ResidueBuffer(ints = IntArray(count), compact = true)
-                    } else {
-                        ResidueBuffer(longs = LongArray(count), compact = false)
-                    }
-                }
                 val elemBytes = if (compact) 4L else 8L
                 val totalBytes = count.toLong() * elemBytes
+                if (cacheDir == null || totalBytes <= inMemoryAllowanceBytes) {
+                    try {
+                        return if (compact) {
+                            ResidueBuffer(ints = IntArray(count), compact = true)
+                        } else {
+                            ResidueBuffer(longs = LongArray(count), compact = false)
+                        }
+                    } catch (_: OutOfMemoryError) {
+                        if (cacheDir == null) throw DecodeOutOfMemory()
+                        // Fall through to disk-backed FileChannel residue buffer if heap spikes.
+                    }
+                }
                 val tempFile = File.createTempFile("zlaf-res-", ".tmp", cacheDir)
                 var raf: RandomAccessFile? = null
                 try {
@@ -805,6 +852,7 @@ object SevenZlafDecoder {
         cancelled: AtomicBoolean = AtomicBoolean(false),
         cacheDir: File? = null,
         trackIndex: Int = -1,
+        includeArtwork: Boolean = true,
     ): DecodedAudio {
         if (AlbumManifestParser.isV6Magic(data)) {
             val tmp = File.createTempFile("zlaf-v6-", ".7zlaf", cacheDir)
@@ -815,13 +863,21 @@ object SevenZlafDecoder {
                     trackIndex = trackIndex,
                     cancelled = cancelled,
                     cacheDir = cacheDir,
+                    includeArtwork = includeArtwork,
                 )
             } finally {
                 tmp.delete()
             }
         }
         val source = ArrayByteSource(data)
-        return decodeSource(source, cancelled, cacheDir, progressive = false, closeSourceOnExit = true)
+        return decodeSource(
+            source,
+            cancelled,
+            cacheDir,
+            progressive = false,
+            closeSourceOnExit = true,
+            includeArtwork = includeArtwork,
+        )
     }
 
     fun decodeFile(
@@ -830,6 +886,7 @@ object SevenZlafDecoder {
         cacheDir: File? = inputFile.parentFile,
         progressive: Boolean = false,
         trackIndex: Int = -1,
+        includeArtwork: Boolean = true,
     ): DecodedAudio {
         if (AlbumManifestParser.isV6File(inputFile)) {
             return decodeV6TrackFile(
@@ -837,10 +894,19 @@ object SevenZlafDecoder {
                 trackIndex = trackIndex,
                 cancelled = cancelled,
                 cacheDir = cacheDir,
+                includeArtwork = includeArtwork,
+                progressive = progressive,
             )
         }
         val source = ChannelByteSource.open(inputFile, deleteOnClose = false)
-        return decodeSource(source, cancelled, cacheDir, progressive = progressive, closeSourceOnExit = true)
+        return decodeSource(
+            source,
+            cancelled,
+            cacheDir,
+            progressive = progressive,
+            closeSourceOnExit = true,
+            includeArtwork = includeArtwork,
+        )
     }
 
     fun decodeChannel(
@@ -858,6 +924,7 @@ object SevenZlafDecoder {
         try {
             if (AlbumManifestParser.isV6Channel(channel)) {
                 val effectiveLen = if (length > 0L) length else channel.size()
+                transferred = true
                 return decodeV6TrackChannel(
                     channel = channel,
                     fileSize = effectiveLen,
@@ -866,11 +933,20 @@ object SevenZlafDecoder {
                     cacheDir = cacheDir,
                     containerUriKey = containerUriKey,
                     includeArtwork = includeArtwork,
+                    progressive = progressive,
+                    closeOnExit = closeOnExit,
                 )
             }
             val source = ChannelByteSource.openChannel(channel, length, closeTarget = closeOnExit)
             transferred = true
-            return decodeSource(source, cancelled, cacheDir, progressive = progressive, closeSourceOnExit = true)
+            return decodeSource(
+                source,
+                cancelled,
+                cacheDir,
+                progressive = progressive,
+                closeSourceOnExit = true,
+                includeArtwork = includeArtwork,
+            )
         } finally {
             if (!transferred) {
                 runCatching { closeOnExit?.close() }
@@ -885,6 +961,7 @@ object SevenZlafDecoder {
         cacheDir: File? = null,
         progressive: Boolean = false,
         trackIndex: Int = -1,
+        includeArtwork: Boolean = true,
     ): DecodedAudio {
         if (AlbumManifestParser.isV6FileDescriptor(fd)) {
             return decodeV6TrackFileDescriptor(
@@ -893,10 +970,94 @@ object SevenZlafDecoder {
                 trackIndex = trackIndex,
                 cancelled = cancelled,
                 cacheDir = cacheDir,
+                includeArtwork = includeArtwork,
             )
         }
         val source = ChannelByteSource.openDescriptor(fd, length)
-        return decodeSource(source, cancelled, cacheDir, progressive = progressive, closeSourceOnExit = true)
+        return decodeSource(
+            source,
+            cancelled,
+            cacheDir,
+            progressive = progressive,
+            closeSourceOnExit = true,
+            includeArtwork = includeArtwork,
+        )
+    }
+
+    fun extractEmbeddedArtworkFile(
+        inputFile: File,
+        trackIndex: Int = -1,
+        containerUriKey: String? = null,
+    ): ByteArray? =
+        RandomAccessFile(inputFile, "r").use { raf ->
+            extractEmbeddedArtworkChannel(
+                channel = raf.channel,
+                length = raf.length(),
+                trackIndex = trackIndex,
+                containerUriKey = containerUriKey ?: inputFile.absolutePath,
+            )
+        }
+
+    fun extractEmbeddedArtworkChannel(
+        channel: FileChannel,
+        length: Long,
+        trackIndex: Int = -1,
+        containerUriKey: String? = null,
+    ): ByteArray? {
+        val effectiveLen = if (length > 0L) length else channel.size()
+        if (effectiveLen < 40L) return null
+        if (AlbumManifestParser.isV6Channel(channel)) {
+            val cachedParsed = if (containerUriKey != null) getCachedParsedV6(containerUriKey, effectiveLen) else null
+            val parsed = cachedParsed ?: AlbumManifestParser.parseChannel(channel, effectiveLen, verifyAllChunkCrcs = false).also {
+                if (containerUriKey != null) putCachedParsedV6(containerUriKey, effectiveLen, it)
+            }
+            val tracks = parsed.manifest.tracks
+            if (tracks.isEmpty()) return null
+            val track = if (trackIndex < 0) {
+                tracks.first()
+            } else {
+                tracks.firstOrNull { it.index == trackIndex }
+                    ?: tracks.getOrNull(trackIndex)
+                    ?: return null
+            }
+            val artBlob = parsed.manifest.primaryArtwork(track.artId) ?: return null
+            val raw = AlbumManifestParser.readArtworkBytes(channel, parsed.header, artBlob)
+            val decoded = if (is7zartMagic(raw)) {
+                runCatching { ArtworkDecoder.decompressArtwork(raw) }.getOrNull()
+            } else {
+                raw
+            }
+            return decoded?.takeIf { it.isNotEmpty() }
+        }
+        if (effectiveLen < 64L) return null
+        fun readExactAt(offset: Long, size: Int): ByteArray? {
+            val buf = ByteArray(size)
+            val bb = ByteBuffer.wrap(buf)
+            var pos = offset
+            while (bb.hasRemaining()) {
+                val n = channel.read(bb, pos)
+                if (n < 0) return null
+                pos += n.toLong()
+            }
+            return buf
+        }
+        val hdr = readExactAt(0L, 40) ?: return null
+        if (hdr[0] != 0x37.toByte() ||
+            hdr[1] != 0x5A.toByte() ||
+            hdr[2] != 0x4C.toByte() ||
+            hdr[3] != 0x41.toByte() ||
+            hdr[4] != 0x46.toByte() ||
+            hdr[5] != 0x05.toByte()
+        ) {
+            return null
+        }
+        val tlen = u32(hdr, 32)
+        val alen = u32(hdr, 36)
+        if (alen <= 0L || alen > MAX_XZ_BLOB_BYTES || 40L + tlen + alen > effectiveLen) {
+            return null
+        }
+        val raw = readExactAt(40L + tlen, alen.toInt()) ?: return null
+        return runCatching { ArtworkDecoder.decompressArtwork(raw) }.getOrNull()?.takeIf { it.isNotEmpty() }
     }
 
     fun decodeV6TrackFile(
@@ -907,8 +1068,10 @@ object SevenZlafDecoder {
         verifyChunkCrcs: Boolean = true,
         containerUriKey: String? = null,
         includeArtwork: Boolean = true,
-    ): DecodedAudio =
-        RandomAccessFile(inputFile, "r").use { raf ->
+        progressive: Boolean = false,
+    ): DecodedAudio {
+        val raf = RandomAccessFile(inputFile, "r")
+        return try {
             decodeV6TrackChannel(
                 channel = raf.channel,
                 fileSize = raf.length(),
@@ -918,8 +1081,14 @@ object SevenZlafDecoder {
                 verifyChunkCrcs = verifyChunkCrcs,
                 containerUriKey = containerUriKey ?: inputFile.absolutePath,
                 includeArtwork = includeArtwork,
+                progressive = progressive,
+                closeOnExit = raf,
             )
+        } catch (t: Throwable) {
+            runCatching { raf.close() }
+            throw t
         }
+    }
 
     fun decodeV6TrackFileDescriptor(
         fd: FileDescriptor,
@@ -942,6 +1111,8 @@ object SevenZlafDecoder {
             verifyChunkCrcs = verifyChunkCrcs,
             containerUriKey = containerUriKey,
             includeArtwork = includeArtwork,
+            progressive = false,
+            closeOnExit = null,
         )
     }
 
@@ -954,19 +1125,35 @@ object SevenZlafDecoder {
         verifyChunkCrcs: Boolean = true,
         containerUriKey: String? = null,
         includeArtwork: Boolean = true,
+        progressive: Boolean = false,
+        closeOnExit: AutoCloseable? = null,
     ): DecodedAudio {
-        if (cancelled.get()) throw DecodeCancelled()
-        val parsed = AlbumManifestParser.parseChannel(channel, fileSize, verifyAllChunkCrcs = false)
-        return decodeV6TrackFromParsed(
-            channel = channel,
-            parsed = parsed,
-            trackIndex = trackIndex,
-            cancelled = cancelled,
-            cacheDir = cacheDir,
-            verifyChunkCrcs = verifyChunkCrcs,
-            containerUriKey = containerUriKey,
-            includeArtwork = includeArtwork,
-        )
+        var transferred = false
+        try {
+            if (cancelled.get()) throw DecodeCancelled()
+            val cachedParsed = if (containerUriKey != null) getCachedParsedV6(containerUriKey, fileSize) else null
+            val parsed = cachedParsed ?: AlbumManifestParser.parseChannel(channel, fileSize, verifyAllChunkCrcs = false).also {
+                if (containerUriKey != null) putCachedParsedV6(containerUriKey, fileSize, it)
+            }
+            val (audio, ownsClose) = decodeV6TrackFromParsed(
+                channel = channel,
+                parsed = parsed,
+                trackIndex = trackIndex,
+                cancelled = cancelled,
+                cacheDir = cacheDir,
+                verifyChunkCrcs = verifyChunkCrcs,
+                containerUriKey = containerUriKey,
+                includeArtwork = includeArtwork,
+                progressive = progressive,
+                closeOnExit = closeOnExit,
+            )
+            transferred = ownsClose
+            return audio
+        } finally {
+            if (!transferred) {
+                runCatching { closeOnExit?.close() }
+            }
+        }
     }
 
     private fun decodeV6TrackFromParsed(
@@ -976,9 +1163,11 @@ object SevenZlafDecoder {
         cancelled: AtomicBoolean,
         cacheDir: File?,
         verifyChunkCrcs: Boolean,
-        @Suppress("UNUSED_PARAMETER") containerUriKey: String?,
+        containerUriKey: String?,
         includeArtwork: Boolean,
-    ): DecodedAudio {
+        progressive: Boolean,
+        closeOnExit: AutoCloseable?,
+    ): Pair<DecodedAudio, Boolean> {
         val manifest = parsed.manifest
         val tracks = manifest.tracks
         if (tracks.isEmpty()) {
@@ -1028,6 +1217,7 @@ object SevenZlafDecoder {
             put("version", 6)
             put("container_mode", manifest.containerMode)
             put("tags", tags)
+            put("has_embedded_artwork", artBlob != null)
             if (artBytes != null && artBytes.isNotEmpty()) {
                 put("art_bytes", artBytes)
                 put("art_id", artBlob?.id)
@@ -1049,151 +1239,400 @@ object SevenZlafDecoder {
         }
 
         if (totalFrames == 0) {
-            return DecodedAudio(metadata, ch, sw, sr, 0, ByteArray(0), null, null)
+            return DecodedAudio(metadata, ch, sw, sr, 0, ByteArray(0), null, null) to false
         }
 
-        val streamingToDisk = cacheDir != null
-        val outFile: File? = if (streamingToDisk) File.createTempFile("zlaf-audio-", ".pcm", cacheDir) else null
-        val memOut: ByteArray? = if (!streamingToDisk) ByteArray(Math.toIntExact(totalFrames.toLong() * frameSize.toLong())) else null
-        var succeeded = false
-        try {
-            val fileOut: OutputStream? = outFile?.let { BufferedOutputStream(it.outputStream(), 65536) }
-            try {
-                var writtenFrames = 0
-                var chunkIdx = track.firstChunkIndex
-                var skipInChunk = track.chunkSampleOffset
-                var pcmScratch = ByteArray(0)
-                var copyBuf: ByteArray? = null
+        // Pre-plan all chunk slices touched by this track so chunks can run in parallel or progressively.
+        class V6SlicePlan(
+            val chunkIdx: Int,
+            val entry: AlbumManifestParser.ChunkEntry,
+            val skipFrames: Int,
+            val takeFrames: Int,
+            val destFrameOffset: Int,
+        )
 
-                while (writtenFrames < totalFrames) {
-                    if (cancelled.get()) throw DecodeCancelled()
-                    if (chunkIdx !in parsed.chunks.indices) {
+        val slices = ArrayList<V6SlicePlan>(8)
+        run {
+            var plannedFrames = 0
+            var chunkIdx = track.firstChunkIndex
+            var skipInChunk = track.chunkSampleOffset
+            while (plannedFrames < totalFrames) {
+                if (chunkIdx !in parsed.chunks.indices) {
+                    throw IllegalArgumentException(
+                        "7ZLAF v6 track ${track.index} ran past chunk table (chunk=$chunkIdx, planned=$plannedFrames/$totalFrames)",
+                    )
+                }
+                val entry = parsed.chunks[chunkIdx]
+                if (entry.frameCount <= 0) {
+                    throw IllegalArgumentException("ZCK6 chunk $chunkIdx has invalid frame_count=${entry.frameCount}")
+                }
+                if (skipInChunk >= entry.frameCount.toLong()) {
+                    skipInChunk -= entry.frameCount.toLong()
+                    chunkIdx++
+                    continue
+                }
+                val skipFrames = skipInChunk.toInt()
+                val takeFrames = minOf(entry.frameCount - skipFrames, totalFrames - plannedFrames)
+                slices += V6SlicePlan(chunkIdx, entry, skipFrames, takeFrames, plannedFrames)
+                plannedFrames += takeFrames
+                skipInChunk = 0L
+                chunkIdx++
+            }
+        }
+
+        val sliceCount = slices.size
+        val streamingToDisk = cacheDir != null
+        val hw = HardwareCapabilities.snapshot()
+        val totalBytes = totalFrames.toLong() * frameSize.toLong()
+        val maxSliceFrames = slices.maxOf { it.takeFrames }
+        val maxChunkFrames = slices.maxOf { it.entry.frameCount }
+        val perWorkerBytes = maxChunkFrames.toLong() * ch.toLong() * 8L +
+            maxSliceFrames.toLong() * frameSize.toLong() + 131_072L
+
+        class V6SliceWorkspace {
+            var channels: Array<LongArray>? = null
+            var pcmBuf = ByteArray(0)
+            var v5CopyBuf: ByteArray? = null
+
+            fun ensureChannels(chCount: Int, minFrames: Int): Array<LongArray> {
+                val existing = channels
+                if (existing != null && existing.size == chCount && existing[0].size >= minFrames) {
+                    return existing
+                }
+                val created = Array(chCount) { LongArray(minFrames) }
+                channels = created
+                return created
+            }
+
+            fun ensurePcm(minBytes: Int): ByteArray {
+                if (pcmBuf.size < minBytes) pcmBuf = ByteArray(minBytes)
+                return pcmBuf
+            }
+        }
+
+        fun decodeSliceToTarget(
+            slice: V6SlicePlan,
+            ws: V6SliceWorkspace,
+            outChannel: FileChannel?,
+            memOut: ByteArray?,
+            allowParallelChannels: Boolean,
+        ) {
+            if (cancelled.get()) throw DecodeCancelled()
+            val cachedBoundary = if (containerUriKey != null) lastV6BoundaryChunk else null
+            val boundaryHit = cachedBoundary != null &&
+                cachedBoundary.key == containerUriKey &&
+                cachedBoundary.chunkIndex == slice.chunkIdx
+            val entry = slice.entry
+            if (boundaryHit) {
+                val decodedChunk = cachedBoundary.decoded
+                if (decodedChunk.header.channels != ch || decodedChunk.header.sampleWidth != sw) {
+                    throw IllegalArgumentException(
+                        "ZCK6 chunk ${slice.chunkIdx} format mismatch " +
+                            "(got ${decodedChunk.header.channels}ch/${decodedChunk.header.bitDepth}bit, " +
+                            "expected ${ch}ch/${sw * 8}bit)",
+                    )
+                }
+                val srcChannels = if (slice.skipFrames == 0) {
+                    decodedChunk.channels
+                } else {
+                    Array(ch) { c -> decodedChunk.channels[c].copyOfRange(slice.skipFrames, slice.skipFrames + slice.takeFrames) }
+                }
+                if (outChannel != null) {
+                    val neededBytes = slice.takeFrames * frameSize
+                    val pcm = ws.ensurePcm(neededBytes)
+                    PcmCodec.writeInterleavedPcm(srcChannels, slice.takeFrames, sw, pcm, 0)
+                    writeFullyToChannel(outChannel, slice.destFrameOffset.toLong() * frameSize.toLong(), ByteBuffer.wrap(pcm, 0, neededBytes))
+                } else {
+                    PcmCodec.writeInterleavedPcm(srcChannels, slice.takeFrames, sw, memOut!!, slice.destFrameOffset)
+                }
+                return
+            }
+
+            val chunkBytes = AlbumManifestParser.readChunkBytes(
+                channel = channel,
+                header = parsed.header,
+                entry = entry,
+                verifyCrc = verifyChunkCrcs,
+            )
+            if (isV5TrackFrameMagic(chunkBytes)) {
+                val v5 = decodeSource(
+                    data = ArrayByteSource(chunkBytes),
+                    cancelled = cancelled,
+                    cacheDir = cacheDir,
+                    progressive = false,
+                    closeSourceOnExit = true,
+                    includeArtwork = false,
+                    includeTags = false,
+                )
+                try {
+                    if (v5.channels != ch || v5.sampleWidth != sw || v5.sampleRate != sr) {
                         throw IllegalArgumentException(
-                            "7ZLAF v6 track ${track.index} ran past chunk table (chunk=$chunkIdx, written=$writtenFrames/$totalFrames)",
+                            "7ZLAF v6 wrapped v5 chunk ${slice.chunkIdx} format mismatch " +
+                                "(got ${v5.sampleRate}Hz/${v5.channels}ch/${v5.sampleWidth * 8}bit, " +
+                                "expected ${sr}Hz/${ch}ch/${sw * 8}bit)",
                         )
                     }
-                    val entry = parsed.chunks[chunkIdx]
-                    val chunkBytes = AlbumManifestParser.readChunkBytes(
-                        channel = channel,
-                        header = parsed.header,
-                        entry = entry,
-                        verifyCrc = verifyChunkCrcs,
+                    val byteStart = slice.skipFrames.toLong() * frameSize.toLong()
+                    val byteCount = slice.takeFrames.toLong() * frameSize.toLong()
+                    if (v5.pcmFile != null) {
+                        RandomAccessFile(v5.pcmFile, "r").use { v5Raf ->
+                            v5Raf.seek(byteStart)
+                            val copyBuf = ws.v5CopyBuf ?: ByteArray(65536).also { ws.v5CopyBuf = it }
+                            var left = byteCount
+                            var filePos = slice.destFrameOffset.toLong() * frameSize.toLong()
+                            var dstOffset = slice.destFrameOffset * frameSize
+                            while (left > 0L) {
+                                if (cancelled.get()) throw DecodeCancelled()
+                                val want = minOf(copyBuf.size.toLong(), left).toInt()
+                                v5Raf.readFully(copyBuf, 0, want)
+                                if (outChannel != null) {
+                                    writeFullyToChannel(outChannel, filePos, ByteBuffer.wrap(copyBuf, 0, want))
+                                    filePos += want.toLong()
+                                } else {
+                                    System.arraycopy(copyBuf, 0, memOut!!, dstOffset, want)
+                                    dstOffset += want
+                                }
+                                left -= want.toLong()
+                            }
+                        }
+                    } else {
+                        val srcOff = byteStart.toInt()
+                        val srcLen = byteCount.toInt()
+                        if (outChannel != null) {
+                            writeFullyToChannel(
+                                outChannel,
+                                slice.destFrameOffset.toLong() * frameSize.toLong(),
+                                ByteBuffer.wrap(v5.pcm, srcOff, srcLen),
+                            )
+                        } else {
+                            System.arraycopy(v5.pcm, srcOff, memOut!!, slice.destFrameOffset * frameSize, srcLen)
+                        }
+                    }
+                } finally {
+                    v5.pcmFile?.delete()
+                }
+            } else if (ZckV6ChunkDecoder.isZckMagic(chunkBytes)) {
+                val shouldCacheBoundary = containerUriKey != null &&
+                    (slice.skipFrames + slice.takeFrames < entry.frameCount)
+                val reuse = if (shouldCacheBoundary) null else ws.ensureChannels(ch, entry.frameCount)
+                val decodedChunk = ZckV6ChunkDecoder.decodeChunk(
+                    chunkBytes = chunkBytes,
+                    allowParallelChannels = allowParallelChannels,
+                    reuseChannels = reuse,
+                )
+                if (decodedChunk.header.channels != ch || decodedChunk.header.sampleWidth != sw) {
+                    throw IllegalArgumentException(
+                        "ZCK6 chunk ${slice.chunkIdx} format mismatch " +
+                            "(got ${decodedChunk.header.channels}ch/${decodedChunk.header.bitDepth}bit, " +
+                            "expected ${ch}ch/${sw * 8}bit)",
                     )
-                    val remainingFrames = totalFrames - writtenFrames
+                }
+                if (decodedChunk.header.frameCount != entry.frameCount) {
+                    throw IllegalArgumentException(
+                        "ZCK6 chunk ${slice.chunkIdx} frame_count mismatch " +
+                            "(chunk=${decodedChunk.header.frameCount}, table=${entry.frameCount})",
+                    )
+                }
+                if (shouldCacheBoundary) {
+                    lastV6BoundaryChunk = CachedV6BoundaryChunk(containerUriKey, slice.chunkIdx, decodedChunk)
+                }
+                val chunkChannels = if (slice.skipFrames == 0) {
+                    decodedChunk.channels
+                } else {
+                    Array(ch) { c -> decodedChunk.channels[c].copyOfRange(slice.skipFrames, slice.skipFrames + slice.takeFrames) }
+                }
+                if (outChannel != null) {
+                    val neededBytes = slice.takeFrames * frameSize
+                    val pcm = ws.ensurePcm(neededBytes)
+                    PcmCodec.writeInterleavedPcm(chunkChannels, slice.takeFrames, sw, pcm, 0)
+                    writeFullyToChannel(outChannel, slice.destFrameOffset.toLong() * frameSize.toLong(), ByteBuffer.wrap(pcm, 0, neededBytes))
+                } else {
+                    PcmCodec.writeInterleavedPcm(chunkChannels, slice.takeFrames, sw, memOut!!, slice.destFrameOffset)
+                }
+            } else {
+                throw IllegalArgumentException("Unrecognized chunk format at chunk index ${slice.chunkIdx}")
+            }
+        }
 
-                    if (isV5TrackFrameMagic(chunkBytes)) {
-                        val v5 = decodeSource(
-                            data = ArrayByteSource(chunkBytes),
-                            cancelled = cancelled,
-                            cacheDir = cacheDir,
-                            progressive = false,
-                            closeSourceOnExit = true,
+        // Case B: Progressive multi-chunk V6 decode for instant playback start on active track loads.
+        if (streamingToDisk && progressive && sliceCount > 1) {
+            val prebufferTarget = hw.progressivePrebufferFrames(
+                sampleRate = sr,
+                minBatchFrames = slices[0].takeFrames,
+                totalFrames = totalFrames,
+            )
+            var initialSlices = 1
+            while (initialSlices < sliceCount &&
+                (slices[initialSlices - 1].destFrameOffset + slices[initialSlices - 1].takeFrames) < prebufferTarget
+            ) {
+                initialSlices++
+            }
+            if (initialSlices < sliceCount) {
+                val prevPriority = runCatching { Process.getThreadPriority(Process.myTid()) }.getOrNull()
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
+                var outFile: File? = null
+                var outRaf: RandomAccessFile? = null
+                var handedOff = false
+                try {
+                    val createdOut = File.createTempFile("zlaf-audio-", ".pcm", cacheDir)
+                    outFile = createdOut
+                    val createdRaf = RandomAccessFile(createdOut, "rw")
+                    outRaf = createdRaf
+                    createdRaf.setLength(totalBytes)
+                    val outChannel = createdRaf.channel
+
+                    val startupWorkers = hw.fusedBlockWorkers(
+                        numBatches = initialSlices,
+                        perWorkerWorkspaceBytes = perWorkerBytes,
+                        progressive = false,
+                    )
+                    val tlStartupWs = ThreadLocal.withInitial { V6SliceWorkspace() }
+                    parallelFor(initialSlices, maxWorkers = startupWorkers) { sIdx ->
+                        decodeSliceToTarget(
+                            slice = slices[sIdx],
+                            ws = tlStartupWs.get()!!,
+                            outChannel = outChannel,
+                            memOut = null,
+                            allowParallelChannels = (startupWorkers == 1),
                         )
+                    }
+
+                    val handle = ProgressiveDecodeHandle(totalFrames, cancelled)
+                    val sliceDone = BooleanArray(sliceCount)
+                    for (i in 0 until initialSlices) sliceDone[i] = true
+                    var contiguousCursor = initialSlices
+                    handle.publishProgress(slices[initialSlices - 1].destFrameOffset + slices[initialSlices - 1].takeFrames)
+
+                    val niceDelta = hw.progressiveNiceDelta()
+                    val bgWorkers = hw.fusedBlockWorkers(
+                        numBatches = sliceCount - initialSlices,
+                        perWorkerWorkspaceBytes = perWorkerBytes,
+                        progressive = true,
+                    )
+                    val nextSlice = AtomicInteger(initialSlices)
+                    val firstError = AtomicReference<Throwable?>(null)
+                    val progressLock = Any()
+
+                    fun bgWorker() {
+                        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + niceDelta) }
                         try {
-                            if (v5.channels != ch || v5.sampleWidth != sw || v5.sampleRate != sr) {
-                                throw IllegalArgumentException(
-                                    "7ZLAF v6 wrapped v5 chunk $chunkIdx format mismatch " +
-                                        "(got ${v5.sampleRate}Hz/${v5.channels}ch/${v5.sampleWidth * 8}bit, " +
-                                        "expected ${sr}Hz/${ch}ch/${sw * 8}bit)",
+                            val ws = V6SliceWorkspace()
+                            while (!cancelled.get() && firstError.get() == null) {
+                                val sIdx = nextSlice.getAndIncrement()
+                                if (sIdx >= sliceCount) break
+                                decodeSliceToTarget(
+                                    slice = slices[sIdx],
+                                    ws = ws,
+                                    outChannel = outChannel,
+                                    memOut = null,
+                                    allowParallelChannels = (bgWorkers == 1),
                                 )
-                            }
-                            if (skipInChunk >= v5.numFrames.toLong()) {
-                                skipInChunk -= v5.numFrames.toLong()
-                                chunkIdx++
-                                continue
-                            }
-                            val skipFrames = skipInChunk.toInt()
-                            val takeFrames = minOf(v5.numFrames - skipFrames, remainingFrames)
-                            val byteStart = skipFrames.toLong() * frameSize.toLong()
-                            val byteCount = takeFrames.toLong() * frameSize.toLong()
-                            if (v5.pcmFile != null) {
-                                RandomAccessFile(v5.pcmFile, "r").use { v5Raf ->
-                                    v5Raf.seek(byteStart)
-                                    val v5CopyBuf = copyBuf ?: ByteArray(65536).also { copyBuf = it }
-                                    var left = byteCount
-                                    var dstOffset = writtenFrames * frameSize
-                                    while (left > 0L) {
-                                        if (cancelled.get()) throw DecodeCancelled()
-                                        val want = minOf(v5CopyBuf.size.toLong(), left).toInt()
-                                        v5Raf.readFully(v5CopyBuf, 0, want)
-                                        if (fileOut != null) {
-                                            fileOut.write(v5CopyBuf, 0, want)
-                                        } else {
-                                            System.arraycopy(v5CopyBuf, 0, memOut!!, dstOffset, want)
-                                            dstOffset += want
-                                        }
-                                        left -= want.toLong()
+                                var newReady = -1
+                                synchronized(progressLock) {
+                                    sliceDone[sIdx] = true
+                                    while (contiguousCursor < sliceCount && sliceDone[contiguousCursor]) {
+                                        val doneSlice = slices[contiguousCursor]
+                                        newReady = doneSlice.destFrameOffset + doneSlice.takeFrames
+                                        contiguousCursor++
                                     }
                                 }
-                            } else {
-                                val srcOff = byteStart.toInt()
-                                val srcLen = byteCount.toInt()
-                                if (fileOut != null) {
-                                    fileOut.write(v5.pcm, srcOff, srcLen)
-                                } else {
-                                    System.arraycopy(v5.pcm, srcOff, memOut!!, writtenFrames * frameSize, srcLen)
+                                if (newReady >= 0) handle.publishProgress(newReady)
+                            }
+                        } catch (t: Throwable) {
+                            firstError.compareAndSet(null, t)
+                        }
+                    }
+
+                    Thread(
+                        {
+                            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + niceDelta) }
+                            var succeeded = false
+                            val helpers = Array((bgWorkers - 1).coerceAtLeast(0)) { idx ->
+                                Thread({ bgWorker() }, "ZlafV6Bg-$idx").apply {
+                                    isDaemon = true
+                                    start()
                                 }
                             }
-                            writtenFrames += takeFrames
-                            skipInChunk = 0L
-                        } finally {
-                            v5.pcmFile?.delete()
-                        }
-                    } else if (ZckV6ChunkDecoder.isZckMagic(chunkBytes)) {
-                        val decodedChunk = ZckV6ChunkDecoder.decodeChunk(chunkBytes)
-                        if (decodedChunk.header.channels != ch || decodedChunk.header.sampleWidth != sw) {
-                            throw IllegalArgumentException(
-                                "ZCK6 chunk $chunkIdx format mismatch " +
-                                    "(got ${decodedChunk.header.channels}ch/${decodedChunk.header.bitDepth}bit, " +
-                                    "expected ${ch}ch/${sw * 8}bit)",
-                            )
-                        }
-                        if (decodedChunk.header.frameCount != entry.frameCount) {
-                            throw IllegalArgumentException(
-                                "ZCK6 chunk $chunkIdx frame_count mismatch " +
-                                    "(chunk=${decodedChunk.header.frameCount}, table=${entry.frameCount})",
-                            )
-                        }
-                        if (skipInChunk >= decodedChunk.header.frameCount.toLong()) {
-                            skipInChunk -= decodedChunk.header.frameCount.toLong()
-                            chunkIdx++
-                            continue
-                        }
-                        val skipFrames = skipInChunk.toInt()
-                        val takeFrames = minOf(decodedChunk.header.frameCount - skipFrames, remainingFrames)
-                        val chunkChannels = if (skipFrames == 0) {
-                            decodedChunk.channels
-                        } else {
-                            Array(ch) { c -> decodedChunk.channels[c].copyOfRange(skipFrames, skipFrames + takeFrames) }
-                        }
-                        if (fileOut != null) {
-                            val neededBytes = takeFrames * frameSize
-                            if (pcmScratch.size < neededBytes) {
-                                pcmScratch = ByteArray(neededBytes)
+                            try {
+                                bgWorker()
+                                for (h in helpers) runCatching { h.join() }
+                                val err = firstError.get()
+                                when {
+                                    cancelled.get() -> handle.markFailed(DecodeCancelled())
+                                    err != null -> handle.markFailed(err)
+                                    else -> {
+                                        succeeded = true
+                                        handle.markCompleted()
+                                    }
+                                }
+                            } finally {
+                                runCatching { outChannel.close() }
+                                runCatching { createdRaf.close() }
+                                runCatching { closeOnExit?.close() }
+                                if (!succeeded) createdOut.delete()
+                                handle.onWorkerCleanupFinished()
                             }
-                            PcmCodec.writeInterleavedPcm(chunkChannels, takeFrames, sw, pcmScratch, 0)
-                            fileOut.write(pcmScratch, 0, neededBytes)
-                        } else {
-                            PcmCodec.writeInterleavedPcm(chunkChannels, takeFrames, sw, memOut!!, writtenFrames)
-                        }
-                        writtenFrames += takeFrames
-                        skipInChunk = 0L
-                    } else {
-                        throw IllegalArgumentException("Unrecognized chunk format at chunk index $chunkIdx")
+                        },
+                        "ZlafV6ProgCoord",
+                    ).apply {
+                        isDaemon = true
+                        start()
                     }
-                    chunkIdx++
+                    handedOff = true
+                    return DecodedAudio(metadata, ch, sw, sr, totalFrames, ByteArray(0), createdOut, handle) to true
+                } finally {
+                    if (prevPriority != null) runCatching { Process.setThreadPriority(prevPriority) }
+                    if (!handedOff) {
+                        runCatching { outRaf?.close() }
+                        outFile?.delete()
+                    }
                 }
-                fileOut?.flush()
-            } finally {
-                fileOut?.close()
+            }
+        }
+
+        // Case A (single slice) & Case C (parallel synchronous multi-slice)
+        val outFile: File? = if (streamingToDisk) File.createTempFile("zlaf-audio-", ".pcm", cacheDir) else null
+        val outRaf: RandomAccessFile? = if (outFile != null) {
+            try {
+                RandomAccessFile(outFile, "rw").also { it.setLength(totalBytes) }
+            } catch (t: Throwable) {
+                outFile.delete()
+                throw t
+            }
+        } else {
+            null
+        }
+        val memOut: ByteArray? = if (!streamingToDisk) ByteArray(Math.toIntExact(totalBytes)) else null
+        var succeeded = false
+        try {
+            val outChannel = outRaf?.channel
+            val syncWorkers = if (sliceCount <= 1) {
+                1
+            } else {
+                hw.fusedBlockWorkers(
+                    numBatches = sliceCount,
+                    perWorkerWorkspaceBytes = perWorkerBytes,
+                    progressive = false,
+                )
+            }
+            val tlWs = ThreadLocal.withInitial { V6SliceWorkspace() }
+            parallelFor(sliceCount, maxWorkers = syncWorkers) { sIdx ->
+                decodeSliceToTarget(
+                    slice = slices[sIdx],
+                    ws = tlWs.get()!!,
+                    outChannel = outChannel,
+                    memOut = memOut,
+                    allowParallelChannels = (syncWorkers == 1),
+                )
             }
             succeeded = true
             return if (outFile != null) {
-                DecodedAudio(metadata, ch, sw, sr, totalFrames, ByteArray(0), outFile, null)
+                DecodedAudio(metadata, ch, sw, sr, totalFrames, ByteArray(0), outFile, null) to false
             } else {
-                DecodedAudio(metadata, ch, sw, sr, totalFrames, memOut!!, null, null)
+                DecodedAudio(metadata, ch, sw, sr, totalFrames, memOut!!, null, null) to false
             }
         } finally {
+            runCatching { outRaf?.close() }
             if (!succeeded) {
                 outFile?.delete()
             }
@@ -1223,6 +1662,8 @@ object SevenZlafDecoder {
         cacheDir: File?,
         progressive: Boolean,
         closeSourceOnExit: Boolean,
+        includeArtwork: Boolean = true,
+        includeTags: Boolean = true,
     ): DecodedAudio {
         var transferredToBackground = false
         try {
@@ -1258,6 +1699,8 @@ object SevenZlafDecoder {
                         cacheDir = cacheDir,
                         progressive = allowProg,
                         closeInputInBackground = closeSourceOnExit,
+                        includeArtwork = includeArtwork,
+                        includeTags = includeTags,
                     )
                     transferredToBackground = ownsInput
                     audio
@@ -2200,7 +2643,12 @@ object SevenZlafDecoder {
 
         val escapeValue = if (emode == 3) 3 else if (emode == 1) 15 else 255
         val ecap = escapeValue.toLong()
-        val residues = ResidueBuffer.allocate(residueCount, compact = compact, cacheDir = cacheDir)
+        val residues = ResidueBuffer.allocate(
+            count = residueCount,
+            compact = compact,
+            cacheDir = cacheDir,
+            inMemoryAllowanceBytes = hw.inMemoryResidueAllowanceBytes(0L),
+        )
         var succeeded = false
         try {
             class RiceTileScratch {
@@ -2518,6 +2966,8 @@ object SevenZlafDecoder {
         cacheDir: File?,
         progressive: Boolean,
         closeInputInBackground: Boolean,
+        includeArtwork: Boolean = true,
+        includeTags: Boolean = true,
     ): Pair<DecodedAudio, Boolean> {
         check(cancelled)
         if (data.size < 64) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
@@ -2537,8 +2987,8 @@ object SevenZlafDecoder {
         val tlen = requireSpan(data.size, 40, u32(data, 32))
         var pos = 40 + tlen
         val alen = requireSpan(data.size, pos, u32(data, 36))
-        val tags = if (tlen > 0) parseTags(data.copyRange(40, tlen)) else emptyMap()
-        val art = if (alen > 0) {
+        val tags = if (includeTags && tlen > 0) parseTags(data.copyRange(40, tlen)) else emptyMap()
+        val art = if (includeArtwork && alen > 0) {
             try {
                 ArtworkDecoder.decompressArtwork(data.copyRange(pos, alen))
             } catch (_: Exception) {
@@ -2735,6 +3185,7 @@ object SevenZlafDecoder {
             val wantBytes = frames.toLong() * ch.toLong() * sw.toLong()
             val metadata = baseMeta(5, ch, sw, sr, frames, "v5 Decoder").toMutableMap()
             metadata["tags"] = tags
+            metadata["has_embedded_artwork"] = (alen > 0)
             metadata["art_bytes"] = art
             metadata["encoder_generation"] = tags["encoder_generation"]
             metadata["encoder_backend"] = tags["encoder_backend"]
@@ -2890,7 +3341,12 @@ object SevenZlafDecoder {
                         remSource = SubByteSource(data, blobOffsets[5], blobLengths[5])
                     }
 
-                    val activeRes = ResidueBuffer.allocate(residueCount, compact = sw <= 3, cacheDir = cacheDir)
+                    val activeRes = ResidueBuffer.allocate(
+                        count = residueCount,
+                        compact = sw <= 3,
+                        cacheDir = cacheDir,
+                        inMemoryAllowanceBytes = hw.inMemoryResidueAllowanceBytes(qDict + remDict),
+                    )
                     resBuf = activeRes
                     val streamState = StreamRiceState(
                         qMain = qMainProg,

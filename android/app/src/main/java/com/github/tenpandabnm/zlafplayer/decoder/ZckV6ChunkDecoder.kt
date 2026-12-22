@@ -2,8 +2,8 @@ package com.github.tenpandabnm.zlafplayer.decoder
 
 import org.tukaani.xz.XZInputStream
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Pure-Kotlin decoder for `7ZLAF\x06` Case B audio chunks (`'Z','C','K',0x06`).
@@ -25,6 +25,7 @@ object ZckV6ChunkDecoder {
     const val MIN_PART_SIZE = 16
     const val MAX_RICE_K = 30
     private const val XZ_MEM_LIMIT_KIB = 64 * 1024
+    private const val PARALLEL_STEREO_MIN_FRAMES = 16_384
 
     val MAGIC = byteArrayOf('Z'.code.toByte(), 'C'.code.toByte(), 'K'.code.toByte(), 0x06)
 
@@ -92,36 +93,92 @@ object ZckV6ChunkDecoder {
         )
     }
 
-    fun decodeChunk(chunkBytes: ByteArray, offset: Int = 0, length: Int = chunkBytes.size - offset): DecodedChunk {
+    fun decodeChunk(
+        chunkBytes: ByteArray,
+        offset: Int = 0,
+        length: Int = chunkBytes.size - offset,
+        allowParallelChannels: Boolean = true,
+        reuseChannels: Array<LongArray>? = null,
+    ): DecodedChunk {
         val header = parseHeader(chunkBytes, offset, length)
         val payloadOffset = offset + HEADER_BYTES
         val payloadLen = length - HEADER_BYTES
         if (payloadLen <= 0) {
             throw IllegalArgumentException("Empty ZCK6 chunk payload")
         }
-        val inner = if (header.compFlags == 0) {
+        val inner: ByteArray
+        val innerStart: Int
+        val innerEnd: Int
+        if (header.compFlags == 0) {
             if (payloadLen != header.uncompressedInnerBytes) {
                 throw IllegalArgumentException(
                     "ZCK6 raw payload length mismatch: expected ${header.uncompressedInnerBytes}, got $payloadLen",
                 )
             }
-            if (payloadOffset == 0 && payloadLen == chunkBytes.size) {
-                chunkBytes
-            } else {
-                chunkBytes.copyOfRange(payloadOffset, payloadOffset + payloadLen)
-            }
+            inner = chunkBytes
+            innerStart = payloadOffset
+            innerEnd = payloadOffset + payloadLen
         } else {
-            decompressXzExact(chunkBytes, payloadOffset, payloadLen, header.uncompressedInnerBytes)
+            inner = decompressXzExact(chunkBytes, payloadOffset, payloadLen, header.uncompressedInnerBytes)
+            innerStart = 0
+            innerEnd = inner.size
         }
 
         val n = header.frameCount
-        val channelSamples = Array(header.channels) { LongArray(n) }
-        var pos = 0
-        for (ch in 0 until header.channels) {
-            pos = decodeChannelBlock(inner, pos, n, channelSamples[ch])
+        val channelSamples = if (
+            reuseChannels != null &&
+            reuseChannels.size == header.channels &&
+            reuseChannels.all { it.size >= n }
+        ) {
+            reuseChannels
+        } else {
+            Array(header.channels) { LongArray(n) }
         }
-        if (pos != inner.size) {
-            throw IllegalArgumentException("Trailing bytes in ZCK6 inner payload: consumed $pos of ${inner.size}")
+
+        if (allowParallelChannels &&
+            header.channels == 2 &&
+            n >= PARALLEL_STEREO_MIN_FRAMES &&
+            HardwareCapabilities.snapshot().usableLogicalCores >= 2
+        ) {
+            val ch0End = scanChannelBlockEnd(inner, innerStart, innerEnd, n)
+            val ch1End = scanChannelBlockEnd(inner, ch0End, innerEnd, n)
+            if (ch1End != innerEnd) {
+                throw IllegalArgumentException(
+                    "Trailing bytes in ZCK6 inner payload: consumed ${ch1End - innerStart} of ${innerEnd - innerStart}",
+                )
+            }
+            val workerError = AtomicReference<Throwable?>(null)
+            val ch1Thread = Thread(
+                {
+                    try {
+                        decodeChannelBlock(inner, ch0End, innerEnd, n, channelSamples[1])
+                    } catch (t: Throwable) {
+                        workerError.set(t)
+                    }
+                },
+                "ZlafZckCh1",
+            ).apply {
+                isDaemon = true
+                start()
+            }
+            try {
+                decodeChannelBlock(inner, innerStart, innerEnd, n, channelSamples[0])
+            } catch (t: Throwable) {
+                workerError.compareAndSet(null, t)
+            } finally {
+                runCatching { ch1Thread.join() }
+            }
+            workerError.get()?.let { throw it }
+        } else {
+            var pos = innerStart
+            for (ch in 0 until header.channels) {
+                pos = decodeChannelBlock(inner, pos, innerEnd, n, channelSamples[ch])
+            }
+            if (pos != innerEnd) {
+                throw IllegalArgumentException(
+                    "Trailing bytes in ZCK6 inner payload: consumed ${pos - innerStart} of ${innerEnd - innerStart}",
+                )
+            }
         }
 
         if (header.channels == 2 && header.decorrMode != 0) {
@@ -152,16 +209,14 @@ object ZckV6ChunkDecoder {
         var written = 0
         try {
             XZInputStream(ByteArrayInputStream(data, offset, length), XZ_MEM_LIMIT_KIB).use { xz ->
-                val scratch = ByteArray(minOf(32768, expectedBytes.coerceAtLeast(1)))
-                while (true) {
-                    val read = xz.read(scratch)
+                while (written < expectedBytes) {
+                    val read = xz.read(out, written, expectedBytes - written)
                     if (read < 0) break
                     if (read == 0) continue
-                    if (written.toLong() + read.toLong() > expectedBytes.toLong()) {
-                        throw IllegalArgumentException("ZCK6 XZ stream exceeds declared uncompressed_inner_bytes ($expectedBytes)")
-                    }
-                    System.arraycopy(scratch, 0, out, written, read)
                     written += read
+                }
+                if (written == expectedBytes && xz.read() != -1) {
+                    throw IllegalArgumentException("ZCK6 XZ stream exceeds declared uncompressed_inner_bytes ($expectedBytes)")
                 }
             }
         } catch (e: IOException) {
@@ -173,50 +228,155 @@ object ZckV6ChunkDecoder {
         return out
     }
 
-    private fun decodeChannelBlock(inner: ByteArray, startPos: Int, n: Int, out: LongArray): Int {
-        if (startPos >= inner.size) throw IllegalArgumentException("Truncated ZCK6 channel sub_mode")
+    private fun scanChannelBlockEnd(inner: ByteArray, startPos: Int, endPos: Int, n: Int): Int {
+        if (startPos >= endPos) throw IllegalArgumentException("Truncated ZCK6 channel sub_mode")
         var pos = startPos
         val subMode = inner[pos++].toInt() and 0xFF
         return when (subMode) {
-            0 -> decodeConstant(inner, pos, n, out)
-            1 -> decodeBytePlanes(inner, pos, n, out)
-            2 -> decodeLpcLmsRice(inner, pos, n, out)
+            0 -> {
+                if (endPos - pos < 8) throw IllegalArgumentException("Truncated ZCK6 Constant block")
+                pos + 8
+            }
+            1 -> {
+                if (pos >= endPos) throw IllegalArgumentException("Truncated ZCK6 BytePlanes elem_bytes")
+                val elemBytes = inner[pos++].toInt() and 0xFF
+                if (elemBytes !in 1..5) throw IllegalArgumentException("Invalid ZCK6 BytePlanes elem_bytes: $elemBytes")
+                val needed = elemBytes.toLong() * n.toLong()
+                if ((endPos - pos).toLong() < needed) throw IllegalArgumentException("Truncated ZCK6 BytePlanes payload")
+                pos + needed.toInt()
+            }
+            2 -> {
+                if (endPos - pos < 4) throw IllegalArgumentException("Truncated ZCK6 LpcLmsRice header")
+                val lpcOrder = inner[pos++].toInt() and 0xFF
+                val useLms = inner[pos++].toInt() and 0xFF
+                val partSize = readU16Le(inner, pos)
+                pos += 2
+                if (lpcOrder > MAX_LPC_ORDER || lpcOrder > n) {
+                    throw IllegalArgumentException("Invalid ZCK6 lpc_order: $lpcOrder (n=$n)")
+                }
+                if (useLms != 0 && useLms != 1) {
+                    throw IllegalArgumentException("Invalid ZCK6 use_lms: $useLms")
+                }
+                if (partSize < MIN_PART_SIZE) {
+                    throw IllegalArgumentException("Invalid ZCK6 part_size: $partSize")
+                }
+                val fixedBytes = lpcOrder.toLong() * 10L
+                val r = n - lpcOrder
+                val pCount = if (r == 0) 0 else (r + partSize - 1) / partSize
+                val skipMeta = fixedBytes + pCount.toLong()
+                if ((endPos - pos).toLong() < skipMeta) {
+                    throw IllegalArgumentException("Truncated ZCK6 LPC/Rice header")
+                }
+                pos += skipMeta.toInt()
+                if (endPos - pos < 4) throw IllegalArgumentException("Truncated ZCK6 q_nibbles_len")
+                val qNibblesLen = readU32Le(inner, pos)
+                pos += 4
+                val expectedQNibbles = (r + 1) / 2
+                if (qNibblesLen != expectedQNibbles.toLong() || (endPos - pos).toLong() < qNibblesLen) {
+                    throw IllegalArgumentException("Invalid ZCK6 q_nibbles_len: $qNibblesLen (expected $expectedQNibbles)")
+                }
+                pos += qNibblesLen.toInt()
+                if (endPos - pos < 4) throw IllegalArgumentException("Truncated ZCK6 esc_len")
+                val escLen = readU32Le(inner, pos)
+                pos += 4
+                if ((endPos - pos).toLong() < escLen) throw IllegalArgumentException("Truncated ZCK6 esc_bytes")
+                pos += escLen.toInt()
+                if (endPos - pos < 4) throw IllegalArgumentException("Truncated ZCK6 rem_len")
+                val remLen = readU32Le(inner, pos)
+                pos += 4
+                if ((endPos - pos).toLong() < remLen) throw IllegalArgumentException("Truncated ZCK6 rem_bytes")
+                pos + remLen.toInt()
+            }
             else -> throw IllegalArgumentException("Unknown ZCK6 channel sub_mode: $subMode")
         }
     }
 
-    private fun decodeConstant(inner: ByteArray, startPos: Int, n: Int, out: LongArray): Int {
-        if (inner.size - startPos < 8) throw IllegalArgumentException("Truncated ZCK6 Constant block")
+    private fun decodeChannelBlock(
+        inner: ByteArray,
+        startPos: Int,
+        endPos: Int,
+        n: Int,
+        out: LongArray,
+    ): Int {
+        if (startPos >= endPos) throw IllegalArgumentException("Truncated ZCK6 channel sub_mode")
+        var pos = startPos
+        val subMode = inner[pos++].toInt() and 0xFF
+        return when (subMode) {
+            0 -> decodeConstant(inner, pos, endPos, n, out)
+            1 -> decodeBytePlanes(inner, pos, endPos, n, out)
+            2 -> decodeLpcLmsRice(inner, pos, endPos, n, out)
+            else -> throw IllegalArgumentException("Unknown ZCK6 channel sub_mode: $subMode")
+        }
+    }
+
+    private fun decodeConstant(inner: ByteArray, startPos: Int, endPos: Int, n: Int, out: LongArray): Int {
+        if (endPos - startPos < 8) throw IllegalArgumentException("Truncated ZCK6 Constant block")
         val value = readI64Le(inner, startPos)
-        out.fill(value)
+        out.fill(value, 0, n)
         return startPos + 8
     }
 
-    private fun decodeBytePlanes(inner: ByteArray, startPos: Int, n: Int, out: LongArray): Int {
+    private fun decodeBytePlanes(inner: ByteArray, startPos: Int, endPos: Int, n: Int, out: LongArray): Int {
         var pos = startPos
-        if (pos >= inner.size) throw IllegalArgumentException("Truncated ZCK6 BytePlanes elem_bytes")
+        if (pos >= endPos) throw IllegalArgumentException("Truncated ZCK6 BytePlanes elem_bytes")
         val elemBytes = inner[pos++].toInt() and 0xFF
         if (elemBytes !in 1..5) throw IllegalArgumentException("Invalid ZCK6 BytePlanes elem_bytes: $elemBytes")
         val needed = elemBytes.toLong() * n.toLong()
-        if ((inner.size - pos).toLong() < needed) {
+        if ((endPos - pos).toLong() < needed) {
             throw IllegalArgumentException("Truncated ZCK6 BytePlanes payload")
         }
-        val signShift = 64 - elemBytes * 8
-        for (i in 0 until n) {
-            var v = 0L
-            for (b in 0 until elemBytes) {
-                val byteVal = inner[pos + b * n + i].toLong() and 0xFFL
-                v = v or (byteVal shl (b * 8))
+        when (elemBytes) {
+            2 -> {
+                val p1 = pos + n
+                for (i in 0 until n) {
+                    val v = (inner[pos + i].toLong() and 0xFFL) or
+                        ((inner[p1 + i].toLong() and 0xFFL) shl 8)
+                    out[i] = (v shl 48) shr 48
+                }
             }
-            // Sign-extend from bit 7 of plane[elem_bytes - 1][i].
-            out[i] = (v shl signShift) shr signShift
+            3 -> {
+                val p1 = pos + n
+                val p2 = p1 + n
+                for (i in 0 until n) {
+                    val v = (inner[pos + i].toLong() and 0xFFL) or
+                        ((inner[p1 + i].toLong() and 0xFFL) shl 8) or
+                        ((inner[p2 + i].toLong() and 0xFFL) shl 16)
+                    out[i] = (v shl 40) shr 40
+                }
+            }
+            4 -> {
+                val p1 = pos + n
+                val p2 = p1 + n
+                val p3 = p2 + n
+                for (i in 0 until n) {
+                    val v = (inner[pos + i].toLong() and 0xFFL) or
+                        ((inner[p1 + i].toLong() and 0xFFL) shl 8) or
+                        ((inner[p2 + i].toLong() and 0xFFL) shl 16) or
+                        ((inner[p3 + i].toLong() and 0xFFL) shl 24)
+                    out[i] = (v shl 32) shr 32
+                }
+            }
+            else -> {
+                val signShift = 64 - elemBytes * 8
+                for (i in 0 until n) {
+                    var v = 0L
+                    for (b in 0 until elemBytes) {
+                        val byteVal = inner[pos + b * n + i].toLong() and 0xFFL
+                        v = v or (byteVal shl (b * 8))
+                    }
+                    out[i] = (v shl signShift) shr signShift
+                }
+            }
         }
         return pos + needed.toInt()
     }
 
-    private fun decodeLpcLmsRice(inner: ByteArray, startPos: Int, n: Int, out: LongArray): Int {
+    private fun clamp4096(v: Long): Long =
+        if (v > 4096L) 4096L else if (v < -4096L) -4096L else v
+
+    private fun decodeLpcLmsRice(inner: ByteArray, startPos: Int, endPos: Int, n: Int, out: LongArray): Int {
         var pos = startPos
-        if (inner.size - pos < 4) throw IllegalArgumentException("Truncated ZCK6 LpcLmsRice header")
+        if (endPos - pos < 4) throw IllegalArgumentException("Truncated ZCK6 LpcLmsRice header")
         val lpcOrder = inner[pos++].toInt() and 0xFF
         val useLms = inner[pos++].toInt() and 0xFF
         val partSize = readU16Le(inner, pos)
@@ -233,12 +393,10 @@ object ZckV6ChunkDecoder {
 
         val qlpcBytes = lpcOrder * 2
         val warmupBytes = lpcOrder * 8
-        if (inner.size - pos < qlpcBytes + warmupBytes) {
+        if (endPos - pos < qlpcBytes + warmupBytes) {
             throw IllegalArgumentException("Truncated ZCK6 LPC coefficients/warmup")
         }
-        val qlpc = LongArray(lpcOrder) { j ->
-            readI16Le(inner, pos + j * 2).toLong()
-        }
+        val qlpc = LongArray(lpcOrder) { j -> readI16Le(inner, pos + j * 2).toLong() }
         pos += qlpcBytes
         for (j in 0 until lpcOrder) {
             out[j] = readI64Le(inner, pos + j * 8)
@@ -247,7 +405,7 @@ object ZckV6ChunkDecoder {
 
         val r = n - lpcOrder
         val pCount = if (r == 0) 0 else (r + partSize - 1) / partSize
-        if (inner.size - pos < pCount) {
+        if (endPos - pos < pCount) {
             throw IllegalArgumentException("Truncated ZCK6 rice_k array")
         }
         val riceK = IntArray(pCount) { p ->
@@ -257,141 +415,266 @@ object ZckV6ChunkDecoder {
         }
         pos += pCount
 
-        if (inner.size - pos < 4) throw IllegalArgumentException("Truncated ZCK6 q_nibbles_len")
+        if (endPos - pos < 4) throw IllegalArgumentException("Truncated ZCK6 q_nibbles_len")
         val qNibblesLenLong = readU32Le(inner, pos)
         pos += 4
         val expectedQNibbles = (r + 1) / 2
-        if (qNibblesLenLong != expectedQNibbles.toLong() || (inner.size - pos).toLong() < qNibblesLenLong) {
+        if (qNibblesLenLong != expectedQNibbles.toLong() || (endPos - pos).toLong() < qNibblesLenLong) {
             throw IllegalArgumentException("Invalid ZCK6 q_nibbles_len: $qNibblesLenLong (expected $expectedQNibbles)")
         }
         val qNibblesPos = pos
         val qNibblesLen = qNibblesLenLong.toInt()
         pos += qNibblesLen
 
-        if (inner.size - pos < 4) throw IllegalArgumentException("Truncated ZCK6 esc_len")
+        if (endPos - pos < 4) throw IllegalArgumentException("Truncated ZCK6 esc_len")
         val escLenLong = readU32Le(inner, pos)
         pos += 4
-        if ((inner.size - pos).toLong() < escLenLong) {
+        if ((endPos - pos).toLong() < escLenLong) {
             throw IllegalArgumentException("Truncated ZCK6 esc_bytes")
         }
         val escPos = pos
         val escLen = escLenLong.toInt()
         pos += escLen
 
-        if (inner.size - pos < 4) throw IllegalArgumentException("Truncated ZCK6 rem_len")
+        if (endPos - pos < 4) throw IllegalArgumentException("Truncated ZCK6 rem_len")
         val remLenLong = readU32Le(inner, pos)
         pos += 4
-        if ((inner.size - pos).toLong() < remLenLong) {
+        if ((endPos - pos).toLong() < remLenLong) {
             throw IllegalArgumentException("Truncated ZCK6 rem_bytes")
         }
         val remPos = pos
         val remLen = remLenLong.toInt()
         pos += remLen
 
-        // Decode residuals sequentially with LSB-first bit reader across partitions.
+        // Register-buffered cursor state — zero closure capture / Ref$IntRef boxing.
         var escCursor = escPos
         val escEnd = escPos + escLen
-        var remByteIdx = remPos
+        var remCursor = remPos
         val remEnd = remPos + remLen
-        var remBitPos = 0
+        var bitBuf = 0L
+        var bitCnt = 0
 
-        fun readEscLeb128(): Long {
-            var value = 0L
-            var shift = 0
-            while (true) {
-                if (escCursor >= escEnd) throw IllegalArgumentException("Truncated ZCK6 escape LEB128")
-                val b = inner[escCursor++].toInt() and 0xFF
-                value = value or ((b and 0x7F).toLong() shl shift)
-                if ((b and 0x80) == 0) return value
-                shift += 7
-                if (shift >= 64) throw IllegalArgumentException("ZCK6 escape LEB128 exceeds 64 bits")
-            }
-        }
+        val c0 = if (lpcOrder > 0) qlpc[0] else 0L
+        val c1 = if (lpcOrder > 1) qlpc[1] else 0L
+        val c2 = if (lpcOrder > 2) qlpc[2] else 0L
+        val c3 = if (lpcOrder > 3) qlpc[3] else 0L
+        val c4 = if (lpcOrder > 4) qlpc[4] else 0L
+        val c5 = if (lpcOrder > 5) qlpc[5] else 0L
+        val c6 = if (lpcOrder > 6) qlpc[6] else 0L
+        val c7 = if (lpcOrder > 7) qlpc[7] else 0L
+        val c8 = if (lpcOrder > 8) qlpc[8] else 0L
+        val c9 = if (lpcOrder > 9) qlpc[9] else 0L
+        val c10 = if (lpcOrder > 10) qlpc[10] else 0L
+        val c11 = if (lpcOrder > 11) qlpc[11] else 0L
 
-        fun readRemBits(bits: Int): Long {
-            if (bits == 0) return 0L
-            var value = 0L
-            var filled = 0
-            while (filled < bits) {
-                if (remByteIdx >= remEnd) throw IllegalArgumentException("Truncated ZCK6 remainder bitstream")
-                val curByte = inner[remByteIdx].toInt() and 0xFF
-                val avail = 8 - remBitPos
-                val take = minOf(bits - filled, avail)
-                val mask = (1 shl take) - 1
-                val chunk = (curByte ushr remBitPos) and mask
-                value = value or (chunk.toLong() shl filled)
-                filled += take
-                remBitPos += take
-                if (remBitPos == 8) {
-                    remBitPos = 0
-                    remByteIdx++
-                }
-            }
-            return value
-        }
-
-        val w4 = LongArray(4)
-        val w8 = LongArray(8)
-        val hist = LongArray(8)
-
-        for (ri in 0 until r) {
-            val part = ri / partSize
-            val k = riceK[part]
-            val packed = inner[qNibblesPos + (ri ushr 1)].toInt() and 0xFF
-            val nibble = if ((ri and 1) == 0) (packed and 0x0F) else (packed ushr 4)
-            val q = if (nibble == 15) 15L + readEscLeb128() else nibble.toLong()
-            val rem = readRemBits(k)
-            val z = (q shl k) or rem
-            val res = (z ushr 1) xor -(z and 1L)
-
-            val i = lpcOrder + ri
-            val predLpc = if (lpcOrder == 0) {
-                0L
-            } else {
-                var acc = 0L
-                for (j in 0 until lpcOrder) {
-                    acc += qlpc[j] * out[i - 1 - j]
-                }
-                (acc + 2048L) shr 12
-            }
-            if (useLms == 1) {
-                val predLms = (
-                    (w4[0] * hist[0] + w4[1] * hist[1] + w4[2] * hist[2] + w4[3] * hist[3]) +
-                        (
-                            w8[0] * hist[0] + w8[1] * hist[1] + w8[2] * hist[2] + w8[3] * hist[3] +
-                                w8[4] * hist[4] + w8[5] * hist[5] + w8[6] * hist[6] + w8[7] * hist[7]
-                            ) +
-                        512L
-                    ) shr 10
-                val pred = predLpc + predLms
-                val sample = pred + res
-                out[i] = sample
-                val errLpc = sample - predLpc
-                val sgn = when {
-                    res > 0L -> 1L
-                    res < 0L -> -1L
-                    else -> 0L
-                }
-                for (m in 0 until 4) {
-                    val h = hist[m]
-                    if (h != 0L) {
-                        val step = if (h > 0L) 4L else -4L
-                        w4[m] = (w4[m] + sgn * step).coerceIn(-4096L, 4096L)
+        if (useLms == 0) {
+            var ri = 0
+            for (part in 0 until pCount) {
+                val partEnd = minOf(r, ri + partSize)
+                val k = riceK[part]
+                val kMask = if (k == 0) 0L else (1L shl k) - 1L
+                while (ri < partEnd) {
+                    val packed = inner[qNibblesPos + (ri ushr 1)].toInt() and 0xFF
+                    val nibble = if ((ri and 1) == 0) (packed and 0x0F) else (packed ushr 4)
+                    val q: Long
+                    if (nibble == 15) {
+                        var escVal = 0L
+                        var shift = 0
+                        while (true) {
+                            if (escCursor >= escEnd) throw IllegalArgumentException("Truncated ZCK6 escape LEB128")
+                            val b = inner[escCursor++].toInt() and 0xFF
+                            escVal = escVal or ((b and 0x7F).toLong() shl shift)
+                            if ((b and 0x80) == 0) break
+                            shift += 7
+                            if (shift >= 64) throw IllegalArgumentException("ZCK6 escape LEB128 exceeds 64 bits")
+                        }
+                        q = 15L + escVal
+                    } else {
+                        q = nibble.toLong()
                     }
-                }
-                for (m in 0 until 8) {
-                    val h = hist[m]
-                    if (h != 0L) {
-                        val step = if (h > 0L) 2L else -2L
-                        w8[m] = (w8[m] + sgn * step).coerceIn(-4096L, 4096L)
+                    val rem: Long
+                    if (k == 0) {
+                        rem = 0L
+                    } else {
+                        if (bitCnt < k) {
+                            if (remEnd - remCursor >= 4 && bitCnt <= 32) {
+                                val word = (inner[remCursor].toLong() and 0xFFL) or
+                                    ((inner[remCursor + 1].toLong() and 0xFFL) shl 8) or
+                                    ((inner[remCursor + 2].toLong() and 0xFFL) shl 16) or
+                                    ((inner[remCursor + 3].toLong() and 0xFFL) shl 24)
+                                bitBuf = bitBuf or (word shl bitCnt)
+                                bitCnt += 32
+                                remCursor += 4
+                            } else {
+                                while (bitCnt < k) {
+                                    if (remCursor >= remEnd) throw IllegalArgumentException("Truncated ZCK6 remainder bitstream")
+                                    val b = inner[remCursor++].toLong() and 0xFFL
+                                    bitBuf = bitBuf or (b shl bitCnt)
+                                    bitCnt += 8
+                                }
+                            }
+                        }
+                        rem = bitBuf and kMask
+                        bitBuf = bitBuf ushr k
+                        bitCnt -= k
                     }
+                    val z = (q shl k) or rem
+                    val res = (z ushr 1) xor -(z and 1L)
+                    val i = lpcOrder + ri
+                    val predLpc = when (lpcOrder) {
+                        0 -> 0L
+                        4 -> (
+                            c0 * out[i - 1] + c1 * out[i - 2] + c2 * out[i - 3] + c3 * out[i - 4] + 2048L
+                            ) shr 12
+                        8 -> (
+                            c0 * out[i - 1] + c1 * out[i - 2] + c2 * out[i - 3] + c3 * out[i - 4] +
+                                c4 * out[i - 5] + c5 * out[i - 6] + c6 * out[i - 7] + c7 * out[i - 8] + 2048L
+                            ) shr 12
+                        12 -> (
+                            c0 * out[i - 1] + c1 * out[i - 2] + c2 * out[i - 3] + c3 * out[i - 4] +
+                                c4 * out[i - 5] + c5 * out[i - 6] + c6 * out[i - 7] + c7 * out[i - 8] +
+                                c8 * out[i - 9] + c9 * out[i - 10] + c10 * out[i - 11] + c11 * out[i - 12] + 2048L
+                            ) shr 12
+                        else -> {
+                            var acc = 0L
+                            for (j in 0 until lpcOrder) {
+                                acc += qlpc[j] * out[i - 1 - j]
+                            }
+                            (acc + 2048L) shr 12
+                        }
+                    }
+                    out[i] = predLpc + res
+                    ri++
                 }
-                for (m in 7 downTo 1) {
-                    hist[m] = hist[m - 1]
+            }
+        } else {
+            var w40 = 0L; var w41 = 0L; var w42 = 0L; var w43 = 0L
+            var w80 = 0L; var w81 = 0L; var w82 = 0L; var w83 = 0L
+            var w84 = 0L; var w85 = 0L; var w86 = 0L; var w87 = 0L
+            var h0 = 0L; var h1 = 0L; var h2 = 0L; var h3 = 0L
+            var h4 = 0L; var h5 = 0L; var h6 = 0L; var h7 = 0L
+
+            var ri = 0
+            for (part in 0 until pCount) {
+                val partEnd = minOf(r, ri + partSize)
+                val k = riceK[part]
+                val kMask = if (k == 0) 0L else (1L shl k) - 1L
+                while (ri < partEnd) {
+                    val packed = inner[qNibblesPos + (ri ushr 1)].toInt() and 0xFF
+                    val nibble = if ((ri and 1) == 0) (packed and 0x0F) else (packed ushr 4)
+                    val q: Long
+                    if (nibble == 15) {
+                        var escVal = 0L
+                        var shift = 0
+                        while (true) {
+                            if (escCursor >= escEnd) throw IllegalArgumentException("Truncated ZCK6 escape LEB128")
+                            val b = inner[escCursor++].toInt() and 0xFF
+                            escVal = escVal or ((b and 0x7F).toLong() shl shift)
+                            if ((b and 0x80) == 0) break
+                            shift += 7
+                            if (shift >= 64) throw IllegalArgumentException("ZCK6 escape LEB128 exceeds 64 bits")
+                        }
+                        q = 15L + escVal
+                    } else {
+                        q = nibble.toLong()
+                    }
+                    val rem: Long
+                    if (k == 0) {
+                        rem = 0L
+                    } else {
+                        if (bitCnt < k) {
+                            if (remEnd - remCursor >= 4 && bitCnt <= 32) {
+                                val word = (inner[remCursor].toLong() and 0xFFL) or
+                                    ((inner[remCursor + 1].toLong() and 0xFFL) shl 8) or
+                                    ((inner[remCursor + 2].toLong() and 0xFFL) shl 16) or
+                                    ((inner[remCursor + 3].toLong() and 0xFFL) shl 24)
+                                bitBuf = bitBuf or (word shl bitCnt)
+                                bitCnt += 32
+                                remCursor += 4
+                            } else {
+                                while (bitCnt < k) {
+                                    if (remCursor >= remEnd) throw IllegalArgumentException("Truncated ZCK6 remainder bitstream")
+                                    val b = inner[remCursor++].toLong() and 0xFFL
+                                    bitBuf = bitBuf or (b shl bitCnt)
+                                    bitCnt += 8
+                                }
+                            }
+                        }
+                        rem = bitBuf and kMask
+                        bitBuf = bitBuf ushr k
+                        bitCnt -= k
+                    }
+                    val z = (q shl k) or rem
+                    val res = (z ushr 1) xor -(z and 1L)
+                    val i = lpcOrder + ri
+                    val predLpc = when (lpcOrder) {
+                        0 -> 0L
+                        4 -> (
+                            c0 * out[i - 1] + c1 * out[i - 2] + c2 * out[i - 3] + c3 * out[i - 4] + 2048L
+                            ) shr 12
+                        8 -> (
+                            c0 * out[i - 1] + c1 * out[i - 2] + c2 * out[i - 3] + c3 * out[i - 4] +
+                                c4 * out[i - 5] + c5 * out[i - 6] + c6 * out[i - 7] + c7 * out[i - 8] + 2048L
+                            ) shr 12
+                        12 -> (
+                            c0 * out[i - 1] + c1 * out[i - 2] + c2 * out[i - 3] + c3 * out[i - 4] +
+                                c4 * out[i - 5] + c5 * out[i - 6] + c6 * out[i - 7] + c7 * out[i - 8] +
+                                c8 * out[i - 9] + c9 * out[i - 10] + c10 * out[i - 11] + c11 * out[i - 12] + 2048L
+                            ) shr 12
+                        else -> {
+                            var acc = 0L
+                            for (j in 0 until lpcOrder) {
+                                acc += qlpc[j] * out[i - 1 - j]
+                            }
+                            (acc + 2048L) shr 12
+                        }
+                    }
+                    val predLms = (
+                        (w40 + w80) * h0 + (w41 + w81) * h1 + (w42 + w82) * h2 + (w43 + w83) * h3 +
+                            w84 * h4 + w85 * h5 + w86 * h6 + w87 * h7 + 512L
+                        ) shr 10
+                    val sample = predLpc + predLms + res
+                    out[i] = sample
+                    val errLpc = sample - predLpc
+                    if (res != 0L) {
+                        val sgn = if (res > 0L) 1L else -1L
+                        val s4 = sgn shl 2
+                        val s2 = sgn shl 1
+                        if (h0 != 0L) {
+                            val d = if (h0 > 0L) 1L else -1L
+                            w40 = clamp4096(w40 + s4 * d)
+                            w80 = clamp4096(w80 + s2 * d)
+                        }
+                        if (h1 != 0L) {
+                            val d = if (h1 > 0L) 1L else -1L
+                            w41 = clamp4096(w41 + s4 * d)
+                            w81 = clamp4096(w81 + s2 * d)
+                        }
+                        if (h2 != 0L) {
+                            val d = if (h2 > 0L) 1L else -1L
+                            w42 = clamp4096(w42 + s4 * d)
+                            w82 = clamp4096(w82 + s2 * d)
+                        }
+                        if (h3 != 0L) {
+                            val d = if (h3 > 0L) 1L else -1L
+                            w43 = clamp4096(w43 + s4 * d)
+                            w83 = clamp4096(w83 + s2 * d)
+                        }
+                        if (h4 != 0L) w84 = clamp4096(w84 + if (h4 > 0L) s2 else -s2)
+                        if (h5 != 0L) w85 = clamp4096(w85 + if (h5 > 0L) s2 else -s2)
+                        if (h6 != 0L) w86 = clamp4096(w86 + if (h6 > 0L) s2 else -s2)
+                        if (h7 != 0L) w87 = clamp4096(w87 + if (h7 > 0L) s2 else -s2)
+                    }
+                    h7 = h6
+                    h6 = h5
+                    h5 = h4
+                    h4 = h3
+                    h3 = h2
+                    h2 = h1
+                    h1 = h0
+                    h0 = errLpc
+                    ri++
                 }
-                hist[0] = errLpc
-            } else {
-                out[i] = predLpc + res
             }
         }
         return pos
@@ -401,14 +684,12 @@ object ZckV6ChunkDecoder {
         when (mode) {
             1 -> { // LeftSide: (L, L - R) -> (L, R)
                 for (i in 0 until n) {
-                    val l = c0[i]
-                    c1[i] = l - c1[i]
+                    c1[i] = c0[i] - c1[i]
                 }
             }
             2 -> { // RightSide: (L - R, R) -> (L, R)
                 for (i in 0 until n) {
-                    val r = c1[i]
-                    c0[i] = r + c0[i]
+                    c0[i] = c1[i] + c0[i]
                 }
             }
             3 -> { // MidSide: S = L - R; M = R + (S >> 1) -> R = M - (S >> 1); L = R + S
@@ -416,8 +697,7 @@ object ZckV6ChunkDecoder {
                     val m = c0[i]
                     val s = c1[i]
                     val r = m - (s shr 1)
-                    val l = r + s
-                    c0[i] = l
+                    c0[i] = r + s
                     c1[i] = r
                 }
             }

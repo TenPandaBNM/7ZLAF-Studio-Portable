@@ -47,6 +47,20 @@ data class HardwareSnapshot(
     }
 
     /**
+     * Conservative residue-buffer RAM allowance to avoid writing/reading 40–90 MB `zlaf-res-*.tmp`
+     * files on devices with ample JVM heap and OS RAM headroom. Returns 0 on low-heap devices.
+     */
+    fun inMemoryResidueAllowanceBytes(activeXzDictBytes: Long): Long {
+        if (maxJvmHeapBytes <= 256L * 1024L * 1024L || freeJvmHeapBytes < 160L * 1024L * 1024L) {
+            return 0L
+        }
+        val afterDict = (safeWorkingHeapBytes - activeXzDictBytes - 32L * 1024L * 1024L).coerceAtLeast(0L)
+        val byHeap = afterDict / 3L
+        val bySys = if (availSystemRamBytes > 0L) availSystemRamBytes / 12L else Long.MAX_VALUE
+        return minOf(byHeap, bySys, 48L * 1024L * 1024L).coerceAtLeast(0L)
+    }
+
+    /**
      * Computes concurrent LZMA2 decompression workers for [streamCount] streams given each stream's
      * actual dictionary byte requirement ([dictBytesPerStream]), bounded by both usable logical cores
      * and live JVM + system RAM headroom.

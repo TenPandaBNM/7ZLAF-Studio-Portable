@@ -148,29 +148,110 @@ object LpcDecoder {
                 for (ti in order until frameCount) {
                     var acc = 0L
                     val baseX = ti - order
-                    for (j in 0 until order) {
-                        acc += reversedCoeffsScratch[j].toLong() * x[baseX + j]
+                    var j = 0
+                    while (j <= order - 4) {
+                        acc += reversedCoeffsScratch[j].toLong() * x[baseX + j] +
+                            reversedCoeffsScratch[j + 1].toLong() * x[baseX + j + 1] +
+                            reversedCoeffsScratch[j + 2].toLong() * x[baseX + j + 2] +
+                            reversedCoeffsScratch[j + 3].toLong() * x[baseX + j + 3]
+                        j += 4
                     }
-                    for (j in 0 until ctaps) {
-                        acc += ccfs[ccfOffset + j].toLong() * c0Padded[ti + j]
+                    while (j < order) {
+                        acc += reversedCoeffsScratch[j].toLong() * x[baseX + j]
+                        j++
+                    }
+                    var k = 0
+                    while (k <= ctaps - 4) {
+                        acc += ccfs[ccfOffset + k].toLong() * c0Padded[ti + k] +
+                            ccfs[ccfOffset + k + 1].toLong() * c0Padded[ti + k + 1] +
+                            ccfs[ccfOffset + k + 2].toLong() * c0Padded[ti + k + 2] +
+                            ccfs[ccfOffset + k + 3].toLong() * c0Padded[ti + k + 3]
+                        k += 4
+                    }
+                    while (k < ctaps) {
+                        acc += ccfs[ccfOffset + k].toLong() * c0Padded[ti + k]
+                        k++
                     }
                     x[ti] = residuals[baseX] + (acc shr shift)
                 }
             } else {
                 for (ti in 0 until frameCount) {
                     var acc = 0L
-                    for (j in 0 until ctaps) {
-                        acc += ccfs[ccfOffset + j].toLong() * c0Padded[ti + j]
+                    var k = 0
+                    while (k <= ctaps - 4) {
+                        acc += ccfs[ccfOffset + k].toLong() * c0Padded[ti + k] +
+                            ccfs[ccfOffset + k + 1].toLong() * c0Padded[ti + k + 1] +
+                            ccfs[ccfOffset + k + 2].toLong() * c0Padded[ti + k + 2] +
+                            ccfs[ccfOffset + k + 3].toLong() * c0Padded[ti + k + 3]
+                        k += 4
+                    }
+                    while (k < ctaps) {
+                        acc += ccfs[ccfOffset + k].toLong() * c0Padded[ti + k]
+                        k++
                     }
                     x[ti] = residuals[ti] + (acc shr shift)
                 }
+            }
+        } else if (order == 4) {
+            val r0 = reversedCoeffsScratch[0].toLong()
+            val r1 = reversedCoeffsScratch[1].toLong()
+            val r2 = reversedCoeffsScratch[2].toLong()
+            val r3 = reversedCoeffsScratch[3].toLong()
+            for (ti in 4 until frameCount) {
+                val baseX = ti - 4
+                val acc = r0 * x[baseX] + r1 * x[baseX + 1] + r2 * x[baseX + 2] + r3 * x[baseX + 3]
+                x[ti] = residuals[baseX] + (acc shr shift)
+            }
+        } else if (order == 8) {
+            val r0 = reversedCoeffsScratch[0].toLong()
+            val r1 = reversedCoeffsScratch[1].toLong()
+            val r2 = reversedCoeffsScratch[2].toLong()
+            val r3 = reversedCoeffsScratch[3].toLong()
+            val r4 = reversedCoeffsScratch[4].toLong()
+            val r5 = reversedCoeffsScratch[5].toLong()
+            val r6 = reversedCoeffsScratch[6].toLong()
+            val r7 = reversedCoeffsScratch[7].toLong()
+            for (ti in 8 until frameCount) {
+                val baseX = ti - 8
+                val acc = r0 * x[baseX] + r1 * x[baseX + 1] + r2 * x[baseX + 2] + r3 * x[baseX + 3] +
+                    r4 * x[baseX + 4] + r5 * x[baseX + 5] + r6 * x[baseX + 6] + r7 * x[baseX + 7]
+                x[ti] = residuals[baseX] + (acc shr shift)
+            }
+        } else if (order == 12) {
+            val r0 = reversedCoeffsScratch[0].toLong()
+            val r1 = reversedCoeffsScratch[1].toLong()
+            val r2 = reversedCoeffsScratch[2].toLong()
+            val r3 = reversedCoeffsScratch[3].toLong()
+            val r4 = reversedCoeffsScratch[4].toLong()
+            val r5 = reversedCoeffsScratch[5].toLong()
+            val r6 = reversedCoeffsScratch[6].toLong()
+            val r7 = reversedCoeffsScratch[7].toLong()
+            val r8 = reversedCoeffsScratch[8].toLong()
+            val r9 = reversedCoeffsScratch[9].toLong()
+            val r10 = reversedCoeffsScratch[10].toLong()
+            val r11 = reversedCoeffsScratch[11].toLong()
+            for (ti in 12 until frameCount) {
+                val baseX = ti - 12
+                val acc = r0 * x[baseX] + r1 * x[baseX + 1] + r2 * x[baseX + 2] + r3 * x[baseX + 3] +
+                    r4 * x[baseX + 4] + r5 * x[baseX + 5] + r6 * x[baseX + 6] + r7 * x[baseX + 7] +
+                    r8 * x[baseX + 8] + r9 * x[baseX + 9] + r10 * x[baseX + 10] + r11 * x[baseX + 11]
+                x[ti] = residuals[baseX] + (acc shr shift)
             }
         } else if (order > 0) {
             for (ti in order until frameCount) {
                 var acc = 0L
                 val baseX = ti - order
-                for (j in 0 until order) {
+                var j = 0
+                while (j <= order - 4) {
+                    acc += reversedCoeffsScratch[j].toLong() * x[baseX + j] +
+                        reversedCoeffsScratch[j + 1].toLong() * x[baseX + j + 1] +
+                        reversedCoeffsScratch[j + 2].toLong() * x[baseX + j + 2] +
+                        reversedCoeffsScratch[j + 3].toLong() * x[baseX + j + 3]
+                    j += 4
+                }
+                while (j < order) {
                     acc += reversedCoeffsScratch[j].toLong() * x[baseX + j]
+                    j++
                 }
                 x[ti] = residuals[baseX] + (acc shr shift)
             }
@@ -211,21 +292,56 @@ object LmsDecoder {
 
         for (t in 0 until length) {
             var pred = 0L
-            for (k in 0 until taps) {
+            var k = 0
+            while (k <= taps - 4) {
+                pred += weights[k].toLong() * history[t + k] +
+                    weights[k + 1].toLong() * history[t + k + 1] +
+                    weights[k + 2].toLong() * history[t + k + 2] +
+                    weights[k + 3].toLong() * history[t + k + 3]
+                k += 4
+            }
+            while (k < taps) {
                 pred += weights[k].toLong() * history[t + k]
+                k++
             }
             val error = input[t]
             val decoded = error + (pred shr shift)
             input[t] = decoded
             if (error > 0L) {
-                for (k in 0 until taps) {
-                    val updated = weights[k] + signs[t + k].toInt()
-                    weights[k] = if (updated > 8192) 8192 else if (updated < -8192) -8192 else updated
+                var u = 0
+                while (u <= taps - 4) {
+                    val w0 = weights[u] + signs[t + u].toInt()
+                    weights[u] = if (w0 > 8192) 8192 else if (w0 < -8192) -8192 else w0
+                    val w1 = weights[u + 1] + signs[t + u + 1].toInt()
+                    weights[u + 1] = if (w1 > 8192) 8192 else if (w1 < -8192) -8192 else w1
+                    val w2 = weights[u + 2] + signs[t + u + 2].toInt()
+                    weights[u + 2] = if (w2 > 8192) 8192 else if (w2 < -8192) -8192 else w2
+                    val w3 = weights[u + 3] + signs[t + u + 3].toInt()
+                    weights[u + 3] = if (w3 > 8192) 8192 else if (w3 < -8192) -8192 else w3
+                    u += 4
+                }
+                while (u < taps) {
+                    val updated = weights[u] + signs[t + u].toInt()
+                    weights[u] = if (updated > 8192) 8192 else if (updated < -8192) -8192 else updated
+                    u++
                 }
             } else if (error < 0L) {
-                for (k in 0 until taps) {
-                    val updated = weights[k] - signs[t + k].toInt()
-                    weights[k] = if (updated > 8192) 8192 else if (updated < -8192) -8192 else updated
+                var u = 0
+                while (u <= taps - 4) {
+                    val w0 = weights[u] - signs[t + u].toInt()
+                    weights[u] = if (w0 > 8192) 8192 else if (w0 < -8192) -8192 else w0
+                    val w1 = weights[u + 1] - signs[t + u + 1].toInt()
+                    weights[u + 1] = if (w1 > 8192) 8192 else if (w1 < -8192) -8192 else w1
+                    val w2 = weights[u + 2] - signs[t + u + 2].toInt()
+                    weights[u + 2] = if (w2 > 8192) 8192 else if (w2 < -8192) -8192 else w2
+                    val w3 = weights[u + 3] - signs[t + u + 3].toInt()
+                    weights[u + 3] = if (w3 > 8192) 8192 else if (w3 < -8192) -8192 else w3
+                    u += 4
+                }
+                while (u < taps) {
+                    val updated = weights[u] - signs[t + u].toInt()
+                    weights[u] = if (updated > 8192) 8192 else if (updated < -8192) -8192 else updated
+                    u++
                 }
             }
             history[taps + t] = decoded

@@ -368,6 +368,10 @@ class AudioEngine {
                                     writtenFrames += frames
                                     totalFramesWrittenOnTrack += frames.toLong()
                                     startTrackIfReady(totalFramesWrittenOnTrack, false)
+                                    if (spectrumEnabled) {
+                                        val headNow = if (startedPlayback) (newTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL) else 0L
+                                        spectrumTap.audibleLagFrames = (totalFramesWrittenOnTrack - headNow).coerceAtLeast(0L)
+                                    }
                                     if (startedPlayback && shouldPlay) {
                                         schedulePositionPublish(trackPlayedFrame(), activeNumFrames)
                                     }
@@ -400,6 +404,10 @@ class AudioEngine {
                                 writtenFrames = (offset / frameSize).coerceAtMost(segAudio.numFrames)
                                 totalFramesWrittenOnTrack += framesInChunk.toLong()
                                 startTrackIfReady(totalFramesWrittenOnTrack, false)
+                                if (spectrumEnabled) {
+                                    val headNow = if (startedPlayback) (newTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL) else 0L
+                                    spectrumTap.audibleLagFrames = (totalFramesWrittenOnTrack - headNow).coerceAtLeast(0L)
+                                }
                                 if (startedPlayback && shouldPlay) {
                                     schedulePositionPublish(trackPlayedFrame(), activeNumFrames)
                                 }
@@ -461,6 +469,9 @@ class AudioEngine {
                                 break
                             }
                             val head = newTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL
+                            if (spectrumEnabled) {
+                                spectrumTap.audibleLagFrames = (targetHead - head).coerceAtLeast(0L)
+                            }
                             drainCrossedBoundaries(head)
                             val played = (currentSegBaseFrame.toLong() + (head - currentSegHeadOrigin).coerceAtLeast(0L))
                                 .coerceIn(currentSegBaseFrame.toLong(), activeNumFrames.toLong())
@@ -625,14 +636,7 @@ class AudioEngine {
             (encoding == AudioFormat.ENCODING_PCM_16BIT || encoding == AudioFormat.ENCODING_PCM_8BIT)
         ) {
             if (spectrumEnabled) {
-                val sampleCount = byteCount / sampleWidth
-                var p = offset
-                for (i in 0 until sampleCount) {
-                    val raw = readSample(pcm, p, sampleWidth)
-                    p += sampleWidth
-                    floatScratch[i] = if (raw.isFinite()) raw else 0f
-                }
-                spectrumTap.push(floatScratch, sampleCount, channels)
+                spectrumTap.pushPcmBytes(pcm, offset, byteCount, sampleWidth, channels)
             }
             return writeAllLoop(
                 totalUnits = byteCount,

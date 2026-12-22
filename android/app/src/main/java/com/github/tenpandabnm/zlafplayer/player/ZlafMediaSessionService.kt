@@ -419,6 +419,9 @@ class ZlafMediaSessionService : MediaSessionService() {
 
     fun replaceQueueItem(index: Int, item: QueueItem) {
         if (index !in queue.indices) return
+        val oldItem = queue[index]
+        v6ArtworkCache.remove(artCacheKey(oldItem))
+        v6ArtworkCache.remove(artCacheKey(item))
         queue[index] = item
         refreshPlayer()
         publishState()
@@ -805,13 +808,39 @@ class ZlafMediaSessionService : MediaSessionService() {
                 val decodeStartedMs = android.os.SystemClock.elapsedRealtime()
                 val decoded = pendingPrefetch?.await()
                     ?: withContext(Dispatchers.IO) {
-                        decodeAudio(item, cancellation, progressive = true)
+                        decodeAudio(item, cancellation, progressive = true, includeArtwork = false)
                     }
                 if (cancellation.get() || uiState.currentIndex != index) {
                     releaseAudioFile(decoded)
                     return@launch
                 }
-                val meta = metadataFrom(decoded, item, cancellation)
+                val tags = decoded.metadata["tags"] as? Map<*, *>
+                fun tag(key: String) = tags?.get(key)?.toString().orEmpty()
+                val rawTitle = tag("title")
+                val title = rawTitle.ifBlank { item.name }
+                val inlineEmbedded = (decoded.metadata["art_bytes"] as? ByteArray)?.takeIf { it.isNotEmpty() }
+                val hasEmbeddedFlag = (decoded.metadata["has_embedded_artwork"] as? Boolean) == true || inlineEmbedded != null
+                val artFileTag = tag("art_file")
+                val cacheKey = artCacheKey(item)
+                val cachedArt = v6ArtworkCache.get(cacheKey)
+                val version = (decoded.metadata["version"] as? Int) ?: 0
+                val meta = TrackMeta(
+                    title = title,
+                    rawTitle = rawTitle,
+                    artist = tag("artist"),
+                    album = tag("album"),
+                    year = tag("year").ifBlank { tag("date").take(4) },
+                    genre = tag("genre"),
+                    trackNumber = tag("tracknumber").ifBlank { tag("track") },
+                    comment = tag("comment"),
+                    hasEmbeddedArtwork = hasEmbeddedFlag || cachedArt?.displayBytes != null,
+                    encoderGeneration = decoded.metadata["encoder_generation"]?.toString(),
+                    encoderBackend = decoded.metadata["encoder_backend"]?.toString(),
+                    encoderMode = decoded.metadata["encoder_mode"]?.toString(),
+                    artwork = cachedArt?.displayBytes,
+                    notificationArtwork = cachedArt?.mediaSessionBytes,
+                    taggableV5 = version == 5,
+                )
                 val (rgDb, rgLinear) = resolveReplayGain(item, decoded.metadata)
                 audioEngine.replayGainLinear = rgLinear
                 val slimDecoded = decoded.copy(metadata = emptyMap())
@@ -866,6 +895,64 @@ class ZlafMediaSessionService : MediaSessionService() {
                 refreshPlayer()
                 publishState()
                 startPrefetch()
+                if (cachedArt == null && (inlineEmbedded != null || hasEmbeddedFlag || artFileTag.isNotBlank() || item.artworkUri != null)) {
+                    serviceScope.launch {
+                        try {
+                            val existing = v6ArtworkCache.get(cacheKey)
+                            val compacted = if (existing != null) {
+                                existing
+                            } else {
+                                val rawArt = withContext(Dispatchers.IO) {
+                                    if (cancellation.get()) return@withContext null
+                                    inlineEmbedded
+                                        ?: (if (hasEmbeddedFlag) {
+                                            val targetUri = if (item.isVirtualAlbumTrack) {
+                                                Uri.parse(item.effectiveContainerUriString())
+                                            } else {
+                                                item.uri
+                                            }
+                                            extractSevenZlafArtworkUri(targetUri, item.trackIndex ?: -1, cancellation)
+                                        } else {
+                                            null
+                                        })
+                                        ?: resolveArtFileFromTags(artFileTag, item, cancellation)
+                                        ?: item.artworkUri?.let { artUri ->
+                                            try {
+                                                if (cancellation.get()) return@let null
+                                                readArtworkPayload(artUri, cancellation, item.name)
+                                            } catch (error: IOException) {
+                                                Log.w(TAG, "Unable to read folder artwork", error)
+                                                null
+                                            } catch (error: SecurityException) {
+                                                Log.w(TAG, "Unable to access folder artwork", error)
+                                                null
+                                            }
+                                        }
+                                }
+                                if (rawArt == null || cancellation.get()) return@launch
+                                withContext(Dispatchers.Default) {
+                                    ArtworkCompactor.compact(rawArt)
+                                }.also { result ->
+                                    if (result.displayBytes != null) {
+                                        v6ArtworkCache.put(cacheKey, result)
+                                    }
+                                }
+                            }
+                            if (cancellation.get() || uiState.currentIndex != index) return@launch
+                            activeNotificationArtwork = compacted.mediaSessionBytes
+                            uiState = uiState.copy(
+                                artwork = compacted.displayBytes,
+                                hasEmbeddedArtwork = hasEmbeddedFlag || compacted.displayBytes != null,
+                            )
+                            refreshPlayer()
+                            publishState()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Async artwork extraction failed for ${item.name}", t)
+                        }
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (oom: OutOfMemoryError) {
@@ -925,11 +1012,13 @@ class ZlafMediaSessionService : MediaSessionService() {
         val taggableV5: Boolean,
     )
 
-    private fun v6ArtCacheKey(item: QueueItem): String? {
-        if (!item.isVirtualAlbumTrack) return null
-        val artId = item.artId?.takeIf(String::isNotBlank) ?: return null
-        return "${item.effectiveContainerUriString()}\u0000$artId"
-    }
+    private fun artCacheKey(item: QueueItem): String =
+        if (item.isVirtualAlbumTrack) {
+            val artPart = item.artId?.takeIf(String::isNotBlank) ?: "track:${item.trackIndex ?: -1}"
+            "v6\u0000${item.effectiveContainerUriString()}\u0000$artPart"
+        } else {
+            "track\u0000${item.uri}"
+        }
 
     private suspend fun metadataFrom(
         decoded: DecodedAudio,
@@ -941,8 +1030,9 @@ class ZlafMediaSessionService : MediaSessionService() {
         val rawTitle = tag("title")
         val title = rawTitle.ifBlank { item.name }
         val embeddedArt = (decoded.metadata["art_bytes"] as? ByteArray)?.takeIf { it.isNotEmpty() }
-        val cacheKey = v6ArtCacheKey(item)
-        val cachedCompacted = if (cacheKey != null) v6ArtworkCache.get(cacheKey) else null
+        val hasEmbeddedFlag = (decoded.metadata["has_embedded_artwork"] as? Boolean) == true || embeddedArt != null
+        val cacheKey = artCacheKey(item)
+        val cachedCompacted = v6ArtworkCache.get(cacheKey)
         val compacted = if (cachedCompacted != null && embeddedArt == null) {
             cachedCompacted
         } else {
@@ -963,7 +1053,7 @@ class ZlafMediaSessionService : MediaSessionService() {
             val result = withContext(Dispatchers.Default) {
                 ArtworkCompactor.compact(rawArt)
             }
-            if (cacheKey != null && embeddedArt != null) {
+            if (result.displayBytes != null) {
                 v6ArtworkCache.put(cacheKey, result)
             }
             result
@@ -978,7 +1068,7 @@ class ZlafMediaSessionService : MediaSessionService() {
             genre = tag("genre"),
             trackNumber = tag("tracknumber").ifBlank { tag("track") },
             comment = tag("comment"),
-            hasEmbeddedArtwork = embeddedArt != null || cachedCompacted?.displayBytes != null,
+            hasEmbeddedArtwork = hasEmbeddedFlag || cachedCompacted?.displayBytes != null,
             encoderGeneration = decoded.metadata["encoder_generation"]?.toString(),
             encoderBackend = decoded.metadata["encoder_backend"]?.toString(),
             encoderMode = decoded.metadata["encoder_mode"]?.toString(),
@@ -989,7 +1079,10 @@ class ZlafMediaSessionService : MediaSessionService() {
     }
 
     fun reloadCurrentTrack(positionFrames: Int = uiState.positionFrames) {
-        if (uiState.currentIndex in queue.indices) selectTrack(uiState.currentIndex, positionFrames)
+        if (uiState.currentIndex in queue.indices) {
+            v6ArtworkCache.remove(artCacheKey(queue[uiState.currentIndex]))
+            selectTrack(uiState.currentIndex, positionFrames)
+        }
     }
 
     private fun startPrefetch() {
@@ -1016,8 +1109,9 @@ class ZlafMediaSessionService : MediaSessionService() {
         val shouldChainGapless = activeSnap != null &&
             item.sameContainerAs(currentItem) &&
             loopMode != LoopMode.ONE
+        val needsArt = v6ArtworkCache.get(artCacheKey(item)) == null
         val job = serviceScope.async(Dispatchers.IO) {
-            decodeAudio(item, cancellation, progressive = false)
+            decodeAudio(item, cancellation, progressive = false, includeArtwork = needsArt)
         }
         job.invokeOnCompletion { error ->
             if (error != null) return@invokeOnCompletion
@@ -1138,24 +1232,81 @@ class ZlafMediaSessionService : MediaSessionService() {
         item: QueueItem,
         cancellation: AtomicBoolean,
         progressive: Boolean = false,
+        includeArtwork: Boolean = true,
     ): DecodedAudio =
         if (item.isVirtualAlbumTrack) {
             val containerUri = Uri.parse(item.effectiveContainerUriString())
-            val needsArt = v6ArtCacheKey(item)?.let { v6ArtworkCache.get(it) == null } ?: true
+            val needsArt = includeArtwork && v6ArtworkCache.get(artCacheKey(item)) == null
             decodeSevenZlafUri(
                 uri = containerUri,
                 cancellation = cancellation,
-                progressive = false,
+                progressive = progressive,
                 trackIndex = item.trackIndex ?: -1,
                 includeArtwork = needsArt,
             )
         } else if (item.name.endsWith(".7zlaf", ignoreCase = true) ||
             item.uri.scheme == "android.resource" || hasSevenZlafHeader(item.uri)
         ) {
-            decodeSevenZlafUri(item.uri, cancellation, progressive = progressive, trackIndex = -1, includeArtwork = true)
+            val needsArt = includeArtwork && v6ArtworkCache.get(artCacheKey(item)) == null
+            decodeSevenZlafUri(item.uri, cancellation, progressive = progressive, trackIndex = -1, includeArtwork = needsArt)
         } else {
             standardAudioDecoder.decode(item.uri)
         }
+
+    private suspend fun extractSevenZlafArtworkUri(
+        uri: Uri,
+        trackIndex: Int,
+        cancellation: AtomicBoolean,
+    ): ByteArray? {
+        if (cancellation.get()) return null
+        if (uri.scheme == "file") {
+            val directFile = uri.path?.let(::File)?.takeIf { it.isFile && it.canRead() }
+            if (directFile != null) {
+                return SevenZlafDecoder.extractEmbeddedArtworkFile(directFile, trackIndex, uri.toString())
+            }
+        }
+        if (uri.scheme == "content") {
+            val extracted = runCatching {
+                contentResolver.openFileDescriptor(uri, "r")?.let { pfd ->
+                    val len = pfd.statSize
+                    if (len >= 40L) {
+                        ParcelFileDescriptor.AutoCloseInputStream(pfd).use { s ->
+                            SevenZlafDecoder.extractEmbeddedArtworkChannel(s.channel, len, trackIndex, uri.toString())
+                        }
+                    } else {
+                        runCatching { pfd.close() }
+                        null
+                    }
+                }
+            }.getOrNull()
+            if (extracted != null) return extracted
+        }
+        if (cancellation.get()) return null
+        val staged = File.createTempFile("zlaf-artsrc-", ".7zlaf", cacheDir)
+        return try {
+            val source = contentResolver.openInputStream(uri) ?: return null
+            source.use { stream ->
+                BufferedOutputStream(staged.outputStream(), 65536).use { output ->
+                    val buffer = ByteArray(65536)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        if (cancellation.get()) return null
+                        val count = stream.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                    }
+                    output.flush()
+                }
+            }
+            SevenZlafDecoder.extractEmbeddedArtworkFile(staged, trackIndex, uri.toString())
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        } finally {
+            staged.delete()
+        }
+    }
 
     private suspend fun decodeSevenZlafUri(
         uri: Uri,
@@ -1175,6 +1326,7 @@ class ZlafMediaSessionService : MediaSessionService() {
                         cacheDir = cacheDir,
                         containerUriKey = uri.toString(),
                         includeArtwork = includeArtwork,
+                        progressive = progressive,
                     )
                 }
                 return SevenZlafDecoder.decodeFile(
@@ -1264,6 +1416,7 @@ class ZlafMediaSessionService : MediaSessionService() {
                 cacheDir = cacheDir,
                 progressive = progressive,
                 trackIndex = trackIndex,
+                includeArtwork = includeArtwork,
             )
         } finally {
             staged.delete()

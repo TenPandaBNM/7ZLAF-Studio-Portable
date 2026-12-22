@@ -83,6 +83,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -847,29 +848,26 @@ private fun SpectrumBars(
 ) {
     val analyzer = remember(tap) { SpectrumAnalyzer(tap) }
     val levels = remember { FloatArray(SpectrumAnalyzer.BANDS) }
-    val scratch = remember { FloatArray(SpectrumAnalyzer.BANDS) }
     val frameTick = remember { mutableIntStateOf(0) }
     val color = MaterialTheme.colorScheme.primary
     val track = MaterialTheme.colorScheme.surfaceVariant
     LaunchedEffect(playing, sampleRate, analyzer) {
-        var last = System.nanoTime()
+        var lastFrameNs = 0L
         while (true) {
-            val now = System.nanoTime()
-            val dt = ((now - last) / 1_000_000_000f).coerceIn(0.001f, 0.25f)
-            last = now
-            val allIdle = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                analyzer.update(sampleRate, dt, playing, scratch)
-                !playing && scratch.all { it <= 0.002f }
+            val frameNs = withFrameNanos { it }
+            val dt = if (lastFrameNs == 0L) {
+                1f / 60f
+            } else {
+                ((frameNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.25f)
             }
-            if (allIdle) {
+            lastFrameNs = frameNs
+            analyzer.update(sampleRate, dt, playing, levels)
+            if (!playing && levels.all { it <= 0.002f }) {
                 levels.fill(0f)
                 frameTick.intValue++
                 break
-            } else {
-                scratch.copyInto(levels)
-                frameTick.intValue++
             }
-            delay(40)
+            frameTick.intValue++
         }
     }
     Canvas(modifier) {
@@ -877,6 +875,7 @@ private fun SpectrumBars(
         frameTick.intValue
         val barWidth = size.width / (SpectrumAnalyzer.BANDS * 1.6f)
         val gap = barWidth * 0.6f
+        val barCorner = CornerRadius(4f, 4f)
         var x = 0f
         for (i in levels.indices) {
             val h = size.height * levels[i].coerceIn(0f, 1f)
@@ -884,13 +883,13 @@ private fun SpectrumBars(
                 color = track,
                 topLeft = Offset(x, 0f),
                 size = Size(barWidth, size.height),
-                cornerRadius = CornerRadius(4f, 4f),
+                cornerRadius = barCorner,
             )
             drawRoundRect(
                 color = color,
                 topLeft = Offset(x, size.height - h),
                 size = Size(barWidth, h),
-                cornerRadius = CornerRadius(4f, 4f),
+                cornerRadius = barCorner,
             )
             x += barWidth + gap
         }
