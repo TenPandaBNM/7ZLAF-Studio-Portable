@@ -2,7 +2,7 @@
 
 **Short answer:** LZMA2 never sees raw samples. The encoder first predicts each sample from the ones before it (and from the other channel), stores only the *prediction error* (the residual), and writes those small residual numbers in a compact form. LZMA2 then compresses those prepared streams, which are far more compressible than the audio itself.
 
-This page explains each step. The same stages run in every `.7ZLAF` v5 / V6 file; the V6 modes only change how many threads the encoder uses. Source: `src/zlaf_encoder.cpp` (encoder) and `src/zlaf_decoder.cpp` (decoder). Container layout: [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
+This page explains each step. The same integer prediction, Sign-LMS, Rice/Byte-Plane splitting, and LZMA2 compression concepts run in both single-track `.7ZLAF` v5 / V6 files (`src/zlaf_encoder.cpp`, `src/zlaf_decoder.cpp`) and random-access multi-track `.7ZLAF` v6 (`7ZLAF\x06` / `ZCK\x06`) album container chunks (`src/zlaf_v6_chunk.cpp`, `src/zlaf_album_container.cpp`). Container layouts: [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
 
 ## Why raw PCM compresses poorly
 
