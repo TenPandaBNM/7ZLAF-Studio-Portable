@@ -1,0 +1,36 @@
+[package]
+name = "zlaf_symphonia_jni"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+description = "Isolated MPL-2.0 Symphonia pure-Rust audio decoder JNI library for 7ZLAF Player"
+publish = false
+
+[lib]
+name = "zlaf_symphonia_jni"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+symphonia = { version = "=0.5.5", default-features = false, features = [
+    "flac",
+    "mp3",
+    "aac",
+    "isomp4",
+    "ogg",
+    "vorbis",
+    "pcm",
+    "wav",
+    "alac",
+    "aiff",
+] }
+jni = { version = "=0.21.1", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"
