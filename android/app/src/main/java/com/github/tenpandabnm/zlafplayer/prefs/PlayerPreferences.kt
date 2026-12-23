@@ -8,6 +8,19 @@ import com.github.tenpandabnm.zlafplayer.queue.LoopMode
 import com.github.tenpandabnm.zlafplayer.ui.AndroidDesignScheme
 import com.github.tenpandabnm.zlafplayer.ui.AndroidThemeMode
 
+/** User preference for which decoder backend handles standard (non-7ZLAF) audio formats. */
+enum class StandardDecoderPreference(val label: String) {
+    AUTO("Auto"),
+    PREFER_OS_INPROC("Prefer OS In-Process"),
+    PREFER_SYMPHONIA("Prefer Symphonia"),
+    FORCE_PLATFORM_MEDIACODEC("Force Platform MediaCodec");
+
+    companion object {
+        fun fromName(name: String?): StandardDecoderPreference =
+            entries.firstOrNull { it.name == name } ?: AUTO
+    }
+}
+
 /** SharedPreferences-backed playback, DSP, appearance, and privacy settings. */
 class PlayerPreferences(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -137,6 +150,24 @@ class PlayerPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_REPLAYGAIN_PREVENT_CLIPPING, true)
         set(value) = prefs.edit().putBoolean(KEY_REPLAYGAIN_PREVENT_CLIPPING, value).apply()
 
+    var standardDecoderPreference: StandardDecoderPreference
+        get() = StandardDecoderPreference.fromName(
+            prefs.getString(KEY_STANDARD_DECODER_PREFERENCE, StandardDecoderPreference.AUTO.name),
+        )
+        set(value) = prefs.edit().putString(KEY_STANDARD_DECODER_PREFERENCE, value.name).apply()
+
+    var lastActiveDecoderBackend: String?
+        get() = prefs.getString(KEY_LAST_ACTIVE_DECODER_BACKEND, null)
+        set(value) {
+            val editor = prefs.edit()
+            if (value.isNullOrBlank()) {
+                editor.remove(KEY_LAST_ACTIVE_DECODER_BACKEND)
+            } else {
+                editor.putString(KEY_LAST_ACTIVE_DECODER_BACKEND, value.trim())
+            }
+            editor.apply()
+        }
+
     fun readEqGains(): FloatArray {
         val raw = prefs.getString(KEY_EQ_GAINS, null) ?: return EqPreset.FLAT.gains() ?: EqBands.flat()
         return EqBands.clamp(raw.split(',').map { it.toFloatOrNull() ?: 0f }.toFloatArray())
@@ -176,5 +207,7 @@ class PlayerPreferences(context: Context) {
         private const val KEY_DSP_BYPASS = "dsp_bypass_enabled"
         private const val KEY_VERIFY_V6_CRCS = "verify_v6_chunk_crcs"
         private const val KEY_VERBOSE_DIAGNOSTICS = "verbose_diagnostics"
+        private const val KEY_STANDARD_DECODER_PREFERENCE = "standard_decoder_preference"
+        private const val KEY_LAST_ACTIVE_DECODER_BACKEND = "last_active_decoder_backend"
     }
 }
