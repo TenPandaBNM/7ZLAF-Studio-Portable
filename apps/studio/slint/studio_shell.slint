@@ -128,6 +128,189 @@ component TextLink inherits Rectangle {
     ]
 }
 
+// #69 Option B: shared state for the Settings info popups. Only one popup is open
+// at a time. Hovering an info icon opens it unpinned (it closes when the pointer
+// leaves the icon and the popup); a click, tap, Enter or Space pins it open.
+global SettingsInfo {
+    in-out property <string> key: "";
+    in-out property <string> text: "";
+    in-out property <bool> pinned: false;
+    // Absolute y and height of the setting row the popup is placed against.
+    in-out property <length> anchor-y: 0px;
+    in-out property <length> anchor-h: 0px;
+    // Absolute rect of the icon that opened the popup (outside-press test).
+    in-out property <length> icon-x: 0px;
+    in-out property <length> icon-y: 0px;
+    in-out property <length> icon-w: 0px;
+    in-out property <length> icon-h: 0px;
+    in-out property <string> hovered-key: "";
+    in-out property <bool> card-hovered: false;
+    // Set when a pinned popup is closed by a press on its own icon, so the pointer
+    // still resting on that icon does not reopen it as a hover popup.
+    in-out property <string> suppress-hover-key: "";
+    // Whether the pointer is over the open popup's icon. While a popup is pinned the
+    // light-dismiss layer covers the icon, so this is captured when pinning and kept
+    // current from that layer's pointer moves.
+    in-out property <bool> pointer-on-icon: false;
+
+    public function open(k: string, t: string, pin: bool) {
+        if t == "" {
+            if k == root.key { root.close(); }
+            return;
+        }
+        if k != root.key { root.suppress-hover-key = ""; }
+        root.key = k;
+        root.text = t;
+        root.pinned = pin;
+    }
+
+    // Closes a pinned popup. If the pointer is resting on its icon, the hover that
+    // resumes once the light-dismiss layer goes away must not reopen it.
+    public function dismiss() {
+        if root.pinned && root.pointer-on-icon {
+            root.suppress-hover-key = root.key;
+        }
+        root.close();
+    }
+
+    public function close() {
+        root.pointer-on-icon = false;
+        root.key = "";
+        root.text = "";
+        root.pinned = false;
+        root.card-hovered = false;
+        root.hovered-key = "";
+    }
+
+    public function point-over-icon(x: length, y: length) -> bool {
+        return x >= root.icon-x && x < root.icon-x + root.icon-w
+            && y >= root.icon-y && y < root.icon-y + root.icon-h;
+    }
+
+    public function hover(k: string, on: bool) {
+        if on {
+            root.hovered-key = k;
+        } else if root.hovered-key == k {
+            root.hovered-key = "";
+        }
+    }
+}
+
+// #69 Option B: small info icon placed right after a Settings label. Hover, click,
+// tap, or keyboard focus plus Enter/Space opens that setting's helper text in the
+// floating card drawn by StudioShell. The text is also the accessible description,
+// so assistive technology can read it without opening anything.
+component SettingInfoIcon inherits Rectangle {
+    in property <string> key;
+    in property <string> setting-name;
+    in property <string> info-text;
+    // Row the popup is placed against (defaults to the icon itself).
+    in property <length> anchor-y: root.absolute-position.y;
+    in property <length> anchor-h: root.height;
+
+    private property <bool> is-open: root.key != "" && SettingsInfo.key == root.key;
+    private property <bool> keyboard-focus: false;
+
+    // Width 0 while there is no text (dynamic notices), so nothing is drawn or focusable.
+    width: root.info-text != "" ? 18px * Theme.ui-scale : 0px;
+    height: 18px * Theme.ui-scale;
+    visible: root.info-text != "";
+    background: transparent;
+    border-radius: 3px * Theme.ui-scale;
+    border-width: (fs.has-focus && root.keyboard-focus) ? 2px : 0px;
+    border-color: Theme.focus-ring;
+    accessible-role: button;
+    accessible-label: root.setting-name + " info";
+    accessible-description: root.info-text;
+    accessible-expandable: true;
+    accessible-expanded: root.is-open;
+    accessible-action-default => { root.toggle(); }
+
+    function show(pin: bool) {
+        SettingsInfo.anchor-y = root.anchor-y;
+        SettingsInfo.anchor-h = root.anchor-h;
+        SettingsInfo.icon-x = root.absolute-position.x;
+        SettingsInfo.icon-y = root.absolute-position.y;
+        SettingsInfo.icon-w = root.width;
+        SettingsInfo.icon-h = root.height;
+        if pin { SettingsInfo.pointer-on-icon = ta.has-hover; }
+        SettingsInfo.open(root.key, root.info-text, pin);
+    }
+
+    // Click, tap, Enter and Space: open and pin, or close when already pinned.
+    function toggle() {
+        if root.info-text == "" { return; }
+        if root.is-open && SettingsInfo.pinned {
+            SettingsInfo.dismiss();
+        } else {
+            root.show(true);
+        }
+    }
+
+    // Discogs status, audio output notice and encoder note update while open.
+    changed info-text => {
+        if root.is-open {
+            if root.info-text == "" {
+                SettingsInfo.close();
+            } else {
+                root.show(SettingsInfo.pinned);
+            }
+        }
+    }
+
+    IconGlyph {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        glyph: OrchidIcons.info;
+        size: 14px * Theme.ui-scale;
+        ink: (root.is-open || ta.has-hover || fs.has-focus) ? Theme.accent : Theme.text-muted;
+    }
+
+    // Keyboard only (width 0, like the std checkbox): pointer input goes to `ta`.
+    fs := FocusScope {
+        x: 0px;
+        width: 0px;
+        enabled: root.info-text != "";
+        focus-on-click: false;
+        focus-gained(reason) => { root.keyboard-focus = reason == FocusReason.tab-navigation; }
+        focus-lost(reason) => { root.keyboard-focus = false; }
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.toggle();
+                return accept;
+            }
+            if event.text == Key.Escape && root.is-open {
+                // Focus stays on the icon.
+                if SettingsInfo.pinned { SettingsInfo.dismiss(); } else { SettingsInfo.close(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    // Declared last so it sits above everything in the row: a press on the icon never
+    // reaches the setting beside it (ControlledCheckBox declares its own TouchArea first).
+    ta := TouchArea {
+        enabled: root.info-text != "";
+        mouse-cursor: pointer;
+        clicked => {
+            fs.focus();
+            root.toggle();
+        }
+        changed has-hover => {
+            SettingsInfo.hover(root.key, self.has-hover);
+            if self.has-hover {
+                // Hover never takes over a pinned popup.
+                if !SettingsInfo.pinned && SettingsInfo.suppress-hover-key != root.key && root.info-text != "" {
+                    root.show(false);
+                }
+            } else if SettingsInfo.suppress-hover-key == root.key {
+                SettingsInfo.suppress-hover-key = "";
+            }
+        }
+    }
+}
+
 // Controlled checkbox that NEVER mutates root.checked on click, preserving one-way
 // bindings when Slint recycles delegates across `for` loops (same-length Settings tabs,
 // Reset all settings, and CD ripper Select all).
@@ -135,11 +318,12 @@ component ControlledCheckBox inherits Rectangle {
     in property <bool> checked: false;
     in property <string> text: "";
     in property <string> subtitle: "";
-    in property <string> tooltip: "";
+    // #69 Option B: helper text shown from an info icon after the label (empty = no icon).
+    in property <string> info-key: "";
+    in property <string> info-text: "";
     in property <bool> enabled: true;
     in property <bool> single-line: false;
     callback toggled(bool);
-    callback hover-tip(bool, string, length, length);
 
     background: transparent;
     preferred-height: cb-layout.preferred-height;
@@ -149,7 +333,22 @@ component ControlledCheckBox inherits Rectangle {
     accessible-checkable: true;
     accessible-checked: root.checked;
     accessible-label: root.text;
+    accessible-description: root.info-text;
     accessible-action-default => { if (root.enabled) { root.toggled(!root.checked); } }
+
+    // Declared before the layout so the info icon's own TouchArea is on top of it:
+    // a tap on the label still toggles, a tap on the icon only opens the helper text.
+    ta := TouchArea {
+        width: parent.width;
+        height: parent.height;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if (root.enabled) {
+                root.toggled(!root.checked);
+            }
+        }
+    }
 
     cb-layout := HorizontalLayout {
         padding-top: 2px * Theme.ui-scale;
@@ -187,12 +386,24 @@ component ControlledCheckBox inherits Rectangle {
             spacing: 1px * Theme.ui-scale;
             padding: 0px;
             alignment: center;
-            if root.text != "": Text {
-                text: root.text;
-                color: Theme.text-primary;
-                font-size: 12px * Theme.ui-scale;
-                wrap: root.single-line ? no-wrap : word-wrap;
-                vertical-alignment: center;
+            if root.text != "": HorizontalLayout {
+                padding: 0px;
+                spacing: 4px * Theme.ui-scale;
+                alignment: start;
+                Text {
+                    text: root.text;
+                    color: Theme.text-primary;
+                    font-size: 12px * Theme.ui-scale;
+                    wrap: root.single-line ? no-wrap : word-wrap;
+                    vertical-alignment: center;
+                }
+                if root.info-text != "": SettingInfoIcon {
+                    key: root.info-key != "" ? root.info-key : root.text;
+                    setting-name: root.text;
+                    info-text: root.info-text;
+                    anchor-y: root.absolute-position.y;
+                    anchor-h: root.height;
+                }
             }
             if root.subtitle != "": Text {
                 text: root.subtitle;
@@ -202,55 +413,6 @@ component ControlledCheckBox inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-    }
-
-    ta := TouchArea {
-        width: parent.width;
-        height: parent.height;
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => {
-            if (root.enabled) {
-                root.toggled(!root.checked);
-            }
-        }
-        changed has-hover => {
-            if (root.tooltip != "") {
-                root.hover-tip(self.has-hover, root.tooltip, root.absolute-position.y, root.height);
-            }
-        }
-        moved => {
-            if (self.has-hover && root.tooltip != "") {
-                root.hover-tip(true, root.tooltip, root.absolute-position.y, root.height);
-            }
-        }
-    }
-}
-
-component SettingHoverGroup inherits TouchArea {
-    in property <string> tooltip: "";
-    callback hover-tip(bool, string, length, length);
-
-    width: 100%;
-    preferred-height: grp-box.preferred-height;
-    min-height: grp-box.min-height;
-
-    changed has-hover => {
-        if (root.tooltip != "") {
-            root.hover-tip(self.has-hover, root.tooltip, root.absolute-position.y, root.height);
-        }
-    }
-    moved => {
-        if (self.has-hover && root.tooltip != "") {
-            root.hover-tip(true, root.tooltip, root.absolute-position.y, root.height);
-        }
-    }
-
-    grp-box := VerticalBox {
-        width: 100%;
-        padding: 0px;
-        spacing: 4px * Theme.ui-scale;
-        @children
     }
 }
 
@@ -1591,18 +1753,9 @@ export component StudioShell inherits Window {
     callback request-album-meta-scan-rg();
     callback request-album-meta-save-inplace();
 
-    private property <string> settings-hover-text: "";
-    private property <length> settings-hover-abs-y: 0px;
-    private property <length> settings-hover-h: 0px;
-
-    function update-settings-tip(active: bool, tip: string, abs-y: length, h: length) {
-        if active && tip != "" {
-            root.settings-hover-text = tip;
-            root.settings-hover-abs-y = abs-y;
-            root.settings-hover-h = h;
-        } else if !active && root.settings-hover-text == tip {
-            root.settings-hover-text = "";
-        }
+    // #69 Option B: an info popup never outlives the Settings dialog, however it closes.
+    changed settings-visible => {
+        if !root.settings-visible { SettingsInfo.close(); }
     }
 
     public function sync-art-backdrop-visible() {
@@ -1745,7 +1898,7 @@ export component StudioShell inherits Window {
     }
 
     public function close-settings() {
-        root.settings-hover-text = "";
+        SettingsInfo.close();
         root.settings-visible = false;
         root.request-close-settings();
     }
@@ -1780,7 +1933,7 @@ export component StudioShell inherits Window {
     }
 
     function pick-settings-category(index: int) {
-        root.settings-hover-text = "";
+        SettingsInfo.close();
         root.settings-category-index = index;
         root.settings-changed();
     }
@@ -3598,6 +3751,14 @@ export component StudioShell inherits Window {
         width: 100%;
         height: 100%;
         background: Theme.overlay-scrim;
+        // #69 light-dismiss outside the card (below the card, so it never covers it).
+        if SettingsInfo.pinned: TouchArea {
+            clicked => { SettingsInfo.close(); }
+            scroll-event(event) => {
+                SettingsInfo.close();
+                accept
+            }
+        }
         VerticalBox {
             alignment: center;
             HorizontalBox {
@@ -3659,6 +3820,8 @@ export component StudioShell inherits Window {
                                 }
                             }
                             settings-scroll := ScrollView {
+                                // #69: a popup never floats away from its row.
+                                changed content-y => { SettingsInfo.close(); }
                                 horizontal-stretch: 1;
                                 vertical-stretch: 1;
                                 // No scaled floor: the footer must stay
@@ -3681,12 +3844,25 @@ export component StudioShell inherits Window {
                                                 root.settings-changed();
                                             }
                                         }
-                                        SettingHoverGroup {
-                                            tooltip: "Logical px × factor; Auto follows OS display scale-factor.";
-                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
-                                            Text { text: "UI scale"; color: Theme.text-primary; wrap: word-wrap; font-size: 12px * Theme.ui-scale; }
+                                        ui-scale-group := VerticalBox {
+                                            padding: 0px;
+                                            spacing: 4px * Theme.ui-scale;
+                                            HorizontalLayout {
+                                                padding: 0px;
+                                                spacing: 4px * Theme.ui-scale;
+                                                alignment: start;
+                                                Text { text: "UI scale"; color: Theme.text-primary; wrap: word-wrap; font-size: 12px * Theme.ui-scale; vertical-alignment: center; }
+                                                SettingInfoIcon {
+                                                    key: "appearance.ui-scale";
+                                                    setting-name: "UI scale";
+                                                    info-text: "Logical px × factor; Auto follows OS scale-factor.";
+                                                    anchor-y: ui-scale-group.absolute-position.y;
+                                                    anchor-h: ui-scale-group.height;
+                                                }
+                                            }
                                             ComboBox {
                                                 model: ["Auto", "100%", "125%", "150%", "175%", "200%"];
+                                                accessible-description: "Logical px × factor; Auto follows OS scale-factor.";
                                                 current-index: root.ui-scale-index;
                                                 selected(value) => {
                                                     if value == "Auto" { root.apply-ui-scale-percent(0); }
@@ -3703,9 +3879,7 @@ export component StudioShell inherits Window {
                                             text: "Aero glass frame and chrome (Vista/7 DWM blur-behind)";
                                             checked: root.aero-glass-enabled;
                                             enabled: root.aero-glass-supported;
-                                            tooltip: "Enable Vista/7 DWM blur-behind translucency on the window frame and chrome where supported by the OS.";
                                             toggled(next) => { root.aero-glass-enabled = next; root.settings-changed(); }
-                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                         }
                                         Text { text: "Glass colour intensity: " + root.aero-glass-intensity + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
                                         DragSlider { minimum: 20; maximum: 95; value: root.aero-glass-intensity; enabled: root.aero-glass-enabled && root.aero-glass-supported; changed(v) => { root.aero-glass-intensity = v; root.settings-changed(); } }
@@ -3714,42 +3888,38 @@ export component StudioShell inherits Window {
                                             text: "Windows Mica window frame";
                                             checked: root.mica-enabled;
                                             enabled: root.mica-supported;
-                                            tooltip: "Apply the native Windows 11 Mica backdrop material to the window frame when supported.";
                                             toggled(next) => { root.mica-enabled = next; root.settings-changed(); }
-                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                         }
                                         ControlledCheckBox {
                                             text: "Transparent window (Aero alpha)";
                                             checked: root.glass-enabled;
-                                            tooltip: "Applies to the entire window, including controls; may interfere with Mica.";
+                                            info-key: "appearance.transparent-window";
+                                            info-text: "Applies to the entire window, including controls; may interfere with Mica.";
                                             toggled(next) => { root.glass-enabled = next; root.settings-changed(); }
-                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                         }
-                                        SettingHoverGroup {
-                                            tooltip: "Applies to the entire window, including controls; may interfere with Mica.";
-                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
+                                        VerticalBox {
+                                            padding: 0px;
+                                            spacing: 4px * Theme.ui-scale;
                                             Text { text: "Window opacity: " + root.glass-opacity-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
                                             DragSlider { minimum: 40; maximum: 100; value: root.glass-opacity-percent; changed(v) => { root.glass-opacity-percent = v; root.settings-changed(); } }
                                         }
                                         ControlledCheckBox {
                                             text: "Windows 7-inspired light shafts";
                                             checked: root.shafts-enabled;
-                                            tooltip: "Render subtle diagonal Aero-style light shafts across the window background.";
                                             toggled(next) => { root.shafts-enabled = next; root.settings-changed(); }
-                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                         }
                                         Text { text: "Light shaft intensity: " + root.shaft-strength-percent + "%"; color: Theme.text-muted; font-size: 12px * Theme.ui-scale; }
                                         DragSlider { minimum: 0; maximum: 100; value: root.shaft-strength-percent; changed(v) => { root.shaft-strength-percent = v; root.settings-changed(); } }
                                         ControlledCheckBox {
                                             text: "Blurred album art background";
                                             checked: root.album-art-background;
-                                            tooltip: "Show current track artwork in soft focus behind the entire window and full-screen view while keeping dynamic colour theming.";
+                                            info-key: "appearance.album-art-background";
+                                            info-text: "Show current track artwork in soft focus behind the entire window and full-screen view while keeping dynamic colour theming.";
                                             toggled(next) => {
                                                 root.album-art-background = next;
                                                 root.sync-art-backdrop-visible();
                                                 root.settings-changed();
                                             }
-                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                         }
                                         Text {
                                             text: "Simulated background blur: " + root.glass-blur + " px";
@@ -3770,32 +3940,24 @@ export component StudioShell inherits Window {
                                         ControlledCheckBox {
                                             text: "Use album art colours for visualiser";
                                             checked: root.visualizer-art-colors;
-                                            tooltip: "Tint the spectrum visualiser bars and meters using dominant colours extracted from the active track artwork.";
                                             toggled(next) => { root.visualizer-art-colors = next; root.settings-changed(); }
-                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                         }
                                         ControlledCheckBox {
                                             text: "Show visualiser in full-screen and mini player";
                                             checked: root.overlay-visualizer-enabled;
-                                            tooltip: "Display the live spectrum visualiser overlay in full-screen mode and the mini player.";
                                             toggled(next) => { root.overlay-visualizer-enabled = next; root.settings-changed(); }
-                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                         }
                                         ControlledCheckBox {
                                             text: "Auto-hide play controls on mini player";
                                             checked: root.mini-auto-hide-controls;
-                                            tooltip: "Fade out transport controls in the mini player when the pointer is idle over the window.";
                                             toggled(next) => { root.mini-auto-hide-controls = next; root.settings-changed(); }
-                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                         }
                                         if root.show-linux-setup: VerticalBox {
                                             spacing: 6px;
                                             ControlledCheckBox {
                                                 text: "Install user desktop launcher and MIME associations";
                                                 checked: root.xdg-opt-in;
-                                                tooltip: "Register a per-user .desktop launcher and file-type associations for supported audio and .7ZLAF files.";
                                                 toggled(next) => { root.xdg-opt-in = next; }
-                                                hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                             }
                                             Text {
                                                 text: root.xdg-installed ? "Launcher installed (verified Exec target)." : "Launcher not installed yet.";
@@ -3808,12 +3970,26 @@ export component StudioShell inherits Window {
                                     if root.settings-category-index == 1: VerticalBox {
                                         padding: 0px;
                                         spacing: 6px * Theme.ui-scale;
-                                        SettingHoverGroup {
-                                            tooltip: root.audio-output-notice;
-                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
-                                            Text { text: "Audio output device"; color: Theme.text-primary; font-weight: 600; }
+                                        audio-output-group := VerticalBox {
+                                            padding: 0px;
+                                            spacing: 4px * Theme.ui-scale;
+                                            HorizontalLayout {
+                                                padding: 0px;
+                                                spacing: 4px * Theme.ui-scale;
+                                                alignment: start;
+                                                Text { text: "Audio output device"; color: Theme.text-primary; font-weight: 600; wrap: word-wrap; vertical-alignment: center; }
+                                                // Width 0 (no icon) while the notice is empty.
+                                                SettingInfoIcon {
+                                                    key: "playback.audio-output";
+                                                    setting-name: "Audio output device";
+                                                    info-text: root.audio-output-notice;
+                                                    anchor-y: audio-output-group.absolute-position.y;
+                                                    anchor-h: audio-output-group.height;
+                                                }
+                                            }
                                             ComboBox {
                                                 model: root.audio-output-labels;
+                                                accessible-description: root.audio-output-notice;
                                                 current-index <=> root.audio-output-index;
                                                 enabled: !root.audio-output-busy;
                                                 horizontal-stretch: 1;
@@ -3867,12 +4043,10 @@ export component StudioShell inherits Window {
                                                 text: "4x True-Peak Limiter (-0.3 dBFS)";
                                                 checked: root.true-peak-limiter-enabled;
                                                 enabled: !root.dsp-bypassed;
-                                                tooltip: "Applies 4× Catmull-Rom oversampled -0.3 dBFS true-peak limiting during Shared-mode ReplayGain playback to prevent inter-sample clipping. Bypassed in bit-perfect / Exclusive mode.";
                                                 toggled(next) => {
                                                     root.true-peak-limiter-enabled = next;
                                                     root.true-peak-limiter-toggled(next);
                                                 }
-                                                hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                             }
                                         }
                                     }
@@ -3883,23 +4057,38 @@ export component StudioShell inherits Window {
                                         for toggle in root.category-toggles: ControlledCheckBox {
                                             text: toggle.label;
                                             subtitle: "";
-                                            tooltip: toggle.tooltip;
+                                            info-key: toggle.key;
+                                            info-text: toggle.tooltip;
                                             checked: toggle.checked;
                                             toggled(next) => { root.setting-toggled(toggle.key, next); }
-                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
                                         }
                                     }
 
                                     if root.settings-category-index == 5: VerticalBox {
                                         spacing: 6px;
-                                        SettingHoverGroup {
-                                            tooltip: root.discogs-token == ""
-                                                ? "No token: Discogs is skipped in automatic lookups and unavailable in Manual online search."
-                                                : "Discogs is searched alongside MusicBrainz and iTunes (rate-limited to 60 requests per minute). The token is stored in settings.json.";
-                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
-                                            Text { text: "Discogs token"; color: Theme.text-primary; font-weight: 600; }
+                                        discogs-group := VerticalBox {
+                                            padding: 0px;
+                                            spacing: 4px * Theme.ui-scale;
+                                            HorizontalLayout {
+                                                padding: 0px;
+                                                spacing: 4px * Theme.ui-scale;
+                                                alignment: start;
+                                                Text { text: "Discogs token"; color: Theme.text-primary; font-weight: 600; wrap: word-wrap; vertical-alignment: center; }
+                                                SettingInfoIcon {
+                                                    key: "metadata.discogs-token";
+                                                    setting-name: "Discogs token";
+                                                    info-text: root.discogs-token == ""
+                                                        ? "No token: Discogs is skipped in automatic lookups and unavailable in Manual online search."
+                                                        : "Discogs is searched alongside MusicBrainz and iTunes (rate-limited to 60 requests per minute). The token is stored in settings.json.";
+                                                    anchor-y: discogs-group.absolute-position.y;
+                                                    anchor-h: discogs-group.height;
+                                                }
+                                            }
                                             LineEdit {
                                                 text <=> root.discogs-token;
+                                                accessible-description: root.discogs-token == ""
+                                                    ? "No token: Discogs is skipped in automatic lookups and unavailable in Manual online search."
+                                                    : "Discogs is searched alongside MusicBrainz and iTunes (rate-limited to 60 requests per minute). The token is stored in settings.json.";
                                                 input-type: password;
                                                 placeholder-text: "Personal access token from discogs.com/settings/developers";
                                                 horizontal-stretch: 1;
@@ -3916,17 +4105,32 @@ export component StudioShell inherits Window {
 
                                     if root.settings-category-index == 3: VerticalBox {
                                         spacing: 6px;
-                                        SettingHoverGroup {
-                                            tooltip: root.encoder-backend-note;
-                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
-                                            Text {
-                                                text: "Encoder backend (single-track, batch conversion and .7ZLAF CD ripping):";
-                                                color: Theme.text-primary;
-                                                font-weight: 600;
-                                                wrap: word-wrap;
+                                        encoder-group := VerticalBox {
+                                            padding: 0px;
+                                            spacing: 4px * Theme.ui-scale;
+                                            HorizontalLayout {
+                                                padding: 0px;
+                                                spacing: 4px * Theme.ui-scale;
+                                                alignment: start;
+                                                Text {
+                                                    text: "Encoder backend (single-track, batch conversion and .7ZLAF CD ripping):";
+                                                    color: Theme.text-primary;
+                                                    font-weight: 600;
+                                                    wrap: word-wrap;
+                                                    vertical-alignment: center;
+                                                }
+                                                // Width 0 (no icon) while the note is empty.
+                                                SettingInfoIcon {
+                                                    key: "conversion.encoder-backend";
+                                                    setting-name: "Encoder backend";
+                                                    info-text: root.encoder-backend-note;
+                                                    anchor-y: encoder-group.absolute-position.y;
+                                                    anchor-h: encoder-group.height;
+                                                }
                                             }
                                             ComboBox {
                                                 model: root.encoder-backend-labels;
+                                                accessible-description: root.encoder-backend-note;
                                                 current-index: root.encoder-backend-index;
                                                 selected(value) => { root.encoder-backend-selected(value); }
                                             }
@@ -3971,15 +4175,22 @@ export component StudioShell inherits Window {
 
                                     if root.settings-category-index == 7: VerticalBox {
                                         spacing: 6px;
-                                        SettingHoverGroup {
-                                            tooltip: "Detect system, CPU, RAM, GPU and audio devices locally with bundled MIT lfreist/hwinfo and native OS APIs. No elevation. A detected GPU is inventory, not proof of GPU-accelerated playback.";
-                                            hover-tip(a, t, y, h) => { root.update-settings-tip(a, t, y, h); }
-                                            HorizontalBox {
-                                                padding: 0px;
-                                                spacing: 8px;
-                                                vertical-stretch: 0;
-                                                Button { text: "Detect / refresh system info"; clicked => { root.request-refresh-system-info(); } }
-                                                Button { text: "Copy report"; clicked => { root.request-copy-system-info(); } }
+                                        sys-info-row := HorizontalBox {
+                                            padding: 0px;
+                                            spacing: 8px;
+                                            vertical-stretch: 0;
+                                            alignment: start;
+                                            Button { text: "Detect / refresh system info"; clicked => { root.request-refresh-system-info(); } }
+                                            Button { text: "Copy report"; clicked => { root.request-copy-system-info(); } }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                SettingInfoIcon {
+                                                    key: "system.hwinfo";
+                                                    setting-name: "System info";
+                                                    info-text: "Detect system, CPU, RAM, GPU and audio devices locally with bundled MIT lfreist/hwinfo and native OS APIs. No elevation. A detected GPU is inventory, not proof of GPU-accelerated playback.";
+                                                    anchor-y: sys-info-row.absolute-position.y;
+                                                    anchor-h: sys-info-row.height;
+                                                }
                                             }
                                         }
                                         Text {
@@ -4032,7 +4243,7 @@ export component StudioShell inherits Window {
                             // so Close is never pushed off the right edge.
                             Button { text: "About 7ZLAF Studio"; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; horizontal-stretch: 1; min-width: 0px; clicked => { root.open-about(); } }
                             Button { text: root.changelog-action-label; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; horizontal-stretch: 1; min-width: 0px; clicked => { root.open-changelog(); } }
-                            Button { text: "Reset all settings..."; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; horizontal-stretch: 1; min-width: 0px; clicked => { root.request-reset-settings(); } }
+                            Button { text: "Reset all settings..."; height: Theme.dialog-button-height * Theme.ui-scale; vertical-stretch: 0; horizontal-stretch: 1; min-width: 0px; clicked => { SettingsInfo.close(); root.request-reset-settings(); } }
                             Rectangle { horizontal-stretch: 1; }
                             Button {
                                 text: "Close";
@@ -4046,12 +4257,44 @@ export component StudioShell inherits Window {
                         }
                     }
 
-                    // Single unclipped floating hover tooltip card (NO TouchArea so it cannot steal hover or flicker).
-                    if root.settings-hover-text != "": Rectangle {
+                    // #69 Option B: a popup opened by hover alone closes 200 ms after the pointer
+                    // has left both its icon and the card (no flicker while crossing the gap).
+                    settings-info-close-timer := Timer {
+                        interval: 200ms;
+                        running: SettingsInfo.key != "" && !SettingsInfo.pinned
+                            && SettingsInfo.hovered-key != SettingsInfo.key && !SettingsInfo.card-hovered;
+                        triggered => { SettingsInfo.close(); }
+                    }
+
+                    // #69 light-dismiss: while a popup is pinned (click, tap or keyboard), a press or
+                    // scroll anywhere else in the card closes it and is used up by the close.
+                    if SettingsInfo.pinned: TouchArea {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        moved => {
+                            SettingsInfo.pointer-on-icon = SettingsInfo.point-over-icon(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                        clicked => {
+                            // A press on the open popup's own icon closes it (second tap) and the
+                            // pointer resting there must not reopen it as a hover popup.
+                            SettingsInfo.pointer-on-icon = SettingsInfo.point-over-icon(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                            SettingsInfo.dismiss();
+                        }
+                        scroll-event(event) => {
+                            SettingsInfo.close();
+                            accept
+                        }
+                    }
+
+                    // Single unclipped floating info card, placed below the setting row, or above it
+                    // when there is no room below. Stays inside the card and wraps instead of clipping.
+                    if SettingsInfo.text != "": Rectangle {
                         private property <length> pad: 8px * Theme.ui-scale;
                         private property <length> gap: 6px * Theme.ui-scale;
-                        private property <length> rel-y: root.settings-hover-abs-y - settings-card.absolute-position.y;
-                        private property <length> below-y: self.rel-y + root.settings-hover-h + self.gap;
+                        private property <length> rel-y: SettingsInfo.anchor-y - settings-card.absolute-position.y;
+                        private property <length> below-y: self.rel-y + SettingsInfo.anchor-h + self.gap;
                         private property <length> above-y: max(8px, self.rel-y - self.height - self.gap);
                         x: max(12px * Theme.ui-scale, settings-scroll.absolute-position.x - settings-card.absolute-position.x);
                         width: max(120px, min(settings-scroll.width, settings-card.width - self.x - 12px * Theme.ui-scale));
@@ -4067,10 +4310,16 @@ export component StudioShell inherits Window {
                             x: parent.pad;
                             y: parent.pad;
                             width: parent.width - 2 * parent.pad;
-                            text: root.settings-hover-text;
+                            text: SettingsInfo.text;
                             color: Theme.text-primary;
                             font-size: 11.5px * Theme.ui-scale;
                             wrap: word-wrap;
+                        }
+
+                        // Keeps a hover popup open while the pointer is on it, and absorbs presses so
+                        // a press on the popup neither closes it nor reaches the control underneath.
+                        TouchArea {
+                            changed has-hover => { SettingsInfo.card-hovered = self.has-hover; }
                         }
                     }
                 }
