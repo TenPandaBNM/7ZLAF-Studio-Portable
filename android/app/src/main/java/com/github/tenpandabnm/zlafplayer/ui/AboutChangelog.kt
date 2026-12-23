@@ -10,6 +10,15 @@ internal object AboutChangelog {
 
     val RELEASES: List<ReleaseEntry> = listOf(
         ReleaseEntry(
+            version = "0.0.0.7-a+",
+            title = "Companion Release for 7ZLAF Studio 0.0.6.2-b4 & Deduplicated Provenance Badge",
+            highlights = listOf(
+                "Synchronised companion Android release for desktop 7ZLAF Studio 0.0.6.2-b4 (versionCode 9, 7ZLAF-Player-V0.0.0.7-a-plus.apk).",
+                "Deduplicated the Now Playing provenance badge to display a single <rate> kHz • <bit>-bit · <V6 mode> summary without repeating format details.",
+                "Includes the full 0.0.0.7-a feature set: Android Auto MediaLibraryService, Media3 playback notifications, 60–120 FPS spectrum visualiser, lossless mixed-format 7ZLAF v6 playback, progressive zero-copy non-.7zlaf decoding, and linear-light RGBA_F16 + API 33+ AGSL dithered backdrop.",
+            ),
+        ),
+        ReleaseEntry(
             version = "0.0.0.7-a",
             title = "Android Auto, Media3 Notifications, Mixed-Format V6 & RGBA_F16 Dithered Backdrop",
             highlights = listOf(
