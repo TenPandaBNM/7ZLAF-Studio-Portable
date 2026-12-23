@@ -40,7 +40,7 @@ android {
 
     sourceSets {
         getByName("main") {
-            jniLibs.srcDir(layout.buildDirectory.dir("generated/symphoniaJniLibs"))
+            jniLibs.directories.add(layout.buildDirectory.dir("generated/symphoniaJniLibs").get().asFile.absolutePath)
         }
     }
 
@@ -72,6 +72,8 @@ val symphoniaJniOutDir = layout.buildDirectory.dir("generated/symphoniaJniLibs")
 val skipSymphoniaBuild = providers.gradleProperty("skipSymphoniaBuild")
     .map { it.equals("true", ignoreCase = true) }
     .orElse(false)
+val sdkDirProvider = androidComponents.sdkComponents.sdkDirectory
+val configuredNdkVersion = android.ndkVersion
 
 val buildSymphoniaJniLibs = tasks.register<org.gradle.api.tasks.Exec>("buildSymphoniaJniLibs") {
     group = "build"
@@ -102,8 +104,8 @@ val buildSymphoniaJniLibs = tasks.register<org.gradle.api.tasks.Exec>("buildSymp
 
     doFirst {
         if (System.getenv("ANDROID_NDK_ROOT").isNullOrBlank()) {
-            val sdkNdk = android.ndkDirectory
-            if (sdkNdk.isDirectory) {
+            val sdkNdk = sdkDirProvider.orNull?.asFile?.resolve("ndk/$configuredNdkVersion")
+            if (sdkNdk != null && sdkNdk.isDirectory) {
                 environment("ANDROID_NDK_ROOT", sdkNdk.absolutePath)
             }
         }
