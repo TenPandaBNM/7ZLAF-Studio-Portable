@@ -8,8 +8,8 @@ in `gradle/libs.versions.toml`.
 ./gradlew :app:copyNamedDebugApk
 ```
 
-The command writes a debug-signed APK to `dist/7ZLAF-Player-V0.0.0.7-a.apk`
-with version `0.0.0.7-a` (`versionCode = 8`).
+The command writes a debug-signed APK to `dist/7ZLAF-Player-V0.0.0.7-a-plus.apk`
+with version `0.0.0.7-a+` (`versionCode = 9`).
 
 ## Playback
 
@@ -51,7 +51,7 @@ post-EQ mono samples (toggle in Settings).
 `.7ZLAF` v5 metadata and `7ZART` artwork can be edited and saved as a **new**
 SAF document (`Save tagged copy`); the LZMA audio stream is never re-encoded.
 Online lookup (opt-in) queries MusicBrainz, Cover Art Archive, and iTunes over
-HTTPS only, with `User-Agent: 7ZLAF-Player/0.0.0.7-a` and ≥ 1100 ms spacing.
+HTTPS only, with `User-Agent: 7ZLAF-Player/0.0.0.7-a+` and ≥ 1100 ms spacing.
 
 ## Appearance
 
@@ -105,10 +105,16 @@ fails closed with a warning log and no cover image.
 
 ## Changelog
 
-The full offline Android release history (`0.0.0.1-a` through `0.0.0.7-a`) is
+The full offline Android release history (`0.0.0.1-a` through `0.0.0.7-a+`) is
 bundled in `AboutChangelog.kt` and accessible directly in-app via **Settings
 (`⚙️`) → Software changelog** (or **Settings → About 7ZLAF Player**):
 
+- **`0.0.0.7-a+`**: Synchronised companion release for desktop `7ZLAF Studio
+  0.0.6.2-b4` (`versionCode 9`, `7ZLAF-Player-V0.0.0.7-a-plus.apk`), carrying
+  the deduplicated Now Playing `<rate> kHz • <bit>-bit · <V6 mode>` provenance
+  badge alongside the `0.0.0.7-a` Android Auto `MediaLibraryService`, Media3
+  playback notifications, `60–120 FPS` visualiser, mixed-format v6 playback,
+  progressive zero-copy decoder, and `RGBA_F16` + AGSL dithered backdrop set.
 - **`0.0.0.7-a`**: Android Auto `MediaLibraryService` support (`Queue` /
   `Albums` SAF-free browse tree, `automotive_app_desc.xml` + `keep.xml`,
   signing-cert-verified `AutomotiveCallerVerifier`, cold-start `QueueStore`,

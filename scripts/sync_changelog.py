@@ -61,6 +61,14 @@ def commit_dates_equivalent(left, right):
 
 
 PREVIEW_HISTORY = (
+    ("0.0.6.2-b4", (
+        "Touch- & keyboard-accessible Settings SettingInfoIcon buttons (#69): replaces hover-only Settings helper tooltips with OrchidIcons.info buttons opening on hover, click, tap, and Enter/Space, with Escape, light-dismiss, scroll, tab, and reset close paths plus accessible-description exposure.",
+        "About 7ZLAF Studio Beta 3 '&' fix (#70): fixes literal '&&' in About 7ZLAF Studio Beta 3 history ('Windows SPTD & Linux SG_IO') while leaving Qt mnemonic escapes unchanged.",
+        "Drag-driven album scrubber track bubble (#71): adds a thumb-following per-marker [start, end) track bubble and press-on-marker drag-to-scrub in album_scrubber.slint (working for >24 tracks and narrow hosts, hiding on release/cancel, and preserving click-to-jump and #52 cancel-before-button handling).",
+        "Release tag-push rebuild protection: removes on.push.tags: ['v*'] from release-packages.yml so publishing a vetted GitHub Draft release no longer triggers a redundant rebuild and --clobber asset re-upload.",
+        "Companion Android Player 0.0.0.7-a+ (versionCode 9, 7ZLAF-Player-V0.0.0.7-a-plus.apk): synchronised companion release carrying the Android Auto MediaLibraryService, restored Media3 notifications, 60-120 FPS visualiser, mixed-format v6 playback, progressive zero-copy StandardAudioDecoder, RGBA_F16 + AGSL dithered backdrop blur, and deduplicated Now Playing provenance badge.",
+        "Synchronised 0.0.6.2-b4 desktop identity: desktop application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version identity synchronise to 0.0.6.2-b4 (Windows MSI ProductVersion 0.6.22, Linux AppStream 0.0.6.2~b4, companion Android Player 0.0.0.7-a+, versionCode 9, 7ZLAF-Player-V0.0.0.7-a-plus.apk).",
+    )),
     ("0.0.6.2-b3", (
         "Settings hover tooltips & row-height fix: converts permanent descriptive helper text across all 8 Settings tabs into a single unclipped floating hover tooltip card outside the ScrollView (preserving required Discogs attribution and 1-line audio output status) and binds ControlledCheckBox height to its inner layout so wrapped labels never overlap sibling rows.",
         "Full-window edge-to-edge blurred album-art & Aero backdrop: promotes main-art-backdrop, scrim gradient, and AeroBackdrop to the root shell-surface with frosted translucent chrome bands across Header, Top Tab Bar, Left Sidebar, Bottom Transport Dock, and Status Footer so blurred artwork reaches all four window edges (fixing the 16:10 Linux compositor transport-dock cut-off).",

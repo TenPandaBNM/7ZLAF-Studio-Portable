@@ -1,4 +1,4 @@
-# Installer Builds (`0.0.6.2-b3`)
+# Installer Builds (`0.0.6.2-b4`)
 
 Starting in `0.0.6.1-beta2-cpp` and finalized in `0.0.6.1` (see [ADR-001](adr/ADR-001-desktop-ui-toolkit.md), [ADR-002](adr/ADR-002-slint-desktop-ui.md)), the primary desktop application is a 100% native C11/C++23 executable (`apps/studio/` over toolkit-free `zlaf_studio_logic` + `zlaf_studio_platform`) linked in-process against `lib7zlaf`. The **sole default ship UI is Slint** (Royalty-Free Desktop 2.0, AboutSlint required; app stays MIT). Ultimate++ is retired; optional dual-track remains `-DZLAF_STUDIO_UI=auto|slint|qt|win32` (`auto` requires Slint). Windows releases are **MSI-only**.
 
@@ -13,7 +13,7 @@ Since `0.0.6.1-beta5`, Windows MSI, Linux Flatpak, and Linux AppImage installers
 
 ---
 
-## Windows MSI (`0.0.6.2-b3`, run from `packaging\windows\`)
+## Windows MSI (`0.0.6.2-b4`, run from `packaging\windows\`)
 
 1. Install CMake >= 3.22, Ninja, and Visual Studio 2022/2026 C++ build tools + Windows SDK. For `--ui slint`, also install Rust (`rustup`) or a Slint CMake package. Qt 6 MSVC x64 is only needed for `--ui qt`.
 2. From the repository root, build and verify:
@@ -26,10 +26,10 @@ Since `0.0.6.1-beta5`, Windows MSI, Linux Flatpak, and Linux AppImage installers
 4. From `packaging\windows\`, run:
    ```powershell
    .\build_msi.ps1
-   .\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.2-b3-x64.msi
+   .\test_msi.ps1 -MsiPath .\dist\7ZLAF-Studio-0.0.6.2-b4-x64.msi
    ```
 
-The `0.0.6.2-b3` MSI defaults to `packaging\windows\dist\7ZLAF-Studio-0.0.6.2-b3-x64.msi`, with display name `7ZLAF Studio 0.0.6.2-b3` and numeric MSI `ProductVersion` `0.6.21` (upgrading `0.6.20` and earlier `0.6.x` releases: `0.0.6.2-b2` used `0.6.20`, `0.0.6.2-b1` used `0.6.19`, `0.0.6.1` used `0.6.18`, `0.0.6.1-beta8` used `0.6.16`, `0.0.6.1-beta7` used `0.6.15`, `0.0.6.1-beta6` used `0.6.14`, `0.0.6.1-beta5` used `0.6.13`, `0.0.6.1-beta4` used `0.6.12`, `0.0.6.1-beta3` used `0.6.11`, `0.0.6.1-beta2-cpp` used `0.6.10`, `0.0.6.1-beta1-cpp` used `0.6.9`, `0.0.6.0-rc1` used `0.6.8`, beta 7 used `0.6.7`, beta 6 used `0.6.6`, beta 5 used `0.6.5`, beta 4 used `0.6.4`, beta 3 used `0.6.3`, the beta 2 media hotfix used `0.6.2`, original beta 2 used `0.6.1`, and beta 1 used `0.6.0`), preserving `UpgradeCode` `6C9F0F19-76AF-4B10-8AE5-14654E2CB56C` and `HKCU\Software\TenPandaBNM\7ZLAFStudio` preferences across upgrades.
+The `0.0.6.2-b4` MSI defaults to `packaging\windows\dist\7ZLAF-Studio-0.0.6.2-b4-x64.msi`, with display name `7ZLAF Studio 0.0.6.2-b4` and numeric MSI `ProductVersion` `0.6.22` (upgrading `0.6.21` and earlier `0.6.x` releases: `0.0.6.2-b3` used `0.6.21`, `0.0.6.2-b2` used `0.6.20`, `0.0.6.2-b1` used `0.6.19`, `0.0.6.1` used `0.6.18`, `0.0.6.1-beta8` used `0.6.16`, `0.0.6.1-beta7` used `0.6.15`, `0.0.6.1-beta6` used `0.6.14`, `0.0.6.1-beta5` used `0.6.13`, `0.0.6.1-beta4` used `0.6.12`, `0.0.6.1-beta3` used `0.6.11`, `0.0.6.1-beta2-cpp` used `0.6.10`, `0.0.6.1-beta1-cpp` used `0.6.9`, `0.0.6.0-rc1` used `0.6.8`, beta 7 used `0.6.7`, beta 6 used `0.6.6`, beta 5 used `0.6.5`, beta 4 used `0.6.4`, beta 3 used `0.6.3`, the beta 2 media hotfix used `0.6.2`, original beta 2 used `0.6.1`, and beta 1 used `0.6.0`), preserving `UpgradeCode` `6C9F0F19-76AF-4B10-8AE5-14654E2CB56C` and `HKCU\Software\TenPandaBNM\7ZLAFStudio` preferences across upgrades.
 
 ### Windows MSI Wizard Pages & Unattended `msiexec` Properties
 
@@ -67,7 +67,7 @@ Details are in [WINDOWS_BUILD.md](../packaging/windows/WINDOWS_BUILD.md#cleanup-
 
 ---
 
-## Linux Build, Flatpak & AppImage (`0.0.6.2-b3`)
+## Linux Build, Flatpak & AppImage (`0.0.6.2-b4`)
 
 To compile the native C11/C++23 + Slint Linux binaries (`build/7zlaf-studio` and `build/7zlaf-cli`) on x86_64 Linux:
 1. Install CMake >= 3.22, Ninja, GCC 14/15 or Clang 18+, Rust (`rustup`) or an installed Slint CMake package, Slint/X11 deps (`libfontconfig1-dev`, `libfreetype-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev`, `libxcb-*-dev`, `libx11-dev`), ALSA headers (`libasound2-dev`), and `libcurl` (`libcurl4-openssl-dev`).
@@ -78,7 +78,7 @@ To compile the native C11/C++23 + Slint Linux binaries (`build/7zlaf-studio` and
 
 Slint Studio builds target Wayland/X11 via the Slint/winit stack. On a **fresh Linux install** (when `settings.json` has no prior keys and `setup/initial_setup_completed` is unset), first-run setup still configures the default rip/conversion output folder, color theme, V6 encoder mode, CD auto-load and online HTTPS TOC lookup, and optional user `~/.local/share` `.desktop` + `.7ZLAF` MIME integration. Existing installations with saved `QSettings` or `settings.json` keys migrate without overwriting preferences.
 
-The `packaging/linux/build_linux_flatpak.sh` (targeting `org.freedesktop.Platform` `25.08` with the Rust SDK extension, Rust >= 1.95 for Slint; release builds use pre-staged `xz` `v5.8.5` and Slint `release/1`) and `packaging/linux/build_linux_appimage.sh` scripts package the native C11/C++23 `build/7zlaf-studio` and `build/7zlaf-cli` binaries along with the project `LICENSE.txt` (MIT), `NOTICE.txt` caveats, and third-party licence notices (`Slint-Royalty-Free-2.0.txt`, `SVGRepo-Orchid-MIT.txt`, `liblzma-COPYING.0BSD.txt`, `lfreist-hwinfo-MIT.txt`, `PCI-IDS-LICENSE.txt`, and `pci.ids-source.txt`) into `packaging/linux/dist/7ZLAF-Studio-0.0.6.2-b3-x86_64.flatpak` and `packaging/linux/dist/7ZLAF-Studio-0.0.6.2-b3-x86_64.AppImage`. Retired `legacy/linux_portable/` and `legacy/archives/` binary trees have been removed from the branch; see [docs/licensing/LICENSE_REVIEW.md](licensing/LICENSE_REVIEW.md).
+The `packaging/linux/build_linux_flatpak.sh` (targeting `org.freedesktop.Platform` `25.08` with the Rust SDK extension, Rust >= 1.95 for Slint; release builds use pre-staged `xz` `v5.8.5` and Slint `release/1`) and `packaging/linux/build_linux_appimage.sh` scripts package the native C11/C++23 `build/7zlaf-studio` and `build/7zlaf-cli` binaries along with the project `LICENSE.txt` (MIT), `NOTICE.txt` caveats, and third-party licence notices (`Slint-Royalty-Free-2.0.txt`, `SVGRepo-Orchid-MIT.txt`, `liblzma-COPYING.0BSD.txt`, `lfreist-hwinfo-MIT.txt`, `PCI-IDS-LICENSE.txt`, and `pci.ids-source.txt`) into `packaging/linux/dist/7ZLAF-Studio-0.0.6.2-b4-x86_64.flatpak` and `packaging/linux/dist/7ZLAF-Studio-0.0.6.2-b4-x86_64.AppImage`. Retired `legacy/linux_portable/` and `legacy/archives/` binary trees have been removed from the branch; see [docs/licensing/LICENSE_REVIEW.md](licensing/LICENSE_REVIEW.md).
 
 ### Uninstalling or clearing leftovers (`7ZLAF-Studio-Uninstall.sh`)
 
