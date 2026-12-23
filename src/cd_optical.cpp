@@ -257,7 +257,7 @@ bool open_optical_device(const char *device, bool write_access, OpticalHandle& o
     return true;
 #elif defined(__linux__) && !defined(__ANDROID__)
     (void)write_access;
-    int fd = ::open(device, O_RDONLY | O_NONBLOCK);
+    int fd = ::open(device, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         err_msg = std::string("Cannot open optical drive '") + device + "': " + std::strerror(errno);
         return false;

@@ -22,6 +22,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -53,6 +54,50 @@
 #include <spawn.h>
 #include <unistd.h>
 #endif
+
+namespace {
+
+#ifdef _WIN32
+std::atomic<bool> g_term_requested{false};
+BOOL WINAPI win_console_ctrl_handler(DWORD ctrl_type) {
+    if (ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT ||
+        ctrl_type == CTRL_CLOSE_EVENT || ctrl_type == CTRL_LOGOFF_EVENT ||
+        ctrl_type == CTRL_SHUTDOWN_EVENT) {
+        g_term_requested.store(true, std::memory_order_release);
+        return TRUE;
+    }
+    return FALSE;
+}
+#else
+volatile sig_atomic_t g_term_requested = 0;
+void posix_term_signal_handler(int) {
+    g_term_requested = 1;
+}
+#endif
+
+void install_termination_handlers() {
+#ifdef _WIN32
+    SetConsoleCtrlHandler(win_console_ctrl_handler, TRUE);
+#else
+    struct sigaction sa{};
+    sa.sa_handler = posix_term_signal_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGTERM, &sa, nullptr);
+    sigaction(SIGINT, &sa, nullptr);
+    sigaction(SIGHUP, &sa, nullptr);
+#endif
+}
+
+bool termination_requested() noexcept {
+#ifdef _WIN32
+    return g_term_requested.load(std::memory_order_acquire);
+#else
+    return g_term_requested != 0;
+#endif
+}
+
+}  // namespace
 
 namespace {
 
@@ -7717,6 +7762,7 @@ int run_interactive(int argc, char **argv) {
     model.status = "Ready — add audio files, then double-click a queued track to play.";
 
     std::optional<ScopedTempDir> screenshot_demo_dir;
+    install_termination_handlers();
     zlaf::slint_bridge::SlintUiDispatcher dispatcher;
     zlaf::studio::AudioQueue queue;
     zlaf::studio::PlayerController player(&queue, &dispatcher);
@@ -11551,7 +11597,25 @@ int run_interactive(int argc, char **argv) {
         });
     }
     slint::Timer spectrum_timer;
+    bool exit_cleanup_done = false;
+    auto begin_app_exit = [&]() {
+        if (exit_cleanup_done) {
+            return;
+        }
+        exit_cleanup_done = true;
+        disc_monitor_timer.stop();
+        spectrum_timer.stop();
+        blur_debounce_timer.stop();
+        ui_alive->store(false);
+        viz.set_visualizer_wanted(false);
+        player.stop();
+    };
     spectrum_timer.start(slint::TimerMode::Repeated, std::chrono::milliseconds(16), [&]() {
+        if (termination_requested()) {
+            begin_app_exit();
+            slint::quit_event_loop();
+            return;
+        }
         if (!optical_scan_started) {
             optical_scan_started = true;
             if (!screenshot_mode) {
@@ -11617,10 +11681,12 @@ int run_interactive(int argc, char **argv) {
     });
 
     ui->window().on_close_requested([&]() {
+        begin_app_exit();
         if (mini_window) {
             (*mini_window)->hide();
         }
         ui->set_mini_player_active(false);
+        slint::quit_event_loop();
         return slint::CloseRequestResponse::HideWindow;
     });
     ui->show();
@@ -12025,10 +12091,7 @@ int run_interactive(int argc, char **argv) {
         }
     }
     slint::run_event_loop();
-    disc_monitor_timer.stop();
-    spectrum_timer.stop();
-    blur_debounce_timer.stop();
-    ui_alive->store(false);
+    begin_app_exit();
     diagnostics.set_listener(nullptr);
     if (now_playing_art.session_alive) now_playing_art.session_alive->store(false);
     if (model.diagnostics().auto_export) {

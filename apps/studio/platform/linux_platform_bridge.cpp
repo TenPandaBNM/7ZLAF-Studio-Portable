@@ -152,6 +152,9 @@ int run_capture(const std::vector<std::string> &args, std::string &out) {
             ::dup2(devnull, STDERR_FILENO);
             ::close(devnull);
         }
+        for (int fd = 3; fd < 1024; ++fd) {
+            ::close(fd);
+        }
         ::execvp(argv[0], argv.data());
         ::_exit(127);
     }

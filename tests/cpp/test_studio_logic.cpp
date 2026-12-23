@@ -2058,6 +2058,26 @@ bool test_developer_mode_and_v7_wiring() {
     return true;
 }
 
+bool test_audio_handback_safety() {
+    /* Non-existent device ID must return cleanly and quickly without throwing/hanging. */
+    const auto t0 = std::chrono::steady_clock::now();
+    zlaf_audio_handback_shared_device("__zlaf_nonexistent_test_endpoint__");
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0
+    ).count();
+    REQUIRE_TRUE(elapsed_ms <= 500, "zlaf_audio_handback_shared_device took too long on missing endpoint");
+
+    /* Null/default handback and PlayerController shutdown without an active stream must succeed cleanly. */
+    zlaf_audio_handback_shared_device(nullptr);
+    AudioQueue q;
+    MockUiDispatcher disp;
+    PlayerController pc(&q, &disp);
+    pc.set_output_routing("__zlaf_nonexistent_test_endpoint__", "Missing", true);
+    pc.stop();
+    REQUIRE_TRUE(pc.shutdown(), "PlayerController::shutdown() failed");
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -2090,6 +2110,8 @@ int main() {
     std::printf("  [PASS] test_studio_diagnostics\n");
     if (!test_developer_mode_and_v7_wiring()) return 1;
     std::printf("  [PASS] test_developer_mode_and_v7_wiring\n");
+    if (!test_audio_handback_safety()) return 1;
+    std::printf("  [PASS] test_audio_handback_safety\n");
     std::printf("All zlaf_studio_logic tests passed.\n");
     return 0;
 }

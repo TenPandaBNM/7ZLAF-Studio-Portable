@@ -29,8 +29,11 @@
   #include <avrt.h>
 #elif defined(__linux__) && !defined(__ANDROID__)
   #include <dlfcn.h>
+  #include <fcntl.h>
   #include <fstream>
+  #include <poll.h>
   #include <sstream>
+  #include <unistd.h>
 #endif
 
 namespace {
@@ -392,10 +395,13 @@ struct AlsaApi {
     int (*pcm_close)(void *){nullptr};
     int (*pcm_prepare)(void *){nullptr};
     int (*pcm_drop)(void *){nullptr};
+    int (*pcm_hw_free)(void *){nullptr};
     int (*pcm_pause)(void *, int){nullptr};
     long (*pcm_writei)(void *, const void *, unsigned long){nullptr};
     int (*pcm_recover)(void *, int, int){nullptr};
     int (*pcm_delay)(void *, long *){nullptr};
+    int (*pcm_poll_descriptors_count)(void *){nullptr};
+    int (*pcm_poll_descriptors)(void *, struct pollfd *, unsigned int){nullptr};
     const char *(*strerror_fn)(int){nullptr};
 
     int (*hw_malloc)(void **){nullptr};
@@ -430,10 +436,13 @@ struct AlsaApi {
             pcm_close = reinterpret_cast<decltype(pcm_close)>(sym("snd_pcm_close"));
             pcm_prepare = reinterpret_cast<decltype(pcm_prepare)>(sym("snd_pcm_prepare"));
             pcm_drop = reinterpret_cast<decltype(pcm_drop)>(sym("snd_pcm_drop"));
+            pcm_hw_free = reinterpret_cast<decltype(pcm_hw_free)>(sym("snd_pcm_hw_free"));
             pcm_pause = reinterpret_cast<decltype(pcm_pause)>(sym("snd_pcm_pause"));
             pcm_writei = reinterpret_cast<decltype(pcm_writei)>(sym("snd_pcm_writei"));
             pcm_recover = reinterpret_cast<decltype(pcm_recover)>(sym("snd_pcm_recover"));
             pcm_delay = reinterpret_cast<decltype(pcm_delay)>(sym("snd_pcm_delay"));
+            pcm_poll_descriptors_count = reinterpret_cast<decltype(pcm_poll_descriptors_count)>(sym("snd_pcm_poll_descriptors_count"));
+            pcm_poll_descriptors = reinterpret_cast<decltype(pcm_poll_descriptors)>(sym("snd_pcm_poll_descriptors"));
             strerror_fn = reinterpret_cast<decltype(strerror_fn)>(sym("snd_strerror"));
 
             hw_malloc = reinterpret_cast<decltype(hw_malloc)>(sym("snd_pcm_hw_params_malloc"));
@@ -599,6 +608,82 @@ bool alsa_try_open_format(
 
 AlsaApi& alsa_api() {
     static AlsaApi api;
+    return api;
+}
+
+void mark_alsa_fds_cloexec(AlsaApi &alsa, void *pcm) noexcept {
+    if (!pcm || !alsa.pcm_poll_descriptors_count || !alsa.pcm_poll_descriptors) {
+        return;
+    }
+    const int count = alsa.pcm_poll_descriptors_count(pcm);
+    if (count <= 0 || count > 64) {
+        return;
+    }
+    std::vector<struct pollfd> pfds(static_cast<size_t>(count));
+    const int filled = alsa.pcm_poll_descriptors(pcm, pfds.data(), static_cast<unsigned int>(count));
+    if (filled <= 0) {
+        return;
+    }
+    for (int i = 0; i < filled; ++i) {
+        const int fd = pfds[static_cast<size_t>(i)].fd;
+        if (fd >= 0) {
+            const int flags = ::fcntl(fd, F_GETFD);
+            if (flags >= 0 && (flags & FD_CLOEXEC) == 0) {
+                (void)::fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+            }
+        }
+    }
+}
+
+struct PulseCtlApi {
+    void *handle{nullptr};
+    void *(*mainloop_new)(void){nullptr};
+    void (*mainloop_free)(void *){nullptr};
+    void *(*mainloop_get_api)(void *){nullptr};
+    int (*mainloop_iterate)(void *, int, int *){nullptr};
+    void *(*context_new)(void *, const char *){nullptr};
+    int (*context_connect)(void *, const char *, int, const void *){nullptr};
+    void (*context_disconnect)(void *){nullptr};
+    void (*context_unref)(void *){nullptr};
+    int (*context_get_state)(void *){nullptr};
+    void *(*context_suspend_sink_by_id)(void *, uint32_t, int, void *, void *){nullptr};
+    int (*operation_get_state)(void *){nullptr};
+    void (*operation_unref)(void *){nullptr};
+
+    std::once_flag load_once;
+    bool loaded{false};
+
+    bool load() {
+        std::call_once(load_once, [this]() {
+            handle = dlopen("libpulse.so.0", RTLD_LAZY | RTLD_LOCAL);
+            if (!handle) {
+                loaded = false;
+                return;
+            }
+            auto sym = [this](const char *name) { return dlsym(handle, name); };
+            mainloop_new = reinterpret_cast<decltype(mainloop_new)>(sym("pa_mainloop_new"));
+            mainloop_free = reinterpret_cast<decltype(mainloop_free)>(sym("pa_mainloop_free"));
+            mainloop_get_api = reinterpret_cast<decltype(mainloop_get_api)>(sym("pa_mainloop_get_api"));
+            mainloop_iterate = reinterpret_cast<decltype(mainloop_iterate)>(sym("pa_mainloop_iterate"));
+            context_new = reinterpret_cast<decltype(context_new)>(sym("pa_context_new"));
+            context_connect = reinterpret_cast<decltype(context_connect)>(sym("pa_context_connect"));
+            context_disconnect = reinterpret_cast<decltype(context_disconnect)>(sym("pa_context_disconnect"));
+            context_unref = reinterpret_cast<decltype(context_unref)>(sym("pa_context_unref"));
+            context_get_state = reinterpret_cast<decltype(context_get_state)>(sym("pa_context_get_state"));
+            context_suspend_sink_by_id = reinterpret_cast<decltype(context_suspend_sink_by_id)>(sym("pa_context_suspend_sink_by_id"));
+            operation_get_state = reinterpret_cast<decltype(operation_get_state)>(sym("pa_operation_get_state"));
+            operation_unref = reinterpret_cast<decltype(operation_unref)>(sym("pa_operation_unref"));
+            loaded = mainloop_new && mainloop_free && mainloop_get_api && mainloop_iterate &&
+                     context_new && context_connect && context_disconnect && context_unref &&
+                     context_get_state && context_suspend_sink_by_id && operation_get_state &&
+                     operation_unref;
+        });
+        return loaded;
+    }
+};
+
+PulseCtlApi& pulse_ctl_api() {
+    static PulseCtlApi api;
     return api;
 }
 
@@ -864,6 +949,7 @@ struct zlaf_audio_stream_s {
     std::wstring win_device_id;
     WAVEFORMATEXTENSIBLE win_wf{};
     uint32_t buffer_ms{40};
+    void *win_wake_event{nullptr}; /* guarded by flush_mtx */
 #elif defined(__linux__) && !defined(__ANDROID__)
     void *alsa_pcm{nullptr};
     void *pulse_simple{nullptr};
@@ -1133,6 +1219,7 @@ ZLAF_API int zlaf_check_bitperfect_format(
         set_err(detail_out, detail_cap, em);
         return ZLAF_ERR_IO;
     }
+    mark_alsa_fds_cloexec(alsa, pcm);
 
     const auto cands = alsa_format_candidates(sample_width);
     bool matched = false;
@@ -1332,11 +1419,24 @@ ZLAF_API int zlaf_audio_stream_open(
         auto fail_init = [&](const std::string& msg) {
             init_err = msg;
             init_state.store(-1, std::memory_order_release);
-            if (render) render->Release();
-            if (client) client->Release();
-            if (endpoint) endpoint->Release();
-            if (en) en->Release();
-            if (event_handle) CloseHandle(event_handle);
+            if (client) {
+                client->Stop();
+                client->Reset();
+            }
+            if (render) { render->Release(); render = nullptr; }
+            if (client) { client->Release(); client = nullptr; }
+            if (endpoint) { endpoint->Release(); endpoint = nullptr; }
+            if (en) { en->Release(); en = nullptr; }
+            if (event_handle) {
+                {
+                    std::lock_guard<std::mutex> lk(stream->flush_mtx);
+                    if (stream->win_wake_event == event_handle) {
+                        stream->win_wake_event = nullptr;
+                    }
+                }
+                CloseHandle(event_handle);
+                event_handle = nullptr;
+            }
             if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
         };
 
@@ -1362,6 +1462,10 @@ ZLAF_API int zlaf_audio_stream_open(
             if (!event_handle) {
                 fail_init("Failed to create WASAPI Exclusive event handle.");
                 return;
+            }
+            {
+                std::lock_guard<std::mutex> lk(stream->flush_mtx);
+                stream->win_wake_event = event_handle;
             }
             REFERENCE_TIME def_period = 0, min_period = 0;
             if (FAILED(client->GetDevicePeriod(&def_period, &min_period))) {
@@ -1627,14 +1731,24 @@ ZLAF_API int zlaf_audio_stream_open(
             publish_wasapi_padding();
         }
 
-        if (running_hw) {
+        if (client) {
             client->Stop();
+            client->Reset();
         }
-        render->Release();
-        client->Release();
-        endpoint->Release();
-        en->Release();
-        if (event_handle) CloseHandle(event_handle);
+        if (render) { render->Release(); render = nullptr; }
+        if (client) { client->Release(); client = nullptr; }
+        if (endpoint) { endpoint->Release(); endpoint = nullptr; }
+        if (en) { en->Release(); en = nullptr; }
+        if (event_handle) {
+            {
+                std::lock_guard<std::mutex> lk(stream->flush_mtx);
+                if (stream->win_wake_event == event_handle) {
+                    stream->win_wake_event = nullptr;
+                }
+            }
+            CloseHandle(event_handle);
+            event_handle = nullptr;
+        }
         if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
         stream->on_worker_exit();
     });
@@ -1684,6 +1798,7 @@ ZLAF_API int zlaf_audio_stream_open(
             set_err(err_out, err_cap, em);
             return ZLAF_ERR_IO;
         }
+        mark_alsa_fds_cloexec(alsa, pcm);
 
         const auto cands = alsa_format_candidates(cfg->sample_width);
         bool ok_hw = false;
@@ -1784,6 +1899,7 @@ ZLAF_API int zlaf_audio_stream_open(
                 publish_alsa_delay();
             }
             if (a.pcm_drop) a.pcm_drop(stream->alsa_pcm);
+            if (a.pcm_hw_free) a.pcm_hw_free(stream->alsa_pcm);
             a.pcm_close(stream->alsa_pcm);
             stream->alsa_pcm = nullptr;
             stream->on_worker_exit();
@@ -2087,11 +2203,155 @@ ZLAF_API void zlaf_audio_stream_close(zlaf_audio_stream_t *stream) {
         return;
     }
     stream->stop_requested.store(true, std::memory_order_release);
+#ifdef _WIN32
+    {
+        std::lock_guard<std::mutex> lk(stream->flush_mtx);
+        if (stream->win_wake_event != nullptr) {
+            SetEvent(static_cast<HANDLE>(stream->win_wake_event));
+        }
+    }
+#endif
     stream->flush_cv.notify_all();
     if (stream->worker.joinable()) {
         stream->worker.join();
     }
     delete stream;
+}
+
+ZLAF_API void zlaf_audio_handback_shared_device(const char *device_hw_id) {
+#ifdef _WIN32
+    ComInitGuard com;
+    if (FAILED(com.hr)) {
+        return;
+    }
+    IMMDevice *dev = nullptr;
+    std::string err;
+    if (FAILED(resolve_wasapi_endpoint(device_hw_id, &dev, err)) || dev == nullptr) {
+        return;
+    }
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        IAudioClient *client = nullptr;
+        HRESULT hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client));
+        if (FAILED(hr) || !client) {
+            break;
+        }
+        WAVEFORMATEX *mix = nullptr;
+        hr = client->GetMixFormat(&mix);
+        if (SUCCEEDED(hr) && mix != nullptr) {
+            hr = client->Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                0,
+                200000, // 20 ms prime at endpoint's native mix format
+                0,
+                mix,
+                nullptr
+            );
+            if (SUCCEEDED(hr)) {
+                UINT32 buf_frames = 0;
+                IAudioRenderClient *render = nullptr;
+                if (SUCCEEDED(client->GetBufferSize(&buf_frames)) && buf_frames > 0 &&
+                    SUCCEEDED(client->GetService(__uuidof(IAudioRenderClient), reinterpret_cast<void**>(&render))) &&
+                    render != nullptr) {
+                    BYTE *data = nullptr;
+                    if (SUCCEEDED(render->GetBuffer(buf_frames, &data))) {
+                        render->ReleaseBuffer(buf_frames, AUDCLNT_BUFFERFLAGS_SILENT);
+                    }
+                    client->Start();
+                    client->Stop();
+                    client->Reset();
+                    render->Release();
+                } else {
+                    client->Stop();
+                    client->Reset();
+                }
+                CoTaskMemFree(mix);
+                client->Release();
+                break;
+            }
+            CoTaskMemFree(mix);
+        }
+        client->Release();
+        if (hr != AUDCLNT_E_DEVICE_IN_USE) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    dev->Release();
+#elif defined(__linux__) && !defined(__ANDROID__)
+    (void)device_hw_id;
+    // Step A: Optional bounded libpulse.so.0 unsuspend so PipeWire/PulseAudio clears any ERROR/SUSPENDED sink.
+    auto& ctl = pulse_ctl_api();
+    if (ctl.load()) {
+        void *ml = ctl.mainloop_new();
+        if (ml) {
+            void *api = ctl.mainloop_get_api(ml);
+            void *ctx = api ? ctl.context_new(api, "7ZLAF Studio Handback") : nullptr;
+            if (ctx) {
+                // PA_CONTEXT_NOAUTOSPAWN = 1
+                if (ctl.context_connect(ctx, nullptr, 1, nullptr) >= 0) {
+                    bool ready = false;
+                    const auto ready_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+                    while (std::chrono::steady_clock::now() < ready_deadline) {
+                        int ret = 0;
+                        ctl.mainloop_iterate(ml, 0, &ret);
+                        const int st = ctl.context_get_state(ctx);
+                        if (st == 4 /* PA_CONTEXT_READY */) {
+                            ready = true;
+                            break;
+                        }
+                        if (st == 5 /* PA_CONTEXT_FAILED */ || st == 6 /* PA_CONTEXT_TERMINATED */) {
+                            break;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    }
+                    if (ready) {
+                        // PA_INVALID_INDEX = 0xFFFFFFFFu (all sinks), suspend = 0 (unsuspend)
+                        void *op = ctl.context_suspend_sink_by_id(ctx, 0xFFFFFFFFu, 0, nullptr, nullptr);
+                        if (op) {
+                            const auto op_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(80);
+                            while (std::chrono::steady_clock::now() < op_deadline) {
+                                int ret = 0;
+                                ctl.mainloop_iterate(ml, 0, &ret);
+                                const int ost = ctl.operation_get_state(op);
+                                if (ost != 0 /* PA_OPERATION_RUNNING */) {
+                                    break;
+                                }
+                                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                            }
+                            ctl.operation_unref(op);
+                        }
+                    }
+                    ctl.context_disconnect(ctx);
+                }
+                ctl.context_unref(ctx);
+            }
+            ctl.mainloop_free(ml);
+        }
+    }
+
+    // Step B: 1-frame silent libpulse-simple.so.0 wake so WirePlumber/PipeWire immediately re-opens hw:CARD=...
+    auto& pulse = pulse_api();
+    if (pulse.load()) {
+        const PulseSampleSpec ss{5 /* PA_SAMPLE_FLOAT32LE */, 48000u, 2u};
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            int pa_err = 0;
+            void *pa = pulse.simple_new(
+                nullptr, "7ZLAF Studio", 1 /* PA_STREAM_PLAYBACK */, nullptr,
+                "Device Handback", &ss, nullptr, nullptr, &pa_err
+            );
+            if (pa) {
+                const float silence[2] = {0.0f, 0.0f};
+                int wr_err = 0;
+                pulse.simple_write(pa, silence, sizeof(silence), &wr_err);
+                pulse.simple_free(pa);
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+    }
+#else
+    (void)device_hw_id;
+#endif
 }
 
 } // extern "C"

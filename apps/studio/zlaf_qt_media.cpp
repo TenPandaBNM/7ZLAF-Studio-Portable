@@ -1388,21 +1388,35 @@ void MediaController::cancel_jobs() {
     }
 }
 
-void MediaController::stop_playback_stream() {
+void MediaController::stop_playback_stream(bool handback_to_os) {
     tick_timer_->stop();
     if (spectrum_timer_) spectrum_timer_->stop();
     stream_abort_.store(true);
     playing_.store(false);
     paused_.store(false);
-    if (audio_stream_) {
-        zlaf_audio_stream_flush(audio_stream_);
-    }
     if (feeder_thread_.joinable()) {
         feeder_thread_.join();
     }
+    bool was_exclusive = false;
+    std::string excl_hw_id;
     if (audio_stream_) {
+        zlaf_audio_stream_state_t st{};
+        if (zlaf_audio_stream_get_state(audio_stream_, &st) == ZLAF_OK && st.active_exclusive != 0) {
+            was_exclusive = true;
+            excl_hw_id = st.active_device_hw_id;
+        }
         zlaf_audio_stream_close(audio_stream_);
         audio_stream_ = nullptr;
+    }
+    if (handback_to_os) {
+        if (excl_hw_id.empty()) {
+            excl_hw_id = std::move(last_exclusive_hw_id_);
+        }
+        const bool need = was_exclusive || !excl_hw_id.empty();
+        last_exclusive_hw_id_.clear();
+        if (need) {
+            zlaf_audio_handback_shared_device(excl_hw_id.empty() ? nullptr : excl_hw_id.c_str());
+        }
     }
     if (!claimed_cd_device_.isEmpty()) {
         release_optical_drive(claimed_cd_device_, QStringLiteral("direct CD playback"));
@@ -2170,7 +2184,7 @@ void MediaController::stop() {
     stop_requested_.store(true);
     playback_generation_.fetch_add(1);
     cancel_job(QStringLiteral("DecodeTrack"));
-    stop_playback_stream();
+    stop_playback_stream(true);
     played_frames_.store(0);
     /* Always clear status for play or decode-only Stop; generation/stop_requested
      * keep late DecodeTrack finished/progress handlers from emitting "Playing …". */
@@ -2452,7 +2466,7 @@ void MediaController::on_spectrum_tick() {
 
 bool MediaController::shutdown() {
     closing_ = true;
-    stop_playback_stream();
+    stop_playback_stream(true);
     cancel_jobs();
 
     bool all_stopped = true;

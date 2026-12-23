@@ -546,19 +546,41 @@ uint64_t PlayerController::get_audible_frame_position() const noexcept {
     return audible;
 }
 
-void PlayerController::stop_playback_stream() {
+void PlayerController::stop_playback_stream(bool handback_to_os) {
     stream_abort_.store(true);
     playing_.store(false);
     paused_.store(false);
-    if (audio_stream_) {
-        zlaf_audio_stream_flush(audio_stream_);
-    }
     if (feeder_thread_.joinable()) {
         feeder_thread_.join();
     }
+    bool was_exclusive = false;
+    std::string excl_hw_id;
     if (audio_stream_) {
+        zlaf_audio_stream_state_t st{};
+        if (zlaf_audio_stream_get_state(audio_stream_, &st) == ZLAF_OK && st.active_exclusive != 0) {
+            was_exclusive = true;
+            excl_hw_id = st.active_device_hw_id;
+        }
         zlaf_audio_stream_close(audio_stream_);
         audio_stream_ = nullptr;
+    }
+    if (handback_to_os) {
+        std::string saved_hw_id;
+        bool need_handback = was_exclusive;
+        {
+            std::lock_guard<std::mutex> lk(dsp_mutex_);
+            if (!last_exclusive_hw_id_.empty()) {
+                need_handback = true;
+                saved_hw_id = std::move(last_exclusive_hw_id_);
+                last_exclusive_hw_id_.clear();
+            }
+        }
+        if (excl_hw_id.empty()) {
+            excl_hw_id = std::move(saved_hw_id);
+        }
+        if (need_handback) {
+            zlaf_audio_handback_shared_device(excl_hw_id.empty() ? nullptr : excl_hw_id.c_str());
+        }
     }
     if (!claimed_cd_device_.empty()) {
         release_optical_drive(claimed_cd_device_, "direct CD playback");
@@ -693,7 +715,7 @@ void PlayerController::play_index(int index) {
                 }
             },
             [this, index, prepared_handle, prepared_item, prepared_meta, play_gen]() {
-                if (stop_requested_.load() || playback_generation_.load() != play_gen || !*prepared_handle) {
+                if (closing_.load() || stop_requested_.load() || playback_generation_.load() != play_gen || !*prepared_handle) {
                     return;
                 }
                 if (!start_v6_container_stream(
@@ -834,7 +856,7 @@ void PlayerController::play_index(int index) {
                 primed->prime_sectors = prime_cnt;
             },
             [this, item, index, primed, play_gen]() {
-                if (stop_requested_.load() || playback_generation_.load() != play_gen) {
+                if (closing_.load() || stop_requested_.load() || playback_generation_.load() != play_gen) {
                     if (!primed->claimed_device.empty()) {
                         release_optical_drive(primed->claimed_device, "direct CD playback");
                         primed->claimed_device.clear();
@@ -937,7 +959,7 @@ void PlayerController::play_index(int index) {
             zlaf_free_decoded_audio(&dec);
         },
         [this, item, index, decoded_pcm, decoded_meta, play_gen]() {
-            if (stop_requested_.load() || playback_generation_.load() != play_gen) {
+            if (closing_.load() || stop_requested_.load() || playback_generation_.load() != play_gen) {
                 return;
             }
             if (!start_pcm_stream(item, *decoded_meta, std::move(*decoded_pcm))) {
@@ -997,6 +1019,10 @@ bool PlayerController::start_pcm_stream(
     }
 
     const std::string active_dev = st_info.active_device_name[0] ? st_info.active_device_name : "System default output";
+    if (st_info.active_exclusive != 0) {
+        std::lock_guard<std::mutex> lk(dsp_mutex_);
+        last_exclusive_hw_id_ = st_info.active_device_hw_id[0] ? st_info.active_device_hw_id : dev_key_snap;
+    }
     if (st_info.active_bitperfect) {
         last_output_status_ = "Exclusive (bit-perfect): " + std::to_string(st_info.stream_sample_rate) + " Hz / " +
                               std::to_string(st_info.stream_valid_bits) + "-bit -> " + active_dev + " (" + st_info.backend_label + ")";
@@ -1391,6 +1417,10 @@ bool PlayerController::start_v6_container_stream(
     }
 
     const std::string active_dev = st_info.active_device_name[0] ? st_info.active_device_name : "System default output";
+    if (st_info.active_exclusive != 0) {
+        std::lock_guard<std::mutex> lk(dsp_mutex_);
+        last_exclusive_hw_id_ = st_info.active_device_hw_id[0] ? st_info.active_device_hw_id : dev_key_snap;
+    }
     if (st_info.active_bitperfect) {
         last_output_status_ = "Exclusive (bit-perfect): " + std::to_string(st_info.stream_sample_rate) + " Hz / " +
                               std::to_string(st_info.stream_valid_bits) + "-bit -> " + active_dev + " (" + st_info.backend_label + ")";
@@ -1816,6 +1846,10 @@ bool PlayerController::start_primed_cd_stream(
     primed.claimed_device.clear();
 
     const std::string active_dev = st_info.active_device_name[0] ? st_info.active_device_name : "System default output";
+    if (st_info.active_exclusive != 0) {
+        std::lock_guard<std::mutex> lk(dsp_mutex_);
+        last_exclusive_hw_id_ = st_info.active_device_hw_id[0] ? st_info.active_device_hw_id : dev_key_snap;
+    }
     if (st_info.active_bitperfect) {
         last_output_status_ = "Exclusive (bit-perfect): 44100 Hz / 16-bit -> " + active_dev + " (" + st_info.backend_label + ")";
     } else {
@@ -2109,7 +2143,7 @@ void PlayerController::stop() {
     playback_generation_.fetch_add(1);
     seek_generation_.fetch_add(1, std::memory_order_acq_rel);
     cancel_job("DecodeTrack");
-    stop_playback_stream();
+    stop_playback_stream(true);
     played_frames_.store(0);
     reset_audible_cursor(0);
     if (was_active) {
@@ -2397,6 +2431,17 @@ void PlayerController::set_output_routing(
     }
 
     if (!audio_stream_) {
+        std::string handback_hw_id;
+        if (changed_route) {
+            std::lock_guard<std::mutex> lk(dsp_mutex_);
+            if (!last_exclusive_hw_id_.empty()) {
+                handback_hw_id = std::move(last_exclusive_hw_id_);
+                last_exclusive_hw_id_.clear();
+            }
+        }
+        if (!handback_hw_id.empty()) {
+            zlaf_audio_handback_shared_device(handback_hw_id.c_str());
+        }
         if (exclusive) {
             last_output_status_ = "Configured exclusive bit-perfect -> " + disp + " (opens on playback; no shared fallback)";
         } else {
@@ -2405,6 +2450,9 @@ void PlayerController::set_output_routing(
     }
     if (changed_route && audio_stream_ && has_current_ && current_index_ >= 0) {
         play_index(current_index_);
+    } else if (changed_route && !exclusive && audio_stream_) {
+        stop_playback_stream(true);
+        emit_changed();
     } else {
         emit_changed();
     }
@@ -2832,8 +2880,8 @@ void PlayerController::poll_playback_tick() {
                 }
             }
         }
-        stop_playback_stream();
         const int next = choose_next_index(1, true);
+        stop_playback_stream(next < 0);
         if (next >= 0) {
             play_index(next);
         } else {
@@ -2942,8 +2990,10 @@ bool PlayerController::sample_spectrum_frame() {
 
 bool PlayerController::shutdown() {
     closing_.store(true);
+    stop_requested_.store(true);
+    playback_generation_.fetch_add(1);
     lifetime_.invalidate();
-    stop_playback_stream();
+    stop_playback_stream(true);
     cancel_jobs();
 
     std::vector<std::shared_ptr<JobHandle>> all_handles;

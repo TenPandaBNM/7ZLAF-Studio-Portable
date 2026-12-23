@@ -193,7 +193,7 @@ private:
     struct V6SeekCommand;
     struct JobHandle;
 
-    void stop_playback_stream();
+    void stop_playback_stream(bool handback_to_os = false);
     bool start_pcm_stream(const QueueItem &item, const TrackMetadataInfo &meta, std::vector<uint8_t> &&pcm);
     bool start_v6_container_stream(
         int queue_index,
@@ -331,6 +331,7 @@ private:
     mutable std::mutex dsp_mutex_;
     std::string device_key_;
     std::string device_label_;
+    std::string last_exclusive_hw_id_;
     bool exclusive_ = false;
     bool eq_enabled_ = true;
     std::array<int, 10> eq_gains_db_{};

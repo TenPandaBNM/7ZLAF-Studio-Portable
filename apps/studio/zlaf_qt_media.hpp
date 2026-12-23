@@ -293,7 +293,7 @@ signals:
 
 private:
     struct PrimedCdStream;
-    void stop_playback_stream();
+    void stop_playback_stream(bool handback_to_os = false);
     bool start_pcm_stream(const QueueItem &item, const TrackMetadataInfo &meta, std::vector<uint8_t> &&pcm);
     bool start_primed_cd_stream(const QueueItem &item, PrimedCdStream &primed, TrackMetadataInfo &meta_out, QString &err_out);
     void on_tick();
@@ -333,6 +333,7 @@ private:
     std::string stream_fatal_error_;
 
     zlaf_audio_stream_t *audio_stream_ = nullptr;
+    std::string last_exclusive_hw_id_;
     std::jthread feeder_thread_;
     QString claimed_cd_device_;
 

@@ -636,12 +636,22 @@ void stop_playback() {
     if (g_app.feeder_thread.joinable()) {
         g_app.feeder_thread.join();
     }
+    bool was_exclusive = false;
+    std::string excl_hw_id;
     {
         std::lock_guard<std::mutex> lk(g_app.audio_mtx);
         if (g_app.audio_stream) {
+            zlaf_audio_stream_state_t st{};
+            if (zlaf_audio_stream_get_state(g_app.audio_stream, &st) == ZLAF_OK && st.active_exclusive != 0) {
+                was_exclusive = true;
+                excl_hw_id = st.active_device_hw_id;
+            }
             zlaf_audio_stream_close(g_app.audio_stream);
             g_app.audio_stream = nullptr;
         }
+    }
+    if (was_exclusive) {
+        zlaf_audio_handback_shared_device(excl_hw_id.empty() ? nullptr : excl_hw_id.c_str());
     }
     g_app.is_playing.store(false, std::memory_order_release);
     g_app.is_paused.store(false, std::memory_order_release);

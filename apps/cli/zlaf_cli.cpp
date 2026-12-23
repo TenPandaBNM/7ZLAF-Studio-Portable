@@ -3725,6 +3725,9 @@ int dispatch_normalized(int argc, char **argv) {
             if (wrc != ZLAF_OK) {
                 print_error_prefix(); std::fprintf(stderr, "Audio stream write failed: %s\n", zlaf_status_message(wrc));
                 zlaf_audio_stream_close(stream);
+                if (cfg.exclusive_bitperfect != 0) {
+                    zlaf_audio_handback_shared_device(cfg.device_hw_id);
+                }
                 return 2;
             }
             if (wr == 0) {
@@ -3740,6 +3743,9 @@ int dispatch_normalized(int argc, char **argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
         zlaf_audio_stream_close(stream);
+        if (cfg.exclusive_bitperfect != 0) {
+            zlaf_audio_handback_shared_device(cfg.device_hw_id);
+        }
         return 0;
     }
 
@@ -4251,6 +4257,9 @@ int dispatch_normalized(int argc, char **argv) {
                 zlaf_audio_stream_get_state(stream, &st);
                 underruns += st.underrun_count;
                 zlaf_audio_stream_close(stream);
+                if (cfg.exclusive_bitperfect != 0) {
+                    zlaf_audio_handback_shared_device(cfg.device_hw_id);
+                }
                 audible_frames = std::min<uint64_t>(frames, max_bytes / (ch * sw));
             }
         }

@@ -629,6 +629,14 @@ ZLAF_API int zlaf_audio_stream_flush(zlaf_audio_stream_t *stream);
 ZLAF_API int zlaf_audio_stream_get_state(const zlaf_audio_stream_t *stream, zlaf_audio_stream_state_t *out_state);
 ZLAF_API void zlaf_audio_stream_close(zlaf_audio_stream_t *stream);
 
+/**
+ * Hands an audio output endpoint back to the desktop OS shared mixer after an exclusive
+ * bit-perfect session finishes (explicit Stop, end of queue, disabling exclusive mode,
+ * or application exit). Do NOT call between consecutive bit-perfect tracks.
+ * Safe to pass NULL or an unknown/disconnected device ID (bounded, non-throwing).
+ */
+ZLAF_API void zlaf_audio_handback_shared_device(const char *device_hw_id);
+
 /* 4. Native Optical CD TOC, DiscID, Hardware C2 Error Pointers & Multi-Pass Ripper */
 enum {
     ZLAF_CD_READ_SECURE   = 0,
