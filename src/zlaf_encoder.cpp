@@ -4,6 +4,7 @@
 #include "thread_pool.hpp"
 #include "wav_io.hpp"
 #include "xz_codec.hpp"
+#include "zlaf_v7_codec.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1091,6 +1092,442 @@ std::vector<uint8_t> pilot_sample_packed_by_samples(
 }
 
 } // namespace
+
+namespace zlaf::v5_kernel {
+
+static constexpr ProfileSpec kProfileFast = {
+    "Fast", ZLAF_V7_PROFILE_FAST, 8192, 2048, 36, 6, true, 256, {128, 256, 512},
+    6u, 160u, 0u, 4u * 1024u * 1024u, 1u * 1024u * 1024u, true
+};
+
+static constexpr ProfileSpec kProfileAggressive = {
+    "Aggressive", ZLAF_V7_PROFILE_AGGRESSIVE, 16384, 2048, 48, 8, true, 128, {128, 256, 512},
+    7u, 224u, 0u, 6u * 1024u * 1024u, 2u * 1024u * 1024u, true
+};
+
+static constexpr ProfileSpec kProfileInsane = {
+    "Insane", ZLAF_V7_PROFILE_INSANE, 16384, 2048, 64, 10, true, 128, {128, 256, 512},
+    8u, 273u, 0u, 8u * 1024u * 1024u, 2u * 1024u * 1024u, true
+};
+
+const ProfileSpec &get_profile_spec(int profile_id) noexcept {
+    if (profile_id == ZLAF_V7_PROFILE_INSANE) return kProfileInsane;
+    if (profile_id == ZLAF_V7_PROFILE_AGGRESSIVE) return kProfileAggressive;
+    return kProfileFast;
+}
+
+const ProfileSpec &get_profile_spec_by_name(const char *name) noexcept {
+    if (!name) return kProfileFast;
+    std::string_view p(name);
+    if (p.starts_with("Insane") || p.starts_with("insane")) return kProfileInsane;
+    if (p.starts_with("Aggressive") || p.starts_with("aggressive")) return kProfileAggressive;
+    return kProfileFast;
+}
+
+int encode_7zart_payload(
+    const uint8_t *raw_art,
+    size_t raw_len,
+    uint32_t art_max_dict,
+    std::vector<uint8_t> &out_stored,
+    std::string &out_codec,
+    volatile int *cancel_flag
+) {
+    out_stored.clear();
+    out_codec.clear();
+    if (!raw_art || raw_len == 0) return ZLAF_OK;
+    std::vector<uint8_t> xz_art;
+    int rc = zlaf::xz_compress_bounded(
+        raw_art, raw_len,
+        6, 128, 0, art_max_dict, 0, 0, 0, 0, xz_art, cancel_flag
+    );
+    if (rc == ZLAF_ERR_CANCELLED) return ZLAF_ERR_CANCELLED;
+    if (rc == ZLAF_OK && 6 + xz_art.size() < raw_len) {
+        out_stored.reserve(6 + xz_art.size());
+        out_stored.insert(out_stored.end(), ART_MAGIC_LZMA, ART_MAGIC_LZMA + 6);
+        out_stored.insert(out_stored.end(), xz_art.begin(), xz_art.end());
+        out_codec = "7ZART-LZMA2";
+    } else {
+        out_stored.assign(raw_art, raw_art + raw_len);
+        out_codec = "Raw";
+    }
+    return ZLAF_OK;
+}
+
+int encode_pcm_core(
+    const int64_t *samples,
+    size_t num_frames,
+    uint16_t channels,
+    uint16_t sample_width,
+    const ProfileSpec &cfg,
+    uint32_t dict_cap_bytes,
+    int32_t workers,
+    EncodedPayload &out,
+    volatile int *cancel_flag
+) {
+    out = EncodedPayload{};
+    if (!samples || num_frames == 0 || channels == 0 || sample_width < 1 || sample_width > 4) {
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    if (cancel_flag && *cancel_flag) return ZLAF_ERR_CANCELLED;
+
+    workers = std::max<int32_t>(1, workers);
+    auto clamp_dict = [&](uint32_t target) -> uint32_t {
+        if (dict_cap_bytes == 0) return target;
+        return std::clamp<uint32_t>(std::min<uint32_t>(target, dict_cap_bytes), 4096u, cfg.max_dict);
+    };
+
+    const size_t super_blk = static_cast<size_t>(cfg.super_block);
+    const size_t n_supers = (num_frames + super_blk - 1) / super_blk;
+    const int cross_rad = (channels == 2) ? cfg.cross_radius : 0;
+
+    struct SuperOut {
+        std::vector<EncodedBlock> blocks;
+        std::vector<uint8_t> lms_modes;
+    };
+    std::vector<SuperOut> super_outs(n_supers);
+    std::atomic<bool> cancelled{false};
+
+    zlaf::parallel_for_items(n_supers, workers, [&](size_t s_idx) {
+        if (cancelled.load(std::memory_order_relaxed) || (cancel_flag && *cancel_flag)) {
+            cancelled.store(true, std::memory_order_relaxed);
+            return;
+        }
+        size_t f_start = s_idx * super_blk;
+        int f_len = static_cast<int>(std::min<size_t>(super_blk, num_frames - f_start));
+        double dummy_cost = 0.0;
+        optimize_variable_block(
+            samples + f_start * channels,
+            f_len,
+            channels,
+            cfg.min_block,
+            cfg.max_order,
+            cross_rad,
+            sample_width,
+            cfg.part_size,
+            super_outs[s_idx].blocks,
+            dummy_cost
+        );
+        auto &blks = super_outs[s_idx].blocks;
+        super_outs[s_idx].lms_modes.resize(blks.size() * channels, 0);
+        if (cfg.use_lms) {
+            for (size_t bi = 0; bi < blks.size(); ++bi) {
+                for (int c = 0; c < channels; ++c) {
+                    super_outs[s_idx].lms_modes[bi * channels + static_cast<size_t>(c)] =
+                        optimize_channel_lms(blks[bi].channels[static_cast<size_t>(c)].residual, cfg.part_size);
+                }
+            }
+        }
+    });
+    if (cancelled.load() || (cancel_flag && *cancel_flag)) return ZLAF_ERR_CANCELLED;
+
+    std::vector<uint16_t> blens;
+    std::vector<uint8_t> smodes, orders, cb_flags;
+    std::vector<int16_t> self_coeffs, cross_coeffs;
+    std::vector<int64_t> warmups;
+    std::vector<std::vector<uint64_t>> ch_zz(channels);
+
+    double order_sum = 0.0;
+    size_t cross_cnt = 0, lms_cnt = 0;
+
+    for (size_t s_idx = 0; s_idx < n_supers; ++s_idx) {
+        auto &so = super_outs[s_idx];
+        for (size_t bi = 0; bi < so.blocks.size(); ++bi) {
+            auto &b = so.blocks[bi];
+            blens.push_back(b.len);
+            smodes.push_back(b.stereo_mode);
+            for (int c = 0; c < channels; ++c) {
+                auto &ch_r = b.channels[static_cast<size_t>(c)];
+                uint8_t lm = so.lms_modes[bi * channels + static_cast<size_t>(c)];
+                orders.push_back(ch_r.order);
+                order_sum += ch_r.order;
+                if (c == 1 && ch_r.has_cross) ++cross_cnt;
+                if (lm > 0) ++lms_cnt;
+                uint8_t flag = static_cast<uint8_t>((ch_r.shift & 0x0Fu) | ((ch_r.has_cross & 1u) << 4u) | ((lm & 7u) << 5u));
+                cb_flags.push_back(flag);
+                self_coeffs.insert(self_coeffs.end(), ch_r.q_self.begin(), ch_r.q_self.end());
+                if (ch_r.has_cross) {
+                    cross_coeffs.insert(cross_coeffs.end(), ch_r.q_cross.begin(), ch_r.q_cross.end());
+                }
+                warmups.insert(warmups.end(), ch_r.warmup.begin(), ch_r.warmup.end());
+                for (int64_t rv : ch_r.residual) {
+                    ch_zz[static_cast<size_t>(c)].push_back(zigzag_encode(rv));
+                }
+                ch_r.residual.clear();
+                ch_r.residual.shrink_to_fit();
+            }
+        }
+    }
+    super_outs.clear();
+    super_outs.shrink_to_fit();
+
+    size_t total_res = 0;
+    for (int c = 0; c < channels; ++c) total_res += ch_zz[static_cast<size_t>(c)].size();
+    std::vector<uint64_t> zz_flat;
+    zz_flat.reserve(total_res);
+    uint64_t max_z = 0;
+    for (int c = 0; c < channels; ++c) {
+        for (uint64_t v : ch_zz[static_cast<size_t>(c)]) max_z = std::max(max_z, v);
+        zz_flat.insert(zz_flat.end(), ch_zz[static_cast<size_t>(c)].begin(), ch_zz[static_cast<size_t>(c)].end());
+        ch_zz[static_cast<size_t>(c)].clear();
+        ch_zz[static_cast<size_t>(c)].shrink_to_fit();
+    }
+
+    std::vector<uint8_t> meta_raw;
+    meta_raw.reserve(blens.size() * 3 + orders.size() * 2 + (self_coeffs.size() + cross_coeffs.size()) * 2);
+    for (uint16_t bl : blens) wr_u16_le(meta_raw, bl);
+    meta_raw.insert(meta_raw.end(), smodes.begin(), smodes.end());
+    meta_raw.insert(meta_raw.end(), orders.begin(), orders.end());
+    meta_raw.insert(meta_raw.end(), cb_flags.begin(), cb_flags.end());
+    for (int16_t sc : self_coeffs) wr_i16_le(meta_raw, sc);
+    for (int16_t cc : cross_coeffs) wr_i16_le(meta_raw, cc);
+
+    uint32_t warm_elem = (sample_width <= 3) ? 4u : 8u;
+    std::vector<uint8_t> warmup_raw;
+    warmup_raw.reserve(warmups.size() * warm_elem);
+    for (int64_t wv : warmups) {
+        if (sample_width <= 3) wr_u32_le(warmup_raw, static_cast<uint32_t>(static_cast<int32_t>(wv)));
+        else wr_u64_le(warmup_raw, static_cast<uint64_t>(wv));
+    }
+
+    const size_t n_blocks_count = blens.size();
+    const size_t n_orders_count = orders.size();
+    if (n_blocks_count > UINT32_MAX) return ZLAF_ERR_INVALID_ARG;
+
+    const uint32_t dict_small = clamp_dict(std::min<uint32_t>(cfg.max_dict, 1024u * 1024u));
+    const uint32_t dict_main = clamp_dict(cfg.max_dict);
+    const uint32_t dict_pilot = clamp_dict(262144u);
+    const uint32_t dict_fast = clamp_dict(131072u);
+
+    std::vector<uint8_t> meta_blob, warm_plain, warm_delta;
+    int rc = zlaf::xz_compress_bounded(meta_raw.data(), meta_raw.size(), cfg.preset, cfg.nice_len, cfg.depth, dict_small, 0, 0, 0, 0, meta_blob, cancel_flag);
+    if (rc != ZLAF_OK) return rc;
+    meta_raw.clear(); meta_raw.shrink_to_fit();
+
+    rc = zlaf::xz_compress_bounded(warmup_raw.data(), warmup_raw.size(), cfg.preset, cfg.nice_len, cfg.depth, dict_small, 0, 0, 0, 0, warm_plain, cancel_flag);
+    if (rc != ZLAF_OK) return rc;
+    if (warmup_raw.size() >= 64) {
+        rc = zlaf::xz_compress_bounded(warmup_raw.data(), warmup_raw.size(), cfg.preset, cfg.nice_len, cfg.depth, dict_small, 2, 0, 2, warm_elem, warm_delta, cancel_flag);
+        if (rc != ZLAF_OK) return rc;
+    }
+    warmup_raw.clear(); warmup_raw.shrink_to_fit();
+    std::vector<uint8_t> warmup_blob = (!warm_delta.empty() && warm_delta.size() < warm_plain.size())
+        ? std::move(warm_delta)
+        : std::move(warm_plain);
+
+    struct PilotCand {
+        size_t est_total = SIZE_MAX;
+        int psz = 256;
+        uint8_t emode = 1;
+        uint32_t lc = 4;
+        const char *kind_lbl = "Nibble";
+        std::vector<uint16_t> plens;
+        std::vector<uint8_t> all_k;
+        std::vector<uint8_t> q_packed;
+        std::vector<uint8_t> esc_raw;
+        std::vector<uint8_t> k_raw;
+        size_t rem_bytes_exact = 0;
+    };
+    std::array<PilotCand, 6> pilots;
+    std::atomic<int> pilot_err{ZLAF_OK};
+
+    zlaf::parallel_for_items(6, std::min<int32_t>(workers, 6), [&](size_t idx) {
+        if (pilot_err.load(std::memory_order_relaxed) != ZLAF_OK) return;
+        int psz = cfg.cand_part_sizes[idx / 2];
+        bool is_crumb = (idx % 2) == 1;
+        uint64_t ecap = is_crumb ? 3ULL : 15ULL;
+        auto &pc = pilots[idx];
+        pc.psz = psz;
+        pc.emode = is_crumb ? 3 : 1;
+        pc.lc = is_crumb ? 2u : 4u;
+        pc.kind_lbl = is_crumb ? "Crumb" : "Nibble";
+        pc.plens = build_plens_channel_major(blens, orders, channels, psz);
+        pc.all_k = optimize_partition_k_viterbi(zz_flat, pc.plens, ecap);
+        pc.rem_bytes_exact = 0;
+        for (size_t p = 0; p < pc.plens.size(); ++p) {
+            pc.rem_bytes_exact += (static_cast<size_t>(pc.plens[p]) * pc.all_k[p] + 7u) >> 3u;
+        }
+        extract_quotients_and_escapes(zz_flat, pc.plens, pc.all_k, ecap, pc.q_packed, pc.esc_raw);
+        pc.k_raw = encode_k_delta(pc.all_k);
+
+        auto qp_s = pilot_sample_packed_by_samples(pc.q_packed, is_crumb ? 4 : 2, zz_flat.size(), 262144);
+        std::vector<uint8_t> qp_c, esc_c, k_c;
+        int r1 = zlaf::xz_compress_bounded(qp_s.data(), qp_s.size(), 3, 64, 0, dict_pilot, pc.lc, 0, 0, 0, qp_c, cancel_flag);
+        if (r1 != ZLAF_OK) { pilot_err.store(r1, std::memory_order_relaxed); return; }
+        size_t est_qm = static_cast<size_t>(qp_c.size() * (static_cast<double>(pc.q_packed.size()) / std::max<size_t>(1, qp_s.size())));
+
+        size_t est_qe = 0;
+        if (!pc.esc_raw.empty()) {
+            auto es = pilot_sample_bytes(pc.esc_raw, 32768);
+            r1 = zlaf::xz_compress_bounded(es.data(), es.size(), 3, 64, 0, dict_pilot, 0, 0, 0, 0, esc_c, cancel_flag);
+            if (r1 != ZLAF_OK) { pilot_err.store(r1, std::memory_order_relaxed); return; }
+            est_qe = static_cast<size_t>(esc_c.size() * (static_cast<double>(pc.esc_raw.size()) / std::max<size_t>(1, es.size())));
+        }
+        size_t est_k = 0;
+        if (!pc.k_raw.empty()) {
+            auto ks = pilot_sample_bytes(pc.k_raw, 32768);
+            r1 = zlaf::xz_compress_bounded(ks.data(), ks.size(), 3, 64, 0, dict_pilot, 0, 0, 0, 0, k_c, cancel_flag);
+            if (r1 != ZLAF_OK) { pilot_err.store(r1, std::memory_order_relaxed); return; }
+            est_k = static_cast<size_t>(k_c.size() * (static_cast<double>(pc.k_raw.size()) / std::max<size_t>(1, ks.size())));
+        }
+        pc.est_total = est_k + est_qm + est_qe + pc.rem_bytes_exact;
+    });
+    if (pilot_err.load() != ZLAF_OK) return pilot_err.load();
+
+    size_t best_nib = 0, best_crm = 1;
+    for (size_t i = 0; i < 6; i += 2) if (pilots[i].est_total < pilots[best_nib].est_total) best_nib = i;
+    for (size_t i = 1; i < 6; i += 2) if (pilots[i].est_total < pilots[best_crm].est_total) best_crm = i;
+
+    size_t primary_idx = (pilots[best_nib].est_total <= pilots[best_crm].est_total) ? best_nib : best_crm;
+    size_t runner_idx = (primary_idx == best_nib) ? best_crm : best_nib;
+
+    auto compress_full_cand = [&](const PilotCand &pc, std::vector<uint8_t> &kb, std::vector<uint8_t> &qmb, std::vector<uint8_t> &eb) -> int {
+        int r = zlaf::xz_compress_bounded(pc.k_raw.data(), pc.k_raw.size(), cfg.preset, cfg.nice_len, cfg.depth, dict_small, 0, 0, 0, 0, kb, cancel_flag);
+        if (r != ZLAF_OK) return r;
+        r = zlaf::xz_compress_bounded(pc.esc_raw.data(), pc.esc_raw.size(), cfg.preset, cfg.nice_len, cfg.depth, dict_small, 0, 0, 0, 0, eb, cancel_flag);
+        if (r != ZLAF_OK) return r;
+        r = zlaf::xz_compress_bounded(pc.q_packed.data(), pc.q_packed.size(), cfg.preset, cfg.nice_len, cfg.depth, dict_main, pc.lc, 0, 0, 0, qmb, cancel_flag);
+        return r;
+    };
+
+    std::vector<uint8_t> k_blob, q_main_blob, q_esc_blob;
+    rc = compress_full_cand(pilots[primary_idx], k_blob, q_main_blob, q_esc_blob);
+    if (rc != ZLAF_OK) return rc;
+    size_t win_idx = primary_idx;
+    size_t best_full_sz = k_blob.size() + q_main_blob.size() + q_esc_blob.size() + pilots[primary_idx].rem_bytes_exact;
+
+    if (pilots[runner_idx].est_total <= static_cast<size_t>(pilots[primary_idx].est_total * 1.015)) {
+        std::vector<uint8_t> kb2, qmb2, eb2;
+        rc = compress_full_cand(pilots[runner_idx], kb2, qmb2, eb2);
+        if (rc != ZLAF_OK) return rc;
+        size_t sz2 = kb2.size() + qmb2.size() + eb2.size() + pilots[runner_idx].rem_bytes_exact;
+        if (sz2 < best_full_sz) {
+            win_idx = runner_idx;
+            best_full_sz = sz2;
+            k_blob = std::move(kb2);
+            q_main_blob = std::move(qmb2);
+            q_esc_blob = std::move(eb2);
+        }
+    }
+
+    uint16_t chosen_psz = static_cast<uint16_t>(pilots[win_idx].psz);
+    uint8_t chosen_emode = pilots[win_idx].emode;
+    std::string winner_label = std::string(pilots[win_idx].kind_lbl) + "-Rice (psz=" + std::to_string(chosen_psz) + ", cal-k)";
+    std::vector<uint16_t> winner_plens = std::move(pilots[win_idx].plens);
+    std::vector<uint8_t> winner_all_k = std::move(pilots[win_idx].all_k);
+    for (auto &pc : pilots) {
+        pc.plens.clear(); pc.plens.shrink_to_fit();
+        pc.all_k.clear(); pc.all_k.shrink_to_fit();
+        pc.q_packed.clear(); pc.q_packed.shrink_to_fit();
+        pc.esc_raw.clear(); pc.esc_raw.shrink_to_fit();
+        pc.k_raw.clear(); pc.k_raw.shrink_to_fit();
+    }
+
+    std::vector<uint8_t> rem_raw = pack_remainders(zz_flat, winner_plens, winner_all_k);
+    uint8_t rem_flag = 0;
+    std::vector<uint8_t> rem_blob;
+    if (cfg.test_rem_lzma && rem_raw.size() > 4096) {
+        auto rs = pilot_sample_bytes(rem_raw, 32768);
+        std::vector<uint8_t> rp;
+        rc = zlaf::xz_compress_bounded(rs.data(), rs.size(), 2, 64, 0, dict_fast, 0, 0, 0, 0, rp, cancel_flag);
+        if (rc != ZLAF_OK) return rc;
+        if (rp.size() < static_cast<size_t>(rs.size() * 0.992)) {
+            std::vector<uint8_t> rcand;
+            rc = zlaf::xz_compress_bounded(rem_raw.data(), rem_raw.size(), cfg.preset, cfg.nice_len, cfg.depth, dict_main, 0, 0, 0, 0, rcand, cancel_flag);
+            if (rc != ZLAF_OK) return rc;
+            if (rcand.size() < rem_raw.size()) {
+                rem_blob = std::move(rcand);
+                rem_flag = 1;
+            }
+        }
+    }
+    if (rem_flag == 0) {
+        rem_blob = std::move(rem_raw);
+    }
+
+    uint8_t chosen_fbyte = rem_flag;
+    size_t rice_total = k_blob.size() + q_main_blob.size() + q_esc_blob.size() + rem_blob.size();
+
+    int num_planes = 1;
+    if (max_z > 0) {
+        uint64_t tmp = max_z;
+        int bits = 0;
+        while (tmp > 0) { ++bits; tmp >>= 1u; }
+        num_planes = std::max(1, (bits + 7) / 8);
+    }
+    if (!zz_flat.empty() && (num_planes <= 2 || rice_total < zz_flat.size() / 2)) {
+        constexpr size_t BP_SLICES = 4;
+        constexpr size_t BP_SLICE_LEN = 8192;
+        const bool strided_bp = zz_flat.size() > (BP_SLICES * BP_SLICE_LEN);
+        const size_t s_n = strided_bp ? (BP_SLICES * BP_SLICE_LEN) : zz_flat.size();
+        const size_t bp_stride = strided_bp ? ((zz_flat.size() - BP_SLICE_LEN) / (BP_SLICES - 1)) : 0;
+        double scale_bp = static_cast<double>(zz_flat.size()) / static_cast<double>(s_n);
+        size_t bp_est = 0;
+        for (int p = 0; p < num_planes; ++p) {
+            std::vector<uint8_t> ps(s_n);
+            if (strided_bp) {
+                for (size_t sl = 0; sl < BP_SLICES; ++sl) {
+                    const size_t src_off = sl * bp_stride;
+                    const size_t dst_off = sl * BP_SLICE_LEN;
+                    for (size_t i = 0; i < BP_SLICE_LEN; ++i) {
+                        ps[dst_off + i] = static_cast<uint8_t>((zz_flat[src_off + i] >> (8 * p)) & 0xFFULL);
+                    }
+                }
+            } else {
+                for (size_t i = 0; i < s_n; ++i) ps[i] = static_cast<uint8_t>((zz_flat[i] >> (8 * p)) & 0xFFULL);
+            }
+            std::vector<uint8_t> pc_out;
+            rc = zlaf::xz_compress_bounded(ps.data(), ps.size(), 2, 64, 0, dict_fast, 0, 0, 0, 0, pc_out, cancel_flag);
+            if (rc != ZLAF_OK) return rc;
+            bp_est += static_cast<size_t>(pc_out.size() * scale_bp) + 4;
+        }
+        if (bp_est < static_cast<size_t>(rice_total * 1.05)) {
+            std::vector<uint8_t> packed_bp;
+            for (int p = 0; p < num_planes; ++p) {
+                std::vector<uint8_t> pb_in(zz_flat.size());
+                for (size_t i = 0; i < zz_flat.size(); ++i) pb_in[i] = static_cast<uint8_t>((zz_flat[i] >> (8 * p)) & 0xFFULL);
+                std::vector<uint8_t> pb_xz;
+                rc = zlaf::xz_compress_bounded(pb_in.data(), pb_in.size(), cfg.preset, cfg.nice_len, cfg.depth, dict_main, 0, 0, 0, 0, pb_xz, cancel_flag);
+                if (rc != ZLAF_OK) return rc;
+                if (pb_xz.size() > UINT32_MAX) return ZLAF_ERR_OOM;
+                wr_u32_le(packed_bp, static_cast<uint32_t>(pb_xz.size()));
+                packed_bp.insert(packed_bp.end(), pb_xz.begin(), pb_xz.end());
+            }
+            if (packed_bp.size() < rice_total) {
+                chosen_emode = 0;
+                chosen_fbyte = static_cast<uint8_t>(num_planes);
+                winner_label = "Byte-Planes (" + std::to_string(num_planes) + "P)";
+                k_blob.clear(); k_blob.shrink_to_fit();
+                q_main_blob = std::move(packed_bp);
+                q_esc_blob.clear(); q_esc_blob.shrink_to_fit();
+                rem_blob.clear(); rem_blob.shrink_to_fit();
+            }
+        }
+    }
+
+    out.num_blocks = static_cast<uint32_t>(n_blocks_count);
+    out.part_size = chosen_psz;
+    out.entropy_mode = chosen_emode;
+    out.cross_radius = static_cast<uint8_t>(cross_rad);
+    out.flags_byte = chosen_fbyte;
+    out.blobs[0] = std::move(meta_blob);
+    out.blobs[1] = std::move(k_blob);
+    out.blobs[2] = std::move(warmup_blob);
+    out.blobs[3] = std::move(q_main_blob);
+    out.blobs[4] = std::move(q_esc_blob);
+    out.blobs[5] = std::move(rem_blob);
+    out.stats.winner_entropy = std::move(winner_label);
+    out.stats.num_orders = n_orders_count;
+    out.stats.cross_cnt = cross_cnt;
+    out.stats.lms_cnt = lms_cnt;
+    out.stats.avg_lpc_order = (n_orders_count == 0) ? 0.0 : (order_sum / static_cast<double>(n_orders_count));
+    out.stats.cross_channel_pct = (channels == 2 && n_blocks_count > 0)
+        ? (static_cast<double>(cross_cnt) * 100.0 / static_cast<double>(n_blocks_count))
+        : 0.0;
+    out.stats.lms_pct = (n_orders_count == 0) ? 0.0 : (static_cast<double>(lms_cnt) * 100.0 / static_cast<double>(n_orders_count));
+    return ZLAF_OK;
+}
+
+} // namespace zlaf::v5_kernel
 
 extern "C" {
 

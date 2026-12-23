@@ -98,6 +98,8 @@ set(ZLAF_CORE_SOURCES
     src/license_notice.cpp
     src/zlaf_json.cpp
     src/zlaf_v6_chunk.cpp
+    src/zlaf_v7_codec.cpp
+    src/zlaf_v7_container.cpp
     src/r128_replaygain.cpp
     src/flac_reader.cpp
     src/cue_wav_codec.cpp
@@ -439,6 +441,21 @@ if(ZLAF_BUILD_TESTS)
         endif()
     endif()
     add_test(NAME test_album_container COMMAND test_album_container)
+
+    add_executable(test_v7_codec tests/cpp/test_v7_codec.cpp)
+    target_include_directories(test_v7_codec PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR})
+    target_link_libraries(test_v7_codec PRIVATE 7zlaf_static)
+    if(MSVC)
+        target_compile_definitions(test_v7_codec PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_compile_options(test_v7_codec PRIVATE /W4 /utf-8 $<$<NOT:$<CONFIG:Debug>>:/O2> /EHsc)
+    else()
+        target_compile_options(test_v7_codec PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
+        if(ZLAF_ENABLE_SANITIZERS)
+            target_compile_options(test_v7_codec PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+            target_link_options(test_v7_codec PRIVATE -fsanitize=address,undefined)
+        endif()
+    endif()
+    add_test(NAME test_v7_codec COMMAND test_v7_codec)
 
     if(TARGET zlaf_studio_logic AND TARGET zlaf_studio_platform)
         add_executable(test_studio_logic tests/cpp/test_studio_logic.cpp)

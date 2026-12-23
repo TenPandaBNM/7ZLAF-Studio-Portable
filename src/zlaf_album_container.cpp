@@ -1,5 +1,6 @@
 #include "zlaf/zlaf_album.h"
 #include "zlaf/zlaf_core.h"
+#include "zlaf/zlaf_v7.h"
 
 #include "flac_reader.hpp"
 #include "r128_replaygain.hpp"
@@ -930,6 +931,7 @@ int rewrite_tail_or_gc_inplace(
 } // namespace
 
 struct zlaf_album_reader_s {
+    zlaf_v7_reader_t *v7_reader = nullptr;
     std::filesystem::path path;
     std::ifstream file;
     V6Header hdr;
@@ -997,6 +999,35 @@ ZLAF_API int zlaf_album_probe_buffer(
 ) {
     if (!data || !out_probe) { copy_cstr(err_out, err_cap, "Invalid probe arguments"); return ZLAF_ERR_INVALID_ARG; }
     std::memset(out_probe, 0, sizeof(*out_probe));
+    if (zlaf_v7_is_buffer(data, len)) {
+        zlaf_v7_probe_t vp{};
+        int vrc = zlaf_v7_probe_buffer(data, len, &vp, err_out, err_cap);
+        if (vrc != ZLAF_OK) return vrc;
+        out_probe->version = 7;
+        out_probe->flags = vp.flags;
+        out_probe->is_album = vp.is_album;
+        copy_cstr(out_probe->container_mode, sizeof(out_probe->container_mode), vp.container_mode);
+        copy_cstr(out_probe->encoder_name, sizeof(out_probe->encoder_name), vp.encoder_name);
+        copy_cstr(out_probe->encoder_version, sizeof(out_probe->encoder_version), vp.encoder_version);
+        copy_cstr(out_probe->encoder_profile, sizeof(out_probe->encoder_profile), vp.encoder_profile);
+        out_probe->sample_rate = vp.sample_rate;
+        out_probe->channels = vp.channels;
+        out_probe->bit_depth = vp.bit_depth;
+        out_probe->total_samples = vp.total_samples;
+        out_probe->chunk_count = vp.chunk_count;
+        out_probe->track_count = vp.track_count;
+        out_probe->artwork_count = vp.artwork_count;
+        out_probe->audio_section_offset = vp.audio_section_offset;
+        out_probe->chunk_table_offset = vp.seek_table_offset;
+        out_probe->artwork_section_offset = vp.artwork_section_offset;
+        out_probe->manifest_offset = vp.manifest_offset;
+        out_probe->manifest_length = vp.manifest_length;
+        out_probe->header_crc32 = vp.header_crc32;
+        out_probe->album_meta = vp.album_meta;
+        out_probe->manifest_json = vp.manifest_json;
+        out_probe->manifest_json_len = vp.manifest_json_len;
+        return ZLAF_OK;
+    }
     if (len < ZLAF_V6_HEADER_SIZE || std::memcmp(data, kV6Magic, 6) != 0) {
         copy_cstr(err_out, err_cap, "Not a 7ZLAF v6 container");
         return ZLAF_ERR_UNSUPPORTED;
@@ -1029,6 +1060,35 @@ ZLAF_API int zlaf_album_probe_file(
 ) {
     if (!utf8_path || !out_probe) { copy_cstr(err_out, err_cap, "Invalid probe arguments"); return ZLAF_ERR_INVALID_ARG; }
     std::memset(out_probe, 0, sizeof(*out_probe));
+    if (zlaf_v7_is_file(utf8_path)) {
+        zlaf_v7_probe_t vp{};
+        int vrc = zlaf_v7_probe_file(utf8_path, &vp, err_out, err_cap);
+        if (vrc != ZLAF_OK) return vrc;
+        out_probe->version = 7;
+        out_probe->flags = vp.flags;
+        out_probe->is_album = vp.is_album;
+        copy_cstr(out_probe->container_mode, sizeof(out_probe->container_mode), vp.container_mode);
+        copy_cstr(out_probe->encoder_name, sizeof(out_probe->encoder_name), vp.encoder_name);
+        copy_cstr(out_probe->encoder_version, sizeof(out_probe->encoder_version), vp.encoder_version);
+        copy_cstr(out_probe->encoder_profile, sizeof(out_probe->encoder_profile), vp.encoder_profile);
+        out_probe->sample_rate = vp.sample_rate;
+        out_probe->channels = vp.channels;
+        out_probe->bit_depth = vp.bit_depth;
+        out_probe->total_samples = vp.total_samples;
+        out_probe->chunk_count = vp.chunk_count;
+        out_probe->track_count = vp.track_count;
+        out_probe->artwork_count = vp.artwork_count;
+        out_probe->audio_section_offset = vp.audio_section_offset;
+        out_probe->chunk_table_offset = vp.seek_table_offset;
+        out_probe->artwork_section_offset = vp.artwork_section_offset;
+        out_probe->manifest_offset = vp.manifest_offset;
+        out_probe->manifest_length = vp.manifest_length;
+        out_probe->header_crc32 = vp.header_crc32;
+        out_probe->album_meta = vp.album_meta;
+        out_probe->manifest_json = vp.manifest_json;
+        out_probe->manifest_json_len = vp.manifest_json_len;
+        return ZLAF_OK;
+    }
     const auto path = zlaf::path_from_utf8(utf8_path);
     std::error_code ec;
     const uint64_t fsz = std::filesystem::file_size(path, ec);
@@ -1117,6 +1177,33 @@ ZLAF_API int zlaf_album_get_chunks_file(
     if (!utf8_path || !utf8_path[0] || !out_chunks || !out_chunk_count) {
         copy_cstr(err_out, err_cap, "Invalid chunk query arguments");
         return ZLAF_ERR_INVALID_ARG;
+    }
+    if (zlaf_v7_is_file(utf8_path)) {
+        zlaf_v7_seek_entry_t *entries = nullptr;
+        uint32_t count = 0;
+        int rc = zlaf_v7_get_seek_table_file(utf8_path, &entries, &count, err_out, err_cap);
+        if (rc != ZLAF_OK) return rc;
+        if (count == 0) { std::free(entries); return ZLAF_OK; }
+        auto *arr = static_cast<zlaf_album_chunk_info_t *>(std::malloc(count * sizeof(zlaf_album_chunk_info_t)));
+        if (!arr) { std::free(entries); return ZLAF_ERR_OOM; }
+        for (uint32_t i = 0; i < count; ++i) {
+            zlaf_album_chunk_info_t info{};
+            info.relative_offset = (entries[i].file_offset >= ZLAF_V7_HEADER_SIZE)
+                ? (entries[i].file_offset - ZLAF_V7_HEADER_SIZE)
+                : 0;
+            info.byte_length = entries[i].compressed_bytes;
+            info.frame_count = entries[i].frame_count;
+            info.chunk_crc32 = entries[i].chunk_crc32;
+            info.start_sample = entries[i].start_sample;
+            info.is_v5_frame = 0;
+            info.sub_mode = 0xF7u; // ZCK\x07 Cov-LPC chunk
+            info.comp_flags = ZLAF_V6_COMP_XZ;
+            arr[i] = info;
+        }
+        std::free(entries);
+        *out_chunks = arr;
+        *out_chunk_count = count;
+        return ZLAF_OK;
     }
 
     const auto path = zlaf::path_from_utf8(utf8_path);
@@ -1222,6 +1309,9 @@ ZLAF_API int zlaf_album_extract_artwork_file(
     *out_bytes = nullptr;
     *out_len = 0;
     if (mime_out && mime_cap > 0) mime_out[0] = '\0';
+    if (zlaf_v7_is_file(utf8_path)) {
+        return zlaf_v7_extract_artwork_file(utf8_path, art_id, out_bytes, out_len, mime_out, mime_cap, err_out, err_cap);
+    }
 
     const auto path = zlaf::path_from_utf8(utf8_path);
     std::error_code ec;
@@ -1275,6 +1365,9 @@ ZLAF_API int zlaf_album_verify_file(
     zlaf_album_verify_report_t *out_report
 ) {
     if (!utf8_path || !out_report) return ZLAF_ERR_INVALID_ARG;
+    if (zlaf_v7_is_file(utf8_path)) {
+        return zlaf_v7_verify_file(utf8_path, quick_mode, cancel_flag, out_report);
+    }
     std::memset(out_report, 0, sizeof(*out_report));
     out_report->quick_mode = quick_mode ? 1 : 0;
     out_report->failed_chunk_index = -1;
@@ -2277,6 +2370,9 @@ ZLAF_API int zlaf_album_unpack_fast(
         copy_cstr(err_out, err_cap, "Invalid unpack arguments");
         return ZLAF_ERR_INVALID_ARG;
     }
+    if (zlaf_v7_is_file(utf8_in_album_path)) {
+        return zlaf_v7_unpack_fast(utf8_in_album_path, utf8_out_dir, options, out_tracks_written, err_out, err_cap);
+    }
     zlaf_album_unpack_options_t opts{};
     if (options) opts = *options;
     else { opts.overwrite = 1; opts.verify_crc = 1; }
@@ -2567,6 +2663,9 @@ ZLAF_API int zlaf_album_edit_inplace(
     if (!utf8_path || !options) {
         copy_cstr(err_out, err_cap, "Invalid edit arguments");
         return ZLAF_ERR_INVALID_ARG;
+    }
+    if (zlaf_v7_is_file(utf8_path)) {
+        return zlaf_v7_edit_inplace(utf8_path, options, err_out, err_cap);
     }
     const auto path = zlaf::path_from_utf8(utf8_path);
     std::error_code ec;
@@ -2877,6 +2976,22 @@ ZLAF_API int zlaf_album_open(
     if (!utf8_path || !out_reader) return ZLAF_ERR_INVALID_ARG;
     *out_reader = nullptr;
 
+    if (zlaf_v7_is_file(utf8_path)) {
+        zlaf_v7_reader_t *vr = nullptr;
+        int vrc = zlaf_v7_open_file(utf8_path, 0, &vr, err_out, err_cap);
+        if (vrc != ZLAF_OK) return vrc;
+        auto r = std::make_unique<zlaf_album_reader_s>();
+        r->v7_reader = vr;
+        zlaf_v7_probe_t vp{};
+        zlaf_v7_reader_get_probe(vr, &vp);
+        r->sample_rate = vp.sample_rate;
+        r->channels = vp.channels;
+        r->bit_depth = vp.bit_depth;
+        r->total_samples = vp.total_samples;
+        *out_reader = r.release();
+        return ZLAF_OK;
+    }
+
     auto r = std::make_unique<zlaf_album_reader_s>();
     r->path = zlaf::path_from_utf8(utf8_path);
     std::error_code ec;
@@ -2914,11 +3029,16 @@ ZLAF_API int zlaf_album_open(
 }
 
 ZLAF_API void zlaf_album_close(zlaf_album_reader_t *reader) {
+    if (reader && reader->v7_reader) {
+        zlaf_v7_close(reader->v7_reader);
+        reader->v7_reader = nullptr;
+    }
     delete reader;
 }
 
 ZLAF_API int zlaf_album_reader_seek(zlaf_album_reader_t *reader, uint64_t sample_index) {
     if (!reader) return ZLAF_ERR_INVALID_ARG;
+    if (reader->v7_reader) return zlaf_v7_reader_seek(reader->v7_reader, sample_index);
     reader->cur_sample = std::min(sample_index, reader->total_samples);
     return ZLAF_OK;
 }
@@ -2930,6 +3050,9 @@ ZLAF_API int zlaf_album_reader_current_format(
     uint16_t *out_bit_depth
 ) {
     if (!reader) return ZLAF_ERR_INVALID_ARG;
+    if (reader->v7_reader) {
+        return zlaf_v7_reader_current_format(reader->v7_reader, out_sample_rate, out_channels, out_bit_depth);
+    }
     uint32_t sr = reader->sample_rate;
     uint16_t ch = reader->channels;
     uint16_t bd = reader->bit_depth;
@@ -2951,6 +3074,9 @@ ZLAF_API int zlaf_album_reader_read(
     uint32_t *out_frames_read
 ) {
     if (!reader || !out_pcm || !out_frames_read) return ZLAF_ERR_INVALID_ARG;
+    if (reader->v7_reader) {
+        return zlaf_v7_reader_read(reader->v7_reader, out_pcm, max_frames, out_frames_read);
+    }
     *out_frames_read = 0;
     if (max_frames == 0 || reader->cur_sample >= reader->total_samples) return ZLAF_OK;
 
@@ -3029,6 +3155,9 @@ ZLAF_API int zlaf_album_decode_track_to_pcm(
 ) {
     (void)n_threads;
     if (!utf8_path || !out_decoded) return ZLAF_ERR_INVALID_ARG;
+    if (zlaf_v7_is_file(utf8_path)) {
+        return zlaf_v7_decode_track_to_pcm(utf8_path, track_index, n_threads, cancel_flag, out_decoded, err_out, err_cap);
+    }
     std::memset(out_decoded, 0, sizeof(*out_decoded));
 
     zlaf_album_track_info_t *tracks = nullptr;

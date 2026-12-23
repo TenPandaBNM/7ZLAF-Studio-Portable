@@ -1,10 +1,12 @@
 #include "zlaf/zlaf_core.h"
+#include "zlaf/zlaf_v7.h"
 
 #include "sha256.hpp"
 #include "thread_pool.hpp"
 #include "wav_io.hpp"
 #include "xz_codec.hpp"
 #include "zlaf_json.hpp"
+#include "zlaf_v7_codec.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1474,6 +1476,19 @@ int decode_v5(
 
 } // namespace
 
+namespace zlaf::v5_kernel {
+
+int decompress_7zart_payload(
+    const uint8_t *stored,
+    size_t stored_len,
+    std::vector<uint8_t> &out,
+    volatile int *cancel_flag
+) {
+    return decompress_7zart(stored, stored_len, out, cancel_flag);
+}
+
+} // namespace zlaf::v5_kernel
+
 extern "C" {
 
 ZLAF_API int zlaf_decode_7zart_buffer(
@@ -1922,6 +1937,64 @@ ZLAF_API int zlaf_probe_buffer(
     try {
 
     int ver = data[5];
+    if (ver == 7) {
+        zlaf_v7_probe_t vp{};
+        int vrc = zlaf_v7_probe_buffer(data, len, &vp, nullptr, 0);
+        if (vrc != ZLAF_OK) return vrc;
+        out_info->version = 7;
+        out_info->channels = vp.channels;
+        out_info->sample_width = static_cast<uint16_t>(vp.bit_depth / 8);
+        out_info->sample_rate = vp.sample_rate;
+        out_info->num_frames = vp.total_samples;
+        out_info->duration_sec = (vp.sample_rate > 0)
+            ? (static_cast<double>(vp.total_samples) / static_cast<double>(vp.sample_rate))
+            : 0.0;
+        out_info->num_blocks = vp.chunk_count;
+        copy_cstr_trunc(out_info->encoder_generation, sizeof(out_info->encoder_generation), "V7");
+        copy_cstr_trunc(out_info->encoder_backend, sizeof(out_info->encoder_backend), "v7_chunked");
+        copy_cstr_trunc(out_info->encoder_mode, sizeof(out_info->encoder_mode), vp.encoder_profile);
+        copy_cstr_trunc(out_info->mode_label, sizeof(out_info->mode_label),
+                        vp.is_album ? ".7ZLAF v7 Album Container (Cov-LPC)" : ".7ZLAF v7 Single-Track (Cov-LPC)");
+        if (vp.manifest_json && vp.manifest_json_len > 0) {
+            out_info->tags_json = static_cast<char *>(std::malloc(vp.manifest_json_len + 1));
+            if (out_info->tags_json) {
+                std::memcpy(out_info->tags_json, vp.manifest_json, vp.manifest_json_len + 1);
+                out_info->tags_json_len = vp.manifest_json_len;
+            }
+        }
+        if (include_artwork && vp.artwork_count > 0 && vp.artwork_section_offset < vp.manifest_offset &&
+            vp.manifest_json && vp.manifest_json_len > 0) {
+            zlaf::json::Value root;
+            std::string jerr;
+            if (zlaf::json::parse(std::string_view(vp.manifest_json, vp.manifest_json_len), root, jerr)) {
+                const auto *arts = root.find("artwork_blobs");
+                if (arts && arts->is_array() && !arts->array_val.empty()) {
+                    const auto &a0 = arts->array_val[0];
+                    uint64_t bo = 0, bl = 0;
+                    const auto *v_bo = a0.find("byte_offset");
+                    const auto *v_bl = a0.find("byte_length");
+                    const uint64_t art_span = vp.manifest_offset - vp.artwork_section_offset;
+                    if (v_bo && v_bl && v_bo->as_uint64(bo) && v_bl->as_uint64(bl) &&
+                        bl > 0 && bo <= art_span && bl <= art_span - bo) {
+                        const uint64_t abs_off = vp.artwork_section_offset + bo;
+                        std::vector<uint8_t> art;
+                        if (decompress_7zart(data + abs_off, static_cast<size_t>(bl), art) == ZLAF_OK && !art.empty()) {
+                            out_info->artwork_data = static_cast<uint8_t *>(std::malloc(art.size()));
+                            if (out_info->artwork_data) {
+                                std::memcpy(out_info->artwork_data, art.data(), art.size());
+                                out_info->artwork_len = art.size();
+                                auto mime = zlaf::detect_image_mime(out_info->artwork_data, out_info->artwork_len);
+                                copy_cstr_trunc(out_info->artwork_mime, sizeof(out_info->artwork_mime), mime);
+                                copy_cstr_trunc(out_info->artwork_source, sizeof(out_info->artwork_source), "Embedded 7ZLAF v7");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        zlaf_v7_free_probe(&vp);
+        return ZLAF_OK;
+    }
     if (ver == 6) {
         zlaf_album_probe_t ap{};
         int arc = zlaf_album_probe_buffer(data, len, &ap, nullptr, 0);
@@ -2187,6 +2260,11 @@ ZLAF_API int zlaf_decode_to_pcm_buffer(
                 /* Ignore optional artwork OOM and proceed with PCM decode */
             }
         }
+    }
+
+    if (out_decoded->info.version == 7) {
+        zlaf_free_probe_info(&out_decoded->info);
+        return zlaf_v7_decode_buffer_to_pcm(data, len, n_threads, cancel_flag, out_decoded);
     }
 
     if (out_decoded->info.version == 6) {

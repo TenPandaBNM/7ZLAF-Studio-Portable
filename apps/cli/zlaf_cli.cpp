@@ -1,5 +1,6 @@
 #include "zlaf/zlaf_core.h"
 #include "zlaf/zlaf_album.h"
+#include "zlaf/zlaf_v7.h"
 #include "../src/r128_replaygain.hpp"
 #include "../src/sha256.hpp"
 #include "../src/wav_io.hpp"
@@ -413,11 +414,14 @@ int verify_v6_container(const std::string &path_utf8, bool quick, bool tamper, b
     const uint32_t sample_rate = probe.sample_rate;
     const uint64_t pcm_bytes = exact_pcm_bytes;
     const double duration = exact_duration;
-    const bool is_mixed = (probe.flags & ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS) != 0;
+    const int cont_ver = (probe.version == 7) ? 7 : 6;
+    const bool is_mixed = (cont_ver == 7)
+        ? ((probe.flags & ZLAF_V7_FLAG_HETEROGENEOUS_TRACKS) != 0)
+        : ((probe.flags & ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS) != 0);
     const double ratio = pcm_bytes ? (static_cast<double>(encoded_bytes) / static_cast<double>(pcm_bytes)) : 0.0;
     const std::string backend_str = probe.encoder_profile[0]
         ? probe.encoder_profile
-        : (probe.encoder_name[0] ? probe.encoder_name : "7ZLAF-v6");
+        : (probe.encoder_name[0] ? probe.encoder_name : (cont_ver == 7 ? "7ZLAF-v7" : "7ZLAF-v6"));
     const std::string mode_str = probe.container_mode[0] ? probe.container_mode : (probe.is_album ? "album" : "single");
 
     if (json) {
@@ -426,7 +430,7 @@ int verify_v6_container(const std::string &path_utf8, bool quick, bool tamper, b
             "\"pcm_bytes\":%llu,\"encoded_bytes\":%llu,\"ratio\":%.6f,\"encode_sec\":0.0000,\"decode_sec\":%.4f,"
             "\"backend\":\"%s\",\"source_sha256\":\"%s\",\"decoded_sha256\":\"%s\",\"bit_exact\":%s,"
             "\"tamper_trials\":%d,\"tamper_detected\":%d,"
-            "\"container_version\":6,\"container_mode\":\"%s\",\"quick\":%s,\"ok\":%s,"
+            "\"container_version\":%d,\"container_mode\":\"%s\",\"quick\":%s,\"ok\":%s,"
             "\"tracks_checked\":%u,\"chunks_checked\":%u,\"failed_track_index\":%d,\"failed_chunk_index\":%d,"
             "\"error\":\"%s\"}\n",
             json_escape(path_utf8).c_str(), channels, sample_width, sample_rate, duration,
@@ -434,7 +438,7 @@ int verify_v6_container(const std::string &path_utf8, bool quick, bool tamper, b
             ratio, dec_sec, json_escape(backend_str).c_str(),
             decoded_sha.c_str(), decoded_sha.c_str(), ok ? "true" : "false",
             tamper_trials, tamper_detected,
-            json_escape(mode_str).c_str(), quick ? "true" : "false", ok ? "true" : "false",
+            cont_ver, json_escape(mode_str).c_str(), quick ? "true" : "false", ok ? "true" : "false",
             rep.tracks_checked, rep.chunks_checked, rep.failed_track_index, rep.failed_chunk_index,
             json_escape(err_msg).c_str()
         );
@@ -449,7 +453,7 @@ int verify_v6_container(const std::string &path_utf8, bool quick, bool tamper, b
         }
     } else if (!ok) {
         if (!g_quiet) {
-            std::printf("[FAIL] 7ZLAF v6 verification failed  %s\n", path_utf8.c_str());
+            std::printf("[FAIL] 7ZLAF v%d verification failed  %s\n", cont_ver, path_utf8.c_str());
             if (rep.failed_chunk_index >= 0 || rep.failed_track_index >= 0) {
                 std::printf("  Affected track %d, chunk %d: %s\n",
                             rep.failed_track_index, rep.failed_chunk_index, err_msg.c_str());
@@ -467,19 +471,19 @@ int verify_v6_container(const std::string &path_utf8, bool quick, bool tamper, b
     } else if (!g_quiet) {
         if (quick) {
             std::printf(
-                "%s[PASS] 7ZLAF v6 quick verify (header + manifest)  %s\n"
+                "%s[PASS] 7ZLAF v%d quick verify (header + manifest)  %s\n"
                 "  %u ch, %u-bit, %u Hz%s, %.2f s | %u track(s), %u chunk(s) | .7ZLAF %llu B (%.3f s)\n",
-                success_mark().c_str(), path_utf8.c_str(),
+                success_mark().c_str(), cont_ver, path_utf8.c_str(),
                 channels, probe.bit_depth, sample_rate, is_mixed ? " [mixed formats]" : "", duration,
                 rep.tracks_checked, probe.chunk_count,
                 static_cast<unsigned long long>(encoded_bytes), dec_sec
             );
         } else {
             std::printf(
-                "%s[PASS] bit-exact 7ZLAF v6 container  %s\n"
+                "%s[PASS] bit-exact 7ZLAF v%d container  %s\n"
                 "  %u ch, %u-bit, %u Hz%s, %.2f s | %u track(s), %u chunk(s) | PCM %llu B -> .7ZLAF %llu B (%.2f%% of PCM)\n"
                 "  verify+decode %.3f s (%.1fx real time) | PCM SHA-256 %s\n",
-                success_mark().c_str(), path_utf8.c_str(),
+                success_mark().c_str(), cont_ver, path_utf8.c_str(),
                 channels, probe.bit_depth, sample_rate, is_mixed ? " [mixed formats]" : "", duration,
                 rep.tracks_checked, rep.chunks_checked,
                 static_cast<unsigned long long>(pcm_bytes), static_cast<unsigned long long>(encoded_bytes),
@@ -739,29 +743,31 @@ const std::vector<CommandSpec> &command_specs() {
          "EXAMPLES:\n"
          "  7zlaf-cli info album.7zlaf\n"},
         {"encode", 2, 2,
-         "encode <in.wav|dir|file.cue> <out.7zlaf> [--single-file] [--keep-htoa] "
+         "encode <in.wav|dir|file.cue> <out.7zlaf> [--v7] [--chunk-ms 2000|4000|8000] [--single-file] [--keep-htoa] "
          "[--backend <id>] [--profile Fast|Aggressive|Insane] "
          "[--title T] [--artist A] [--album B] [--year Y] [--artwork <img>] [-f]",
-         {{"backend", true}, {"profile", true}, {"title", true}, {"artist", true},
+         {{"v7", false}, {"chunk-ms", true}, {"backend", true}, {"profile", true}, {"title", true}, {"artist", true},
           {"album", true}, {"year", true}, {"artwork", true},
           {"single-file", false}, {"keep-htoa", false},
           {"overwrite", false}, {"force", false}, {"f", false}},
          "Usage: 7zlaf-cli encode <in.wav|dir|file.cue> <out.7zlaf> [flags]\n"
          "\n"
-         "Encode a WAV file to classic .7ZLAF v5, or with --single-file pack a\n"
-         "folder of audio files or a .cue sheet + WAV/FLAC image into a single\n"
-         ".7ZLAF v6 Album container. Refuses to overwrite an existing output\n"
-         "unless -f/--overwrite/--force is given.\n"
+         "Encode a WAV file to classic .7ZLAF v5, or with --v7 to unified chunked\n"
+         ".7ZLAF v7 (Cov-LPC-36/48/64 + Cross-FIR + LMS + bounded LZMA2), or with\n"
+         "--single-file pack a folder of audio files or a .cue sheet into an album\n"
+         "container. Refuses to overwrite an existing output unless -f is given.\n"
          "\n"
          "OPTIONS:\n"
+         "  --v7               Encode as unified chunked .7ZLAF v7 (ZCK\\x07 Cov-LPC)\n"
+         "  --chunk-ms <ms>    V7 chunk duration: 2000, 4000 (default), or 8000\n"
          "  --single-file      Pack a folder of audio files or a .cue sheet into a\n"
-         "                     single-file .7ZLAF v6 Album container\n"
+         "                     single-file .7ZLAF v6/v7 Album container\n"
          "  --keep-htoa        Preserve Track 01 INDEX 00 Hidden Track One Audio\n"
          "                     when packing a .cue sheet with --single-file\n"
          "  --backend <id>     Encoder backend: v6_standard (default), v6_potato,\n"
          "                     v6_high, v6_experimental or classic\n"
-         "  --profile <name>   Classic-backend profile: Fast (default), Aggressive\n"
-         "                     or Insane (ignored by the V6 backends)\n"
+         "  --profile <name>   Predictor profile: Fast (default, Cov-LPC-36),\n"
+         "                     Aggressive (Cov-LPC-48) or Insane (Cov-LPC-64)\n"
          "  --title <text>     Embedded title tag\n"
          "  --artist <text>    Embedded artist / album-artist tag\n"
          "  --album <text>     Embedded album tag\n"
@@ -771,6 +777,7 @@ const std::vector<CommandSpec> &command_specs() {
          "\n"
          "EXAMPLES:\n"
          "  7zlaf-cli encode track.wav track.7zlaf --title \"Song\" --artist \"Band\"\n"
+         "  7zlaf-cli encode track.wav track.7zlaf --v7 --chunk-ms 4000\n"
          "  7zlaf-cli encode ./disc1 album.7zlaf --single-file --album \"Disc 1\"\n"
          "  7zlaf-cli encode rip.cue album.7zlaf --single-file --keep-htoa\n"},
         {"decode", 2, 2,
@@ -796,25 +803,29 @@ const std::vector<CommandSpec> &command_specs() {
          "  7zlaf-cli decode album.7zlaf album.wav --cue\n"
          "  7zlaf-cli decode album.7zlaf ./tracks_wav --split\n"},
         {"pack", 2, 2,
-         "pack <input_dir> <output.7zlaf> [--album <str>] [--artist <str>] "
-         "[--renumber] [--no-verify] [-f|--force]",
-         {{"album", true}, {"artist", true}, {"renumber", false},
+         "pack <input_dir> <output.7zlaf> [--v7] [--chunk-ms 2000|4000|8000] [--profile Fast|Aggressive|Insane] "
+         "[--album <str>] [--artist <str>] [--renumber] [--no-verify] [-f|--force]",
+         {{"v7", false}, {"chunk-ms", true}, {"profile", true}, {"album", true}, {"artist", true}, {"renumber", false},
           {"no-verify", false}, {"force", false}, {"f", false}},
          "Usage: 7zlaf-cli pack <input_dir> <output.7zlaf> [flags]\n"
          "\n"
          "Merge a folder of .7ZLAF track files into a single-file .7ZLAF v6 Album\n"
-         "container with ZERO audio re-encoding, deduplicating identical embedded\n"
-         "artwork blobs across tracks.\n"
+         "container with ZERO audio re-encoding (or with --v7 encode into a unified\n"
+         "chunked .7ZLAF v7 Album container using Cov-LPC-36/48/64 chunks).\n"
          "\n"
          "OPTIONS:\n"
-         "  --album <str>      Override album title in the v6 manifest\n"
-         "  --artist <str>     Override album artist in the v6 manifest\n"
+         "  --v7               Pack into unified chunked .7ZLAF v7 (ZCK\\x07 Cov-LPC)\n"
+         "  --chunk-ms <ms>    V7 chunk duration: 2000, 4000 (default), or 8000\n"
+         "  --profile <name>   V7 predictor profile: Fast, Aggressive, or Insane\n"
+         "  --album <str>      Override album title in the manifest\n"
+         "  --artist <str>     Override album artist in the manifest\n"
          "  --renumber         Renumber merged tracks sequentially 1..N\n"
          "  --no-verify        Skip post-pack container CRC-32 verification\n"
          "  -f, --force        Overwrite <output.7zlaf> if it already exists\n"
          "\n"
          "EXAMPLES:\n"
-         "  7zlaf-cli pack ./tracks album.7zlaf --album \"Live\" --renumber\n"},
+         "  7zlaf-cli pack ./tracks album.7zlaf --album \"Live\" --renumber\n"
+         "  7zlaf-cli pack ./wav_tracks album_v7.7zlaf --v7 --chunk-ms 4000\n"},
         {"unpack", 2, 2,
          "unpack <album.7zlaf> <output_dir> [--no-verify] [-f|--force]",
          {{"no-verify", false}, {"force", false}, {"f", false}},
@@ -1015,21 +1026,38 @@ const std::vector<CommandSpec> &command_specs() {
          "  7zlaf-cli convert song.flac song.7zlaf\n"
          "  7zlaf-cli convert ./flac_album album.7zlaf --single-file\n"},
         {"benchmark", 0, 0,
-         "benchmark [--source <audio_file>] [--backend <id>] [--profile Fast|Aggressive|Insane]",
-         {{"source", true}, {"backend", true}, {"profile", true}},
+         "benchmark [--v7] [--source <audio_file>] [--backend <id>] [--profile Fast|Aggressive|Insane]",
+         {{"v7", false}, {"source", true}, {"backend", true}, {"profile", true}},
          "Usage: 7zlaf-cli benchmark [flags]\n"
          "\n"
          "Run the encoder benchmark and print codec/size comparisons.\n"
          "\n"
          "OPTIONS:\n"
+         "  --v7               Compare 2 s / 4 s / 8 s V7 (ZCK\\x07 Cov-LPC) vs V5 vs LPC-12 ZCK\\x06\n"
          "  --source <file>    Benchmark on this audio file instead of the\n"
          "                     built-in test signal\n"
          "  --backend <id>     Encoder backend (see 'encode --help')\n"
-         "  --profile <name>   Classic-backend profile: Fast, Aggressive or Insane\n"
+         "  --profile <name>   Predictor profile: Fast, Aggressive or Insane\n"
          "\n"
          "EXAMPLES:\n"
          "  7zlaf-cli benchmark\n"
+         "  7zlaf-cli benchmark --v7 --source song.wav\n"
          "  7zlaf-cli benchmark --source song.wav --backend classic --profile Insane\n"},
+        {"benchmark-v7", 0, 0,
+         "benchmark-v7 [--source <wav_file>] [--profile Fast|Aggressive|Insane]",
+         {{"source", true}, {"profile", true}},
+         "Usage: 7zlaf-cli benchmark-v7 [flags]\n"
+         "\n"
+         "Compare V7 chunked (ZCK\\x07 Cov-LPC) at 2 s, 4 s, and 8 s chunks against\n"
+         "classic V5 (7ZLAF\\x05) and legacy V6 LPC-12 chunking (ZCK\\x06).\n"
+         "\n"
+         "OPTIONS:\n"
+         "  --source <file>    Input WAV file (defaults to 10 s synthetic stereo)\n"
+         "  --profile <name>   Predictor profile: Fast, Aggressive or Insane\n"
+         "\n"
+         "EXAMPLES:\n"
+         "  7zlaf-cli benchmark-v7\n"
+         "  7zlaf-cli benchmark-v7 --source song.wav --profile Fast\n"},
         {"verify", 1, 1,
          "verify <file|dir> [--quick] [--backend <id>] [--profile P] [--json] [--tamper]",
          {{"backend", true}, {"profile", true}, {"json", false}, {"tamper", false}, {"quick", false}},
@@ -1297,6 +1325,10 @@ std::string validate_flag_value(const CommandSpec &spec, const std::string &flag
             return "invalid value '" + value + "' for --backend of '" + spec.name +
                    "' (expected one of: " + kBackendChoices + ")";
         }
+    } else if (flag == "chunk-ms") {
+        if (value != "2000" && value != "4000" && value != "8000")
+            return "invalid value '" + value + "' for --chunk-ms of '" + spec.name +
+                   "' (expected one of: 2000, 4000, 8000)";
     } else if (flag == "threads") {
         if (!parse_integer(value, 0, 1024, n))
             return "invalid value '" + value + "' for --threads of '" + spec.name +
@@ -2203,7 +2235,7 @@ int dispatch_normalized(int argc, char **argv) {
     }
 
     if (cmd == "info" && argc >= 3) {
-        if (zlaf_album_is_v6_file(argv[2])) {
+        if (zlaf_album_is_v6_file(argv[2]) || zlaf_v7_is_file(argv[2])) {
             zlaf_album_probe_t probe{};
             char err[256]{};
             int rc = zlaf_album_probe_file(argv[2], &probe, err, sizeof(err));
@@ -2227,7 +2259,10 @@ int dispatch_normalized(int argc, char **argv) {
                 return 2;
             }
 
-            const bool is_mixed = (probe.flags & ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS) != 0;
+            const bool is_v7 = (probe.version == 7);
+            const bool is_mixed = is_v7
+                ? ((probe.flags & ZLAF_V7_FLAG_HETEROGENEOUS_TRACKS) != 0)
+                : ((probe.flags & ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS) != 0);
             double dur = probe.sample_rate
                 ? (static_cast<double>(probe.total_samples) / probe.sample_rate)
                 : 0.0;
@@ -2243,9 +2278,10 @@ int dispatch_normalized(int argc, char **argv) {
             const char *mode_label = probe.is_album ? "Album" : "Single";
             std::printf(
                 "File:       %s\n"
-                "Container: .7ZLAF v6 (%s, %u track%s, %u chunk%s)%s\n"
+                "Container: .7ZLAF v%d (%s, %u track%s, %u chunk%s)%s\n"
                 "Audio:      %u Hz, %u-bit, %u ch, %llu samples (%.3f s)%s\n",
                 argv[2],
+                probe.version == 7 ? 7 : 6,
                 mode_label,
                 probe.track_count,
                 probe.track_count == 1 && !probe.is_album ? "" : "s",
@@ -2411,6 +2447,8 @@ int dispatch_normalized(int argc, char **argv) {
         bool overwrite = false;
         bool single_file = false;
         bool keep_htoa = false;
+        bool use_v7 = false;
+        uint32_t chunk_ms = ZLAF_V7_DEFAULT_CHUNK_MS;
         std::string opt_title, opt_artist, opt_album, opt_year;
         zlaf::TagMap tags;
         std::vector<uint8_t> art;
@@ -2418,6 +2456,8 @@ int dispatch_normalized(int argc, char **argv) {
         for (int i = 4; i < argc; ++i) {
             std::string a = argv[i];
             if (a == "-f" || a == "--overwrite" || a == "--force") overwrite = true;
+            else if (a == "--v7") use_v7 = true;
+            else if (a == "--chunk-ms" && i + 1 < argc) chunk_ms = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
             else if (a == "--single-file") single_file = true;
             else if (a == "--keep-htoa") keep_htoa = true;
             else if (a == "--backend" && i + 1 < argc) backend = argv[++i];
@@ -2432,6 +2472,47 @@ int dispatch_normalized(int argc, char **argv) {
                     return 2;
                 }
             }
+        }
+
+        if (use_v7 && !single_file) {
+            std::string tags_json = zlaf::serialize_flat_json_object(tags);
+            zlaf_v7_encode_options_t vopts{};
+            vopts.chunk_duration_ms = chunk_ms;
+            vopts.profile_name = profile;
+            vopts.backend = backend;
+            vopts.overwrite = overwrite ? 1 : 0;
+            vopts.verify_after_encode = 1;
+            vopts.compute_replaygain = 1;
+            vopts.tags_json = tags_json.empty() ? nullptr : tags_json.c_str();
+            vopts.artwork_data = art.empty() ? nullptr : art.data();
+            vopts.artwork_len = art.size();
+            vopts.progress_cb = on_progress;
+
+            zlaf_v7_encode_stats_t st{};
+            char err[256]{};
+            int rc = zlaf_v7_encode_wav_to_file(in_wav, out_7z, &vopts, &st, err, sizeof(err));
+            if (rc != ZLAF_OK) {
+                print_error_prefix();
+                std::fprintf(stderr, "V7 encode failed: %s (%d)\n", err[0] ? err : zlaf_status_message(rc), rc);
+                return 2;
+            }
+            if (!g_quiet) std::printf(
+                "%sEncoded V7 '%s' -> '%s'\n"
+                "  Profile:   Cov-LPC %s | SIMD: %s | Chunk: %u ms (%u chunk(s))\n"
+                "  Avg LPC:   %.1f | Cross: %.1f%% | LMS: %.1f%%\n"
+                "  Size:      %llu -> %llu bytes (savings %.2f%%)\n"
+                "  SHA-256:   %s (verified=%s in %.3f s)\n",
+                success_mark().c_str(), in_wav, out_7z,
+                st.effective_profile, st.simd_isa, st.chunk_duration_ms, st.chunk_count,
+                st.avg_lpc_order, st.cross_channel_pct, st.lms_pct,
+                static_cast<unsigned long long>(st.pcm_bytes + 44ULL),
+                static_cast<unsigned long long>(st.output_bytes),
+                st.savings_pct,
+                st.pcm_sha256,
+                st.lossless_verified ? "YES" : "NO",
+                st.elapsed_sec
+            );
+            return 0;
         }
 
         if (single_file) {
@@ -2500,7 +2581,7 @@ int dispatch_normalized(int argc, char **argv) {
             std::fprintf(stderr, "verbose: decode threads=%d (0 = automatic) cue=%s split=%s no_art=%s\n",
                          threads, want_cue ? "yes" : "no", want_split ? "yes" : "no", no_art ? "yes" : "no");
         }
-        if (want_cue || want_split || zlaf_album_is_v6_file(argv[2])) {
+        if (want_cue || want_split || zlaf_album_is_v6_file(argv[2]) || zlaf_v7_is_file(argv[2])) {
             zlaf_album_export_options_t eopts{};
             eopts.split_tracks = want_split ? 1 : 0;
             eopts.write_cue = want_cue ? 1 : 0;
@@ -2568,16 +2649,125 @@ int dispatch_normalized(int argc, char **argv) {
         const char *in_dir_u8 = argv[2];
         const char *out_u8 = argv[3];
         std::string opt_album, opt_artist;
+        const char *profile = "Fast";
         bool renumber = false;
         bool no_verify = false;
         bool force = false;
+        bool use_v7 = false;
+        uint32_t chunk_ms = ZLAF_V7_DEFAULT_CHUNK_MS;
         for (int i = 4; i < argc; ++i) {
             std::string a = argv[i];
             if (a == "-f" || a == "--force") force = true;
+            else if (a == "--v7") use_v7 = true;
+            else if (a == "--chunk-ms" && i + 1 < argc) chunk_ms = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+            else if (a == "--profile" && i + 1 < argc) profile = argv[++i];
             else if (a == "--renumber") renumber = true;
             else if (a == "--no-verify") no_verify = true;
             else if (a == "--album" && i + 1 < argc) opt_album = argv[++i];
             else if (a == "--artist" && i + 1 < argc) opt_artist = argv[++i];
+        }
+
+        if (use_v7) {
+            const auto in_dir = zlaf::path_from_utf8(in_dir_u8);
+            const auto out_fs = zlaf::path_from_utf8(out_u8);
+            std::error_code ec;
+            if (!std::filesystem::is_directory(in_dir, ec)) {
+                print_error_prefix();
+                std::fprintf(stderr, "pack: input directory '%s' not found\n", in_dir_u8);
+                return 2;
+            }
+            if (!force && std::filesystem::exists(out_fs, ec)) {
+                print_error_prefix();
+                std::fprintf(stderr, "pack: output file '%s' already exists (use -f/--force to overwrite)\n", out_u8);
+                return 2;
+            }
+            std::vector<std::filesystem::path> files;
+            for (const auto &entry : std::filesystem::directory_iterator(in_dir, ec)) {
+                if (!entry.is_regular_file()) continue;
+                const std::string ext = lower_ext(entry.path());
+                if (ext == ".wav" || ext == ".wave" || ext == ".7zlaf") {
+                    if (std::filesystem::exists(out_fs, ec) && std::filesystem::equivalent(entry.path(), out_fs, ec)) continue;
+                    files.push_back(entry.path());
+                }
+            }
+            std::sort(files.begin(), files.end(), [](const auto &a, const auto &b) {
+                return zlaf::path_to_utf8(a.filename()) < zlaf::path_to_utf8(b.filename());
+            });
+            if (files.empty()) {
+                print_error_prefix();
+                std::fprintf(stderr, "pack --v7: no .wav or .7zlaf files found in '%s'\n", in_dir_u8);
+                return 2;
+            }
+
+            std::vector<std::vector<uint8_t>> pcm_store(files.size());
+            std::vector<std::vector<uint8_t>> art_store(files.size());
+            std::vector<zlaf_v7_track_pcm_input_t> trk_in(files.size());
+            for (size_t i = 0; i < files.size(); ++i) {
+                const std::string fu8 = zlaf::path_to_utf8(files[i]);
+                const std::string ext = lower_ext(files[i]);
+                trk_in[i].meta.index = static_cast<uint32_t>(i + 1);
+                copy_cstr_cli(trk_in[i].meta.title, sizeof(trk_in[i].meta.title), zlaf::path_to_utf8(files[i].stem()));
+                if (ext == ".wav" || ext == ".wave") {
+                    zlaf::WavPcmData wav;
+                    int rc = zlaf::read_riff_wav_pcm(files[i], wav);
+                    if (rc != ZLAF_OK) {
+                        print_error_prefix(); std::fprintf(stderr, "pack --v7: failed reading '%s'\n", fu8.c_str());
+                        return 2;
+                    }
+                    pcm_store[i] = std::move(wav.pcm);
+                    trk_in[i].sample_rate = wav.sample_rate;
+                    trk_in[i].channels = wav.channels;
+                    trk_in[i].bit_depth = static_cast<uint16_t>(wav.sample_width * 8u);
+                } else {
+                    zlaf_decoded_audio_t dec{};
+                    int rc = zlaf_decode_file_to_pcm(fu8.c_str(), 0, nullptr, &dec);
+                    if (rc != ZLAF_OK) {
+                        print_error_prefix(); std::fprintf(stderr, "pack --v7: failed decoding '%s'\n", fu8.c_str());
+                        return 2;
+                    }
+                    pcm_store[i].assign(dec.pcm_data, dec.pcm_data + dec.pcm_len);
+                    trk_in[i].sample_rate = dec.info.sample_rate;
+                    trk_in[i].channels = dec.info.channels;
+                    trk_in[i].bit_depth = static_cast<uint16_t>(dec.info.sample_width * 8u);
+                    if (dec.info.artwork_data && dec.info.artwork_len > 0) {
+                        art_store[i].assign(dec.info.artwork_data, dec.info.artwork_data + dec.info.artwork_len);
+                        trk_in[i].artwork_data = art_store[i].data();
+                        trk_in[i].artwork_len = art_store[i].size();
+                    }
+                    zlaf_free_decoded_audio(&dec);
+                }
+                trk_in[i].pcm_data = pcm_store[i].data();
+                trk_in[i].pcm_len = pcm_store[i].size();
+            }
+
+            zlaf_album_metadata_t am{};
+            if (!opt_album.empty()) copy_cstr_cli(am.album, sizeof(am.album), opt_album);
+            if (!opt_artist.empty()) copy_cstr_cli(am.album_artist, sizeof(am.album_artist), opt_artist);
+
+            zlaf_v7_encode_options_t vopts{};
+            vopts.chunk_duration_ms = chunk_ms;
+            vopts.profile_name = profile;
+            vopts.is_album = 1;
+            vopts.compute_replaygain = 1;
+            vopts.overwrite = force ? 1 : 0;
+            vopts.verify_after_encode = no_verify ? 0 : 1;
+            vopts.progress_cb = on_progress;
+
+            zlaf_v7_encode_stats_t st{};
+            char err[256]{};
+            int rc = zlaf_v7_pack_pcm_tracks_to_file(trk_in.data(), trk_in.size(), out_u8, &am, &vopts, &st, err, sizeof(err));
+            if (rc != ZLAF_OK) {
+                print_error_prefix();
+                std::fprintf(stderr, "pack --v7 failed: %s\n", err[0] ? err : zlaf_status_message(rc));
+                return 2;
+            }
+            if (!g_quiet) std::printf(
+                "%sPacked V7 album '%s' -> '%s' (%zu track(s), %u chunk(s), %u ms/chunk)\n"
+                "  Profile: Cov-LPC %s | SIMD: %s | Size: %llu B (savings %.2f%% in %.3f s)\n",
+                success_mark().c_str(), in_dir_u8, out_u8, files.size(), st.chunk_count, st.chunk_duration_ms,
+                st.effective_profile, st.simd_isa, static_cast<unsigned long long>(st.output_bytes), st.savings_pct, st.elapsed_sec
+            );
+            return 0;
         }
 
         const auto in_dir = zlaf::path_from_utf8(in_dir_u8);
@@ -3710,7 +3900,7 @@ int dispatch_normalized(int argc, char **argv) {
         }
         int worst = 0;
         for (const auto &t : targets) {
-            if (zlaf_album_is_v6_file(t.c_str())) {
+            if (zlaf_album_is_v6_file(t.c_str()) || zlaf_v7_is_file(t.c_str())) {
                 worst = std::max(worst, verify_v6_container(t, quick, tamper, json));
             } else {
                 worst = std::max(worst, verify_one(t, backend, profile, tamper, json));
@@ -3772,15 +3962,138 @@ int dispatch_normalized(int argc, char **argv) {
         return 0;
     }
 
-    if (cmd == "benchmark") {
+    if (cmd == "benchmark" || cmd == "benchmark-v7") {
         const char *src = nullptr;
         const char *backend = ZLAF_BACKEND_V6_STANDARD;
         const char *profile = "Fast";
+        bool bench_v7 = (cmd == "benchmark-v7");
         for (int i = 2; i < argc; ++i) {
             std::string a = argv[i];
-            if (a == "--source" && i + 1 < argc) src = argv[++i];
+            if (a == "--v7") bench_v7 = true;
+            else if (a == "--source" && i + 1 < argc) src = argv[++i];
             else if (a == "--backend" && i + 1 < argc) backend = argv[++i];
             else if (a == "--profile" && i + 1 < argc) profile = argv[++i];
+        }
+        if (bench_v7) {
+            std::vector<uint8_t> pcm;
+            uint16_t ch = 2, sw = 2;
+            uint32_t sr = 44100;
+            if (src) {
+                zlaf::WavPcmData wav;
+                int rc = zlaf::read_riff_wav_pcm(zlaf::path_from_utf8(src), wav);
+                if (rc != ZLAF_OK) {
+                    print_error_prefix();
+                    std::fprintf(stderr, "benchmark-v7: failed reading WAV '%s': %s\n", src, zlaf_status_message(rc));
+                    return 2;
+                }
+                ch = wav.channels; sw = wav.sample_width; sr = wav.sample_rate;
+                pcm = std::move(wav.pcm);
+            } else {
+                // 10 s synthetic stereo harmonic signal + periodic transients
+                const size_t n_frames = static_cast<size_t>(sr) * 10u;
+                pcm.resize(n_frames * 4u);
+                for (size_t i = 0; i < n_frames; ++i) {
+                    const double t = static_cast<double>(i) / static_cast<double>(sr);
+                    const double env = 0.55 + 0.35 * std::sin(2.0 * 3.14159265358979 * 0.5 * t);
+                    double l = env * (0.40 * std::sin(2.0 * 3.14159265358979 * 220.0 * t)
+                                    + 0.25 * std::sin(2.0 * 3.14159265358979 * 440.0 * t)
+                                    + 0.15 * std::sin(2.0 * 3.14159265358979 * 881.5 * t));
+                    double r = 0.85 * l + 0.15 * env * std::sin(2.0 * 3.14159265358979 * 330.0 * t);
+                    const int16_t il = static_cast<int16_t>(std::clamp(l * 28000.0, -32767.0, 32767.0));
+                    const int16_t ir = static_cast<int16_t>(std::clamp(r * 28000.0, -32767.0, 32767.0));
+                    std::memcpy(pcm.data() + i * 4u, &il, 2);
+                    std::memcpy(pcm.data() + i * 4u + 2u, &ir, 2);
+                }
+            }
+            const size_t n_frames = pcm.size() / (static_cast<size_t>(ch) * sw);
+            const double dur_sec = static_cast<double>(n_frames) / static_cast<double>(sr);
+            std::printf("7ZLAF V7 Chunk Benchmark | %u Hz, %u-bit, %u ch, %.2f s (%.2f MiB PCM) | SIMD=%s | Profile=%s\n",
+                        sr, sw * 8u, ch, dur_sec, static_cast<double>(pcm.size()) / (1024.0 * 1024.0),
+                        zlaf_v7_simd_isa(), profile);
+            std::printf("  %-24s %11s %9s %9s %9s %8s\n",
+                        "Format", "Bytes", "Ratio", "Enc (s)", "Dec (s)", "Chunks");
+
+            // 1. V5 (whole-track Cov-LPC)
+            {
+                zlaf_encode_options_t eopts{};
+                eopts.backend = ZLAF_BACKEND_CLASSIC;
+                eopts.classic_profile = profile;
+                uint8_t *buf = nullptr; size_t blen = 0; zlaf_encode_stats_t st{};
+                double t0 = steady_seconds();
+                int rc = zlaf_encode_pcm_to_v5_buffer(pcm.data(), pcm.size(), ch, sw, sr, &eopts, &buf, &blen, &st);
+                double te = steady_seconds() - t0;
+                double td = 0.0;
+                if (rc == ZLAF_OK && buf) {
+                    zlaf_decoded_audio_t dec{};
+                    double d0 = steady_seconds();
+                    zlaf_decode_to_pcm_buffer(buf, blen, 0, nullptr, &dec);
+                    td = steady_seconds() - d0;
+                    zlaf_free_decoded_audio(&dec);
+                    zlaf_free_buffer(buf);
+                }
+                std::printf("  %-24s %11zu %8.2f%% %9.3f %9.3f %8u\n",
+                            "V5 (whole-track)", blen, 100.0 * static_cast<double>(blen) / pcm.size(), te, td, 1u);
+            }
+
+            // 2. V6 ZCK\x06 (LPC-12, 65536 frames/chunk)
+            {
+                const uint32_t cframes = 65536u;
+                const size_t fb = static_cast<size_t>(ch) * sw;
+                size_t total_zck = 0;
+                uint32_t n_ch = 0;
+                std::vector<std::vector<uint8_t>> zchunks;
+                double t0 = steady_seconds();
+                for (size_t off = 0; off < n_frames; off += cframes) {
+                    const uint32_t take = static_cast<uint32_t>(std::min<size_t>(cframes, n_frames - off));
+                    zlaf_v6_chunk_encode_params_t p{};
+                    p.num_frames = take; p.channels = static_cast<uint8_t>(ch);
+                    p.bit_depth = static_cast<uint8_t>(sw * 8u); p.decorr_mode = 0xFF;
+                    p.comp_flags = 1; p.sub_mode_hint = 0xFF; p.use_lms = 1; p.compression_level = 6;
+                    uint8_t *cb = nullptr; size_t cl = 0;
+                    if (zlaf_v6_chunk_encode(pcm.data() + off * fb, take * fb, &p, &cb, &cl) == ZLAF_OK && cb) {
+                        total_zck += cl;
+                        zchunks.emplace_back(cb, cb + cl);
+                        zlaf_free_buffer(cb);
+                        ++n_ch;
+                    }
+                }
+                double te = steady_seconds() - t0;
+                double d0 = steady_seconds();
+                for (const auto &zc : zchunks) {
+                    uint8_t *dp = nullptr; size_t dl = 0;
+                    zlaf_v6_chunk_decode(zc.data(), zc.size(), nullptr, nullptr, nullptr, &dp, &dl);
+                    zlaf_free_buffer(dp);
+                }
+                double td = steady_seconds() - d0;
+                std::printf("  %-24s %11zu %8.2f%% %9.3f %9.3f %8u\n",
+                            "V6 ZCK06 (LPC-12)", total_zck, 100.0 * static_cast<double>(total_zck) / pcm.size(), te, td, n_ch);
+            }
+
+            // 3. V7 ZCK\x07 (Cov-LPC-36/48/64) at 2 s / 4 s / 8 s
+            for (uint32_t cms : {2000u, 4000u, 8000u}) {
+                zlaf_v7_encode_options_t vopts{};
+                vopts.chunk_duration_ms = cms;
+                vopts.profile_name = profile;
+                vopts.verify_after_encode = 0;
+                uint8_t *buf = nullptr; size_t blen = 0; zlaf_v7_encode_stats_t st{};
+                double t0 = steady_seconds();
+                int rc = zlaf_v7_encode_pcm_to_buffer(pcm.data(), pcm.size(), ch, sw, sr, &vopts, &buf, &blen, &st);
+                double te = steady_seconds() - t0;
+                double td = 0.0;
+                if (rc == ZLAF_OK && buf) {
+                    zlaf_decoded_audio_t dec{};
+                    double d0 = steady_seconds();
+                    zlaf_v7_decode_buffer_to_pcm(buf, blen, 0, nullptr, &dec);
+                    td = steady_seconds() - d0;
+                    zlaf_free_decoded_audio(&dec);
+                    zlaf_free_buffer(buf);
+                }
+                char lbl[32];
+                std::snprintf(lbl, sizeof(lbl), "V7 ZCK07 (%u s)", cms / 1000u);
+                std::printf("  %-24s %11zu %8.2f%% %9.3f %9.3f %8u\n",
+                            lbl, blen, 100.0 * static_cast<double>(blen) / pcm.size(), te, td, st.chunk_count);
+            }
+            return 0;
         }
         if (g_verbose) {
             std::fprintf(stderr, "verbose: benchmark source=%s backend=%s profile=%s\n",
