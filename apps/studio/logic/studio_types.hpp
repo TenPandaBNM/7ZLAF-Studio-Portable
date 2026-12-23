@@ -59,7 +59,7 @@ inline constexpr const char *kStudioPreviewChanges =
     "Startup and on-demand system/GPU inventory with bundled MIT-licensed lfreist/hwinfo and native OS fallbacks.\n"
     "Responsive page scrolling and settings categories in wrapping tab rows.\n"
     "Shared window appearance and artwork glass background in full-screen preview.\n"
-    "Beta 3 completion: whole-disc CTDB v3 verify/RS repair, Windows SPTD && Linux SG_IO C2 pointers, non-concealing direct CD playback, shared MusicBrainz rate limiting, loop/shuffle/clear-queue controls, and live Appearance/Metadata/Diagnostics migration.";
+    "Beta 3 completion: whole-disc CTDB v3 verify/RS repair, Windows SPTD & Linux SG_IO C2 pointers, non-concealing direct CD playback, shared MusicBrainz rate limiting, loop/shuffle/clear-queue controls, and live Appearance/Metadata/Diagnostics migration.";
 
 inline constexpr const char *kStudioAboutAiDisclosure =
     "7ZLAF Studio was developed with assistance from AI development and research tools "

@@ -95,6 +95,11 @@ export component AlbumTrackScrubber inherits VerticalLayout {
     private property <float> span: max(0.0001, root.maximum - root.minimum);
     private property <float> ratio: max(0.0, min(1.0, (root.value - root.minimum) / root.span));
 
+    // Press-on-marker scrubbing: which marker hitbox holds the press, where it went down, and whether it scrubbed.
+    private property <int> marker-press-idx: -1;
+    private property <length> marker-press-x: 0px;
+    private property <bool> marker-scrubbed: false;
+
     function set-from-pointer(mx: length, pad: length, usable: length) {
         if !root.enabled {
             return;
@@ -308,8 +313,11 @@ export component AlbumTrackScrubber inherits VerticalLayout {
             }
         }
 
-        // Individual clickable/hoverable tick hitboxes (<= 24 tracks, auto-disabled mid-drag or < 720px * Theme.ui-scale)
-        if root.tick-hitboxes-enabled: Rectangle {
+        // Individual clickable/hoverable tick hitboxes (<= 24 tracks, auto-disabled mid-drag or < 720px * Theme.ui-scale).
+        // A press that starts on a marker and then drags past 4px * Theme.ui-scale scrubs instead of jumping;
+        // the layer stays alive while that marker-started drag is in progress (marker-press-idx >= 0) so the
+        // TouchArea holding the pointer grab is not destroyed when `dragging` flips tick-hitboxes-enabled off.
+        if root.tick-hitboxes-enabled || root.marker-press-idx >= 0: Rectangle {
             width: 100%;
             height: 100%;
             background: transparent;
@@ -322,30 +330,67 @@ export component AlbumTrackScrubber inherits VerticalLayout {
                 mouse-cursor: pointer;
 
                 moved => {
-                    root.hovered-marker-index = idx;
+                    if root.marker-press-idx == idx && root.enabled
+                        && (root.marker-scrubbed || abs(self.mouse-x - root.marker-press-x) > 4px * Theme.ui-scale) {
+                        root.dragging = true;
+                        root.marker-scrubbed = true;
+                        root.hovered-marker-index = -1;
+                        root.set-from-pointer(self.x + self.mouse-x, rail.pad, rail.track-w);
+                    } else if !root.dragging {
+                        root.hovered-marker-index = idx;
+                    }
                 }
                 pointer-event(event) => {
+                    // Cancel first, before the left-button check (#52): a cancelled touch carries no button.
                     if event.kind == PointerEventKind.cancel {
+                        if root.marker-press-idx == idx {
+                            root.marker-press-idx = -1;
+                            if root.dragging {
+                                root.dragging = false;
+                                root.released(root.value);
+                            }
+                        }
                         if root.hovered-marker-index == idx {
                             root.hovered-marker-index = -1;
                         }
+                        return;
+                    }
+                    if event.button != PointerEventButton.left {
+                        return;
+                    }
+                    if event.kind == PointerEventKind.down {
+                        root.marker-press-idx = idx;
+                        root.marker-press-x = self.mouse-x;
+                        root.marker-scrubbed = false;
+                        return;
+                    }
+                    if event.kind == PointerEventKind.up {
+                        if root.marker-press-idx == idx && root.dragging {
+                            root.dragging = false;
+                            root.released(root.value);
+                        }
+                        root.marker-press-idx = -1;
                     }
                 }
                 changed has-hover => {
-                    if self.has-hover {
+                    if self.has-hover && !root.dragging {
                         root.hovered-marker-index = idx;
-                    } else if root.hovered-marker-index == idx {
+                    } else if !self.has-hover && root.hovered-marker-index == idx {
                         root.hovered-marker-index = -1;
                     }
                 }
                 clicked => {
-                    root.jump-to-track(marker.track-vec-index);
+                    // marker-scrubbed is reset on every press, so the order of `clicked` and `up` does not matter.
+                    if !root.marker-scrubbed {
+                        root.jump-to-track(marker.track-vec-index);
+                    }
                 }
             }
         }
 
-        // Clamped floating hover tooltip bubble ("3. Title (08:42)") above the hovered tick
-        if root.is-album-container && root.album-mode && root.effective-hover-index >= 0 && root.effective-hover-index < root.markers.length: tooltip-box := Rectangle {
+        // Clamped floating hover tooltip bubble ("3. Title (08:42)") above the hovered tick (hidden mid-drag;
+        // the scrub hover box below takes over so two boxes never show)
+        if root.is-album-container && root.album-mode && !root.dragging && root.effective-hover-index >= 0 && root.effective-hover-index < root.markers.length: tooltip-box := Rectangle {
             private property <AlbumScrubberMarker> hm: root.markers[root.effective-hover-index];
             private property <length> raw-x: rail.pad + rail.track-w * max(0.0, min(1.0, self.hm.start-norm)) - self.width / 2;
             width: min(rail.width - 8px, tip-label.preferred-width + 16px * Theme.ui-scale);
@@ -368,6 +413,55 @@ export component AlbumTrackScrubber inherits VerticalLayout {
                 font-weight: 600;
                 vertical-alignment: center;
                 overflow: elide;
+            }
+        }
+
+        // Scrub hover box: names the track under the drag position while scrubbing in Album mode.
+        // Driven by `dragging` + `ratio` (not the hitboxes), so it works with > 24 tracks and narrow hosts.
+        // No TouchArea here, so it never steals the drag grab.
+        if root.is-album-container && root.album-mode && root.dragging && root.markers.length > 0: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: rail.width;
+            height: rail.height;
+            background: transparent;
+            for marker[idx] in root.markers: Rectangle {
+                // [start, end): an exact boundary belongs to the track that starts there.
+                // The first track also covers positions before its start; the last track covers 1.0.
+                private property <bool> under-scrub:
+                    (idx == 0 || root.ratio >= marker.start-norm) &&
+                    (idx == root.markers.length - 1 || root.ratio < marker.end-norm);
+                x: 0px;
+                y: 0px;
+                width: rail.width;
+                height: rail.height;
+                background: transparent;
+
+                if self.under-scrub: scrub-box := Rectangle {
+                    private property <length> thumb-x: rail.pad + rail.track-w * root.ratio;
+                    width: min(rail.width - 8px, scrub-label.preferred-width + 16px * Theme.ui-scale);
+                    height: 22px * Theme.ui-scale;
+                    // Follows the pointer/finger (thumb), clamped inside the rail, sits above it.
+                    x: max(4px, min(rail.width - self.width - 4px, self.thumb-x - self.width / 2));
+                    y: -self.height - 2px * Theme.ui-scale;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: Theme.accent;
+                    background: Theme.dialog-bg;
+                    clip: true;
+
+                    scrub-label := Text {
+                        x: 8px * Theme.ui-scale;
+                        width: parent.width - 16px * Theme.ui-scale;
+                        height: parent.height;
+                        text: marker.tooltip-label;
+                        color: Theme.text-title;
+                        font-size: 11px * Theme.ui-scale;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
             }
         }
     }
