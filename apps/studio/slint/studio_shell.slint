@@ -152,6 +152,15 @@ global SettingsInfo {
     // light-dismiss layer covers the icon, so this is captured when pinning and kept
     // current from that layer's pointer moves.
     in-out property <bool> pointer-on-icon: false;
+    // #74: coordinate hit-probing so a single click/tap while one popup is pinned can
+    // close it and pin open a different visible SettingInfoIcon inside the scroll viewport.
+    in-out property <int> probe-seq: 0;
+    in-out property <int> probe-pending: 0;
+    in-out property <length> probe-x: 0px;
+    in-out property <length> probe-y: 0px;
+    in-out property <bool> probe-matched: false;
+    in-out property <length> viewport-top: 0px;
+    in-out property <length> viewport-bottom: 0px;
 
     public function open(k: string, t: string, pin: bool) {
         if t == "" {
@@ -175,6 +184,8 @@ global SettingsInfo {
 
     public function close() {
         root.pointer-on-icon = false;
+        root.probe-pending = 0;
+        root.probe-matched = false;
         root.key = "";
         root.text = "";
         root.pinned = false;
@@ -185,6 +196,35 @@ global SettingsInfo {
     public function point-over-icon(x: length, y: length) -> bool {
         return x >= root.icon-x && x < root.icon-x + root.icon-w
             && y >= root.icon-y && y < root.icon-y + root.icon-h;
+    }
+
+    public function begin-probe(px: length, py: length, vp-top: length, vp-bottom: length) {
+        root.viewport-top = vp-top;
+        root.viewport-bottom = vp-bottom;
+        root.probe-x = px;
+        root.probe-y = py;
+        root.probe-matched = false;
+        // Same-icon press inside viewport: close immediately and suppress hover reopen.
+        if root.pinned && root.point-over-icon(px, py)
+            && py >= vp-top && py < vp-bottom {
+            root.pointer-on-icon = true;
+            root.probe-matched = true;
+            root.probe-pending = 0;
+            root.dismiss();
+            return;
+        }
+        root.pointer-on-icon = false;
+        root.probe-seq += 1;
+        root.probe-pending = root.probe-seq;
+    }
+
+    public function finish-probe() {
+        if root.probe-pending > 0 && root.probe-pending == root.probe-seq {
+            root.probe-pending = 0;
+            if !root.probe-matched && root.pinned {
+                root.dismiss();
+            }
+        }
     }
 
     public function hover(k: string, on: bool) {
@@ -210,6 +250,31 @@ component SettingInfoIcon inherits Rectangle {
 
     private property <bool> is-open: root.key != "" && SettingsInfo.key == root.key;
     private property <bool> keyboard-focus: false;
+    private property <int> probe-watch: SettingsInfo.probe-seq;
+
+    changed probe-watch => {
+        if self.probe-watch > 0 && root.info-text != "" && SettingsInfo.pinned && !SettingsInfo.probe-matched {
+            let ix = root.absolute-position.x;
+            let iy = root.absolute-position.y;
+            let iw = root.width;
+            let ih = root.height;
+            let px = SettingsInfo.probe-x;
+            let py = SettingsInfo.probe-y;
+            let in-viewport = py >= SettingsInfo.viewport-top && py < SettingsInfo.viewport-bottom
+                && iy + ih > SettingsInfo.viewport-top && iy < SettingsInfo.viewport-bottom;
+            if in-viewport && px >= ix && px < ix + iw && py >= iy && py < iy + ih {
+                SettingsInfo.probe-matched = true;
+                SettingsInfo.probe-pending = 0;
+                if root.is-open {
+                    SettingsInfo.pointer-on-icon = true;
+                    SettingsInfo.dismiss();
+                } else {
+                    root.show(true);
+                    SettingsInfo.pointer-on-icon = true;
+                }
+            }
+        }
+    }
 
     // Width 0 while there is no text (dynamic notices), so nothing is drawn or focusable.
     width: root.info-text != "" ? 18px * Theme.ui-scale : 0px;
@@ -1323,7 +1388,27 @@ export component StudioShell inherits Window {
     background: Theme.glass-chrome ? transparent : Theme.window-bg;
     default-font-size: 13px * Theme.ui-scale;
 
-    in-out property <string> version-label: "0.0.6.2-b4";
+    in-out property <string> version-label: "0.0.6.2-b5";
+    out property <string> appearance-blur-info-text: "Show current track artwork in soft focus behind workspace pages and full-screen view while keeping dynamic colour theming.";
+    out property <string> sys-info-header-text: "Local hardware & audio inventory";
+    out property <string> settings-info-active-key: SettingsInfo.key;
+    out property <string> settings-info-active-text: SettingsInfo.text;
+    out property <bool> settings-info-active-pinned: SettingsInfo.pinned;
+    out property <string> settings-info-suppress-key: SettingsInfo.suppress-hover-key;
+    out property <int> settings-info-probe-seq: SettingsInfo.probe-seq;
+    out property <bool> settings-info-probe-matched: SettingsInfo.probe-matched;
+    out property <length> settings-info-viewport-top: SettingsInfo.viewport-top;
+    out property <length> settings-info-viewport-bottom: SettingsInfo.viewport-bottom;
+
+    // Developer options & experimental 7ZLAF v7 chunked-encoder/decoder UI gate (Wave 2C contract)
+    in-out property <bool> developer-mode-enabled: false;
+    in-out property <bool> v7-encoders-enabled: false;
+    in-out property <int> v7-chunk-ms-index: 0;
+    in-out property <int> v7-decode-workers-index: 0;
+    in-out property <bool> single-use-v7-container: false;
+    in-out property <bool> batch-use-v7-container: false;
+    in-out property <bool> cd-use-v7-container: false;
+    in-out property <bool> album-tools-use-v7-container: false;
     in-out property <string> status-text: "Ready";
     in-out property <string> header-subtitle: "Parallel encoding, metadata/artwork lookup and CD WAV/7ZLAF ripping";
     in-out property <string> footer-status: "Windows taskbar thumbnail media controls connected.";
@@ -1752,6 +1837,36 @@ export component StudioShell inherits Window {
     callback request-album-meta-remove-track-cover(int);
     callback request-album-meta-scan-rg();
     callback request-album-meta-save-inplace();
+
+    // Developer options & V7 chunked-encoder callbacks (Wave 2C contract)
+    callback version-label-tapped();
+    callback toggle-v7-encoder-option(string, bool);
+    callback v7-chunk-ms-selected(int);
+    callback v7-decode-workers-selected(int);
+    callback request-disable-developer-options();
+
+    public function settings-info-open(k: string, t: string, pin: bool) {
+        SettingsInfo.open(k, t, pin);
+    }
+
+    public function settings-info-set-icon-rect(x: length, y: length, w: length, h: length) {
+        SettingsInfo.icon-x = x;
+        SettingsInfo.icon-y = y;
+        SettingsInfo.icon-w = w;
+        SettingsInfo.icon-h = h;
+    }
+
+    public function settings-info-probe(px: length, py: length, vp-top: length, vp-bottom: length) {
+        SettingsInfo.begin-probe(px, py, vp-top, vp-bottom);
+    }
+
+    public function settings-info-finish-probe() {
+        SettingsInfo.finish-probe();
+    }
+
+    public function settings-info-close() {
+        SettingsInfo.close();
+    }
 
     // #69 Option B: an info popup never outlives the Settings dialog, however it closes.
     changed settings-visible => {
@@ -2759,6 +2874,16 @@ export component StudioShell inherits Window {
                                 toggled => { root.request-cd-rip-select-all(root.cd-rip-select-all); }
                             }
                         }
+                        if root.v7-encoders-enabled && root.cd-output-format-index != 0: ControlledCheckBox {
+                            text: "Use V7 chunked container (.7ZLAF v7)";
+                            checked: root.cd-use-v7-container;
+                            enabled: !root.cd-rip-busy;
+                            single-line: true;
+                            toggled(next) => {
+                                root.cd-use-v7-container = next;
+                                root.toggle-v7-encoder-option("cd", next);
+                            }
+                        }
                         Rectangle {
                             height: (root.cd-rip-tracks.length == 0 ? 112px : min(260px, max(168px, 34px + root.cd-rip-tracks.length * 36px))) * Theme.ui-scale;
                             clip: true;
@@ -2961,6 +3086,16 @@ export component StudioShell inherits Window {
                                 enabled: !root.encode-busy;
                                 browse => { root.request-browse-single-artwork(); }
                             }
+                            if root.v7-encoders-enabled: ControlledCheckBox {
+                                text: "Use V7 chunked container (.7ZLAF v7)";
+                                checked: root.single-use-v7-container;
+                                enabled: !root.encode-busy;
+                                single-line: true;
+                                toggled(next) => {
+                                    root.single-use-v7-container = next;
+                                    root.toggle-v7-encoder-option("single", next);
+                                }
+                            }
                             HorizontalBox {
                                 spacing: 8px * Theme.ui-scale;
                                 alignment: start;
@@ -3091,6 +3226,16 @@ export component StudioShell inherits Window {
                                     toggled(val) => {
                                         root.batch-override-tags-enabled = val;
                                         root.batch-options-changed();
+                                    }
+                                }
+                                if root.v7-encoders-enabled: batch-use-v7-cb := ControlledCheckBox {
+                                    text: "Use V7 chunked container (.7ZLAF v7)";
+                                    checked: root.batch-use-v7-container;
+                                    enabled: !root.encode-busy;
+                                    single-line: true;
+                                    toggled(val) => {
+                                        root.batch-use-v7-container = val;
+                                        root.toggle-v7-encoder-option("batch", val);
                                     }
                                 }
                             }
@@ -3815,6 +3960,7 @@ export component StudioShell inherits Window {
                                     SettingsCategoryBtn { label: "Metadata"; selected: root.settings-category-index == 5; picked => { root.pick-settings-category(5); } }
                                     SettingsCategoryBtn { label: "Diagnostics"; selected: root.settings-category-index == 6; picked => { root.pick-settings-category(6); } }
                                     SettingsCategoryBtn { label: "System info"; selected: root.settings-category-index == 7; picked => { root.pick-settings-category(7); } }
+                                    if root.developer-mode-enabled: SettingsCategoryBtn { label: "Developer"; selected: root.settings-category-index == 8; picked => { root.pick-settings-category(8); } }
                                     // Lets the category column grow so the dialog body fills the card height.
                                     Rectangle { vertical-stretch: 1; }
                                 }
@@ -3913,8 +4059,8 @@ export component StudioShell inherits Window {
                                         ControlledCheckBox {
                                             text: "Blurred album art background";
                                             checked: root.album-art-background;
-                                            info-key: "appearance.album-art-background";
-                                            info-text: "Show current track artwork in soft focus behind the entire window and full-screen view while keeping dynamic colour theming.";
+                                            info-key: "appearance.blur";
+                                            info-text: root.appearance-blur-info-text;
                                             toggled(next) => {
                                                 root.album-art-background = next;
                                                 root.sync-art-backdrop-visible();
@@ -4175,22 +4321,47 @@ export component StudioShell inherits Window {
 
                                     if root.settings-category-index == 7: VerticalBox {
                                         spacing: 6px;
+                                        sys-info-header := HorizontalLayout {
+                                            padding: 0px;
+                                            spacing: 4px * Theme.ui-scale;
+                                            alignment: start;
+                                            Text {
+                                                text: root.sys-info-header-text;
+                                                color: Theme.text-primary;
+                                                font-weight: 600;
+                                                font-size: 12px * Theme.ui-scale;
+                                                wrap: word-wrap;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                vertical-alignment: center;
+                                            }
+                                            SettingInfoIcon {
+                                                key: "system.hwinfo";
+                                                setting-name: "System info";
+                                                info-text: "Detect system, CPU, RAM, GPU and audio devices locally with bundled MIT lfreist/hwinfo and native OS APIs. No elevation. A detected GPU is inventory, not proof of GPU-accelerated playback.";
+                                                anchor-y: sys-info-header.absolute-position.y;
+                                                anchor-h: sys-info-header.height;
+                                                horizontal-stretch: 0;
+                                            }
+                                        }
                                         sys-info-row := HorizontalBox {
                                             padding: 0px;
-                                            spacing: 8px;
+                                            spacing: 8px * Theme.ui-scale;
                                             vertical-stretch: 0;
-                                            alignment: start;
-                                            Button { text: "Detect / refresh system info"; clicked => { root.request-refresh-system-info(); } }
-                                            Button { text: "Copy report"; clicked => { root.request-copy-system-info(); } }
-                                            VerticalLayout {
-                                                alignment: center;
-                                                SettingInfoIcon {
-                                                    key: "system.hwinfo";
-                                                    setting-name: "System info";
-                                                    info-text: "Detect system, CPU, RAM, GPU and audio devices locally with bundled MIT lfreist/hwinfo and native OS APIs. No elevation. A detected GPU is inventory, not proof of GPU-accelerated playback.";
-                                                    anchor-y: sys-info-row.absolute-position.y;
-                                                    anchor-h: sys-info-row.height;
-                                                }
+                                            alignment: stretch;
+                                            Button {
+                                                text: "Detect / refresh system info";
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                height: Theme.dialog-button-height * Theme.ui-scale;
+                                                clicked => { root.request-refresh-system-info(); }
+                                            }
+                                            Button {
+                                                text: "Copy report";
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                height: Theme.dialog-button-height * Theme.ui-scale;
+                                                clicked => { root.request-copy-system-info(); }
                                             }
                                         }
                                         Text {
@@ -4225,15 +4396,118 @@ export component StudioShell inherits Window {
                                             }
                                         }
                                     }
+
+                                    if root.settings-category-index == 8 && root.developer-mode-enabled: VerticalBox {
+                                        spacing: 8px * Theme.ui-scale;
+                                        Text {
+                                            text: "Developer options";
+                                            color: Theme.text-title;
+                                            font-weight: 700;
+                                            font-size: 14px * Theme.ui-scale;
+                                        }
+                                        Text {
+                                            text: "Experimental container and decoder controls. V7 decoding is always active even when V7 encoders are disabled.";
+                                            color: Theme.text-muted;
+                                            font-size: 11px * Theme.ui-scale;
+                                            wrap: word-wrap;
+                                        }
+                                        ControlledCheckBox {
+                                            text: "Enable V7 chunked encoders (experimental)";
+                                            checked: root.v7-encoders-enabled;
+                                            info-key: "developer.v7-encoders";
+                                            info-text: "Unifies single-track and Album encoding onto independently decodable Cov-LPC-36 ZCK v7 chunks. V7 decoding is always active regardless of this toggle.";
+                                            toggled(next) => {
+                                                root.v7-encoders-enabled = next;
+                                                root.toggle-v7-encoder-option("enable", next);
+                                            }
+                                        }
+                                        VerticalBox {
+                                            padding: 0px;
+                                            spacing: 4px * Theme.ui-scale;
+                                            Text {
+                                                text: "V7 chunk duration";
+                                                color: Theme.text-primary;
+                                                font-weight: 600;
+                                                font-size: 12px * Theme.ui-scale;
+                                            }
+                                            ComboBox {
+                                                model: ["Auto (4 s)", "2 s", "4 s", "8 s"];
+                                                current-index: root.v7-chunk-ms-index;
+                                                enabled: root.v7-encoders-enabled;
+                                                selected(value) => {
+                                                    root.v7-chunk-ms-selected(
+                                                        value == "2 s" ? 2000 : (value == "4 s" ? 4000 : (value == "8 s" ? 8000 : 0))
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        VerticalBox {
+                                            padding: 0px;
+                                            spacing: 4px * Theme.ui-scale;
+                                            Text {
+                                                text: "V7 decode workers";
+                                                color: Theme.text-primary;
+                                                font-weight: 600;
+                                                font-size: 12px * Theme.ui-scale;
+                                            }
+                                            ComboBox {
+                                                model: ["Auto (physical cores)", "1", "2", "4", "8"];
+                                                current-index: root.v7-decode-workers-index;
+                                                selected(value) => {
+                                                    root.v7-decode-workers-selected(
+                                                        value == "1" ? 1 : (value == "2" ? 2 : (value == "4" ? 4 : (value == "8" ? 8 : 0)))
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        Rectangle { height: 1px; background: Theme.steel-border; }
+                                        HorizontalBox {
+                                            padding: 0px;
+                                            spacing: 8px * Theme.ui-scale;
+                                            alignment: start;
+                                            Button {
+                                                text: "Disable Developer options";
+                                                height: Theme.dialog-button-height * Theme.ui-scale;
+                                                clicked => { root.request-disable-developer-options(); }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
-                        Text {
-                            text: root.settings-status-line;
-                            color: Theme.accent;
-                            font-size: 11px * Theme.ui-scale;
-                            wrap: word-wrap;
+                        HorizontalLayout {
+                            padding: 0px;
+                            spacing: 8px * Theme.ui-scale;
                             vertical-stretch: 0;
+                            Text {
+                                text: root.settings-status-line;
+                                color: Theme.accent;
+                                font-size: 11px * Theme.ui-scale;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                background: transparent;
+                                min-height: 18px * Theme.ui-scale;
+                                horizontal-stretch: 0;
+                                accessible-role: button;
+                                accessible-label: "Version: " + root.version-label;
+                                accessible-description: "Tap 4 times within 2.5 seconds to enable Developer options.";
+                                accessible-action-default => { root.version-label-tapped(); }
+                                Text {
+                                    text: "Version: " + root.version-label;
+                                    color: Theme.text-muted;
+                                    font-size: 11px * Theme.ui-scale;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.version-label-tapped(); }
+                                }
+                            }
                         }
                         HorizontalBox {
                             spacing: 8px;
@@ -4266,8 +4540,18 @@ export component StudioShell inherits Window {
                         triggered => { SettingsInfo.close(); }
                     }
 
-                    // #69 light-dismiss: while a popup is pinned (click, tap or keyboard), a press or
-                    // scroll anywhere else in the card closes it and is used up by the close.
+                    // #69/#74 light-dismiss & single-press pinned-popup switcher: while a popup is
+                    // pinned (click, tap or keyboard), probe the press against visible SettingInfoIcons
+                    // inside [viewport-top, viewport-bottom). A different icon swaps straight to it on
+                    // the same single click/tap; the same icon closes with suppress-hover-key; anywhere
+                    // else closes without activating underlying controls.
+                    settings-info-probe-timer := Timer {
+                        interval: 16ms;
+                        running: SettingsInfo.pinned && SettingsInfo.probe-pending > 0
+                            && SettingsInfo.probe-pending == SettingsInfo.probe-seq;
+                        triggered => { SettingsInfo.finish-probe(); }
+                    }
+
                     if SettingsInfo.pinned: TouchArea {
                         x: 0px;
                         y: 0px;
@@ -4277,10 +4561,14 @@ export component StudioShell inherits Window {
                             SettingsInfo.pointer-on-icon = SettingsInfo.point-over-icon(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         }
                         clicked => {
-                            // A press on the open popup's own icon closes it (second tap) and the
-                            // pointer resting there must not reopen it as a hover popup.
-                            SettingsInfo.pointer-on-icon = SettingsInfo.point-over-icon(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                            SettingsInfo.dismiss();
+                            let px = self.absolute-position.x + self.mouse-x;
+                            let py = self.absolute-position.y + self.mouse-y;
+                            SettingsInfo.begin-probe(
+                                px,
+                                py,
+                                settings-scroll.absolute-position.y,
+                                settings-scroll.absolute-position.y + settings-scroll.height
+                            );
                         }
                         scroll-event(event) => {
                             SettingsInfo.close();
@@ -4399,12 +4687,27 @@ export component StudioShell inherits Window {
                     font-size: 12px * Theme.ui-scale;
                     wrap: word-wrap;
                 }
-                Text {
-                    text: "Version: " + root.version-label;
-                    color: Theme.accent;
-                    font-size: 12px * Theme.ui-scale;
-                    font-weight: 600;
-                    wrap: word-wrap;
+                Rectangle {
+                    background: transparent;
+                    min-height: 20px * Theme.ui-scale;
+                    accessible-role: button;
+                    accessible-label: "Version: " + root.version-label;
+                    accessible-description: "Tap 4 times within 2.5 seconds to enable Developer options.";
+                    accessible-action-default => { root.version-label-tapped(); }
+                    Text {
+                        text: "Version: " + root.version-label;
+                        color: Theme.accent;
+                        font-size: 12px * Theme.ui-scale;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        width: parent.width;
+                        height: parent.height;
+                        mouse-cursor: pointer;
+                        clicked => { root.version-label-tapped(); }
+                    }
                 }
             }
         }
@@ -4694,38 +4997,70 @@ export component StudioShell inherits Window {
         }
     }
 
-    if root.album-tools-visible: AlbumToolsDialog {
-        mode <=> root.album-tools-mode;
-        pack-input-path <=> root.album-tools-pack-input;
-        pack-output-path <=> root.album-tools-pack-output;
-        pack-album-title <=> root.album-tools-pack-title;
-        pack-album-artist <=> root.album-tools-pack-artist;
-        pack-year <=> root.album-tools-pack-year;
-        pack-genre <=> root.album-tools-pack-genre;
-        pack-compute-rg <=> root.album-tools-pack-rg;
-        unpack-input-path <=> root.album-tools-unpack-input;
-        unpack-output-dir <=> root.album-tools-unpack-output;
-        unpack-verify-crc <=> root.album-tools-unpack-verify;
-        preflight-headline: root.album-tools-headline;
-        preflight-savings: root.album-tools-savings;
-        preflight-tracks: root.album-tools-tracks;
-        fast-zero-reencode: root.album-tools-fast-path;
-        busy: root.album-tools-busy;
-        progress: root.album-tools-progress;
-        status-text: root.album-tools-status;
-        can-load-in-queue: root.album-tools-can-load-queue;
-        stage-pills: root.album-tools-stages;
-        mode-changed(m) => { root.request-album-tools-mode(m); }
-        browse-pack-input => { root.request-album-tools-browse-pack-input(); }
-        browse-pack-cue => { root.request-album-tools-browse-pack-cue(); }
-        browse-pack-output => { root.request-album-tools-browse-pack-output(); }
-        browse-unpack-input => { root.request-album-tools-browse-unpack-input(); }
-        browse-unpack-output => { root.request-album-tools-browse-unpack-output(); }
-        inspect-requested => { root.request-album-tools-inspect(); }
-        run-requested => { root.request-album-tools-run(); }
-        cancel-requested => { root.request-album-tools-cancel(); }
-        load-in-queue-requested => { root.request-album-tools-load-queue(); }
-        close-requested => { root.album-tools-visible = false; }
+    if root.album-tools-visible: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        AlbumToolsDialog {
+            mode <=> root.album-tools-mode;
+            pack-input-path <=> root.album-tools-pack-input;
+            pack-output-path <=> root.album-tools-pack-output;
+            pack-album-title <=> root.album-tools-pack-title;
+            pack-album-artist <=> root.album-tools-pack-artist;
+            pack-year <=> root.album-tools-pack-year;
+            pack-genre <=> root.album-tools-pack-genre;
+            pack-compute-rg <=> root.album-tools-pack-rg;
+            unpack-input-path <=> root.album-tools-unpack-input;
+            unpack-output-dir <=> root.album-tools-unpack-output;
+            unpack-verify-crc <=> root.album-tools-unpack-verify;
+            preflight-headline: root.album-tools-headline;
+            preflight-savings: root.album-tools-savings;
+            preflight-tracks: root.album-tools-tracks;
+            fast-zero-reencode: root.album-tools-fast-path;
+            busy: root.album-tools-busy;
+            progress: root.album-tools-progress;
+            status-text: root.album-tools-status;
+            can-load-in-queue: root.album-tools-can-load-queue;
+            stage-pills: root.album-tools-stages;
+            mode-changed(m) => { root.request-album-tools-mode(m); }
+            browse-pack-input => { root.request-album-tools-browse-pack-input(); }
+            browse-pack-cue => { root.request-album-tools-browse-pack-cue(); }
+            browse-pack-output => { root.request-album-tools-browse-pack-output(); }
+            browse-unpack-input => { root.request-album-tools-browse-unpack-input(); }
+            browse-unpack-output => { root.request-album-tools-browse-unpack-output(); }
+            inspect-requested => { root.request-album-tools-inspect(); }
+            run-requested => { root.request-album-tools-run(); }
+            cancel-requested => { root.request-album-tools-cancel(); }
+            load-in-queue-requested => { root.request-album-tools-load-queue(); }
+            close-requested => { root.album-tools-visible = false; }
+        }
+        if root.v7-encoders-enabled && root.album-tools-mode == 0: Rectangle {
+            private property <length> card-w: min(780px * Theme.ui-scale, parent.width - 24px);
+            private property <length> card-h: min(640px * Theme.ui-scale, parent.height - 24px);
+            max-width: max(120px, self.card-w - 28px * Theme.ui-scale);
+            x: (parent.width - self.card-w) / 2 + self.card-w - self.width - 14px * Theme.ui-scale;
+            y: (parent.height - self.card-h) / 2 + 10px * Theme.ui-scale;
+            background: Theme.dialog-bg;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: Theme.accent;
+            HorizontalLayout {
+                padding-left: 8px * Theme.ui-scale;
+                padding-right: 8px * Theme.ui-scale;
+                padding-top: 4px * Theme.ui-scale;
+                padding-bottom: 4px * Theme.ui-scale;
+                album-tools-v7-cb := ControlledCheckBox {
+                    text: "Use V7 chunked container (.7ZLAF v7)";
+                    checked: root.album-tools-use-v7-container;
+                    enabled: !root.album-tools-busy;
+                    single-line: true;
+                    toggled(next) => {
+                        root.album-tools-use-v7-container = next;
+                        root.toggle-v7-encoder-option("album-tools", next);
+                    }
+                }
+            }
+        }
     }
 
     if root.album-meta-visible: AlbumMetadataDialog {

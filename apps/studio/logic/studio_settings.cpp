@@ -541,6 +541,70 @@ void SettingsStore::set_true_peak_limiter(bool enabled) {
     set_bool("audio/true_peak_limiter", enabled);
 }
 
+int normalize_v7_chunk_ms(int raw_ms) {
+    switch (raw_ms) {
+    case 0:
+    case 2000:
+    case 4000:
+    case 8000:
+        return raw_ms;
+    default:
+        return 0;
+    }
+}
+
+int normalize_v7_decode_workers(int raw_workers) {
+    switch (raw_workers) {
+    case 0:
+    case 1:
+    case 2:
+    case 4:
+    case 8:
+        return raw_workers;
+    default:
+        return 0;
+    }
+}
+
+bool SettingsStore::get_developer_enabled() const {
+    return get_bool("developer/enabled", false);
+}
+
+void SettingsStore::set_developer_enabled(bool enabled) {
+    set_bool("developer/enabled", enabled);
+}
+
+bool SettingsStore::get_v7_encoders_enabled() const {
+    return get_developer_enabled() && get_bool("developer/enable_v7_encoders", false);
+}
+
+void SettingsStore::set_v7_encoders_enabled(bool enabled) {
+    set_bool("developer/enable_v7_encoders", enabled);
+}
+
+int SettingsStore::get_v7_chunk_ms() const {
+    return normalize_v7_chunk_ms(get_int("developer/v7_chunk_ms", 0));
+}
+
+void SettingsStore::set_v7_chunk_ms(int chunk_ms) {
+    set_int("developer/v7_chunk_ms", normalize_v7_chunk_ms(chunk_ms));
+}
+
+int SettingsStore::get_v7_decode_workers() const {
+    return normalize_v7_decode_workers(get_int("developer/v7_decode_workers", 0));
+}
+
+void SettingsStore::set_v7_decode_workers(int workers) {
+    set_int("developer/v7_decode_workers", normalize_v7_decode_workers(workers));
+}
+
+void SettingsStore::reset_developer_options() {
+    set_bool("developer/enabled", false);
+    set_bool("developer/enable_v7_encoders", false);
+    set_int("developer/v7_chunk_ms", 0);
+    set_int("developer/v7_decode_workers", 0);
+}
+
 void SettingsStore::apply_qt_raw_key_value_unlocked(const std::string &key, const std::string &raw_val) {
     if (key.empty()) return;
     WindowGeometry rect_geom;

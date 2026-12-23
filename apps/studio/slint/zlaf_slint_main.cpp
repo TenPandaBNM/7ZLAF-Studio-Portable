@@ -170,6 +170,89 @@ EncoderUiState read_encoder_ui_state(const zlaf::studio::SettingsStore &store) {
     return out;
 }
 
+int v7_chunk_ms_to_index(int ms) {
+    switch (zlaf::studio::normalize_v7_chunk_ms(ms)) {
+    case 2000: return 1;
+    case 4000: return 2;
+    case 8000: return 3;
+    default: return 0;
+    }
+}
+
+int v7_decode_workers_to_index(int workers) {
+    switch (zlaf::studio::normalize_v7_decode_workers(workers)) {
+    case 1: return 1;
+    case 2: return 2;
+    case 4: return 3;
+    case 8: return 4;
+    default: return 0;
+    }
+}
+
+void sync_developer_ui_from_store(
+    zlaf::slint_ui::StudioShell &ui,
+    const zlaf::studio::SettingsStore &store
+) {
+    const bool dev_on = store.get_developer_enabled();
+    const bool v7_on = dev_on && store.get_bool("developer/enable_v7_encoders", false);
+    ui.set_developer_mode_enabled(dev_on);
+    ui.set_v7_encoders_enabled(v7_on);
+    ui.set_v7_chunk_ms_index(v7_chunk_ms_to_index(store.get_v7_chunk_ms()));
+    ui.set_v7_decode_workers_index(v7_decode_workers_to_index(store.get_v7_decode_workers()));
+    if (!v7_on) {
+        ui.set_single_use_v7_container(false);
+        ui.set_batch_use_v7_container(false);
+        ui.set_cd_use_v7_container(false);
+        ui.set_album_tools_use_v7_container(false);
+    }
+    if (!dev_on && ui.get_settings_category_index() == 8) {
+        ui.set_settings_category_index(0);
+    }
+}
+
+struct DevModeTapTracker {
+    static constexpr int kRequiredTaps = 4;
+    static constexpr std::chrono::milliseconds kWindow{2500};
+    int count = 0;
+    std::chrono::steady_clock::time_point last_tap{};
+
+    struct TapOutcome {
+        bool unlocked = false;
+        std::string message;
+    };
+
+    TapOutcome register_tap(bool already_enabled, std::chrono::steady_clock::time_point now) {
+        if (already_enabled) {
+            count = 0;
+            return {false, "Developer options are already enabled."};
+        }
+        if (count == 0 || (now - last_tap) > kWindow) {
+            count = 1;
+        } else {
+            ++count;
+        }
+        last_tap = now;
+        if (count >= kRequiredTaps) {
+            count = 0;
+            return {true, "Developer options enabled."};
+        }
+        if (count >= 2) {
+            const int remaining = kRequiredTaps - count;
+            return {
+                false,
+                std::to_string(remaining) + " more " + (remaining == 1 ? "tap" : "taps") +
+                    " to enable Developer options..."
+            };
+        }
+        return {false, {}};
+    }
+
+    void reset() {
+        count = 0;
+        last_tap = {};
+    }
+};
+
 void apply_encoder_ui(zlaf::slint_ui::StudioShell &ui, const EncoderUiState &state) {
     ui.set_encoder_backend_index(state.index);
     ui.set_encoder_backend_note(slint::SharedString(state.note));
@@ -4758,7 +4841,7 @@ void drain_encoder_log_to_ui_basic(
 
 int self_test_b2(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &tmp_root) {
     auto fail = [](const char *msg) {
-        std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.2-b4): %s\n", msg);
+        std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.2-b5): %s\n", msg);
         return 1;
     };
     struct QueuedUiDispatcher final : zlaf::studio::UiDispatcher {
@@ -4875,7 +4958,7 @@ int self_test_b2(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &t
     const std::string v5_metrics = ss(ui.get_now_playing_metrics());
     if (v5_codec.empty() || v5_codec.find("7ZLAF") == std::string::npos ||
         v5_metrics.empty() || v5_metrics.find("Audio:") == std::string::npos) {
-        std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.2-b4): v5 codec='%s' metrics='%s'\n",
+        std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.2-b5): v5 codec='%s' metrics='%s'\n",
                      v5_codec.c_str(), v5_metrics.c_str());
         p.shutdown();
         return 1;
@@ -4894,7 +4977,7 @@ int self_test_b2(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &t
         v6_codec_1.find("Album ") == std::string::npos ||
         v6_metrics_1.find("Audio:") == std::string::npos ||
         v6_codec_1 == v5_codec) {
-        std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.2-b4): v6 t1 codec='%s' metrics='%s'\n",
+        std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.2-b5): v6 t1 codec='%s' metrics='%s'\n",
                      v6_codec_1.c_str(), v6_metrics_1.c_str());
         p.shutdown();
         return 1;
@@ -4908,7 +4991,7 @@ int self_test_b2(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &t
     push_now_playing(ui, p, np_art);
     const std::string v6_codec_2 = ss(ui.get_now_playing_codec());
     if (v6_codec_2 == v6_codec_1 || v6_codec_2.find("Album 2/") == std::string::npos) {
-        std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.2-b4): v6 t2 did not update codec='%s' (was '%s')\n",
+        std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.2-b5): v6 t2 did not update codec='%s' (was '%s')\n",
                      v6_codec_2.c_str(), v6_codec_1.c_str());
         p.shutdown();
         return 1;
@@ -4946,7 +5029,7 @@ int self_test_b2(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &t
         p.encoder_log().push_event(&ev);
         drain_encoder_log_to_ui_basic(ui, p, pipe_state);
         if (pipe_state.active_stage != step.expect_stage) {
-            std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.2-b4): expected stage %d got %d for '%s'\n",
+            std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.2-b5): expected stage %d got %d for '%s'\n",
                          step.expect_stage, pipe_state.active_stage, step.msg);
             return 1;
         }
@@ -4977,6 +5060,161 @@ int self_test_b2(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &t
     }
 
     p.shutdown();
+    return 0;
+}
+
+int self_test_b5(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &tmp_root) {
+    auto fail = [](const char *msg) {
+        std::fprintf(stderr, "SELF-TEST FAILED (0.0.6.2-b5): %s\n", msg);
+        return 1;
+    };
+
+    // 1. Version identity & #70 single-'&' verification
+    if (std::string_view(zlaf::studio::kStudioVersion) != "0.0.6.2-b5" ||
+        ss(ui.get_version_label()) != "0.0.6.2-b5") {
+        return fail("Studio version identity mismatch (expected 0.0.6.2-b5)");
+    }
+    const std::string_view changes(zlaf::studio::kStudioPreviewChanges);
+    if (!changes.starts_with("0.0.6.2-b5:") ||
+        changes.find("0.0.6.2-b4:") == std::string_view::npos) {
+        return fail("kStudioPreviewChanges must start with 0.0.6.2-b5: and retain 0.0.6.2-b4:");
+    }
+    if (changes.find("Windows SPTD & Linux SG_IO") == std::string_view::npos ||
+        changes.find("Windows SPTD && Linux SG_IO") != std::string_view::npos) {
+        return fail("#70 regression: Beta 3 history must use single '&' ('Windows SPTD & Linux SG_IO')");
+    }
+
+    // 2. #72 exact b2 Blurred album art background wording
+    constexpr std::string_view kExpectedBlurText =
+        "Show current track artwork in soft focus behind workspace pages and full-screen view while keeping dynamic colour theming.";
+    if (ss(ui.get_appearance_blur_info_text()) != kExpectedBlurText) {
+        return fail("#72: appearance.blur info-text does not match exact b2 sentence");
+    }
+
+    // 3. #73 System info header row title
+    if (ss(ui.get_sys_info_header_text()) != "Local hardware & audio inventory") {
+        return fail("#73: sys-info header text mismatch");
+    }
+
+    // 4. #74 Single-press pinned-popup coordinate hit-probing state machine
+    ui.invoke_settings_info_close();
+    ui.invoke_settings_info_open(slint::SharedString("alpha"), slint::SharedString("Alpha helper"), true);
+    ui.invoke_settings_info_set_icon_rect(40.0f, 100.0f, 18.0f, 18.0f);
+    if (!ui.get_settings_info_active_pinned() || ss(ui.get_settings_info_active_key()) != "alpha") {
+        return fail("#74: failed pinning initial info popup");
+    }
+    // Outside press -> probe misses, finish-probe dismisses without suppress-hover-key
+    const int seq_before = ui.get_settings_info_probe_seq();
+    ui.invoke_settings_info_probe(200.0f, 200.0f, 0.0f, 400.0f);
+    if (ui.get_settings_info_probe_seq() != seq_before + 1 || ui.get_settings_info_probe_matched()) {
+        return fail("#74: outside press should increment probe-seq with probe-matched=false");
+    }
+    ui.invoke_settings_info_finish_probe();
+    if (ui.get_settings_info_active_pinned() || !ss(ui.get_settings_info_active_key()).empty() ||
+        !ss(ui.get_settings_info_suppress_key()).empty()) {
+        return fail("#74: outside finish-probe must close popup without setting suppress-hover-key");
+    }
+    // Same-icon press inside viewport -> closes immediately and sets suppress-hover-key
+    ui.invoke_settings_info_open(slint::SharedString("alpha"), slint::SharedString("Alpha helper"), true);
+    ui.invoke_settings_info_set_icon_rect(40.0f, 100.0f, 18.0f, 18.0f);
+    ui.invoke_settings_info_probe(48.0f, 108.0f, 0.0f, 400.0f);
+    if (ui.get_settings_info_active_pinned() || !ui.get_settings_info_probe_matched() ||
+        ss(ui.get_settings_info_suppress_key()) != "alpha") {
+        return fail("#74: same-icon press inside viewport must dismiss and set suppress-hover-key");
+    }
+    // Same-icon coords outside viewport [150, 400) -> not treated as same-icon match
+    ui.invoke_settings_info_open(slint::SharedString("alpha"), slint::SharedString("Alpha helper"), true);
+    ui.invoke_settings_info_set_icon_rect(40.0f, 100.0f, 18.0f, 18.0f);
+    ui.invoke_settings_info_probe(48.0f, 108.0f, 150.0f, 400.0f);
+    if (ui.get_settings_info_probe_matched()) {
+        return fail("#74: press outside [viewport-top, viewport-bottom) must not match same-icon shortcut");
+    }
+    ui.invoke_settings_info_finish_probe();
+    ui.invoke_settings_info_close();
+
+    // 5. 4-tap Developer Mode unlock tracker, persisted SettingsStore keys & reset
+    DevModeTapTracker tracker;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (tracker.register_tap(false, t0).unlocked ||
+        !tracker.register_tap(false, t0 + std::chrono::milliseconds(400)).message.starts_with("2 more taps")) {
+        return fail("DevMode tap 1-2 feedback mismatch");
+    }
+    const auto tap3 = tracker.register_tap(false, t0 + std::chrono::milliseconds(800));
+    if (tap3.unlocked || !tap3.message.starts_with("1 more tap")) {
+        return fail("DevMode tap 3 feedback mismatch");
+    }
+    // Exceed 2500 ms window -> streak resets to tap 1
+    const auto reset_tap = tracker.register_tap(false, t0 + std::chrono::milliseconds(3500));
+    if (reset_tap.unlocked || !reset_tap.message.empty()) {
+        return fail("DevMode tap window > 2500 ms must reset streak");
+    }
+    (void)tracker.register_tap(false, t0 + std::chrono::milliseconds(3900));
+    (void)tracker.register_tap(false, t0 + std::chrono::milliseconds(4200));
+    const auto tap4 = tracker.register_tap(false, t0 + std::chrono::milliseconds(4500));
+    if (!tap4.unlocked || tap4.message != "Developer options enabled.") {
+        return fail("DevMode tap 4 within 2500 ms must unlock Developer options");
+    }
+    if (tracker.register_tap(true, t0 + std::chrono::milliseconds(4600)).unlocked) {
+        return fail("DevMode tap while already enabled must not re-unlock");
+    }
+
+    const auto dev_settings_path = tmp_root / "dev_mode_settings.json";
+    {
+        zlaf::studio::SettingsStore store(dev_settings_path, false);
+        if (store.get_developer_enabled() || store.get_v7_encoders_enabled() ||
+            store.get_v7_chunk_ms() != 0 || store.get_v7_decode_workers() != 0) {
+            return fail("Developer Mode / V7 defaults must be off / Auto (0)");
+        }
+        store.set_developer_enabled(true);
+        store.set_v7_encoders_enabled(true);
+        store.set_v7_chunk_ms(2000);
+        store.set_v7_decode_workers(4);
+        store.save();
+        sync_developer_ui_from_store(ui, store);
+        if (!ui.get_developer_mode_enabled() || !ui.get_v7_encoders_enabled() ||
+            ui.get_v7_chunk_ms_index() != 1 || ui.get_v7_decode_workers_index() != 3) {
+            return fail("sync_developer_ui_from_store did not mirror persisted V7 settings");
+        }
+        ui.set_single_use_v7_container(true);
+        ui.set_batch_use_v7_container(true);
+        ui.set_cd_use_v7_container(true);
+        ui.set_album_tools_use_v7_container(true);
+
+        // Invalid values normalize to Auto (0)
+        store.set_v7_chunk_ms(999);
+        store.set_v7_decode_workers(3);
+        if (store.get_v7_chunk_ms() != 0 || store.get_v7_decode_workers() != 0) {
+            return fail("invalid V7 chunk/worker settings must normalize to 0 (Auto)");
+        }
+        store.set_v7_chunk_ms(8000);
+        store.set_v7_decode_workers(8);
+        store.save();
+    }
+    {
+        zlaf::studio::SettingsStore reloaded(dev_settings_path, false);
+        if (!reloaded.get_developer_enabled() || !reloaded.get_v7_encoders_enabled() ||
+            reloaded.get_v7_chunk_ms() != 8000 || reloaded.get_v7_decode_workers() != 8) {
+            return fail("Developer Mode / V7 settings did not persist across reload");
+        }
+        reloaded.set_developer_enabled(false);
+        if (reloaded.get_v7_encoders_enabled()) {
+            return fail("get_v7_encoders_enabled() must return false when developer/enabled is false");
+        }
+        reloaded.set_developer_enabled(true);
+        reloaded.reset_developer_options();
+        reloaded.save();
+        ui.set_settings_category_index(8);
+        sync_developer_ui_from_store(ui, reloaded);
+        if (reloaded.get_developer_enabled() || reloaded.get_v7_encoders_enabled() ||
+            reloaded.get_v7_chunk_ms() != 0 || reloaded.get_v7_decode_workers() != 0 ||
+            ui.get_developer_mode_enabled() || ui.get_v7_encoders_enabled() ||
+            ui.get_single_use_v7_container() || ui.get_batch_use_v7_container() ||
+            ui.get_cd_use_v7_container() || ui.get_album_tools_use_v7_container() ||
+            ui.get_settings_category_index() != 0) {
+            return fail("reset_developer_options + UI sync did not clear all Dev/V7 flags and tab 8");
+        }
+    }
+
     return 0;
 }
 
@@ -5902,6 +6140,9 @@ int run_slint_self_test() {
         return 1;
     }
     if (self_test_b2(*ui, tmp.path) != 0) {
+        return 1;
+    }
+    if (self_test_b5(*ui, tmp.path) != 0) {
         return 1;
     }
     if (self_test_all_toggles(*ui, tmp.path) != 0) {
@@ -7562,6 +7803,8 @@ int run_interactive(int argc, char **argv) {
     const EncoderUiState encoder_state = read_encoder_ui_state(model.store);
     apply_encoder_ui(*ui, encoder_state);
     sync_encoder_format_version(model.store, encoder_state.id);
+    sync_developer_ui_from_store(*ui, model.store);
+    DevModeTapTracker dev_tap_tracker;
     std::string encoder_settings_warning = encoder_state.invalid ? encoder_state.warning : std::string{};
     NowPlayingArtwork now_playing_art;
     now_playing_art.allow_online = true;
@@ -7861,6 +8104,78 @@ int run_interactive(int argc, char **argv) {
             ));
         }
         applying_encoder = false;
+    });
+    ui->on_version_label_tapped([&]() {
+        const auto outcome = dev_tap_tracker.register_tap(
+            model.store.get_developer_enabled(),
+            std::chrono::steady_clock::now()
+        );
+        if (outcome.unlocked) {
+            model.store.set_developer_enabled(true);
+            model.store.save();
+            sync_developer_ui_from_store(*ui, model.store);
+            diagnostics.log("developer", "Developer options enabled via 4-tap version gesture");
+        }
+        if (!outcome.message.empty()) {
+            ui->set_settings_status_line(slint::SharedString(outcome.message));
+            ui->set_status_text(slint::SharedString(outcome.message));
+        }
+    });
+    ui->on_toggle_v7_encoder_option([&](slint::SharedString scope_ss, bool checked) {
+        const std::string scope = ss(scope_ss);
+        if (scope == "enable") {
+            model.store.set_v7_encoders_enabled(checked);
+            model.store.save();
+            sync_developer_ui_from_store(*ui, model.store);
+            const std::string msg = checked
+                ? "V7 chunked encoders enabled (opt-in per encode/pack surface)."
+                : "V7 chunked encoders disabled (V7 decoding remains always active).";
+            diagnostics.log("developer", msg);
+            ui->set_settings_status_line(slint::SharedString(msg));
+            ui->set_status_text(slint::SharedString(msg));
+        } else if (scope == "single") {
+            ui->set_single_use_v7_container(checked && ui->get_v7_encoders_enabled());
+        } else if (scope == "batch") {
+            ui->set_batch_use_v7_container(checked && ui->get_v7_encoders_enabled());
+        } else if (scope == "cd") {
+            ui->set_cd_use_v7_container(checked && ui->get_v7_encoders_enabled());
+        } else if (scope == "album-tools") {
+            ui->set_album_tools_use_v7_container(checked && ui->get_v7_encoders_enabled());
+        }
+    });
+    ui->on_v7_chunk_ms_selected([&](int chunk_ms) {
+        const int norm = zlaf::studio::normalize_v7_chunk_ms(chunk_ms);
+        model.store.set_v7_chunk_ms(norm);
+        model.store.save();
+        ui->set_v7_chunk_ms_index(v7_chunk_ms_to_index(norm));
+        const std::string msg = (norm == 0)
+            ? "V7 chunk duration: Auto (4 s)"
+            : ("V7 chunk duration: " + std::to_string(norm / 1000) + " s");
+        ui->set_settings_status_line(slint::SharedString(msg));
+        diagnostics.log("developer", msg);
+    });
+    ui->on_v7_decode_workers_selected([&](int workers) {
+        const int norm = zlaf::studio::normalize_v7_decode_workers(workers);
+        model.store.set_v7_decode_workers(norm);
+        model.store.save();
+        ui->set_v7_decode_workers_index(v7_decode_workers_to_index(norm));
+        const std::string msg = (norm == 0)
+            ? "V7 decode workers: Auto (physical cores)"
+            : ("V7 decode workers: " + std::to_string(norm));
+        ui->set_settings_status_line(slint::SharedString(msg));
+        diagnostics.log("developer", msg);
+    });
+    ui->on_request_disable_developer_options([&]() {
+        ui->invoke_settings_info_close();
+        dev_tap_tracker.reset();
+        model.store.set_developer_enabled(false);
+        model.store.set_v7_encoders_enabled(false);
+        model.store.save();
+        sync_developer_ui_from_store(*ui, model.store);
+        const std::string msg = "Developer options disabled.";
+        ui->set_settings_status_line(slint::SharedString(msg));
+        ui->set_status_text(slint::SharedString(msg));
+        diagnostics.log("developer", msg);
     });
     ui->on_request_close_settings([&]() {
         persist_appearance();
@@ -8210,6 +8525,9 @@ int run_interactive(int argc, char **argv) {
         model.store.set_bool("batch/pack_single_album", false);
         model.store.set_bool("conversion/sidecar_cover_art", false);
         model.store.set_string(audio_device_store_key(), "");
+        model.store.reset_developer_options();
+        dev_tap_tracker.reset();
+        sync_developer_ui_from_store(*ui, model.store);
         ui->set_cd_use_c2(false);
         ui->set_cd_use_ctdb(false);
         ui->set_cd_embed_art(true);

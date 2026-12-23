@@ -92,6 +92,17 @@ public:
     bool get_true_peak_limiter(bool fallback = true) const;
     void set_true_peak_limiter(bool enabled);
 
+    /** Developer options & experimental 7ZLAF v7 chunked-encoder/decoder settings. */
+    bool get_developer_enabled() const;
+    void set_developer_enabled(bool enabled);
+    bool get_v7_encoders_enabled() const;
+    void set_v7_encoders_enabled(bool enabled);
+    int get_v7_chunk_ms() const;
+    void set_v7_chunk_ms(int chunk_ms);
+    int get_v7_decode_workers() const;
+    void set_v7_decode_workers(int workers);
+    void reset_developer_options();
+
     /** Explicit lossless QSettings INI importer (Organization="7ZLAF Studio", App="Qt Preview"). */
     bool import_from_qsettings_ini(const std::filesystem::path &ini_path);
 
@@ -114,6 +125,8 @@ private:
 
 bool is_valid_absolute_output_path(std::string_view raw);
 std::string normalize_replaygain_mode(std::string_view raw);
+int normalize_v7_chunk_ms(int raw_ms);
+int normalize_v7_decode_workers(int raw_workers);
 std::string default_music_folder();
 bool has_configured_default_output_folder(const SettingsStore *store = nullptr);
 std::string default_output_folder(const SettingsStore *store = nullptr);
