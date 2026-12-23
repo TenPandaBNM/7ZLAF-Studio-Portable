@@ -425,6 +425,9 @@ void bind_cd_rip_controls(
             profile_name_from_index(ui->get_cd_profile_index())
         );
         job->single_file_album = ui->get_cd_single_file_album() && (ui->get_cd_output_format_index() != 0);
+        job->use_v7 = ui->get_v7_encoders_enabled() && ui->get_cd_use_v7_container();
+        job->v7_chunk_ms = store.get_v7_chunk_ms();
+        job->v7_worker_threads = store.get_v7_decode_workers();
         {
             std::lock_guard<std::mutex> lock(g_cover_mu);
             const bool device_ok = g_cover_device.empty() ||
