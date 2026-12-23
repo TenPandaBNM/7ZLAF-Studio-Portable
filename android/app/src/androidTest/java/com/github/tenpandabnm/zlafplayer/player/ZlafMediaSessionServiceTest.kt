@@ -1,5 +1,6 @@
 package com.github.tenpandabnm.zlafplayer.player
 
+import android.annotation.SuppressLint
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
@@ -8,10 +9,13 @@ import android.content.ServiceConnection
 import android.graphics.Bitmap
 import android.media.browse.MediaBrowser
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import androidx.media3.common.MediaItem
 import androidx.media3.session.MediaBrowser as Media3Browser
 import androidx.media3.session.SessionToken
+import androidx.media3.session.legacy.MediaBrowserCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.tenpandabnm.zlafplayer.decoder.StandardAudioDecoder
@@ -138,6 +142,7 @@ class ZlafMediaSessionServiceTest {
         }
     }
 
+    @SuppressLint("RestrictedApi")
     @Test
     fun legacyMediaBrowserConnectsAndReceivesOpaqueQueueAndAlbumsTabs() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -145,36 +150,61 @@ class ZlafMediaSessionServiceTest {
         val connected = CountDownLatch(1)
         val rootChildrenLoaded = CountDownLatch(1)
         val queueChildrenLoaded = CountDownLatch(1)
-        var rootChildren: List<MediaBrowser.MediaItem> = emptyList()
-        var queueChildren: List<MediaBrowser.MediaItem> = emptyList()
-        var browser: MediaBrowser? = null
+        var rootChildren: List<MediaBrowserCompat.MediaItem> = emptyList()
+        var queueChildren: List<MediaBrowserCompat.MediaItem> = emptyList()
+        var compatBrowser: MediaBrowserCompat? = null
 
+        // Real legacy/Android Auto clients connect via MediaBrowserCompat (extra_client_version=1 Messenger).
+        // In Media3 1.11.1, MediaBrowserServiceImplApi26 returns connectionFromFwk (uid=-1) for raw framework
+        // MediaBrowser.subscribe because MediaBrowserService.getCurrentBrowserInfo() was added in API 28.
         instrumentation.runOnMainSync {
             val component = ComponentName(context, ZlafMediaSessionService::class.java)
-            val created = MediaBrowser(
+            lateinit var created: MediaBrowserCompat
+            created = MediaBrowserCompat(
                 context,
                 component,
-                object : MediaBrowser.ConnectionCallback() {
+                object : MediaBrowserCompat.ConnectionCallback() {
                     override fun onConnected() {
                         connected.countDown()
                     }
                 },
                 null,
             )
-            browser = created
+            compatBrowser = created
             created.connect()
         }
         try {
-            assertTrue("Legacy MediaBrowser did not connect", connected.await(10, TimeUnit.SECONDS))
-            val b = requireNotNull(browser)
+            assertTrue("MediaBrowserCompat did not connect", connected.await(10, TimeUnit.SECONDS))
+            val b = requireNotNull(compatBrowser)
             assertEquals(AndroidAutoBrowseTree.ROOT_ID, b.root)
 
             instrumentation.runOnMainSync {
                 b.subscribe(
                     AndroidAutoBrowseTree.ROOT_ID,
-                    object : MediaBrowser.SubscriptionCallback() {
-                        override fun onChildrenLoaded(parentId: String, children: MutableList<MediaBrowser.MediaItem>) {
-                            rootChildren = children.toList()
+                    Bundle(),
+                    object : MediaBrowserCompat.SubscriptionCallback() {
+                        override fun onChildrenLoaded(
+                            parentId: String?,
+                            children: MutableList<MediaBrowserCompat.MediaItem>?,
+                            options: Bundle?,
+                        ) {
+                            rootChildren = children?.toList().orEmpty()
+                            rootChildrenLoaded.countDown()
+                        }
+
+                        override fun onChildrenLoaded(
+                            parentId: String?,
+                            children: MutableList<MediaBrowserCompat.MediaItem>?,
+                        ) {
+                            rootChildren = children?.toList().orEmpty()
+                            rootChildrenLoaded.countDown()
+                        }
+
+                        override fun onError(parentId: String?, options: Bundle?) {
+                            rootChildrenLoaded.countDown()
+                        }
+
+                        override fun onError(parentId: String?) {
                             rootChildrenLoaded.countDown()
                         }
                     },
@@ -188,9 +218,30 @@ class ZlafMediaSessionServiceTest {
             instrumentation.runOnMainSync {
                 b.subscribe(
                     AndroidAutoBrowseTree.QUEUE_ID,
-                    object : MediaBrowser.SubscriptionCallback() {
-                        override fun onChildrenLoaded(parentId: String, children: MutableList<MediaBrowser.MediaItem>) {
-                            queueChildren = children.toList()
+                    Bundle(),
+                    object : MediaBrowserCompat.SubscriptionCallback() {
+                        override fun onChildrenLoaded(
+                            parentId: String?,
+                            children: MutableList<MediaBrowserCompat.MediaItem>?,
+                            options: Bundle?,
+                        ) {
+                            queueChildren = children?.toList().orEmpty()
+                            queueChildrenLoaded.countDown()
+                        }
+
+                        override fun onChildrenLoaded(
+                            parentId: String?,
+                            children: MutableList<MediaBrowserCompat.MediaItem>?,
+                        ) {
+                            queueChildren = children?.toList().orEmpty()
+                            queueChildrenLoaded.countDown()
+                        }
+
+                        override fun onError(parentId: String?, options: Bundle?) {
+                            queueChildrenLoaded.countDown()
+                        }
+
+                        override fun onError(parentId: String?) {
                             queueChildrenLoaded.countDown()
                         }
                     },
@@ -199,11 +250,78 @@ class ZlafMediaSessionServiceTest {
             assertTrue("Queue children not loaded", queueChildrenLoaded.await(10, TimeUnit.SECONDS))
             assertTrue("Expected non-empty Queue tab", queueChildren.isNotEmpty())
             for (item in queueChildren) {
-                assertTrue("Expected opaque ID, got ${item.mediaId}", AndroidAutoBrowseTree.isOpaqueTrackId(item.mediaId))
+                val mediaId = requireNotNull(item.mediaId)
+                assertTrue("Expected opaque ID, got $mediaId", AndroidAutoBrowseTree.isOpaqueTrackId(mediaId))
                 assertNull("Raw URI must not be leaked to external controllers", item.description.mediaUri)
             }
         } finally {
-            instrumentation.runOnMainSync { browser?.disconnect() }
+            instrumentation.runOnMainSync { compatBrowser?.disconnect() }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val fwkConnected = CountDownLatch(1)
+            val fwkRootLoaded = CountDownLatch(1)
+            val fwkQueueLoaded = CountDownLatch(1)
+            var fwkRootChildren: List<MediaBrowser.MediaItem> = emptyList()
+            var fwkQueueChildren: List<MediaBrowser.MediaItem> = emptyList()
+            var browser: MediaBrowser? = null
+
+            instrumentation.runOnMainSync {
+                val component = ComponentName(context, ZlafMediaSessionService::class.java)
+                val created = MediaBrowser(
+                    context,
+                    component,
+                    object : MediaBrowser.ConnectionCallback() {
+                        override fun onConnected() {
+                            fwkConnected.countDown()
+                        }
+                    },
+                    null,
+                )
+                browser = created
+                created.connect()
+            }
+            try {
+                assertTrue("Framework MediaBrowser did not connect", fwkConnected.await(10, TimeUnit.SECONDS))
+                val b = requireNotNull(browser)
+                assertEquals(AndroidAutoBrowseTree.ROOT_ID, b.root)
+
+                instrumentation.runOnMainSync {
+                    b.subscribe(
+                        AndroidAutoBrowseTree.ROOT_ID,
+                        object : MediaBrowser.SubscriptionCallback() {
+                            override fun onChildrenLoaded(parentId: String, children: MutableList<MediaBrowser.MediaItem>) {
+                                fwkRootChildren = children.toList()
+                                fwkRootLoaded.countDown()
+                            }
+                        },
+                    )
+                }
+                assertTrue("Framework root browse children not loaded", fwkRootLoaded.await(10, TimeUnit.SECONDS))
+                assertEquals(2, fwkRootChildren.size)
+                assertEquals(AndroidAutoBrowseTree.QUEUE_ID, fwkRootChildren[0].mediaId)
+                assertEquals(AndroidAutoBrowseTree.ALBUMS_ID, fwkRootChildren[1].mediaId)
+
+                instrumentation.runOnMainSync {
+                    b.subscribe(
+                        AndroidAutoBrowseTree.QUEUE_ID,
+                        object : MediaBrowser.SubscriptionCallback() {
+                            override fun onChildrenLoaded(parentId: String, children: MutableList<MediaBrowser.MediaItem>) {
+                                fwkQueueChildren = children.toList()
+                                fwkQueueLoaded.countDown()
+                            }
+                        },
+                    )
+                }
+                assertTrue("Framework queue children not loaded", fwkQueueLoaded.await(10, TimeUnit.SECONDS))
+                assertTrue("Expected non-empty Queue tab", fwkQueueChildren.isNotEmpty())
+                for (item in fwkQueueChildren) {
+                    assertTrue("Expected opaque ID, got ${item.mediaId}", AndroidAutoBrowseTree.isOpaqueTrackId(item.mediaId))
+                    assertNull("Raw URI must not be leaked to external controllers", item.description.mediaUri)
+                }
+            } finally {
+                instrumentation.runOnMainSync { browser?.disconnect() }
+            }
         }
     }
 

@@ -112,20 +112,25 @@
       <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.2-b3</url>
       <description>
         <p>
-          0.0.6.2-b3 Settings hover tooltips, full-window edge-to-edge blurred
-          album-art backdrop, mixed-format 7ZLAF v6 compilation containers,
-          visualiser Audible timer sync, #52 touch-cancel fix, and companion
-          Android Player 0.0.0.7-a (versionCode 8): converts permanent Settings
-          helper text across all 8 tabs into unclipped floating hover tooltips,
-          promotes blurred artwork and Aero light shafts to the full-window
-          shell surface with frosted translucent chrome bands (fixing Linux
-          16:10 transport-dock cut-offs), adds lossless heterogeneous-track
-          7ZLAF v6 pack/merge/unpack/decode/split-WAV support, fixes gapless
-          Audible timer clamping and PointerEventKind.cancel handling (#52),
-          updates Android Player to 0.0.0.7-a (Android Auto MediaLibraryService,
-          restored Media3 playback notifications, RGBA_F16/AGSL blur, 60-120 FPS
-          visualiser, progressive zero-copy decoder), and synchronises desktop
-          identity (Windows MSI ProductVersion 0.6.21).
+          0.0.6.2-b3 Settings info icons (#69), About &amp; fix (#70),
+          drag-driven album scrubber track bubble (#71), full-window
+          edge-to-edge blurred album-art backdrop, mixed-format 7ZLAF v6
+          compilation containers, visualiser Audible timer sync, #52
+          touch-cancel fix, and companion Android Player 0.0.0.7-a
+          (versionCode 8): replaces hover-only Settings helper tooltips across
+          all 8 tabs with touch- and keyboard-accessible SettingInfoIcon buttons
+          (8b20d5c, #69), fixes the Beta 3 'Windows SPTD &amp; Linux SG_IO'
+          ampersand (#70), adds the live album-scrubber drag track bubble
+          (#71), promotes blurred artwork and Aero light shafts to the
+          full-window shell surface with frosted translucent chrome bands
+          (fixing Linux 16:10 transport-dock cut-offs), adds lossless
+          heterogeneous-track 7ZLAF v6 pack/merge/unpack/decode/split-WAV
+          support, fixes gapless Audible timer clamping and
+          PointerEventKind.cancel handling (#52), updates Android Player to
+          0.0.0.7-a (Android Auto MediaLibraryService, restored Media3 playback
+          notifications, RGBA_F16/AGSL blur, 60-120 FPS visualiser, progressive
+          zero-copy decoder), and synchronises desktop identity (Windows MSI
+          ProductVersion 0.6.21).
         </p>
       </description>
     </release>
