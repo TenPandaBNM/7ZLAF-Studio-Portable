@@ -69,10 +69,8 @@ PREVIEW_HISTORY = (
         "Synchronised 0.0.6.2-b5 desktop identity: desktop application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version identity synchronise to 0.0.6.2-b5 (Windows MSI ProductVersion 0.6.23, Linux AppStream 0.0.6.2~b5, companion Android Player 0.0.0.8-a, versionCode 10, 7ZLAF-Player-V0.0.0.8-a.apk).",
     )),
     ("0.0.6.2-b4", (
-        "Touch- & keyboard-accessible Settings SettingInfoIcon buttons (#69): replaces hover-only Settings helper tooltips with OrchidIcons.info buttons opening on hover, click, tap, and Enter/Space, with Escape, light-dismiss, scroll, tab, and reset close paths plus accessible-description exposure.",
-        "About 7ZLAF Studio Beta 3 '&' fix (#70): fixes literal '&&' in About 7ZLAF Studio Beta 3 history ('Windows SPTD & Linux SG_IO') while leaving Qt mnemonic escapes unchanged.",
-        "Drag-driven album scrubber track bubble (#71): adds a thumb-following per-marker [start, end) track bubble and press-on-marker drag-to-scrub in album_scrubber.slint (working for >24 tracks and narrow hosts, hiding on release/cancel, and preserving click-to-jump and #52 cancel-before-button handling).",
         "Release tag-push rebuild protection: removes on.push.tags: ['v*'] from release-packages.yml so publishing a vetted GitHub Draft release no longer triggers a redundant rebuild and --clobber asset re-upload.",
+        "Carried forward from 0.0.6.2-b3: Settings SettingInfoIcon buttons (#69), About 7ZLAF Studio Beta 3 '&' fix ('Windows SPTD & Linux SG_IO', #70), and drag-driven album scrubber track bubble (#71) originally landed in 0.0.6.2-b3.",
         "Companion Android Player 0.0.0.7-a+ (versionCode 9, 7ZLAF-Player-V0.0.0.7-a-plus.apk): synchronised companion release carrying the Android Auto MediaLibraryService, restored Media3 notifications, 60-120 FPS visualiser, mixed-format v6 playback, progressive zero-copy StandardAudioDecoder, RGBA_F16 + AGSL dithered backdrop blur, and deduplicated Now Playing provenance badge.",
         "Synchronised 0.0.6.2-b4 desktop identity: desktop application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version identity synchronise to 0.0.6.2-b4 (Windows MSI ProductVersion 0.6.22, Linux AppStream 0.0.6.2~b4, companion Android Player 0.0.0.7-a+, versionCode 9, 7ZLAF-Player-V0.0.0.7-a-plus.apk).",
     )),

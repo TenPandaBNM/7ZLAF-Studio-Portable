@@ -185,7 +185,6 @@ global SettingsInfo {
     public function close() {
         root.pointer-on-icon = false;
         root.probe-pending = 0;
-        root.probe-matched = false;
         root.key = "";
         root.text = "";
         root.pinned = false;
@@ -3945,24 +3944,29 @@ export component StudioShell inherits Window {
                                 // Shrink with the dialog instead of forcing
                                 // the content column off the right edge.
                                 width: min(168px * Theme.ui-scale, root.width * 0.26);
+                                min-height: 0px;
                                 background: Theme.sidebar-bg;
                                 border-radius: 4px;
                                 border-width: 1px;
                                 border-color: Theme.panel-border;
-                                VerticalBox {
-                                    padding: 6px;
-                                    spacing: 2px;
-                                    SettingsCategoryBtn { label: "Appearance"; selected: root.settings-category-index == 0; picked => { root.pick-settings-category(0); } }
-                                    SettingsCategoryBtn { label: "Playback"; selected: root.settings-category-index == 1; picked => { root.pick-settings-category(1); } }
-                                    SettingsCategoryBtn { label: "CD ripper"; selected: root.settings-category-index == 2; picked => { root.pick-settings-category(2); } }
-                                    SettingsCategoryBtn { label: "Conversion"; selected: root.settings-category-index == 3; picked => { root.pick-settings-category(3); } }
-                                    SettingsCategoryBtn { label: "Batch"; selected: root.settings-category-index == 4; picked => { root.pick-settings-category(4); } }
-                                    SettingsCategoryBtn { label: "Metadata"; selected: root.settings-category-index == 5; picked => { root.pick-settings-category(5); } }
-                                    SettingsCategoryBtn { label: "Diagnostics"; selected: root.settings-category-index == 6; picked => { root.pick-settings-category(6); } }
-                                    SettingsCategoryBtn { label: "System info"; selected: root.settings-category-index == 7; picked => { root.pick-settings-category(7); } }
-                                    if root.developer-mode-enabled: SettingsCategoryBtn { label: "Developer"; selected: root.settings-category-index == 8; picked => { root.pick-settings-category(8); } }
-                                    // Lets the category column grow so the dialog body fills the card height.
-                                    Rectangle { vertical-stretch: 1; }
+                                clip: true;
+                                ScrollView {
+                                    width: 100%;
+                                    height: 100%;
+                                    VerticalBox {
+                                        padding: 6px;
+                                        spacing: 2px;
+                                        alignment: start;
+                                        SettingsCategoryBtn { label: "Appearance"; selected: root.settings-category-index == 0; picked => { root.pick-settings-category(0); } }
+                                        SettingsCategoryBtn { label: "Playback"; selected: root.settings-category-index == 1; picked => { root.pick-settings-category(1); } }
+                                        SettingsCategoryBtn { label: "CD ripper"; selected: root.settings-category-index == 2; picked => { root.pick-settings-category(2); } }
+                                        SettingsCategoryBtn { label: "Conversion"; selected: root.settings-category-index == 3; picked => { root.pick-settings-category(3); } }
+                                        SettingsCategoryBtn { label: "Batch"; selected: root.settings-category-index == 4; picked => { root.pick-settings-category(4); } }
+                                        SettingsCategoryBtn { label: "Metadata"; selected: root.settings-category-index == 5; picked => { root.pick-settings-category(5); } }
+                                        SettingsCategoryBtn { label: "Diagnostics"; selected: root.settings-category-index == 6; picked => { root.pick-settings-category(6); } }
+                                        SettingsCategoryBtn { label: "System info"; selected: root.settings-category-index == 7; picked => { root.pick-settings-category(7); } }
+                                        if root.developer-mode-enabled: SettingsCategoryBtn { label: "Developer"; selected: root.settings-category-index == 8; picked => { root.pick-settings-category(8); } }
+                                    }
                                 }
                             }
                             settings-scroll := ScrollView {
