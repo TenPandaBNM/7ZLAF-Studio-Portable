@@ -10,12 +10,21 @@ internal object AboutChangelog {
 
     val RELEASES: List<ReleaseEntry> = listOf(
         ReleaseEntry(
-            version = "0.0.0.7-a+",
-            title = "Companion Release for 7ZLAF Studio 0.0.6.2-b4 & Deduplicated Provenance Badge",
+            version = "0.0.0.8-a",
+            title = "Native V7 Codec, Tiered In-Process Decoding & Offline MPL-2.0 Licences Viewer",
             highlights = listOf(
-                "Synchronised companion Android release for desktop 7ZLAF Studio 0.0.6.2-b4 (versionCode 9, 7ZLAF-Player-V0.0.0.7-a-plus.apk).",
-                "Deduplicated the Now Playing provenance badge to display a single <rate> kHz • <bit>-bit · <V6 mode> summary without repeating format details.",
-                "Includes the full 0.0.0.7-a feature set: Android Auto MediaLibraryService, Media3 playback notifications, 60–120 FPS spectrum visualiser, lossless mixed-format 7ZLAF v6 playback, progressive zero-copy non-.7zlaf decoding, and linear-light RGBA_F16 + API 33+ AGSL dithered backdrop.",
+                "Added the native C++23 7ZLAF v7 chunked (Cov-LPC-36) JNI decoder (lib7zlaf_v7_jni.so) with static liblzma 5.8.5 across arm64-v8a, armeabi-v7a, x86_64, and x86 (API 26+).",
+                "Added tiered standard-format in-process decoding: Android 17+ OS in-process software decoders (c2.android.inproc.* with float PCM for >16-bit audio), an isolated MPL-2.0 Symphonia 0.5.5 Rust/JNI engine (libzlaf_symphonia_jni.so) down to Android 8.0 AOSP (API 26) across 4 ABIs, and platform MediaCodec fallback.",
+                "Added a standard-decoder backend selector (Auto / Prefer OS In-Process / Prefer Symphonia / Force Platform MediaCodec) and active decoder telemetry readout in Developer options.",
+                "Added a searchable, 100% offline Open-source licences viewer with component cards, expandable verbatim MIT / 0BSD / Apache-2.0 / MPL-2.0 licence texts, transitive Cargo crate attributions, and MPL-2.0 §§3.1–3.2 source retrieval instructions.",
+            ),
+        ),
+        ReleaseEntry(
+            version = "0.0.0.7-a+",
+            title = "Companion Release Version Bump for 7ZLAF Studio 0.0.6.2-b4",
+            highlights = listOf(
+                "Synchronised companion Android version bump for desktop 7ZLAF Studio 0.0.6.2-b4 (versionCode 9, 7ZLAF-Player-V0.0.0.7-a-plus.apk).",
+                "Note: the deduplicated Now Playing provenance badge (<rate> kHz • <bit>-bit · <V6 mode>) originally shipped in 0.0.0.7-a (commit 304bd3d), not 0.0.0.7-a+.",
             ),
         ),
         ReleaseEntry(

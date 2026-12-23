@@ -294,10 +294,18 @@ jobs:
             android/gradle/libs.versions.toml
             android/gradle.properties
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK, NDK 27.3.13750724 & CMake 3.22.1
         uses: android-actions/setup-android@v4
         with:
-          packages: platform-tools
+          packages: |
+            platform-tools
+            ndk;27.3.13750724
+            cmake;3.22.1
+
+      - name: Install Rust toolchain (4 Android ABIs for Symphonia JNI)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
 
       - name: Run Android unit tests & assemble named APK
         working-directory: android
@@ -316,11 +324,11 @@ jobs:
           done
           exit 1
 
-      - name: Audit Android APK for zero copyleft/FFmpeg taint
+      - name: Audit Android APK & Cargo.lock for API-26 safety and zero GPL/LGPL/FFmpeg taint
         run: |
           APK_PATH="$(ls -1 android/dist/7ZLAF-Player-V*.apk | head -n 1)"
           test -f "$APK_PATH"
-          python3 scripts/audit_artifacts.py --apk "$APK_PATH" --allow-missing --out-dir "$RUNNER_TEMP/android-audit"
+          python3 scripts/audit_artifacts.py --apk "$APK_PATH" --cargo-lock android/rust/zlaf_symphonia_jni/Cargo.lock --allow-missing --out-dir "$RUNNER_TEMP/android-audit"
           (cd android/dist && sha256sum "$(basename "$APK_PATH")" > SHA256SUMS-android.txt)
           cat android/dist/SHA256SUMS-android.txt
 
@@ -487,26 +495,36 @@ jobs:
             ASSETS+=("$APK_FILE")
             ROWS+=$'\n'"| \`${APK_FILE}\` | Android 8.0+ (\`minSdk 26\`) | \`$(sha256sum "$APK_FILE" | awk '{print $1}')\` |"
           else
-            GAPS+=$'\n'"- Android Player \`0.0.0.7-a+\` APK (\`versionCode 9\`, \`7ZLAF-Player-V0.0.0.7-a-plus.apk\`) was not produced by this build; \`0.0.0.7-a\` (from \`v0.0.6.2-b3\`) remains the latest published APK."
+            GAPS+=$'\n'"- Android Player \`0.0.0.8-a\` APK (\`versionCode 10\`, \`7ZLAF-Player-V0.0.0.8-a.apk\`) was not produced by this build; \`0.0.0.7-a+\` (from \`v0.0.6.2-b4\`) remains the latest published APK."
           fi
 
           sha256sum "${ASSETS[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-          TITLE="7ZLAF Studio 0.0.6.2-b4 — Touch-Friendly Settings Info Icons, Scrub Bubble, Tag-Trigger Fix & Android 0.0.0.7-a+"
+          TITLE="7ZLAF Studio 0.0.6.2-b5 — Unified Chunked 7ZLAF v7, Dev Mode Info Popups & Android 0.0.0.8-a"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES_FILE" <<EOF
-          ## 7ZLAF Studio \`0.0.6.2-b4\` — Touch-Friendly Settings Info Icons, Scrub Bubble, Tag-Trigger Fix & Android \`0.0.0.7-a+\`
+          ## 7ZLAF Studio \`0.0.6.2-b5\` — Unified Chunked \`7ZLAF v7\`, Dev Mode Info Popups & Android \`0.0.0.8-a\`
 
-          Beta 4 (**\`0.0.6.2-b4\`**) preview of the native **C11/C++23** desktop line (MSI \`ProductVersion\` \`0.6.22\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`, alongside **Android Player \`0.0.0.7-a+\`** (\`versionCode 9\`, asset filename \`7ZLAF-Player-V0.0.0.7-a-plus.apk\`).
+          Beta 5 (**\`0.0.6.2-b5\`**) preview of the native **C11/C++23** desktop line (MSI \`ProductVersion\` \`0.6.23\`, Linux AppStream \`0.0.6.2~b5\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`, alongside **Android Player \`0.0.0.8-a\`** (\`versionCode 10\`, asset filename \`7ZLAF-Player-V0.0.0.8-a.apk\`).
 
-          ### What's new in \`0.0.6.2-b4\`
-          - **Touch- & keyboard-accessible Settings \`SettingInfoIcon\` buttons (#69):** replaces hover-only Settings helper tooltips with \`OrchidIcons.info\` buttons opening on hover, click, tap, and \`Enter\`/\`Space\`, with \`Escape\`/light-dismiss/scroll/tab/reset close paths and \`accessible-description\` exposure.
-          - **Drag-driven album scrubber track bubble (#71) & About history polish (#70):** adds a thumb-following per-marker \`[start, end)\` track bubble and press-on-marker drag-to-scrub in \`album_scrubber.slint\` (preserving click-to-jump and #52 cancel-before-button handling), and fixes literal \`&&\` in \`About 7ZLAF Studio\` Beta 3 history.
-          - **Release workflow tag-push protection:** removes \`on.push.tags: ['v*']\` from \`release-packages.yml\` so publishing a vetted GitHub Draft release no longer triggers a redundant rebuild and \`--clobber\` asset re-upload.
-          - **Synchronised \`0.0.6.2-b4\` desktop & companion \`0.0.0.7-a+\` Android identity:** desktop application, \`lib7zlaf\`, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version strings synchronise to \`0.0.6.2-b4\` (MSI \`ProductVersion\` \`0.6.22\`, Linux AppStream \`0.0.6.2~b4\`, Android \`0.0.0.7-a+\`, \`versionCode 9\`, \`7ZLAF-Player-V0.0.0.7-a-plus.apk\`).
+          ### What's new in \`0.0.6.2-b5\`
+          - **Unified chunked \`7ZLAF v7\` (\`Cov-LPC-36\`) codec & CLI support:** adds \`include/zlaf/zlaf_v7.h\`, \`src/zlaf_v7_codec.cpp\`, \`src/zlaf_v7_container.cpp\`, encoder/decoder/album-container integration, \`7zlaf-cli\` support, and CTest coverage (\`tests/cpp/test_v7_codec.cpp\`).
+          - **Desktop Studio info-popup fixes (#72/#73/#74), 4-click Dev Mode & V7 UI gate:** resolves Settings info-popup defects, adds 4-click Developer Mode unlock, and gates experimental V7 controls behind Dev Mode.
+          - **Companion Android Player \`0.0.0.8-a\` (\`versionCode 10\`, \`7ZLAF-Player-V0.0.0.8-a.apk\`):**
+            - Native C++23 \`7ZLAF v7\` chunked (\`Cov-LPC-36\`) JNI decoder (\`lib7zlaf_v7_jni.so\`, static \`liblzma 5.8.5\`, API 26+, 4 ABIs).
+            - Tiered standard-format in-process decoding: Android 17+ OS in-process software decoders (\`c2.android.inproc.*\` with float PCM for >16-bit audio), isolated \`MPL-2.0\` Symphonia \`0.5.5\` Rust/JNI engine (\`libzlaf_symphonia_jni.so\`, pinned commit \`6d533f26150953a882a6a111ebd13f0abf7129d5\`, 0 GPL/LGPL/AGPL across 56 audited Cargo crates, API 26 across 4 ABIs), and platform \`MediaCodec\` fallback.
+            - Developer Options standard-decoder backend selector (\`Auto\` / \`Prefer OS In-Process\` / \`Prefer Symphonia\` / \`Force Platform MediaCodec\`) and active decoder telemetry readout.
+            - Searchable, 100% offline **Open-source licences** viewer with component cards, expandable verbatim MIT / 0BSD / Apache-2.0 / MPL-2.0 licence texts, transitive Cargo crate attributions, and MPL-2.0 §§3.1–3.2 source retrieval instructions.
+          - **API-26 ELF & Rust \`Cargo.lock\` audit gates:** extends \`scripts/audit_artifacts.py\` to reject \`SHT_RELR\`/\`DT_RELR\`, disallowed \`DT_NEEDED\`, strong post-API-26 Bionic undefined symbols (allowing Rust \`std\`'s optional \`STB_WEAK\` \`getrandom\` probe), and any GPL/LGPL/AGPL/SSPL or unknown Cargo licence; provisions NDK \`27.3.13750724\`, CMake \`3.22.1\`, and 4 Android Rust targets in CI.
+          - **Synchronised \`0.0.6.2-b5\` identity:** MSI \`ProductVersion\` \`0.6.23\`, Linux AppStream \`0.0.6.2~b5\`, Android \`0.0.0.8-a\` (\`versionCode 10\`, \`7ZLAF-Player-V0.0.0.8-a.apk\`).
+
+          ### Highlights carried from \`0.0.6.2-b4\`
+          - **Release workflow tag-push protection:** removed \`on.push.tags: ['v*']\` from \`release-packages.yml\` so publishing a vetted GitHub Draft release no longer triggers a redundant rebuild and \`--clobber\` asset re-upload.
+          - **Companion Android \`0.0.0.7-a+\` version bump (\`versionCode 9\`):** version-bump release for \`0.0.6.2-b4\` (note: the deduplicated Now Playing provenance badge from \`304bd3d\` shipped earlier in \`0.0.0.7-a\` / \`v0.0.6.2-b3\`).
 
           ### Highlights carried from \`0.0.6.2-b3\`
+          - **Touch- & keyboard-accessible Settings \`SettingInfoIcon\` buttons (#69), About \`&&\` fix (#70) & drag-driven album scrubber track bubble (#71):** shipped in \`v0.0.6.2-b3\` (\`8b20d5c\`).
           - **Settings hover tooltips & row-height fix:** converts permanent descriptive helper text across all 8 Settings tabs into a single unclipped floating hover tooltip card outside the \`ScrollView\` (preserving required Discogs attribution and 1-line audio output status) and binds \`ControlledCheckBox\` height to its inner layout so wrapped labels never overlap sibling rows.
           - **Full-window edge-to-edge blurred album-art & Aero backdrop:** promotes \`main-art-backdrop\`, scrim gradient, and \`AeroBackdrop\` to the root \`shell-surface\` with frosted translucent chrome bands so blurred artwork extends cleanly across all four window edges (fixing Linux 16:10 transport-dock cut-offs).
           - **Visualiser \`Audible:\` timer sync & touch-cancel fix (#52):** adds \`AudiblePositionSnapshot\` so \`VisualiserBridge\` tracks gapless v6 \`Track\` and \`Album\` audible positions without clamping to Track 1 duration, and handles \`PointerEventKind.cancel\` before left-button filtering in \`DragSlider\`, \`AlbumTrackScrubber\`, and \`QueueGridRow\`.

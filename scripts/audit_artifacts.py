@@ -187,15 +187,69 @@ def parse_pe_info(data: bytes) -> tuple[str, list[str]]:
     return arch, deps
 
 
-def parse_elf_info(data: bytes) -> tuple[str, str, list[str], str]:
+ANDROID_ALLOWED_DT_NEEDED = {"libc.so", "libm.so", "libdl.so", "liblog.so"}
+SHT_RELR_TYPES = {19, 0x6FFFFF00}  # SHT_RELR (gABI) and SHT_ANDROID_RELR
+DT_RELR_TAGS = {35, 36, 37, 0x6FFFE000, 0x6FFFE001, 0x6FFFE003}  # DT_RELR* and DT_ANDROID_RELR*
+POST_API26_BIONIC_DENYLIST = {
+    "getrandom",
+    "aligned_alloc",
+    "memfd_create",
+    "statx",
+    "copy_file_range",
+    "glob",
+    "iconv_open",
+}
+POST_API26_BIONIC_PREFIXES = ("android_fdsan_",)
+COPYLEFT_SPDX_RE = re.compile(
+    r"\b(?:AGPL|LGPL|GPL|SSPL)(?:[-_ ]?(?:v|version )?[0-9]+(?:\.[0-9]+)*)?\b",
+    re.IGNORECASE,
+)
+ALLOWED_PERMISSIVE_RUST_LICENSES = {
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "Unlicense",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "BSL-1.0",
+}
+DEFAULT_CARGO_LOCK = ROOT / "android" / "rust" / "zlaf_symphonia_jni" / "Cargo.lock"
+DEFAULT_SYMPHONIA_REPORT = AUDITS_DIR / "symphonia_dependency_report.md"
+MPL_2_0_MARKER = "Mozilla Public License Version 2.0"
+
+
+def _is_post_api26_forbidden_symbol(name: str) -> bool:
+    base = name.split("@", 1)[0]
+    return base in POST_API26_BIONIC_DENYLIST or base.startswith(POST_API26_BIONIC_PREFIXES)
+
+
+def parse_elf_api26_details(data: bytes) -> dict[str, object]:
+    """Parse ELF32/ELF64 headers for Android API-26 compatibility & dynamic metadata."""
+    result: dict[str, object] = {
+        "arch": "unknown",
+        "soname": "",
+        "deps": [],
+        "runpath": "",
+        "has_relr_section": False,
+        "relr_section_types": [],
+        "has_relr_dynamic": False,
+        "relr_dynamic_tags": [],
+        "strong_forbidden_undef": [],
+        "weak_optional_undef": [],
+    }
     if len(data) < 64 or data[:4] != b"\x7fELF":
-        return "unknown", "", [], ""
+        return result
     ei_class = data[4]
     ei_data = data[5]
     endian = "<" if ei_data == 1 else ">"
     is64 = ei_class == 2
     e_machine = struct.unpack_from(f"{endian}H", data, 18)[0]
-    arch = {
+    result["arch"] = {
         0x3E: "x86_64 (x86_64)",
         0x03: "x86 (x86)",
         0x28: "armeabi-v7a (arm)",
@@ -210,34 +264,37 @@ def parse_elf_info(data: bytes) -> tuple[str, str, list[str], str]:
         e_shentsize, e_shnum = struct.unpack_from(f"{endian}HH", data, 46)
 
     if e_shoff == 0 or e_shnum == 0 or e_shoff + e_shentsize * e_shnum > len(data):
-        return arch, "", [], ""
+        return result
 
-    sections = []
-    dyn_sec = None
+    sections: list[tuple[int, int, int, int, int]] = []
+    dyn_sec: tuple[int, int, int] | None = None
+    dynsym_secs: list[tuple[int, int, int, int]] = []
+    relr_sec_types: list[str] = []
     for i in range(e_shnum):
         so = e_shoff + i * e_shentsize
+        if so + e_shentsize > len(data):
+            break
         sh_type = struct.unpack_from(f"{endian}I", data, so + 4)[0]
         if is64:
             sh_offset, sh_size = struct.unpack_from(f"{endian}QQ", data, so + 24)
             sh_link = struct.unpack_from(f"{endian}I", data, so + 40)[0]
+            sh_entsize = struct.unpack_from(f"{endian}Q", data, so + 56)[0]
         else:
             sh_offset, sh_size = struct.unpack_from(f"{endian}II", data, so + 16)
             sh_link = struct.unpack_from(f"{endian}I", data, so + 24)[0]
-        sections.append((sh_type, sh_offset, sh_size, sh_link))
+            sh_entsize = struct.unpack_from(f"{endian}I", data, so + 36)[0]
+        sections.append((sh_type, sh_offset, sh_size, sh_link, sh_entsize))
+        if sh_type in SHT_RELR_TYPES:
+            relr_sec_types.append(hex(sh_type))
         if sh_type == 6:  # SHT_DYNAMIC
             dyn_sec = (sh_offset, sh_size, sh_link)
+        elif sh_type == 11:  # SHT_DYNSYM
+            dynsym_secs.append((sh_offset, sh_size, sh_link, sh_entsize))
 
-    if not dyn_sec:
-        return arch, "", [], ""
-    dyn_off, dyn_sz, str_idx = dyn_sec
-    if str_idx >= len(sections):
-        return arch, "", [], ""
-    _, str_off, str_sz, _ = sections[str_idx]
-    if str_off + str_sz > len(data):
-        return arch, "", [], ""
-    strtab = data[str_off : str_off + str_sz]
+    result["has_relr_section"] = bool(relr_sec_types)
+    result["relr_section_types"] = relr_sec_types
 
-    def get_str(idx: int) -> str:
+    def read_str(strtab: bytes, idx: int) -> str:
         if idx < 0 or idx >= len(strtab):
             return ""
         end = strtab.find(b"\x00", idx)
@@ -245,26 +302,225 @@ def parse_elf_info(data: bytes) -> tuple[str, str, list[str], str]:
             end = len(strtab)
         return strtab[idx:end].decode("utf-8", errors="replace")
 
-    soname = ""
-    deps: list[str] = []
-    runpaths: list[str] = []
-    step = 16 if is64 else 8
-    fmt = f"{endian}qQ" if is64 else f"{endian}iI"
-    for pos in range(dyn_off, min(len(data), dyn_off + dyn_sz) - step + 1, step):
-        d_tag, d_val = struct.unpack_from(fmt, data, pos)
-        if d_tag == 0:
+    if dyn_sec is not None:
+        dyn_off, dyn_sz, str_idx = dyn_sec
+        if 0 <= str_idx < len(sections):
+            _, str_off, str_sz, _, _ = sections[str_idx]
+            if str_off + str_sz <= len(data):
+                strtab = data[str_off : str_off + str_sz]
+                soname = ""
+                deps: list[str] = []
+                runpaths: list[str] = []
+                relr_dyn_tags: list[str] = []
+                step = 16 if is64 else 8
+                fmt = f"{endian}qQ" if is64 else f"{endian}iI"
+                for pos in range(dyn_off, min(len(data), dyn_off + dyn_sz) - step + 1, step):
+                    d_tag, d_val = struct.unpack_from(fmt, data, pos)
+                    if d_tag == 0:
+                        break
+                    utag = d_tag & 0xFFFFFFFFFFFFFFFF if is64 else d_tag & 0xFFFFFFFF
+                    if utag in DT_RELR_TAGS:
+                        relr_dyn_tags.append(hex(utag))
+                    if d_tag == 1:  # DT_NEEDED
+                        s = read_str(strtab, d_val)
+                        if s:
+                            deps.append(s)
+                    elif d_tag == 14:  # DT_SONAME
+                        soname = read_str(strtab, d_val)
+                    elif d_tag in (15, 29):  # DT_RPATH / DT_RUNPATH
+                        s = read_str(strtab, d_val)
+                        if s:
+                            runpaths.append(s)
+                result["soname"] = soname
+                result["deps"] = deps
+                result["runpath"] = ":".join(runpaths)
+                result["has_relr_dynamic"] = bool(relr_dyn_tags)
+                result["relr_dynamic_tags"] = relr_dyn_tags
+
+    strong_forbidden: set[str] = set()
+    weak_optional: set[str] = set()
+    for sym_off, sym_sz, str_idx, sh_entsize in dynsym_secs:
+        if str_idx < 0 or str_idx >= len(sections):
+            continue
+        _, str_off, str_sz, _, _ = sections[str_idx]
+        if str_off + str_sz > len(data):
+            continue
+        strtab = data[str_off : str_off + str_sz]
+        default_ent = 24 if is64 else 16
+        step = sh_entsize if sh_entsize >= default_ent else default_ent
+        end_off = min(len(data), sym_off + sym_sz)
+        for pos in range(sym_off, end_off - step + 1, step):
+            if is64:
+                st_name, st_info, _, st_shndx, _, _ = struct.unpack_from(f"{endian}IBBHQQ", data, pos)
+            else:
+                st_name, _, _, st_info, _, st_shndx = struct.unpack_from(f"{endian}IIIBBH", data, pos)
+            if st_shndx != 0:  # not SHN_UNDEF
+                continue
+            sym_name = read_str(strtab, st_name)
+            if not sym_name or not _is_post_api26_forbidden_symbol(sym_name):
+                continue
+            st_bind = (st_info >> 4) & 0xF
+            base = sym_name.split("@", 1)[0]
+            if st_bind == 2 and base == "getrandom":
+                weak_optional.add(base)
+            else:
+                strong_forbidden.add(f"{sym_name} (bind={st_bind})")
+
+    result["strong_forbidden_undef"] = sorted(strong_forbidden)
+    result["weak_optional_undef"] = sorted(weak_optional)
+    return result
+
+
+def parse_elf_info(data: bytes) -> tuple[str, str, list[str], str]:
+    info = parse_elf_api26_details(data)
+    return (
+        str(info["arch"]),
+        str(info["soname"]),
+        list(info["deps"]),
+        str(info["runpath"]),
+    )
+
+
+def classify_cargo_license(expr: str) -> str:
+    """Classify a Cargo SPDX licence expression; fail closed on copyleft or unknown licences."""
+    cleaned = expr.strip().strip("`")
+    if not cleaned or cleaned.lower() in {"unknown", "n/a", "none", "proprietary"}:
+        return "needs-review"
+    if COPYLEFT_SPDX_RE.search(cleaned):
+        return "needs-review"
+    tokens = [
+        tok.strip()
+        for tok in re.split(r"\s+(?:OR|AND)\s+|[()/]", cleaned)
+        if tok.strip()
+    ]
+    if not tokens:
+        return "needs-review"
+    saw_mpl = False
+    for tok in tokens:
+        if tok == "MPL-2.0":
+            saw_mpl = True
+        elif tok not in ALLOWED_PERMISSIVE_RUST_LICENSES:
+            return "needs-review"
+    return "verified-mpl-2.0-isolated" if saw_mpl else "verified-permissive-rust-crate"
+
+
+def _parse_cargo_lock_packages(lock_path: Path) -> list[dict[str, str]]:
+    packages: list[dict[str, str]] = []
+    cur: dict[str, str] | None = None
+    for raw_line in lock_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line == "[[package]]":
+            if cur and cur.get("name"):
+                packages.append(cur)
+            cur = {}
+            continue
+        if line.startswith("["):
+            if cur and cur.get("name"):
+                packages.append(cur)
+            cur = None
+            continue
+        if cur is not None and "=" in line:
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip()
+            if k in ("name", "version", "source", "checksum"):
+                cur[k] = v.strip('"')
+    if cur and cur.get("name"):
+        packages.append(cur)
+    return packages
+
+
+def _parse_symphonia_report_licenses(report_path: Path) -> dict[tuple[str, str], dict[str, str]]:
+    mapping: dict[tuple[str, str], dict[str, str]] = {}
+    if not report_path.is_file():
+        return mapping
+    in_table = False
+    for raw_line in report_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if line.startswith("## Complete `Cargo.lock` Inventory"):
+            in_table = True
+            continue
+        if in_table and line.startswith("## "):
             break
-        if d_tag == 1:  # DT_NEEDED
-            s = get_str(d_val)
-            if s:
-                deps.append(s)
-        elif d_tag == 14:  # DT_SONAME
-            soname = get_str(d_val)
-        elif d_tag in (15, 29):  # DT_RPATH / DT_RUNPATH
-            s = get_str(d_val)
-            if s:
-                runpaths.append(s)
-    return arch, soname, deps, ":".join(runpaths)
+        if not in_table or not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if len(cells) < 6 or cells[0].lower() == "crate" or set(cells[0]) <= {":", "-", " "}:
+            continue
+        name = cells[0].strip("`")
+        version = cells[1].strip("`")
+        lic = cells[2].strip("`")
+        upstream = cells[3]
+        checksum_prefix = cells[5].strip("`")
+        mapping[(name, version)] = {
+            "license": lic,
+            "upstream": upstream,
+            "checksum_prefix": checksum_prefix,
+        }
+    return mapping
+
+
+def scan_rust_cargo_lock(
+    lock_path: Path,
+    report_path: Path | None = None,
+    *,
+    cargo_metadata_licenses: dict[tuple[str, str], str] | None = None,
+) -> list[dict[str, str]]:
+    """Audit every package in a Rust Cargo.lock against approved licences (fail closed)."""
+    if not lock_path.is_file():
+        return []
+    if report_path is None:
+        report_path = DEFAULT_SYMPHONIA_REPORT
+    report_map = _parse_symphonia_report_licenses(report_path) if report_path else {}
+    rows: list[dict[str, str]] = []
+    for pkg in _parse_cargo_lock_packages(lock_path):
+        name = pkg.get("name", "")
+        version = pkg.get("version", "")
+        checksum = pkg.get("checksum", "")
+        key = (name, version)
+        meta_lic = cargo_metadata_licenses.get(key, "") if cargo_metadata_licenses else ""
+        rep = report_map.get(key)
+        lic_expr = meta_lic or (rep["license"] if rep else "")
+        evidence_parts: list[str] = []
+        if lic_expr:
+            evidence_parts.append(f"license={lic_expr}")
+        else:
+            evidence_parts.append("unknown licence (not present in Cargo audit report or metadata)")
+
+        status = classify_cargo_license(lic_expr)
+        hits: list[str] = []
+        if COPYLEFT_SPDX_RE.search(lic_expr):
+            hits.append("copyleft_spdx")
+        elif status == "needs-review":
+            hits.append("unknown_or_unapproved_license")
+
+        if rep and rep["checksum_prefix"] and rep["checksum_prefix"] != "local" and checksum:
+            if not checksum.startswith(rep["checksum_prefix"]):
+                status = "needs-review"
+                hits.append("checksum_mismatch")
+                evidence_parts.append(f"checksum mismatch vs report prefix {rep['checksum_prefix']}")
+        if rep and rep["upstream"]:
+            evidence_parts.append(rep["upstream"])
+
+        rows.append({
+            "file": f"cargo://{name}@{version}",
+            "platform": "android",
+            "scope": "rust-symphonia-jni",
+            "format": "cargo-package",
+            "arch_abi": "rust-crate",
+            "size_bytes": "0",
+            "sha256": checksum,
+            "soname": name,
+            "status": status,
+            "hits": ",".join(hits),
+            "flagged_deps": name if "copyleft_spdx" in hits else "",
+            "deps": "",
+            "runpath": "",
+            "evidence": " || ".join(evidence_parts),
+        })
+    return rows
 
 
 def scan_apk_entries(apk_path: Path, rel_prefix: str) -> list[dict[str, str]]:
@@ -272,11 +528,26 @@ def scan_apk_entries(apk_path: Path, rel_prefix: str) -> list[dict[str, str]]:
     if not apk_path.is_file():
         return rows
     with zipfile.ZipFile(apk_path, "r") as zf:
+        has_mpl_2_0_notice = False
+        for zi in zf.infolist():
+            if zi.is_dir():
+                continue
+            low = zi.filename.lower()
+            if low.endswith("open_source_licenses.txt") or "license" in low or "notice" in low:
+                try:
+                    txt = zf.read(zi.filename).decode("utf-8", errors="replace")
+                except KeyError:
+                    txt = ""
+                if MPL_2_0_MARKER in txt:
+                    has_mpl_2_0_notice = True
+                    break
+
         for zi in sorted(zf.infolist(), key=lambda x: x.filename):
             if zi.is_dir():
                 continue
             name = zi.filename
             low = name.lower()
+            base_name = Path(name).name
             is_so = low.endswith(".so")
             is_dex = low.endswith(".dex")
             is_lic = "license" in low or "notice" in low or low.endswith("open_source_licenses.txt")
@@ -289,13 +560,44 @@ def scan_apk_entries(apk_path: Path, rel_prefix: str) -> list[dict[str, str]]:
                 continue
             fmt = "elf" if is_so else ("dex" if is_dex else "archive-license")
             arch, soname, deps, runpath = ("dalvik-dex", "", [], "")
+            flagged: list[str] = []
+            elf_api26_failed = False
             if is_so:
-                arch, soname, deps, runpath = parse_elf_info(data)
-                if not soname:
-                    soname = Path(name).name
+                info = parse_elf_api26_details(data)
+                arch = str(info["arch"])
+                soname = str(info["soname"]) or base_name
+                deps = list(info["deps"])
+                runpath = str(info["runpath"])
+
+                if info["has_relr_section"] or info["has_relr_dynamic"]:
+                    elf_api26_failed = True
+                    hits.append("api26_relr_present")
+                    sec_list = list(info["relr_section_types"])
+                    dyn_list = list(info["relr_dynamic_tags"])
+                    evidence.append(f"API-26 incompatible RELR detected (sections={sec_list}, dynamic={dyn_list})")
+
+                disallowed_needed = [d for d in deps if d not in ANDROID_ALLOWED_DT_NEEDED]
+                if disallowed_needed:
+                    elf_api26_failed = True
+                    hits.append("disallowed_dt_needed")
+                    flagged.extend(disallowed_needed)
+                    evidence.append(f"Disallowed DT_NEEDED for Android API 26: {disallowed_needed}")
+
+                strong_bad = list(info["strong_forbidden_undef"])
+                if strong_bad:
+                    elf_api26_failed = True
+                    hits.append("post_api26_strong_undef")
+                    evidence.append(f"Strong post-API-26 undefined Bionic symbols: {strong_bad}")
+
+                weak_ok = list(info["weak_optional_undef"])
+                if weak_ok:
+                    evidence.append(f"Allowed weak optional Bionic probe(s): {weak_ok}")
             elif is_lic:
                 arch = ""
-            flagged = [d for d in deps if is_known_copyleft_binary_name(d)]
+
+            for d in deps:
+                if is_known_copyleft_binary_name(d) and d not in flagged:
+                    flagged.append(d)
             taint_name = (is_so or is_dex) and (
                 is_known_copyleft_binary_name(low) or (bool(soname) and is_known_copyleft_binary_name(soname))
             )
@@ -303,11 +605,22 @@ def scan_apk_entries(apk_path: Path, rel_prefix: str) -> list[dict[str, str]]:
                 h for h in hits
                 if h in ("nonfree_flag", "fdk_aac_flag", "build_copyleft_flag", "lgpl_mention", "gpl_mention", "known_copyleft_name")
             ]
-            if copyleft_hits or flagged or taint_name:
+            if copyleft_hits or flagged or taint_name or elf_api26_failed:
                 status = "needs-review"
             elif is_lic and hits:
                 status = "verified-permissive-notice"
-            elif is_so and Path(name).name == "libandroidx.graphics.path.so":
+            elif is_so and base_name == "lib7zlaf_v7_jni.so":
+                status = "verified-first-party-mit-0bsd-static"
+                evidence.append("First-party C++23 7ZLAF v7 JNI decoder (MIT + static 0BSD liblzma 5.8.5)")
+            elif is_so and base_name == "libzlaf_symphonia_jni.so":
+                if has_mpl_2_0_notice:
+                    status = "verified-mpl-2.0-file-level-isolated"
+                    evidence.append("File-level isolated MPL-2.0 Symphonia 0.5.5 JNI decoder (OPEN_SOURCE_LICENSES.txt contains MPL-2.0)")
+                else:
+                    status = "needs-review"
+                    hits.append("missing_mpl_2_0_notice")
+                    evidence.append("Missing 'Mozilla Public License Version 2.0' in bundled APK licence notice")
+            elif is_so and base_name == "libandroidx.graphics.path.so":
                 status = "verified-apache-2.0-androidx"
                 evidence.append("AndroidX androidx.graphics:graphics-path native helper (Apache-2.0)")
             else:
@@ -636,8 +949,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--apk",
         type=Path,
-        default=ROOT / "android" / "dist" / "7ZLAF-Player-V0.0.0.6-a-plus.apk",
+        default=ROOT / "android" / "dist" / "7ZLAF-Player-V0.0.0.8-a.apk",
         help="Path to built Android APK artifact",
+    )
+    parser.add_argument(
+        "--cargo-lock",
+        type=Path,
+        default=DEFAULT_CARGO_LOCK,
+        help="Path to Rust Cargo.lock to audit for copyleft/unknown licences",
     )
     parser.add_argument(
         "--linux-stage",
@@ -678,6 +997,7 @@ def main(argv: list[str] | None = None) -> None:
     apk_rows_short = scan_apk_entries(apk_path, apk_path.name)
     apk_rows_rel = scan_apk_entries(apk_path, apk_rel_prefix)
     gradle_rows = scan_android_gradle()
+    cargo_rows = scan_rust_cargo_lock(args.cargo_lock) if args.cargo_lock.is_file() else []
     msi_rows = scan_windows_msi_stage(args.msi_stage)
     linux_rows = scan_linux_stage(args.linux_stage)
     stage_platform_errors = validate_windows_msi_stage_platforms(args.msi_stage)
@@ -686,14 +1006,15 @@ def main(argv: list[str] | None = None) -> None:
             print(f"ERROR: {msg}", file=sys.stderr)
         raise SystemExit(1)
 
-    all_native_rows = gradle_rows + apk_rows_rel + msi_rows + linux_rows
+    all_native_rows = gradle_rows + cargo_rows + apk_rows_rel + msi_rows + linux_rows
     write_csv(args.out_dir / "apk_audit.csv", AUDIT_COLUMNS, apk_rows_short)
-    write_csv(args.out_dir / "android_audit.csv", AUDIT_COLUMNS, gradle_rows + apk_rows_rel)
+    write_csv(args.out_dir / "android_audit.csv", AUDIT_COLUMNS, gradle_rows + cargo_rows + apk_rows_rel)
     write_csv(args.out_dir / "native_lib_audit.csv", AUDIT_COLUMNS, all_native_rows)
 
     print(
         f"Audit complete: apk_audit={len(apk_rows_short)} rows, "
-        f"android_audit={len(gradle_rows) + len(apk_rows_rel)} rows, "
+        f"android_audit={len(gradle_rows) + len(cargo_rows) + len(apk_rows_rel)} rows, "
+        f"cargo_audit={len(cargo_rows)} rows, "
         f"native_lib_audit={len(all_native_rows)} rows."
     )
     needs_review = [r["file"] for r in all_native_rows if r["status"] == "needs-review"]

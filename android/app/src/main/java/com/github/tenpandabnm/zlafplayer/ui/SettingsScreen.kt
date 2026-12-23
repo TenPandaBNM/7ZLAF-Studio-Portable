@@ -102,10 +102,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.github.tenpandabnm.zlafplayer.BuildConfig
 import com.github.tenpandabnm.zlafplayer.R
+import com.github.tenpandabnm.zlafplayer.decoder.InprocMediaCodecProber
+import com.github.tenpandabnm.zlafplayer.decoder.SymphoniaJniBridge
 import com.github.tenpandabnm.zlafplayer.player.EqBands
 import com.github.tenpandabnm.zlafplayer.player.EqPreset
 import com.github.tenpandabnm.zlafplayer.player.ReplayGainMode
 import com.github.tenpandabnm.zlafplayer.player.StudioDiagnosticsLog
+import com.github.tenpandabnm.zlafplayer.prefs.PlayerPreferences
+import com.github.tenpandabnm.zlafplayer.prefs.StandardDecoderPreference
 import com.github.tenpandabnm.zlafplayer.queue.LoopMode
 
 internal enum class SettingsPage {
@@ -1153,40 +1157,46 @@ fun SettingsScreen(
                 Spacer(Modifier.height(20.dp))
             }
 
-            SettingsPage.LICENSES -> Column(
-                Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                Spacer(Modifier.height(4.dp))
-                Surface(
-                    shape = singleCardShape,
-                    color = cardColor,
-                    border = cardBorder,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        AboutLicenses.readFullText(context),
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(18.dp),
-                    )
-                }
-                Spacer(Modifier.height(20.dp))
-            }
+            SettingsPage.LICENSES -> OpenSourceLicencesContent(
+                cardColor = cardColor,
+                cardBorder = cardBorder,
+                singleCardShape = singleCardShape,
+                pillShape = pillShape,
+            )
 
             SettingsPage.DEVELOPER -> {
+                val playerPrefs = remember(context) { PlayerPreferences(context) }
+                var selectedDecoderPref by remember(playerPrefs) {
+                    mutableStateOf(playerPrefs.standardDecoderPreference)
+                }
                 var diagTick by remember { mutableIntStateOf(StudioDiagnosticsLog.revision()) }
+                val activeDecoderBackend = remember(diagTick, playerPrefs) {
+                    playerPrefs.lastActiveDecoderBackend
+                }
+                val inprocAvailable = remember(diagTick) {
+                    InprocMediaCodecProber.availableInprocDecoders()
+                }
                 val logText = remember(diagTick, verboseDiagnostics) {
                     StudioDiagnosticsLog.snapshotText().ifBlank { "No diagnostics recorded yet." }
                 }
-                val hwReport = remember(diagTick, dspBypassEnabled, verifyV6ChunkCrcs, uiScalePercent, oledBlackEnabled) {
-                    StudioDiagnosticsLog.buildHardwareInventoryReport(
-                        dspBypass = dspBypassEnabled,
-                        verifyV6Crc = verifyV6ChunkCrcs,
-                        uiScalePercent = uiScalePercent,
-                        oledBlack = oledBlackEnabled,
-                    )
+                val hwReport = remember(diagTick, dspBypassEnabled, verifyV6ChunkCrcs, uiScalePercent, oledBlackEnabled, selectedDecoderPref, activeDecoderBackend) {
+                    buildString {
+                        append(
+                            StudioDiagnosticsLog.buildHardwareInventoryReport(
+                                dspBypass = dspBypassEnabled,
+                                verifyV6Crc = verifyV6ChunkCrcs,
+                                uiScalePercent = uiScalePercent,
+                                oledBlack = oledBlackEnabled,
+                            ),
+                        )
+                        appendLine()
+                        append(
+                            "Standard decoder: pref=${selectedDecoderPref.label} | " +
+                                "active=${activeDecoderBackend ?: "none yet"} | " +
+                                "inproc=${inprocAvailable.size} | " +
+                                "symphoniaLoaded=${SymphoniaJniBridge.isLoaded()}",
+                        )
+                    }
                 }
                 fun copyToClipboard(label: String, text: String) {
                     val cb = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
@@ -1292,7 +1302,7 @@ fun SettingsScreen(
                     SectionLabel("Audio & container pipeline")
                     GroupContainer(metrics = metrics, border = cardBorder) {
                         SegmentedSwitchTile(
-                            shape = metrics.groupItemShape(0, 2),
+                            shape = metrics.groupItemShape(0, 3),
                             containerColor = cardColor,
                             border = segmentedRowBorder,
                             icon = Icons.Outlined.Equalizer,
@@ -1303,7 +1313,7 @@ fun SettingsScreen(
                         )
                         if (!metrics.useSegmentedGroups) GroupDivider()
                         SegmentedSwitchTile(
-                            shape = metrics.groupItemShape(1, 2),
+                            shape = metrics.groupItemShape(1, 3),
                             containerColor = cardColor,
                             border = segmentedRowBorder,
                             icon = Icons.Outlined.VerifiedUser,
@@ -1312,6 +1322,81 @@ fun SettingsScreen(
                             checked = verifyV6ChunkCrcs,
                             onCheckedChange = onVerifyV6ChunkCrcsChange,
                         )
+                        if (!metrics.useSegmentedGroups) GroupDivider()
+                        Surface(
+                            shape = metrics.groupItemShape(2, 3),
+                            color = cardColor,
+                            border = segmentedRowBorder,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    "Standard-format decoder backend",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    "Choose how non-.7ZLAF audio (FLAC, MP3, AAC, M4A, Ogg, WAV, AIFF) is decoded. Takes effect on the next track load.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    StandardDecoderPreference.entries.forEach { option ->
+                                        SettingsFilterChip(
+                                            selected = selectedDecoderPref == option,
+                                            resolvedIsDark = resolvedIsDark,
+                                            onClick = {
+                                                selectedDecoderPref = option
+                                                playerPrefs.standardDecoderPreference = option
+                                                diagTick++
+                                            },
+                                            label = option.label,
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                )
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "Active decoder telemetry",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            "Backend: ${activeDecoderBackend ?: "No standard-format track decoded yet."}",
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                            ),
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Text(
+                                            "OS in-proc codecs: ${if (inprocAvailable.isEmpty()) "none" else inprocAvailable.values.joinToString(", ")} • Symphonia loaded: ${if (SymphoniaJniBridge.isLoaded()) "yes" else "no"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    IconButton(onClick = { diagTick++ }) {
+                                        Icon(
+                                            Icons.Outlined.Refresh,
+                                            contentDescription = "Refresh decoder telemetry",
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     SectionLabel("Diagnostics & hardware inventory")
@@ -1415,6 +1500,8 @@ fun SettingsScreen(
                             subtitle = "Restore default blur, visualiser colours, UI scale, DSP bypass, CRC, and logging",
                             onClick = {
                                 onResetExperimentalControls()
+                                selectedDecoderPref = StandardDecoderPreference.AUTO
+                                playerPrefs.standardDecoderPreference = StandardDecoderPreference.AUTO
                                 diagTick++
                             },
                         )
@@ -1428,6 +1515,8 @@ fun SettingsScreen(
                             subtitle = "Reset experimental controls, turn off OLED Black mode, and lock this menu",
                             onClick = {
                                 onResetExperimentalControls()
+                                selectedDecoderPref = StandardDecoderPreference.AUTO
+                                playerPrefs.standardDecoderPreference = StandardDecoderPreference.AUTO
                                 onOledBlackChange(false)
                                 onDeveloperOptionsUnlockedChange(false)
                                 page = SettingsPage.ROOT

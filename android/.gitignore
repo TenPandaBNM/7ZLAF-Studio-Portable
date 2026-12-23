@@ -1,0 +1,5 @@
+# Native CMake/NDK & generated Rust JNI outputs
+.cxx/
+app/.cxx/
+app/build/generated/symphoniaJniLibs/
+rust/zlaf_symphonia_jni/target/

@@ -1,16 +1,22 @@
 7ZLAF Player for Android — Project Licence & Third-Party Open Source Notices
 ============================================================================
+Version: Android Player 0.0.0.8-a (versionCode 10) / 7ZLAF Studio 0.0.6.2-b5
 
 First-Party Project Licence (MIT) & Caveats
 -------------------------------------------
-7ZLAF Player's first-party Kotlin/Compose source code and original vector
-artwork are licensed under the MIT License below.
+7ZLAF Player's first-party Kotlin/Compose source code, Native V7 Codec
+(lib7zlaf_v7_jni.so, C++23), and original vector artwork are licensed under the
+MIT License below.
 
 Caveat: This MIT License applies only to first-party files. Bundled third-party
-runtime dependencies remain governed by their respective Zero-Clause BSD (0BSD)
-and Apache License 2.0 licences below; Android framework media components
-(MediaExtractor, MediaCodec, AudioTrack) remain governed by Android platform
-terms; and user audio files, embedded cover art, or online metadata retain
+runtime dependencies remain governed by their respective licences below:
+Zero-Clause BSD (0BSD) for Tukaani liblzma 5.8.5 and XZ for Java 1.12,
+Mozilla Public License Version 2.0 (MPL-2.0) for the file-level isolated
+libzlaf_symphonia_jni.so engine and Symphonia 0.5.5 crates, Apache License 2.0
+for AndroidX / Jetpack Compose / Media3 / Kotlin, and permissive notices for
+transitive Rust crates. Android framework media components (MediaExtractor,
+MediaCodec, AudioTrack, c2.android.inproc.*) remain governed by Android platform
+terms. User audio files, embedded cover art, and optional online metadata retain
 their own rights and are not licensed by 7ZLAF Player.
 
 MIT License
@@ -36,9 +42,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------
-1. XZ for Java (org.tukaani:xz:1.12)
+1. Tukaani liblzma 5.8.5 (static) & XZ for Java (org.tukaani:xz:1.12)
 License: 0BSD (Zero-Clause BSD) / Public Domain
-Upstream: https://tukaani.org/xz/java.html
+Upstream:
+  - liblzma 5.8.5: https://tukaani.org/xz/
+  - XZ for Java 1.12: https://tukaani.org/xz/java.html
+
+Note: liblzma 5.8.5 is statically compiled into lib7zlaf_v7_jni.so for native
+7ZLAF v7 chunked (Cov-LPC-36) LZMA2 decoding. XZ for Java 1.12 is bundled for
+JVM/Kotlin 7ZLAF v1–v6 and 7ZART v1–v3 LZMA2 decoding.
 
 Copyright (C) Lasse Collin and contributors.
 
@@ -61,6 +73,7 @@ Components:
   - androidx.compose.ui:ui / ui-tooling-preview
   - androidx.compose.material3:material3
   - androidx.compose.material:material-icons-extended
+  - androidx.graphics:graphics-path (libandroidx.graphics.path.so)
   - androidx.lifecycle:lifecycle-runtime-compose / lifecycle-viewmodel-compose
   - androidx.media3:media3-common / media3-session
   - org.jetbrains.kotlin:kotlin-stdlib
@@ -80,6 +93,142 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+
+------------------------------------------------------------------------
+3. Symphonia 0.5.5 & zlaf_symphonia_jni (libzlaf_symphonia_jni.so)
+License: Mozilla Public License Version 2.0 (MPL-2.0)
+Isolation: File-level isolated dynamic shared library (cdylib) loaded via
+           System.loadLibrary("zlaf_symphonia_jni") across the JNI ABI
+           boundary (SymphoniaJniBridge.kt remains MIT with zero MPL-2.0 code).
+
+Pinned Upstream Version:
+  - Crate: symphonia = "=0.5.5"
+  - Upstream Repository: https://github.com/pdeljanov/Symphonia
+  - Pinned Tag: v0.5.5
+  - Pinned Commit: 6d533f26150953a882a6a111ebd13f0abf7129d5
+  - Pure-Rust Features (default-features = false):
+      flac, mp3, aac, isomp4, ogg, vorbis, pcm, wav, alac, aiff
+
+Copyright Notices (MPL-2.0 Covered Software):
+  - zlaf_symphonia_jni: Copyright (c) 2026 TenPandaBNM, AceHercules1196 and 7ZLAF Studio contributors
+  - symphonia, symphonia-bundle-flac, symphonia-bundle-mp3,
+    symphonia-codec-alac, symphonia-codec-pcm, symphonia-codec-vorbis,
+    symphonia-core, symphonia-format-isomp4, symphonia-format-ogg,
+    symphonia-metadata, symphonia-utils-xiph:
+    Copyright (c) Philip Deljanov <philip.deljanov@gmail.com>
+  - symphonia-codec-aac:
+    Copyright (c) Philip Deljanov; Kostya Shishkov
+  - symphonia-format-riff:
+    Copyright (c) Philip Deljanov; dedobbin
+
+Source Code Retrieval Instructions (MPL-2.0 §§3.1–3.2):
+  In compliance with Sections 3.1 and 3.2 of the Mozilla Public License
+  Version 2.0, the complete Source Code Form of all MPL-2.0 Covered Software
+  included in libzlaf_symphonia_jni.so is available at no charge beyond the
+  cost of distribution:
+  1. Wrapper crate source (android/rust/zlaf_symphonia_jni/ including
+     Cargo.toml, Cargo.lock, src/lib.rs, build_android.py, and LICENSE-MPL-2.0):
+     Repository: https://github.com/TenPandaBNM/7ZLAF-Studio-Portable
+     Tag: v0.0.6.2-b5
+     Path: https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/tree/v0.0.6.2-b5/android/rust/zlaf_symphonia_jni
+  2. Upstream Symphonia 0.5.5 source code (unmodified):
+     Repository: https://github.com/pdeljanov/Symphonia
+     Tag: v0.5.5
+     Commit: 6d533f26150953a882a6a111ebd13f0abf7129d5
+  All MPL-2.0 files carry SPDX headers and remain governed solely by MPL-2.0;
+  the MIT licence of 7ZLAF Player does not limit or alter recipient rights in
+  the MPL-2.0 Source Code Form.
+
+------------------------------------------------------------------------
+4. Transitive Cargo Crates (android/rust/zlaf_symphonia_jni/Cargo.lock)
+Audit Status: 56 packages total — 1 local MPL-2.0 + 13 Symphonia MPL-2.0 +
+              42 permissive crates (0 GPL, 0 LGPL, 0 AGPL).
+Full Audit Report: docs/audits/symphonia_dependency_report.md
+
+| Crate | Version | Licence | Upstream Repository | Copyright / Authors | `Cargo.lock` Checksum (prefix) | Obligations |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `arrayvec` | `0.7.9` | `MIT OR Apache-2.0` | https://github.com/bluss/arrayvec | Copyright (c) Ulrik Sverdrup "bluss" 2015-2023 | `47a64a0fd06e` | Retain MIT/Apache-2.0 notice |
+| `bitflags` | `1.3.2` | `MIT/Apache-2.0` | https://github.com/bitflags/bitflags | Copyright (c) 2014 The Rust Project Developers | `bef38d45163c` | Retain MIT/Apache-2.0 notice |
+| `bytemuck` | `1.25.2` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/Lokathor/bytemuck | Copyright (c) 2019 Daniel "Lokathor" Gee | `95832e849adf` | Retain Zlib/Apache-2.0/MIT notice |
+| `bytes` | `1.12.2` | `MIT` | https://github.com/tokio-rs/bytes | Copyright (c) 2018 Carl Lerche | `776dfebd015e` | Retain MIT notice |
+| `cesu8` | `1.1.0` | `Apache-2.0/MIT` | https://github.com/emk/cesu8-rs | Eric Kidd <git@randomhacks.net> | `6d43a04d8753` | Retain Apache-2.0/MIT notice |
+| `cfg-if` | `1.0.5` | `MIT OR Apache-2.0` | https://github.com/rust-lang/cfg-if | Copyright (c) 2014 Alex Crichton | `4e7648175b45` | Retain MIT/Apache-2.0 notice |
+| `combine` | `4.6.10` | `MIT` | https://github.com/Marwes/combine | Copyright (c) 2015 Markus Westerlind | `4975c25ba6a0` | Retain MIT notice |
+| `core_detect` | `1.0.0` | `MIT/Apache-2.0` | https://github.com/thomcc/core_detect | Copyright (c) 2017-2020 The Rust Project Developers | `7f8f80099a98` | Retain MIT/Apache-2.0 notice |
+| `encoding_rs` | `0.8.44` | `(Apache-2.0 OR MIT) AND BSD-3-Clause` | https://github.com/hsivonen/encoding_rs | Copyright Mozilla Foundation | `89253175e704` | Retain Apache-2.0/MIT and BSD-3-Clause notice |
+| `extended` | `0.1.0` | `MIT` | https://github.com/depp/extended-rs | Copyright 2022 Dietrich Epp | `af9673d8203f` | Retain MIT notice |
+| `jni` | `0.21.1` | `MIT/Apache-2.0` | https://github.com/jni-rs/jni-rs | Copyright (c) 2016 Prevoty, Inc. and jni-rs contributors | `1a87aa2bb7d2` | Retain MIT/Apache-2.0 notice |
+| `jni-sys` | `0.3.1` | `MIT OR Apache-2.0` | https://github.com/jni-rs/jni-sys | Copyright (c) 2015 The rust-jni-sys Developers | `41a652e1f9b6` | Retain MIT/Apache-2.0 notice |
+| `jni-sys` | `0.4.1` | `MIT OR Apache-2.0` | https://github.com/jni-rs/jni-sys | Copyright (c) 2015 The rust-jni-sys Developers | `c6377a88cb39` | Retain MIT/Apache-2.0 notice |
+| `jni-sys-macros` | `0.4.1` | `MIT OR Apache-2.0` | https://github.com/jni-rs/jni-sys | Robert Bragg <robert@sixbynine.org> | `38c0b942f458` | Build-time proc-macro; retain MIT/Apache-2.0 notice |
+| `lazy_static` | `1.5.1` | `MIT OR Apache-2.0` | https://github.com/rust-lang-nursery/lazy-static.rs | Marvin Löbel <loebel.marvin@gmail.com> | `20870f649af7` | Retain MIT/Apache-2.0 notice |
+| `libc` | `0.2.192` | `MIT OR Apache-2.0` | https://github.com/rust-lang/libc | Copyright (c) The Rust Project Developers | `8cccbe505377` | Unix/Android target only; retain MIT/Apache-2.0 notice |
+| `log` | `0.4.35` | `MIT OR Apache-2.0` | https://github.com/rust-lang/log | Copyright (c) 2014 The Rust Project Developers | `5d15f86d12da` | Retain MIT/Apache-2.0 notice |
+| `memchr` | `2.8.4` | `Unlicense OR MIT` | https://github.com/BurntSushi/memchr | Copyright (c) 2015 Andrew Gallant | `4566d79b1fa1` | Public domain / MIT notice |
+| `multiversion_no_op` | `1.0.0` | `Apache-2.0 OR MIT` | https://github.com/hsivonen/multiversion_no_op | Copyright Mozilla Foundation | `743fb55ba31b` | Retain Apache-2.0/MIT notice |
+| `proc-macro2` | `1.0.107` | `MIT OR Apache-2.0` | https://github.com/dtolnay/proc-macro2 | David Tolnay; Alex Crichton | `985e7ec9bb74` | Build-time proc-macro; retain MIT/Apache-2.0 notice |
+| `quote` | `1.0.47` | `MIT OR Apache-2.0` | https://github.com/dtolnay/quote | David Tolnay | `1fbf4db142a4` | Build-time proc-macro; retain MIT/Apache-2.0 notice |
+| `rustversion` | `1.0.23` | `MIT OR Apache-2.0` | https://github.com/dtolnay/rustversion | David Tolnay | `cf54715a573b` | Build-time proc-macro; retain MIT/Apache-2.0 notice |
+| `same-file` | `1.0.6` | `Unlicense/MIT` | https://github.com/BurntSushi/same-file | Copyright (c) 2017 Andrew Gallant | `93fc1dc3aaa9` | Build-time/host transitive; Unlicense/MIT |
+| `scopeguard` | `1.2.0` | `MIT OR Apache-2.0` | https://github.com/bluss/scopeguard | Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers | `94143f377251` | Retain MIT/Apache-2.0 notice |
+| `simdutf8` | `0.1.5` | `MIT OR Apache-2.0` | https://github.com/rusticstuff/simdutf8 | Hans Kratz <hans@appfour.com> | `e3a9fe34e3e7` | Retain MIT/Apache-2.0 notice |
+| `symphonia` | `0.5.5` | `MPL-2.0` | https://github.com/pdeljanov/Symphonia (`v0.5.5`, `6d533f26150953a882a6a111ebd13f0abf7129d5`) | Philip Deljanov <philip.deljanov@gmail.com> | `5773a4c030a1` | MPL-2.0 notice + source availability for covered files |
+| `symphonia-bundle-flac` | `0.5.5` | `MPL-2.0` | https://github.com/pdeljanov/Symphonia (`v0.5.5`, `6d533f26150953a882a6a111ebd13f0abf7129d5`) | Philip Deljanov <philip.deljanov@gmail.com> | `c91565e180ae` | MPL-2.0 notice + source availability for covered files |
+| `symphonia-bundle-mp3` | `0.5.5` | `MPL-2.0` | https://github.com/pdeljanov/Symphonia (`v0.5.5`, `6d533f26150953a882a6a111ebd13f0abf7129d5`) | Philip Deljanov <philip.deljanov@gmail.com> | `4872dd6bb56b` | MPL-2.0 notice + source availability for covered files |
+| `symphonia-codec-aac` | `0.5.5` | `MPL-2.0` | https://github.com/pdeljanov/Symphonia (`v0.5.5`, `6d533f26150953a882a6a111ebd13f0abf7129d5`) | Philip Deljanov; Kostya Shishkov | `4c263845aa86` | MPL-2.0 notice + source availability for covered files |
+| `symphonia-codec-alac` | `0.5.5` | `MPL-2.0` | https://github.com/pdeljanov/Symphonia (`v0.5.5`, `6d533f26150953a882a6a111ebd13f0abf7129d5`) | Philip Deljanov <philip.deljanov@gmail.com> | `8413fa754942` | MPL-2.0 notice + source availability for covered files |
+| `symphonia-codec-pcm` | `0.5.5` | `MPL-2.0` | https://github.com/pdeljanov/Symphonia (`v0.5.5`, `6d533f26150953a882a6a111ebd13f0abf7129d5`) | Philip Deljanov <philip.deljanov@gmail.com> | `4e89d716c015` | MPL-2.0 notice + source availability for covered files |
+| `symphonia-codec-vorbis` | `0.5.5` | `MPL-2.0` | https://github.com/pdeljanov/Symphonia (`v0.5.5`, `6d533f26150953a882a6a111ebd13f0abf7129d5`) | Philip Deljanov <philip.deljanov@gmail.com> | `f025837c309c` | MPL-2.0 notice + source availability for covered files |
+| `symphonia-core` | `0.5.5` | `MPL-2.0` | https://github.com/pdeljanov/Symphonia (`v0.5.5`, `6d533f26150953a882a6a111ebd13f0abf7129d5`) | Philip Deljanov <philip.deljanov@gmail.com> | `ea00cc4f79b7` | MPL-2.0 notice + source availability for covered files |
+| `symphonia-format-isomp4` | `0.5.5` | `MPL-2.0` | https://github.com/pdeljanov/Symphonia (`v0.5.5`, `6d533f26150953a882a6a111ebd13f0abf7129d5`) | Philip Deljanov <philip.deljanov@gmail.com> | `243739585d11` | MPL-2.0 notice + source availability for covered files |
+| `symphonia-format-ogg` | `0.5.5` | `MPL-2.0` | https://github.com/pdeljanov/Symphonia (`v0.5.5`, `6d533f26150953a882a6a111ebd13f0abf7129d5`) | Philip Deljanov <philip.deljanov@gmail.com> | `2b4955c67c1e` | MPL-2.0 notice + source availability for covered files |
+| `symphonia-format-riff` | `0.5.5` | `MPL-2.0` | https://github.com/pdeljanov/Symphonia (`v0.5.5`, `6d533f26150953a882a6a111ebd13f0abf7129d5`) | Philip Deljanov; dedobbin | `c2d7c3df0e7d` | MPL-2.0 notice + source availability for covered files |
+| `symphonia-metadata` | `0.5.5` | `MPL-2.0` | https://github.com/pdeljanov/Symphonia (`v0.5.5`, `6d533f26150953a882a6a111ebd13f0abf7129d5`) | Philip Deljanov <philip.deljanov@gmail.com> | `36306ff42b9f` | MPL-2.0 notice + source availability for covered files |
+| `symphonia-utils-xiph` | `0.5.5` | `MPL-2.0` | https://github.com/pdeljanov/Symphonia (`v0.5.5`, `6d533f26150953a882a6a111ebd13f0abf7129d5`) | Philip Deljanov <philip.deljanov@gmail.com> | `ee27c85ab799` | MPL-2.0 notice + source availability for covered files |
+| `syn` | `2.0.119` | `MIT OR Apache-2.0` | https://github.com/dtolnay/syn | David Tolnay | `872831b642d1` | Build-time proc-macro; retain MIT/Apache-2.0 notice |
+| `thiserror` | `1.0.69` | `MIT OR Apache-2.0` | https://github.com/dtolnay/thiserror | David Tolnay | `b6aaf5339b57` | Retain MIT/Apache-2.0 notice |
+| `thiserror-impl` | `1.0.69` | `MIT OR Apache-2.0` | https://github.com/dtolnay/thiserror | David Tolnay | `4fee6c4efc90` | Build-time proc-macro; retain MIT/Apache-2.0 notice |
+| `unicode-ident` | `1.0.27` | `(MIT OR Apache-2.0) AND Unicode-3.0` | https://github.com/dtolnay/unicode-ident | David Tolnay | `a2c754d6c337` | Build-time proc-macro; retain MIT/Apache-2.0/Unicode-3.0 notice |
+| `walkdir` | `2.5.1` | `Unlicense/MIT` | https://github.com/BurntSushi/walkdir | Copyright (c) 2015 Andrew Gallant | `b42e295b7452` | Build-time/host transitive; Unlicense/MIT |
+| `winapi-util` | `0.1.11` | `Unlicense OR MIT` | https://github.com/BurntSushi/winapi-util | Copyright (c) 2017 Andrew Gallant | `c2a7b1c03c87` | Windows host only; Unlicense/MIT |
+| `windows-link` | `0.2.1` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs | Copyright (c) Microsoft Corporation | `f0805222e57f` | Windows host only; retain MIT/Apache-2.0 notice |
+| `windows-sys` | `0.45.0` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs | Copyright (c) Microsoft Corporation | `75283be5efb2` | Windows host only; retain MIT/Apache-2.0 notice |
+| `windows-sys` | `0.61.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs | Copyright (c) Microsoft Corporation | `ae137229bcbd` | Windows host only; retain MIT/Apache-2.0 notice |
+| `windows-targets` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs | Copyright (c) Microsoft Corporation | `8e5180c00cd4` | Windows host only; retain MIT/Apache-2.0 notice |
+| `windows_aarch64_gnullvm` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs | Copyright (c) Microsoft Corporation | `597a5118570b` | Windows host only; retain MIT/Apache-2.0 notice |
+| `windows_aarch64_msvc` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs | Copyright (c) Microsoft Corporation | `e08e8864a60f` | Windows host only; retain MIT/Apache-2.0 notice |
+| `windows_i686_gnu` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs | Copyright (c) Microsoft Corporation | `c61d927d8da4` | Windows host only; retain MIT/Apache-2.0 notice |
+| `windows_i686_msvc` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs | Copyright (c) Microsoft Corporation | `44d840b6ec64` | Windows host only; retain MIT/Apache-2.0 notice |
+| `windows_x86_64_gnu` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs | Copyright (c) Microsoft Corporation | `8de912b8b8fe` | Windows host only; retain MIT/Apache-2.0 notice |
+| `windows_x86_64_gnullvm` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs | Copyright (c) Microsoft Corporation | `26d41b46a36d` | Windows host only; retain MIT/Apache-2.0 notice |
+| `windows_x86_64_msvc` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs | Copyright (c) Microsoft Corporation | `9aec5da33152` | Windows host only; retain MIT/Apache-2.0 notice |
+| `zlaf_symphonia_jni` | `0.1.0` | `MPL-2.0` | Local crate (`android/rust/zlaf_symphonia_jni`) | Copyright (c) 2026 TenPandaBNM, AceHercules1196 and 7ZLAF Studio contributors | `local` | Isolated MPL-2.0 JNI wrapper; verbatim `LICENSE-MPL-2.0` shipped alongside source |
+
+Permissive Notice References for Transitive Rust Crates:
+  - MIT / Apache-2.0: See full MIT and Apache-2.0 texts in this document.
+  - BSD-3-Clause (encoding_rs):
+    Copyright Mozilla Foundation. Redistribution and use in source and binary
+    forms, with or without modification, are permitted provided that the
+    following conditions are met: (1) Redistributions of source code must retain
+    the above copyright notice, this list of conditions and the following
+    disclaimer; (2) Redistributions in binary form must reproduce the above
+    copyright notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the distribution;
+    (3) Neither the name of the copyright holder nor the names of its
+    contributors may be used to endorse or promote products derived from this
+    software without specific prior written permission.
+  - Zlib (bytemuck):
+    This software is provided 'as-is', without any express or implied warranty.
+    In no event will the authors be held liable for any damages arising from the
+    use of this software. Permission is granted to anyone to use this software
+    for any purpose, including commercial applications, and to alter it and
+    redistribute it freely, subject to: (1) origin must not be misrepresented;
+    (2) altered source versions must be plainly marked; (3) this notice may not
+    be removed or altered from any source distribution.
+  - Unlicense (memchr, same-file, walkdir, winapi-util):
+    Dedicated to the public domain under the Unlicense (https://unlicense.org/).
+  - Unicode-3.0 (unicode-ident, build-time proc-macro):
+    Unicode License v3 (https://www.unicode.org/license.txt).
 
 ------------------------------------------------------------------------
 Full Text — Apache License, Version 2.0
@@ -261,3 +410,381 @@ Apache License
       of your accepting any such warranty or additional liability.
 
    END OF TERMS AND CONDITIONS
+
+------------------------------------------------------------------------
+Full Text — Mozilla Public License Version 2.0
+------------------------------------------------------------------------
+
+Mozilla Public License Version 2.0
+==================================
+
+1. Definitions
+--------------
+
+1.1. "Contributor"
+    means each individual or legal entity that creates, contributes to
+    the creation of, or owns Covered Software.
+
+1.2. "Contributor Version"
+    means the combination of the Contributions of others (if any) used
+    by a Contributor and that particular Contributor's Contribution.
+
+1.3. "Contribution"
+    means Covered Software of a particular Contributor.
+
+1.4. "Covered Software"
+    means Source Code Form to which the initial Contributor has attached
+    the notice in Exhibit A, the Executable Form of such Source Code
+    Form, and Modifications of such Source Code Form, in each case
+    including portions thereof.
+
+1.5. "Incompatible With Secondary Licenses"
+    means
+
+    (a) that the initial Contributor has attached the notice described
+        in Exhibit B to the Covered Software; or
+
+    (b) that the Covered Software was made available under the terms of
+        version 1.1 or earlier of the License, but not also under the
+        terms of a Secondary License.
+
+1.6. "Executable Form"
+    means any form of the work other than Source Code Form.
+
+1.7. "Larger Work"
+    means a work that combines Covered Software with other material, in
+    a separate file or files, that is not Covered Software.
+
+1.8. "License"
+    means this document.
+
+1.9. "Licensable"
+    means having the right to grant, to the maximum extent possible,
+    whether at the time of the initial grant or subsequently, any and
+    all of the rights conveyed by this License.
+
+1.10. "Modifications"
+    means any of the following:
+
+    (a) any file in Source Code Form that results from an addition to,
+        deletion from, or modification of the contents of Covered
+        Software; or
+
+    (b) any new file in Source Code Form that contains any Covered
+        Software.
+
+1.11. "Patent Claims" of a Contributor
+    means any patent claim(s), including without limitation, method,
+    process, and apparatus claims, in any patent Licensable by such
+    Contributor that would be infringed, but for the grant of the
+    License, by the making, using, selling, offering for sale, having
+    made, import, or transfer of either its Contributions or its
+    Contributor Version.
+
+1.12. "Secondary License"
+    means either the GNU General Public License, Version 2.0, the GNU
+    Lesser General Public License, Version 2.1, the GNU Affero General
+    Public License, Version 3.0, or any later versions of those
+    licenses.
+
+1.13. "Source Code Form"
+    means the form of the work preferred for making modifications.
+
+1.14. "You" (or "Your")
+    means an individual or a legal entity exercising rights under this
+    License. For legal entities, "You" includes any entity that
+    controls, is controlled by, or is under common control with You. For
+    purposes of this definition, "control" means (a) the power, direct
+    or indirect, to cause the direction or management of such entity,
+    whether by contract or otherwise, or (b) ownership of more than
+    fifty percent (50%) of the outstanding shares or beneficial
+    ownership of such entity.
+
+2. License Grants and Conditions
+--------------------------------
+
+2.1. Grants
+
+Each Contributor hereby grants You a world-wide, royalty-free,
+non-exclusive license:
+
+(a) under intellectual property rights (other than patent or trademark)
+    Licensable by such Contributor to use, reproduce, make available,
+    modify, display, perform, distribute, and otherwise exploit its
+    Contributions, either on an unmodified basis, with Modifications, or
+    as part of a Larger Work; and
+
+(b) under Patent Claims of such Contributor to make, use, sell, offer
+    for sale, have made, import, and otherwise transfer either its
+    Contributions or its Contributor Version.
+
+2.2. Effective Date
+
+The licenses granted in Section 2.1 with respect to any Contribution
+become effective for each Contribution on the date the Contributor first
+distributes such Contribution.
+
+2.3. Limitations on Grant Scope
+
+The licenses granted in this Section 2 are the only rights granted under
+this License. No additional rights or licenses will be implied from the
+distribution or licensing of Covered Software under this License.
+Notwithstanding Section 2.1(b) above, no patent license is granted by a
+Contributor:
+
+(a) for any code that a Contributor has removed from Covered Software;
+    or
+
+(b) for infringements caused by: (i) Your and any other third party's
+    modifications of Covered Software, or (ii) the combination of its
+    Contributions with other software (except as part of its Contributor
+    Version); or
+
+(c) under Patent Claims infringed by Covered Software in the absence of
+    its Contributions.
+
+This License does not grant any rights in the trademarks, service marks,
+or logos of any Contributor (except as may be necessary to comply with
+the notice requirements in Section 3.4).
+
+2.4. Subsequent Licenses
+
+No Contributor makes additional grants as a result of Your choice to
+distribute the Covered Software under a subsequent version of this
+License (see Section 10.2) or under the terms of a Secondary License (if
+permitted under the terms of Section 3.3).
+
+2.5. Representation
+
+Each Contributor represents that the Contributor believes its
+Contributions are its original creation(s) or it has sufficient rights
+to grant the rights to its Contributions conveyed by this License.
+
+2.6. Fair Use
+
+This License is not intended to limit any rights You have under
+applicable copyright doctrines of fair use, fair dealing, or other
+equivalents.
+
+2.7. Conditions
+
+Sections 3.1, 3.2, 3.3, and 3.4 are conditions of the licenses granted
+in Section 2.1.
+
+3. Responsibilities
+-------------------
+
+3.1. Distribution of Source Form
+
+All distribution of Covered Software in Source Code Form, including any
+Modifications that You create or to which You contribute, must be under
+the terms of this License. You must inform recipients that the Source
+Code Form of the Covered Software is governed by the terms of this
+License, and how they can obtain a copy of this License. You may not
+attempt to alter or restrict the recipients' rights in the Source Code
+Form.
+
+3.2. Distribution of Executable Form
+
+If You distribute Covered Software in Executable Form then:
+
+(a) such Covered Software must also be made available in Source Code
+    Form, as described in Section 3.1, and You must inform recipients of
+    the Executable Form how they can obtain a copy of such Source Code
+    Form by reasonable means in a timely manner, at a charge no more
+    than the cost of distribution to the recipient; and
+
+(b) You may distribute such Executable Form under the terms of this
+    License, or sublicense it under different terms, provided that the
+    license for the Executable Form does not attempt to limit or alter
+    the recipients' rights in the Source Code Form under this License.
+
+3.3. Distribution of a Larger Work
+
+You may create and distribute a Larger Work under terms of Your choice,
+provided that You also comply with the requirements of this License for
+the Covered Software. If the Larger Work is a combination of Covered
+Software with a work governed by one or more Secondary Licenses, and the
+Covered Software is not Incompatible With Secondary Licenses, this
+License permits You to additionally distribute such Covered Software
+under the terms of such Secondary License(s), so that the recipient of
+the Larger Work may, at their option, further distribute the Covered
+Software under the terms of either this License or such Secondary
+License(s).
+
+3.4. Notices
+
+You may not remove or alter the substance of any license notices
+(including copyright notices, patent notices, disclaimers of warranty,
+or limitations of liability) contained within the Source Code Form of
+the Covered Software, except that You may alter any license notices to
+the extent required to remedy known factual inaccuracies.
+
+3.5. Application of Additional Terms
+
+You may choose to offer, and to charge a fee for, warranty, support,
+indemnity or liability obligations to one or more recipients of Covered
+Software. However, You may do so only on Your own behalf, and not on
+behalf of any Contributor. You must make it absolutely clear that any
+such warranty, support, indemnity, or liability obligation is offered by
+You alone, and You hereby agree to indemnify every Contributor for any
+liability incurred by such Contributor as a result of warranty, support,
+indemnity or liability terms You offer. You may include additional
+disclaimers of warranty and limitations of liability specific to any
+jurisdiction.
+
+4. Inability to Comply Due to Statute or Regulation
+---------------------------------------------------
+
+If it is impossible for You to comply with any of the terms of this
+License with respect to some or all of the Covered Software due to
+statute, judicial order, or regulation then You must: (a) comply with
+the terms of this License to the maximum extent possible; and (b)
+describe the limitations and the code they affect. Such description must
+be placed in a text file included with all distributions of the Covered
+Software under this License. Except to the extent prohibited by statute
+or regulation, such description must be sufficiently detailed for a
+recipient of ordinary skill to be able to understand it.
+
+5. Termination
+--------------
+
+5.1. The rights granted under this License will terminate automatically
+if You fail to comply with any of its terms. However, if You become
+compliant, then the rights granted under this License from a particular
+Contributor are reinstated (a) provisionally, unless and until such
+Contributor explicitly and finally terminates Your grants, and (b) on an
+ongoing basis, if such Contributor fails to notify You of the
+non-compliance by some reasonable means prior to 60 days after You have
+come back into compliance. Moreover, Your grants from a particular
+Contributor are reinstated on an ongoing basis if such Contributor
+notifies You of the non-compliance by some reasonable means, this is the
+first time You have received notice of non-compliance with this License
+from such Contributor, and You become compliant prior to 30 days after
+Your receipt of the notice.
+
+5.2. If You initiate litigation against any entity by asserting a patent
+infringement claim (excluding declaratory judgment actions,
+counter-claims, and cross-claims) alleging that a Contributor Version
+directly or indirectly infringes any patent, then the rights granted to
+You by any and all Contributors for the Covered Software under Section
+2.1 of this License shall terminate.
+
+5.3. In the event of termination under Sections 5.1 or 5.2 above, all
+end user license agreements (excluding distributors and resellers) which
+have been validly granted by You or Your distributors under this License
+prior to termination shall survive termination.
+
+************************************************************************
+*                                                                      *
+*  6. Disclaimer of Warranty                                           *
+*  -------------------------                                           *
+*                                                                      *
+*  Covered Software is provided under this License on an "as is"       *
+*  basis, without warranty of any kind, either expressed, implied, or  *
+*  statutory, including, without limitation, warranties that the       *
+*  Covered Software is free of defects, merchantable, fit for a        *
+*  particular purpose or non-infringing. The entire risk as to the     *
+*  quality and performance of the Covered Software is with You.        *
+*  Should any Covered Software prove defective in any respect, You     *
+*  (not any Contributor) assume the cost of any necessary servicing,   *
+*  repair, or correction. This disclaimer of warranty constitutes an   *
+*  essential part of this License. No use of any Covered Software is   *
+*  authorized under this License except under this disclaimer.         *
+*                                                                      *
+************************************************************************
+
+************************************************************************
+*                                                                      *
+*  7. Limitation of Liability                                          *
+*  --------------------------                                          *
+*                                                                      *
+*  Under no circumstances and under no legal theory, whether tort      *
+*  (including negligence), contract, or otherwise, shall any           *
+*  Contributor, or anyone who distributes Covered Software as          *
+*  permitted above, be liable to You for any direct, indirect,         *
+*  special, incidental, or consequential damages of any character      *
+*  including, without limitation, damages for lost profits, loss of    *
+*  goodwill, work stoppage, computer failure or malfunction, or any    *
+*  and all other commercial damages or losses, even if such party      *
+*  shall have been informed of the possibility of such damages. This   *
+*  limitation of liability shall not apply to liability for death or   *
+*  personal injury resulting from such party's negligence to the       *
+*  extent applicable law prohibits such limitation. Some               *
+*  jurisdictions do not allow the exclusion or limitation of           *
+*  incidental or consequential damages, so this exclusion and          *
+*  limitation may not apply to You.                                    *
+*                                                                      *
+************************************************************************
+
+8. Litigation
+-------------
+
+Any litigation relating to this License may be brought only in the
+courts of a jurisdiction where the defendant maintains its principal
+place of business and such litigation shall be governed by laws of that
+jurisdiction, without reference to its conflict-of-law provisions.
+Nothing in this Section shall prevent a party's ability to bring
+cross-claims or counter-claims.
+
+9. Miscellaneous
+----------------
+
+This License represents the complete agreement concerning the subject
+matter hereof. If any provision of this License is held to be
+unenforceable, such provision shall be reformed only to the extent
+necessary to make it enforceable. Any law or regulation which provides
+that the language of a contract shall be construed against the drafter
+shall not be used to construe this License against a Contributor.
+
+10. Versions of the License
+---------------------------
+
+10.1. New Versions
+
+Mozilla Foundation is the license steward. Except as provided in Section
+10.3, no one other than the license steward has the right to modify or
+publish new versions of this License. Each version will be given a
+distinguishing version number.
+
+10.2. Effect of New Versions
+
+You may distribute the Covered Software under the terms of the version
+of the License under which You originally received the Covered Software,
+or under the terms of any subsequent version published by the license
+steward.
+
+10.3. Modified Versions
+
+If you create software not governed by this License, and you want to
+create a new license for such software, you may create and use a
+modified version of this License if you rename the license and remove
+any references to the name of the license steward (except to note that
+such modified license differs from this License).
+
+10.4. Distributing Source Code Form that is Incompatible With Secondary
+Licenses
+
+If You choose to distribute Source Code Form that is Incompatible With
+Secondary Licenses under the terms of this version of the License, the
+notice described in Exhibit B of this License must be attached.
+
+Exhibit A - Source Code Form License Notice
+-------------------------------------------
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+If it is not possible or desirable to put the notice in a particular
+file, then You may include the notice in a location (such as a LICENSE
+file in a relevant directory) where a recipient would be likely to look
+for such a notice.
+
+You may add additional accurate notices of copyright ownership.
+
+Exhibit B - "Incompatible With Secondary Licenses" Notice
+---------------------------------------------------------
+
+  This Source Code Form is "Incompatible With Secondary Licenses", as
+  defined by the Mozilla Public License, v. 2.0.

@@ -1,9 +1,12 @@
-# Project licence compatibility matrix (`0.0.6.2-b4` post-remediation)
+# Project licence compatibility matrix (`0.0.6.2-b5` / Android `0.0.0.8-a`)
 
 **Updated:** 2026-12-23. Sole default ship UI is **Slint Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT — [ADR-002](../adr/ADR-002-slint-desktop-ui.md)). Ultimate++ is retired/removed; optional Qt/`win32` dual-track remains ([ADR-001](../adr/ADR-001-desktop-ui-toolkit.md) historical). Earlier removals of GPL Mutagen, Qt6VirtualKeyboard, nonfree `ffmpeg.bin`, and Android `ffmpeg-kit-min` still apply. The active third-party dependency stack consists of:
 - **Windows Desktop (`7ZLAF-Studio.exe` & `7zlaf-cli.exe`):** Slint RF Desktop 2.0 runtime (AboutSlint + `licenses/Slint-Royalty-Free-2.0.txt`; may ship `slint*.dll`) plus `0BSD` (`liblzma`), `MIT` (`lfreist/hwinfo`), `BSD-3-Clause` (PCI IDs) — **zero LGPL/GPL runtime DLLs** on the default Slint ship path.
 - **Linux Desktop (`7zlaf-studio` & `7zlaf-cli`, `org.freedesktop.Platform//25.08` Flatpak & AppImage):** Slint RF Desktop 2.0 runtime (AboutSlint + `licenses/Slint-Royalty-Free-2.0.txt`) plus `0BSD` (`liblzma`), `MIT` (`lfreist/hwinfo`), `BSD-3-Clause` (PCI IDs) — **zero LGPL/GPL runtime libraries** on the default Slint ship path (matching Windows). Optional `-DZLAF_STUDIO_UI=qt` builds dynamically link `LGPL-3.0` Qt 6 Wayland shared libraries (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6Network`, `Qt6Svg`, `Qt6WaylandClient` & standard plugins).
-- **Android (`7ZLAF Player`):** `0BSD` (`org.tukaani:xz`) and `Apache-2.0` (AndroidX, Jetpack Compose, Media3, Kotlin).
+- **Android (`7ZLAF Player 0.0.0.8-a`, `versionCode 10`):**
+  - First-party Kotlin/Compose player & Native C++23 `7ZLAF v7` chunked (`Cov-LPC-36`) JNI decoder (`lib7zlaf_v7_jni.so`): **`MIT`** (+ static `0BSD` `liblzma 5.8.5`).
+  - Isolated standard-format audio decoder (`libzlaf_symphonia_jni.so`, `android/rust/zlaf_symphonia_jni/`): **`MPL-2.0`** file-level isolated dynamic shared library (`symphonia = "=0.5.5"`, tag `v0.5.5`, commit `6d533f26150953a882a6a111ebd13f0abf7129d5`), loaded across the JNI ABI boundary (`SymphoniaJniBridge.kt` remains `MIT` with zero MPL-2.0 code). Transitive Rust crates (56 audited packages in `Cargo.lock`): 1 local MPL-2.0 + 13 Symphonia MPL-2.0 + 42 permissive (`MIT`, `Apache-2.0`, `BSD-3-Clause`, `Zlib`, `Unlicense`, `Unicode-3.0`) — **0 GPL, 0 LGPL, 0 AGPL**.
+  - Java/Android libraries: **`0BSD`** (`org.tukaani:xz:1.12`) and **`Apache-2.0`** (AndroidX, Jetpack Compose, Media3, Kotlin, `libandroidx.graphics.path.so`).
 
 Subject to confirming first-party contributor/artwork ownership and online API terms (not legal advice):
 

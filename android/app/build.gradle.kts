@@ -7,14 +7,41 @@ android {
     namespace = "com.github.tenpandabnm.zlafplayer"
     compileSdk = 37
     compileSdkMinor = 2
+    ndkVersion = "27.3.13750724"
 
     defaultConfig {
         applicationId = "com.github.tenpandabnm.zlafplayer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.0.0.7-a+"
+        versionCode = 10
+        versionName = "0.0.0.8-a"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        externalNativeBuild {
+            cmake {
+                arguments += listOf(
+                    "-DANDROID_PLATFORM=android-26",
+                    "-DANDROID_STL=c++_static",
+                )
+            }
+        }
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDir(layout.buildDirectory.dir("generated/symphoniaJniLibs"))
+        }
     }
 
     buildTypes {
@@ -38,6 +65,53 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+}
+
+val symphoniaCrateDir = rootProject.layout.projectDirectory.dir("rust/zlaf_symphonia_jni")
+val symphoniaJniOutDir = layout.buildDirectory.dir("generated/symphoniaJniLibs")
+val skipSymphoniaBuild = providers.gradleProperty("skipSymphoniaBuild")
+    .map { it.equals("true", ignoreCase = true) }
+    .orElse(false)
+
+val buildSymphoniaJniLibs = tasks.register<org.gradle.api.tasks.Exec>("buildSymphoniaJniLibs") {
+    group = "build"
+    description = "Builds and API-26 ELF-verifies isolated MPL-2.0 libzlaf_symphonia_jni.so across 4 ABIs."
+    onlyIf { !skipSymphoniaBuild.get() }
+
+    inputs.file(symphoniaCrateDir.file("Cargo.toml"))
+    inputs.file(symphoniaCrateDir.file("Cargo.lock"))
+    inputs.file(symphoniaCrateDir.file("build_android.py"))
+    inputs.dir(symphoniaCrateDir.dir("src"))
+    outputs.dir(symphoniaJniOutDir)
+
+    val isWindows = System.getProperty("os.name").lowercase().contains("win")
+    val winPython = file("F:/Python/python.exe")
+    val pythonExe = when {
+        isWindows && winPython.isFile -> winPython.absolutePath
+        isWindows -> "python"
+        else -> "python3"
+    }
+
+    if (isWindows && file("F:/").exists()) {
+        environment("CARGO_TARGET_DIR", "F:\\zlaf-sym-tgt")
+    }
+
+    val scriptPath = symphoniaCrateDir.file("build_android.py").asFile.absolutePath
+    val outDirPath = symphoniaJniOutDir.get().asFile.absolutePath
+    commandLine(pythonExe, scriptPath, "--out-dir", outDirPath, "--verify-elf")
+
+    doFirst {
+        if (System.getenv("ANDROID_NDK_ROOT").isNullOrBlank()) {
+            val sdkNdk = android.ndkDirectory
+            if (sdkNdk.isDirectory) {
+                environment("ANDROID_NDK_ROOT", sdkNdk.absolutePath)
+            }
+        }
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(buildSymphoniaJniLibs)
 }
 
 kotlin {
