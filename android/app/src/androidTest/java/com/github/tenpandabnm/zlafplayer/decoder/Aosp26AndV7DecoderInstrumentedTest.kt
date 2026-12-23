@@ -214,6 +214,89 @@ class Aosp26AndV7DecoderInstrumentedTest {
         }
     }
 
+    @Test
+    fun nativeV7DecodesSingleAndMixedAlbumSeekAnd50xStress() {
+        assertTrue("Native V7 JNI must load", NativeV7Bridge.tryLoad())
+        val testAssets = InstrumentationRegistry.getInstrumentation().context.assets
+        val singleFile = File.createTempFile("zlaf-v7-single-", ".7zlaf", context.cacheDir)
+        val albumFile = File.createTempFile("zlaf-v7-mixed-", ".7zlaf", context.cacheDir)
+        val direct = NativeV7Bridge.acquireDirectBuffer()
+        try {
+            testAssets.open("v7_single_44k16.7zlaf").use { src ->
+                singleFile.outputStream().use { dst -> src.copyTo(dst) }
+            }
+            testAssets.open("v7_mixed_album.7zlaf").use { src ->
+                albumFile.outputStream().use { dst -> src.copyTo(dst) }
+            }
+
+            // 1. Single-track V7 decode + seek
+            val tSingle = System.nanoTime()
+            NativeV7Bridge.openFile(singleFile).use { session ->
+                assertEquals(7, session.probe.version)
+                assertEquals(44_100, session.probe.sampleRate)
+                assertEquals(2, session.probe.channels)
+                assertEquals(16, session.probe.bitDepth)
+                var framesReadTotal = 0L
+                while (true) {
+                    val f = session.readInto(direct, 2048)
+                    if (f == 0) break
+                    assertTrue("Expected positive V7 single frames, got $f", f > 0)
+                    framesReadTotal += f
+                }
+                assertEquals(8_820L, framesReadTotal)
+                assertEquals(0, session.seek(4_410L))
+                val afterSeek = session.readInto(direct, 1024)
+                assertTrue("Expected frames after V7 single seek, got $afterSeek", afterSeek > 0)
+            }
+            val singleMs = (System.nanoTime() - tSingle) / 1_000_000.0
+            Log.i(BENCH_TAG, "NativeV7 single 44.1k/16 decode+seek=${"%.2f".format(singleMs)} ms")
+
+            // 2. Heterogeneous 2-track V7 album decode + seek across format boundary
+            val tAlbum = System.nanoTime()
+            NativeV7Bridge.openFile(albumFile).use { session ->
+                assertEquals(7, session.probe.version)
+                assertTrue("Expected album flag", session.probe.isAlbum)
+                val tracks = session.getTracks()
+                assertEquals(2, tracks.size)
+                assertEquals(44_100, tracks[0].sampleRate)
+                assertEquals(16, tracks[0].bitDepth)
+                assertEquals(48_000, tracks[1].sampleRate)
+                assertEquals(24, tracks[1].bitDepth)
+
+                assertEquals(0, session.seek(tracks[0].startSample))
+                val f0 = session.readInto(direct, 1024)
+                assertTrue("Expected track 0 frames, got $f0", f0 > 0)
+                val fmt0 = session.currentFormat()
+                assertEquals(44_100, fmt0.sampleRate)
+                assertEquals(16, fmt0.bitDepth)
+
+                assertEquals(0, session.seek(tracks[1].startSample))
+                val f1 = session.readInto(direct, 1024)
+                assertTrue("Expected track 1 frames, got $f1", f1 > 0)
+                val fmt1 = session.currentFormat()
+                assertEquals(48_000, fmt1.sampleRate)
+                assertEquals(24, fmt1.bitDepth)
+            }
+            val albumMs = (System.nanoTime() - tAlbum) / 1_000_000.0
+            Log.i(BENCH_TAG, "NativeV7 mixed-album (44.1k16 + 48k24) seek+decode=${"%.2f".format(albumMs)} ms")
+
+            // 3. 50x rapid open/decode/close stress loop
+            val tStress = System.nanoTime()
+            repeat(50) {
+                NativeV7Bridge.openFile(singleFile).use { session ->
+                    val f = session.readInto(direct, 512)
+                    assertTrue("Stress iteration $it expected frames, got $f", f > 0)
+                }
+            }
+            val stressMs = (System.nanoTime() - tStress) / 1_000_000.0
+            Log.i(BENCH_TAG, "NativeV7 50x open/decode/close=${"%.2f".format(stressMs)} ms")
+        } finally {
+            NativeV7Bridge.releaseDirectBuffer(direct)
+            singleFile.delete()
+            albumFile.delete()
+        }
+    }
+
     private fun generateSinePcm16(sr: Int, ch: Int, frames: Int): ByteArray {
         val bb = ByteBuffer.allocate(frames * ch * 2).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until frames) {

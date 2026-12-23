@@ -435,6 +435,51 @@ class AuditArtifactsTests(unittest.TestCase):
             self.assertEqual(rows_missing["libzlaf_symphonia_jni.so"]["status"], "needs-review")
             self.assertIn("missing_mpl_2_0_notice", rows_missing["libzlaf_symphonia_jni.so"]["hits"])
 
+    def test_apk_api26_elf_allows_weak_memfd_create_but_rejects_strong(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = Path(tmp) / "v7.apk"
+            weak_v7 = _make_elf64_with_metadata(
+                soname="lib7zlaf_v7_jni.so",
+                dt_needed=["libc.so", "libm.so", "libdl.so", "liblog.so"],
+                undef_symbols=[("memfd_create", 2)],  # STB_WEAK optional NDK probe
+            )
+            strong_v7 = _make_elf64_with_metadata(
+                soname="libstrong_memfd.so",
+                dt_needed=["libc.so"],
+                undef_symbols=[("memfd_create", 1)],  # STB_GLOBAL must fail closed
+            )
+            with zipfile.ZipFile(apk, "w") as zf:
+                zf.writestr("lib/arm64-v8a/lib7zlaf_v7_jni.so", weak_v7)
+                zf.writestr("lib/arm64-v8a/libstrong_memfd.so", strong_v7)
+            rows = {Path(r["file"]).name: r for r in audit_artifacts.scan_apk_entries(apk, "v7.apk")}
+            self.assertEqual(rows["lib7zlaf_v7_jni.so"]["status"], "verified-first-party-mit-0bsd-static")
+            self.assertIn("memfd_create", rows["lib7zlaf_v7_jni.so"]["evidence"])
+            self.assertEqual(rows["libstrong_memfd.so"]["status"], "needs-review")
+            self.assertIn("post_api26_strong_undef", rows["libstrong_memfd.so"]["hits"])
+
+    def test_open_source_licenses_strips_verbatim_mpl2_only(self):
+        mpl_text = (REPO_ROOT / "android" / "rust" / "zlaf_symphonia_jni" / "LICENSE-MPL-2.0").read_text(
+            encoding="utf-8"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            apk_clean = Path(tmp) / "clean_mpl.apk"
+            with zipfile.ZipFile(apk_clean, "w") as zf:
+                zf.writestr("assets/OPEN_SOURCE_LICENSES.txt", f"MIT License\n\n{mpl_text}\n")
+            rows_clean = {Path(r["file"]).name: r for r in audit_artifacts.scan_apk_entries(apk_clean, "clean_mpl.apk")}
+            self.assertNotEqual(rows_clean["OPEN_SOURCE_LICENSES.txt"]["status"], "needs-review")
+            self.assertNotIn("gpl_mention", rows_clean["OPEN_SOURCE_LICENSES.txt"]["hits"])
+            self.assertNotIn("lgpl_mention", rows_clean["OPEN_SOURCE_LICENSES.txt"]["hits"])
+
+            apk_extra_gpl = Path(tmp) / "extra_gpl.apk"
+            with zipfile.ZipFile(apk_extra_gpl, "w") as zf:
+                zf.writestr(
+                    "assets/OPEN_SOURCE_LICENSES.txt",
+                    f"MIT License\n\n{mpl_text}\nSome dependency: GNU General Public License v3\n",
+                )
+            rows_bad = {Path(r["file"]).name: r for r in audit_artifacts.scan_apk_entries(apk_extra_gpl, "extra_gpl.apk")}
+            self.assertEqual(rows_bad["OPEN_SOURCE_LICENSES.txt"]["status"], "needs-review")
+            self.assertIn("gpl_mention", rows_bad["OPEN_SOURCE_LICENSES.txt"]["hits"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -361,7 +361,7 @@ def parse_elf_api26_details(data: bytes) -> dict[str, object]:
                 continue
             st_bind = (st_info >> 4) & 0xF
             base = sym_name.split("@", 1)[0]
-            if st_bind == 2 and base == "getrandom":
+            if st_bind == 2 and base in ("getrandom", "memfd_create"):
                 weak_optional.add(base)
             else:
                 strong_forbidden.add(f"{sym_name} (bind={st_bind})")
@@ -554,7 +554,15 @@ def scan_apk_entries(apk_path: Path, rel_prefix: str) -> list[dict[str, str]]:
             if not (is_so or is_dex or is_lic):
                 continue
             data = zf.read(name)
-            hits, evidence = scan_string_hits(data, low, is_binary=(is_so or is_dex))
+            scan_data = data
+            if is_lic and MPL_2_0_MARKER.encode("utf-8") in data:
+                mpl_path = ROOT / "android" / "rust" / "zlaf_symphonia_jni" / "LICENSE-MPL-2.0"
+                if mpl_path.is_file():
+                    norm_mpl = mpl_path.read_bytes().replace(b"\r\n", b"\n").strip()
+                    norm_scan = data.replace(b"\r\n", b"\n")
+                    if norm_mpl and norm_mpl in norm_scan:
+                        scan_data = norm_scan.replace(norm_mpl, b"")
+            hits, evidence = scan_string_hits(scan_data, low, is_binary=(is_so or is_dex))
             if is_dex and not hits:
                 # Match original audit behavior: only include DEX files if they contain copyleft/license string hits
                 continue

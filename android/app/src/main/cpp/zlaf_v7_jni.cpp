@@ -84,7 +84,24 @@ ZLAF_API int32_t zlaf_detect_hwi_logical_cpus(void) {
 }
 
 ZLAF_API uint32_t zlaf_crc32_ieee(const uint8_t *data, size_t len) {
-    return zlaf::v7::crc32(data, len);
+    if (!data || len == 0) return 0u;
+    static const struct Crc32Table {
+        uint32_t v[256];
+        Crc32Table() {
+            for (uint32_t i = 0; i < 256; ++i) {
+                uint32_t c = i;
+                for (int b = 0; b < 8; ++b) {
+                    c = (c & 1u) ? (0xEDB88320u ^ (c >> 1u)) : (c >> 1u);
+                }
+                v[i] = c;
+            }
+        }
+    } tbl;
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+        c = tbl.v[(c ^ data[i]) & 0xFFu] ^ (c >> 8u);
+    }
+    return c ^ 0xFFFFFFFFu;
 }
 
 ZLAF_API int zlaf_album_probe_buffer(
