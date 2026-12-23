@@ -243,7 +243,7 @@ public:
             const std::string ckey = canonical_container_key(cand_u8);
             std::string cand_album;
 
-            if (zlaf_album_is_v6_file(cand_u8.c_str()) != 0) {
+            if (is_chunked_container_file(cand_u8.c_str())) {
                 auto &ce = container_cache[ckey];
                 if (!ce.probed) {
                     ce.probed = true;
@@ -719,16 +719,17 @@ TrackMetadataInfo build_container_track_metadata(
     meta.duration_sec = (fmt.sample_rate > 0)
                             ? (static_cast<double>(frames) / static_cast<double>(fmt.sample_rate))
                             : 0.0;
-    meta.container_version = "v6";
-    meta.container_version_num = 6;
-    meta.encoder_generation = "V6";
+    const bool is_v7 = (handle.probe.version == 7);
+    meta.container_version = is_v7 ? "v7" : "v6";
+    meta.container_version_num = is_v7 ? 7u : 6u;
+    meta.encoder_generation = is_v7 ? "V7" : "V6";
     meta.encoder_backend = trim_ascii(handle.probe.encoder_profile);
     meta.encoder_mode = (handle.probe.is_album != 0 || handle.tracks.size() > 1)
                             ? ("Album (" + std::to_string(handle.tracks.size()) + " tracks)")
-                            : "Single v6";
+                            : (is_v7 ? "Single v7" : "Single v6");
     meta.mode_label = (handle.probe.is_album != 0 || handle.tracks.size() > 1)
                           ? ("Album Container (" + std::to_string(handle.tracks.size()) + " tracks)")
-                          : "V6 Container";
+                          : (is_v7 ? "V7 Container" : "V6 Container");
     meta.source_path = handle.file_path;
 
     std::string title = trim_ascii(tr.title);
@@ -791,7 +792,8 @@ TrackMetadataInfo build_container_track_metadata(
             meta.art_stored_bytes = ainfo->byte_length;
             meta.art_orig_bytes = ainfo->byte_length;
             meta.art_codec = ainfo->mime;
-            meta.art_source = "Embedded 7ZLAF v6 (" + std::string(tr.art_id) + ")";
+            meta.art_source = std::string(is_v7 ? "Embedded 7ZLAF v7 (" : "Embedded 7ZLAF v6 (") +
+                              std::string(tr.art_id) + ")";
         }
         if (include_artwork_bytes) {
             std::string mime;
@@ -799,7 +801,7 @@ TrackMetadataInfo build_container_track_metadata(
             if (!bytes.empty()) {
                 meta.art_bytes = bytes;
                 if (meta.art_codec.empty()) meta.art_codec = mime;
-                if (meta.art_source.empty()) meta.art_source = "Embedded 7ZLAF v6";
+                if (meta.art_source.empty()) meta.art_source = is_v7 ? "Embedded 7ZLAF v7" : "Embedded 7ZLAF v6";
                 if (meta.art_stored_bytes == 0) meta.art_stored_bytes = bytes.size();
                 if (meta.art_orig_bytes == 0) meta.art_orig_bytes = bytes.size();
             }
@@ -882,35 +884,49 @@ TrackMetadataInfo build_container_track_metadata(
         ));
     }
 
-    std::string codec_token = "ZCK v6";
-    if (ov_chunks > 0) {
-        if (v5_chunks == ov_chunks) {
-            codec_token = "V5 Frame";
-        } else if (v5_chunks > 0) {
-            codec_token = "ZCK v6 (Mixed)";
-        } else {
-            const int distinct_raw = (has_lpc_lms ? 1 : 0) +
-                                     (has_byte_planes ? 1 : 0) +
-                                     (has_constant ? 1 : 0);
-            const int distinct_total = distinct_raw + (has_xz_no_raw ? 1 : 0);
-            if (distinct_total > 1) {
+    const std::string enc_profile = trim_ascii(handle.probe.encoder_profile);
+    std::string codec_token;
+    if (is_v7) {
+        const char *cov_label = "Cov-LPC-36";
+        if (ascii_icontains(enc_profile, "insane")) {
+            cov_label = "Cov-LPC-64";
+        } else if (ascii_icontains(enc_profile, "aggressive")) {
+            cov_label = "Cov-LPC-48";
+        }
+        codec_token = std::string("ZCK v7 (") + cov_label + ")";
+        if (!enc_profile.empty()) {
+            codec_token += " [" + enc_profile + "]";
+        }
+    } else {
+        codec_token = "ZCK v6";
+        if (ov_chunks > 0) {
+            if (v5_chunks == ov_chunks) {
+                codec_token = "V5 Frame";
+            } else if (v5_chunks > 0) {
                 codec_token = "ZCK v6 (Mixed)";
-            } else if (has_xz_no_raw) {
-                codec_token = "ZCK v6 (LPC-LMS + LZMA2)";
-            } else if (has_lpc_lms) {
-                codec_token = has_xz ? "ZCK v6 (LPC-LMS + LZMA2)" : "ZCK v6 (LPC-LMS)";
-            } else if (has_byte_planes) {
-                codec_token = "ZCK v6 (Byte-Planes)";
-            } else if (has_constant) {
-                codec_token = "ZCK v6 (Constant)";
-            } else if (has_xz) {
-                codec_token = "ZCK v6 (LPC-LMS + LZMA2)";
+            } else {
+                const int distinct_raw = (has_lpc_lms ? 1 : 0) +
+                                         (has_byte_planes ? 1 : 0) +
+                                         (has_constant ? 1 : 0);
+                const int distinct_total = distinct_raw + (has_xz_no_raw ? 1 : 0);
+                if (distinct_total > 1) {
+                    codec_token = "ZCK v6 (Mixed)";
+                } else if (has_xz_no_raw) {
+                    codec_token = "ZCK v6 (LPC-LMS + LZMA2)";
+                } else if (has_lpc_lms) {
+                    codec_token = has_xz ? "ZCK v6 (LPC-LMS + LZMA2)" : "ZCK v6 (LPC-LMS)";
+                } else if (has_byte_planes) {
+                    codec_token = "ZCK v6 (Byte-Planes)";
+                } else if (has_constant) {
+                    codec_token = "ZCK v6 (Constant)";
+                } else if (has_xz) {
+                    codec_token = "ZCK v6 (LPC-LMS + LZMA2)";
+                }
             }
         }
-    }
-    const std::string enc_profile = trim_ascii(handle.probe.encoder_profile);
-    if (!enc_profile.empty()) {
-        codec_token += " [" + enc_profile + "]";
+        if (!enc_profile.empty()) {
+            codec_token += " [" + enc_profile + "]";
+        }
     }
     const bool is_album_mode = (handle.probe.is_album != 0 || handle.tracks.size() > 1);
     if (is_album_mode) {
@@ -918,7 +934,7 @@ TrackMetadataInfo build_container_track_metadata(
         codec_token += " \xC2\xB7 Album " + std::to_string(display_track_num) + "/" +
                        std::to_string(handle.tracks.size());
     } else {
-        codec_token += " \xC2\xB7 Single v6";
+        codec_token += is_v7 ? " \xC2\xB7 Single v7" : " \xC2\xB7 Single v6";
     }
     meta.mode_label = std::move(codec_token);
 
@@ -1324,7 +1340,7 @@ QueueItem resolve_playlist_row(
     if (!ce.probed) {
         ce.probed = true;
         const std::string ext = ascii_to_lower(path_to_u8(found_path.extension()));
-        if (zlaf_album_is_v6_file(found_u8.c_str()) != 0) {
+        if (is_chunked_container_file(found_u8.c_str())) {
             ce.is_v6 = true;
             ce.handle = load_container_handle(found_u8, &ce.error);
             ce.corrupt = (ce.handle == nullptr);
@@ -1850,6 +1866,106 @@ bool apply_shared_replaygain_and_microfade_pcm(
             const size_t idx = f * static_cast<size_t>(channels) + c;
             write_pcm_f32(pcm_inout + idx * sample_width, sample_width, f32[idx]);
         }
+    }
+    return true;
+}
+
+bool pack_album_files_with_options(
+    const std::vector<std::string> &input_paths,
+    std::string_view out_path,
+    const zlaf_album_metadata_t *album_meta,
+    const std::vector<zlaf_album_track_info_t> *track_overrides,
+    const AlbumPackOptions &options,
+    std::string *error_out,
+    zlaf_v7_encode_stats_t *v7_stats_out
+) {
+    if (error_out) error_out->clear();
+    if (v7_stats_out) std::memset(v7_stats_out, 0, sizeof(*v7_stats_out));
+    if (input_paths.empty() || out_path.empty()) {
+        if (error_out) *error_out = "No input files or output path supplied for album pack.";
+        return false;
+    }
+
+    const std::string out_u8(out_path);
+    std::vector<const char *> ptrs;
+    ptrs.reserve(input_paths.size());
+    for (const auto &p : input_paths) {
+        ptrs.push_back(p.c_str());
+    }
+    const zlaf_album_track_info_t *ovr_ptr =
+        (track_overrides && track_overrides->size() == input_paths.size())
+            ? track_overrides->data()
+            : nullptr;
+
+    char err_buf[512]{};
+    if (options.use_v7) {
+        zlaf_v7_encode_options_t v7opts{};
+        v7opts.chunk_duration_ms = static_cast<uint32_t>(normalize_v7_chunk_ms(static_cast<int>(options.v7_chunk_ms)));
+        v7opts.worker_threads = normalize_v7_decode_workers(static_cast<int>(options.worker_threads));
+        v7opts.is_album = 1;
+        v7opts.compute_replaygain = options.compute_replaygain ? 1 : 0;
+        v7opts.overwrite = options.overwrite ? 1 : 0;
+        v7opts.verify_after_encode = options.verify_after_encode ? 1 : 0;
+        v7opts.profile_name = options.profile_name.empty() ? "Fast" : options.profile_name.c_str();
+        v7opts.cancel_flag = options.cancel_flag;
+        v7opts.progress_cb = options.progress_cb;
+        v7opts.progress_user_data = options.progress_user_data;
+
+        const int rc = zlaf_v7_pack_wav_files(
+            ptrs.data(),
+            ptrs.size(),
+            out_u8.c_str(),
+            album_meta,
+            ovr_ptr,
+            &v7opts,
+            v7_stats_out,
+            err_buf,
+            sizeof(err_buf)
+        );
+        if (rc != ZLAF_OK) {
+            if (error_out) {
+                *error_out = err_buf[0] ? std::string(err_buf)
+                                        : ("7ZLAF v7 album pack failed (" + std::string(zlaf_status_message(rc)) + ").");
+            }
+            return false;
+        }
+        return true;
+    }
+
+    zlaf_album_pack_options_t popts{};
+    popts.chunk_frames = ZLAF_V6_DEFAULT_CHUNK_FRAMES;
+    popts.worker_threads = options.worker_threads;
+    popts.compression_level = options.compression_level;
+    popts.use_lms = 1;
+    popts.use_xz = 1;
+    popts.keep_htoa = 0;
+    popts.compute_replaygain = options.compute_replaygain ? 1 : 0;
+    popts.overwrite = options.overwrite ? 1 : 0;
+    popts.force_comp_flags = -1;
+    popts.force_submode = -1;
+    popts.profile_name = options.profile_name.empty() ? nullptr : options.profile_name.c_str();
+    popts.cancel_flag = options.cancel_flag;
+    popts.progress_cb = options.progress_cb;
+    popts.progress_user_data = options.progress_user_data;
+    popts.event_cb = options.event_cb;
+    popts.event_user_data = options.event_user_data;
+
+    const int rc = zlaf_album_pack_files(
+        ptrs.data(),
+        ptrs.size(),
+        out_u8.c_str(),
+        album_meta,
+        ovr_ptr,
+        &popts,
+        err_buf,
+        sizeof(err_buf)
+    );
+    if (rc != ZLAF_OK) {
+        if (error_out) {
+            *error_out = err_buf[0] ? std::string(err_buf)
+                                    : ("7ZLAF v6 album pack failed (" + std::string(zlaf_status_message(rc)) + ").");
+        }
+        return false;
     }
     return true;
 }

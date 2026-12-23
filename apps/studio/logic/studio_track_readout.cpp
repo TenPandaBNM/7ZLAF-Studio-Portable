@@ -54,6 +54,11 @@ bool parse_7zlaf_header_lengths(
         if (out_art_len) *out_art_len = read_le_u32(prefix + 36);
         return true;
     }
+    if (ver == 6 || ver == 7) {
+        if (out_tag_len) *out_tag_len = 0;
+        if (out_art_len) *out_art_len = 0;
+        return true;
+    }
     return false;
 }
 
@@ -987,7 +992,7 @@ int AudioQueue::add_files(const std::vector<std::string> &paths) {
         const std::string norm_u8 = path_to_u8((ec ? p : abs).lexically_normal());
         ec.clear();
 
-        if (zlaf_album_is_v6_file(norm_u8.c_str()) != 0) {
+        if (is_chunked_container_file(norm_u8.c_str())) {
             const std::string ckey = canonical_container_key(norm_u8);
             std::shared_ptr<const ContainerHandle> handle;
             auto it = v6_cache.find(ckey);
@@ -1273,7 +1278,7 @@ int AudioQueue::relink_unresolved_container(
     const std::string old_key = canonical_container_key(seed.file_path);
     const std::string old_raw = seed.file_path;
 
-    if (zlaf_album_is_v6_file(norm_new_u8.c_str()) != 0) {
+    if (is_chunked_container_file(norm_new_u8.c_str())) {
         auto handle = load_container_handle(norm_new_u8, error_out);
         if (!handle) {
             return 0;
@@ -1418,7 +1423,22 @@ std::string format_track_codec_line(const TrackMetadataInfo &meta, bool is_7zlaf
     const std::string eg = trim_ascii(meta.encoder_generation);
     const std::string em = trim_ascii(meta.encoder_mode);
     const std::string eb = trim_ascii(meta.encoder_backend);
-    if (!ml.empty()) {
+    const bool is_v7_meta = is_7zlaf_track &&
+                            (meta.container_version_num == 7 ||
+                             ascii_iequals(trim_ascii(meta.container_version), "v7") ||
+                             ascii_iequals(eg, "V7"));
+    if (is_v7_meta && (ml.empty() || !ascii_icontains(ml, "ZCK v7"))) {
+        const char *cov_label = "Cov-LPC-36";
+        if (ascii_icontains(eb, "insane") || ascii_icontains(em, "insane") || ascii_icontains(ml, "insane")) {
+            cov_label = "Cov-LPC-64";
+        } else if (ascii_icontains(eb, "aggressive") || ascii_icontains(em, "aggressive") || ascii_icontains(ml, "aggressive")) {
+            cov_label = "Cov-LPC-48";
+        }
+        parts.push_back(std::string("ZCK v7 (") + cov_label + ")");
+        if (!ml.empty() && !ascii_icontains(ml, "Cov-LPC")) {
+            parts.push_back(ml);
+        }
+    } else if (!ml.empty()) {
         parts.push_back(ml);
     } else if (!eg.empty() || !em.empty()) {
         std::string prov = eg;
@@ -1564,7 +1584,10 @@ void enrich_track_file_metrics(TrackMetadataInfo &info, std::string_view path) {
                 info.container_version_num = static_cast<uint32_t>(ver);
             }
         }
-        if (ascii_iequals(info.encoder_generation, "V6")) {
+        if (ascii_iequals(info.encoder_generation, "V7")) {
+            info.container_version = "v7";
+            info.container_version_num = 7;
+        } else if (ascii_iequals(info.encoder_generation, "V6")) {
             info.container_version = "v6";
         }
 
@@ -2365,7 +2388,7 @@ TrackMetadataInfo inspect_audio_tags_and_art(std::string_view path) {
     const std::string u8 = path_to_u8(ec ? fp : abs.lexically_normal());
     const bool is_7zlaf = ascii_iequals(path_to_u8(fp.extension()), ".7zlaf");
 
-    if (is_7zlaf && zlaf_album_is_v6_file(u8.c_str()) != 0) {
+    if (is_7zlaf && is_chunked_container_file(u8.c_str())) {
         if (auto handle = load_container_handle(u8)) {
             uint32_t vec_idx = 0;
             if (parsed_uri.track_number.has_value()) {
@@ -2390,7 +2413,13 @@ TrackMetadataInfo inspect_audio_tags_and_art(std::string_view path) {
             info.num_frames = probe.num_frames;
             info.container_version_num = probe.version > 0 ? static_cast<uint32_t>(probe.version) : 0;
             if (probe.version > 0) info.container_version = "v" + std::to_string(probe.version);
-            if (ascii_iequals(info.encoder_generation, "V6")) info.container_version = "v6";
+            if (probe.version == 7) {
+                info.container_version = "v7";
+                info.container_version_num = 7;
+                if (info.encoder_generation.empty()) info.encoder_generation = "V7";
+            } else if (ascii_iequals(info.encoder_generation, "V6")) {
+                info.container_version = "v6";
+            }
             if (probe.sample_width > 0) info.bits_per_sample = static_cast<uint16_t>(probe.sample_width * 8);
             if (probe.tags_json && probe.tags_json_len > 0) {
                 JsonValue doc;

@@ -3667,7 +3667,7 @@ AlbumToolsInspection inspect_album_tools_pack(std::string_view raw_input, bool r
         const std::string u8 = zlaf::studio::path_to_u8(candidates[i]);
         out.input_files.push_back(u8);
 
-        if (zlaf_album_is_v6_file(u8.c_str())) {
+        if (zlaf::studio::is_chunked_container_file(u8.c_str())) {
             auto h = zlaf::studio::load_container_handle(u8);
             if (!h || h->tracks.size() != 1) {
                 all_v6_single = false;
@@ -6319,7 +6319,7 @@ int add_files_with_sibling_policy(
         const auto first = zlaf::studio::u8_to_path(paths[0]);
         if (fs::is_regular_file(first, ec) && !ec &&
             !is_playlist_path(paths[0]) &&
-            zlaf_album_is_v6_file(paths[0].c_str()) == 0) {
+            !zlaf::studio::is_chunked_container_file(paths[0].c_str())) {
             int added = queue.add_files(paths);
             const auto parent = first.parent_path();
             if (!parent.empty()) {
@@ -6590,6 +6590,9 @@ struct EncodeSettings {
     std::string profile{"Fast"};
     bool embed_art = true;
     bool sidecar_art = false;
+    bool use_v7 = false;
+    int v7_chunk_ms = 0;
+    int v7_worker_threads = 0;
 };
 
 EncodeSettings encoder_settings_from(const zlaf::studio::SettingsStore &store, bool batch_mode = false) {
@@ -6706,6 +6709,58 @@ bool encode_one_file(
     opts.event_cb = zlaf::studio::EncoderLogBuffer::event_trampoline;
     opts.event_user_data = &log;
     opts.source_path = src.c_str();
+
+    if (settings.use_v7) {
+        if (!zlaf::studio::ascii_iends_with(src, ".wav") &&
+            !zlaf::studio::ascii_iends_with(src, ".wave")) {
+            err_out = "Experimental 7ZLAF v7 encoding currently supports uncompressed WAV input files.";
+            return false;
+        }
+        zlaf_v7_encode_options_t v7opts{};
+        v7opts.chunk_duration_ms = static_cast<uint32_t>(zlaf::studio::normalize_v7_chunk_ms(settings.v7_chunk_ms));
+        v7opts.worker_threads = zlaf::studio::normalize_v7_decode_workers(settings.v7_worker_threads);
+        v7opts.is_album = 0;
+        v7opts.compute_replaygain = 1;
+        v7opts.overwrite = 0;
+        v7opts.verify_after_encode = 1;
+        v7opts.backend = settings.backend.c_str();
+        v7opts.profile_name = settings.profile.c_str();
+        v7opts.tags_json = opts.tags_json;
+        v7opts.artwork_data = opts.artwork_data;
+        v7opts.artwork_len = opts.artwork_len;
+        v7opts.cancel_flag = &cancel.c_flag;
+        v7opts.progress_cb = progress_trampoline;
+        v7opts.progress_user_data = const_cast<void *>(static_cast<const void *>(&progress));
+
+        zlaf_v7_encode_stats_t v7stats{};
+        char v7err[512]{};
+        const int rc = zlaf_v7_encode_wav_to_file(
+            src.c_str(),
+            dst.c_str(),
+            &v7opts,
+            &v7stats,
+            v7err,
+            sizeof(v7err)
+        );
+        if (rc != ZLAF_OK) {
+            if (!cancel.is_cancelled()) {
+                err_out = v7err[0] ? std::string(v7err) : std::string(zlaf_status_message(rc));
+            }
+            return false;
+        }
+        char buf[320];
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "Encoded & SHA-256 verified 7ZLAF v7 %s (-%.1f%%, %u ms chunks, %.2fs).",
+            zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(dst).filename()).c_str(),
+            v7stats.savings_pct,
+            static_cast<unsigned>(v7stats.chunk_duration_ms),
+            v7stats.elapsed_sec
+        );
+        summary = buf;
+        return true;
+    }
 
     zlaf_encode_stats_t stats{};
     char err[512]{};
@@ -10121,7 +10176,7 @@ int run_interactive(int argc, char **argv) {
             ui->set_status_text(slint::SharedString("Metadata file not found."));
             return;
         }
-        if (zlaf_album_is_v6_file(path.c_str()) != 0) {
+        if (zlaf::studio::is_chunked_container_file(path.c_str())) {
             std::string v6_err;
             auto h = zlaf::studio::load_container_handle(path, &v6_err);
             if (h) {
@@ -10242,7 +10297,7 @@ int run_interactive(int argc, char **argv) {
                 ui->set_meta_source_path(slint::SharedString(src));
             }
         }
-        if (!src.empty() && zlaf_album_is_v6_file(src.c_str()) != 0) {
+        if (!src.empty() && zlaf::studio::is_chunked_container_file(src.c_str())) {
             open_album_meta_for_path(src);
             return;
         }
@@ -10287,14 +10342,14 @@ int run_interactive(int argc, char **argv) {
 
     ui->on_request_open_album_metadata([&]() {
         std::string path = zlaf::studio::trim_ascii(ss(ui->get_meta_source_path()));
-        if (path.empty() || zlaf_album_is_v6_file(path.c_str()) == 0) {
+        if (path.empty() || !zlaf::studio::is_chunked_container_file(path.c_str())) {
             bool cd_track = false;
             const std::string qpath = selected_audio_file(&cd_track);
-            if (!qpath.empty() && zlaf_album_is_v6_file(qpath.c_str()) != 0) {
+            if (!qpath.empty() && zlaf::studio::is_chunked_container_file(qpath.c_str())) {
                 path = qpath;
             }
         }
-        if (!path.empty() && zlaf_album_is_v6_file(path.c_str()) != 0) {
+        if (!path.empty() && zlaf::studio::is_chunked_container_file(path.c_str())) {
             open_album_meta_for_path(path);
             return;
         }
@@ -10543,13 +10598,17 @@ int run_interactive(int argc, char **argv) {
         if (!read_override_artwork(ss(ui->get_single_artwork_path()), overrides)) {
             return;
         }
-        const EncodeSettings settings = encoder_settings_from(model.store, false);
+        EncodeSettings settings = encoder_settings_from(model.store, false);
+        settings.use_v7 = ui->get_v7_encoders_enabled() && ui->get_single_use_v7_container();
+        settings.v7_chunk_ms = model.store.get_v7_chunk_ms();
+        settings.v7_worker_threads = model.store.get_v7_decode_workers();
         auto summary = std::make_shared<std::string>();
         const std::string name = zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(src).filename());
         player.encoder_log().clear();
         reset_encode_telemetry(*ui, "Encoding " + name + "...", &encode_pipe_state, EncodePipelineMode::PerFile);
         append_encode_log(*ui, zlaf::studio::format_encoder_budget_notice(settings.backend));
-        diagnostics.log("encoder", "Single encode " + src + " -> " + dst + " [" + settings.backend + "]");
+        diagnostics.log("encoder", "Single encode " + src + " -> " + dst + " [" + settings.backend +
+                                       (settings.use_v7 ? ", v7" : "") + "]");
         ui->set_encode_busy(true);
         ui->set_status_text(slint::SharedString("Encoding " + name + "..."));
         player.run_job(
@@ -10717,21 +10776,34 @@ int run_interactive(int argc, char **argv) {
                 return;
             }
             const bool autoload = model.store.get_bool("placeholders/batch_autoload_var", true);
+            const bool batch_use_v7 = ui->get_v7_encoders_enabled() && ui->get_batch_use_v7_container();
+            const int v7_chunk_ms = model.store.get_v7_chunk_ms();
+            const int v7_workers = model.store.get_v7_decode_workers();
+            const std::string v7_profile = zlaf::studio::resolve_effective_encoder_profile(
+                model.store.get_string("conversion/encoder_backend", ZLAF_BACKEND_V6_STANDARD),
+                model.store.get_string("conversion/encoder_profile", "Fast")
+            );
             auto summary = std::make_shared<std::string>();
             player.encoder_log().clear();
-            const EncodePipelineMode pack_mode = insp.fast_v6_merge
+            const EncodePipelineMode pack_mode = (!batch_use_v7 && insp.fast_v6_merge)
                                                      ? EncodePipelineMode::AlbumMergeFast
                                                      : EncodePipelineMode::AlbumPack;
-            reset_encode_telemetry(*ui, "Packing single-file 7ZLAF v6 Album...", &encode_pipe_state, pack_mode);
+            reset_encode_telemetry(
+                *ui,
+                batch_use_v7 ? "Packing single-file 7ZLAF v7 Album..." : "Packing single-file 7ZLAF v6 Album...",
+                &encode_pipe_state,
+                pack_mode
+            );
             append_encode_log(*ui, insp.headline);
             if (!insp.savings_line.empty()) append_encode_log(*ui, insp.savings_line);
             diagnostics.log("batch", "Batch album pack " + src + " -> " + album_out +
-                                         " (" + std::to_string(insp.input_files.size()) + " inputs)");
+                                         " (" + std::to_string(insp.input_files.size()) + " inputs" +
+                                         (batch_use_v7 ? ", v7)" : ")"));
             ui->set_encode_busy(true);
             ui->set_status_text(slint::SharedString("Packing single-file Album .7ZLAF..."));
             player.run_job(
                 "Encode",
-                [&player, insp, album_out, overrides, batch_embed_art, batch_sidecar_art, summary](
+                [&player, insp, album_out, overrides, batch_embed_art, batch_sidecar_art, batch_use_v7, v7_chunk_ms, v7_workers, v7_profile, summary](
                     zlaf::studio::CancellationToken &cancel,
                     const std::function<void(const std::string &)> &progress,
                     std::string &err_out
@@ -10753,7 +10825,31 @@ int run_interactive(int argc, char **argv) {
                     for (const auto &f : insp.input_files) ptrs.push_back(f.c_str());
                     char cerr[512]{};
 
-                    if (insp.fast_v6_merge) {
+                    if (batch_use_v7) {
+                        auto progress_tramp = [](const char *msg, void *ud) {
+                            auto *fn = static_cast<const std::function<void(const std::string &)> *>(ud);
+                            if (fn && msg && msg[0]) (*fn)(std::string(msg));
+                        };
+                        zlaf::studio::AlbumPackOptions pack_opts;
+                        pack_opts.use_v7 = true;
+                        pack_opts.v7_chunk_ms = static_cast<uint32_t>(v7_chunk_ms);
+                        pack_opts.worker_threads = v7_workers;
+                        pack_opts.profile_name = v7_profile;
+                        pack_opts.compute_replaygain = true;
+                        pack_opts.verify_after_encode = true;
+                        pack_opts.overwrite = false;
+                        pack_opts.cancel_flag = &cancel.c_flag;
+                        pack_opts.progress_cb = progress_tramp;
+                        pack_opts.progress_user_data = const_cast<void *>(static_cast<const void *>(&progress));
+                        std::string pack_err;
+                        if (!zlaf::studio::pack_album_files_with_options(
+                                insp.input_files, album_out, &am, nullptr, pack_opts, &pack_err)) {
+                            if (!cancel.is_cancelled()) {
+                                err_out = pack_err.empty() ? "7ZLAF v7 album pack failed." : pack_err;
+                            }
+                            return;
+                        }
+                    } else if (insp.fast_v6_merge) {
                         progress("Zero-reencode chunk concatenation (" + std::to_string(ptrs.size()) + " v6 tracks)...");
                         zlaf_encode_progress_event_t ev{};
                         ev.struct_size = sizeof(ev);
@@ -10889,7 +10985,10 @@ int run_interactive(int argc, char **argv) {
             diagnostics.log("batch", plan->error);
             return;
         }
-        const EncodeSettings settings = encoder_settings_from(model.store, true);
+        EncodeSettings settings = encoder_settings_from(model.store, true);
+        settings.use_v7 = ui->get_v7_encoders_enabled() && ui->get_batch_use_v7_container();
+        settings.v7_chunk_ms = model.store.get_v7_chunk_ms();
+        settings.v7_worker_threads = model.store.get_v7_decode_workers();
         auto summary = std::make_shared<std::string>();
         auto completed = std::make_shared<std::vector<std::string>>();
         const bool autoload = model.store.get_bool("placeholders/batch_autoload_var", true);
@@ -10898,7 +10997,8 @@ int run_interactive(int argc, char **argv) {
                                &encode_pipe_state, EncodePipelineMode::PerFile);
         append_encode_log(*ui, zlaf::studio::format_encoder_budget_notice(settings.backend));
         diagnostics.log("batch", "Batch encode " + src + " -> " + dst + ": " +
-                                     std::to_string(plan->jobs.size()) + " files [" + settings.backend + "]");
+                                     std::to_string(plan->jobs.size()) + " files [" + settings.backend +
+                                     (settings.use_v7 ? ", v7]" : "]"));
         ui->set_encode_busy(true);
         ui->set_status_text(slint::SharedString(
             "Batch converting " + std::to_string(plan->jobs.size()) + " files..."
@@ -11023,7 +11123,7 @@ int run_interactive(int argc, char **argv) {
         }
         bool cd_track = false;
         const std::string sel_path = selected_audio_file(&cd_track);
-        if (!sel_path.empty() && zlaf_album_is_v6_file(sel_path.c_str()) != 0 &&
+        if (!sel_path.empty() && zlaf::studio::is_chunked_container_file(sel_path.c_str()) &&
             zlaf::studio::trim_ascii(ss(ui->get_album_tools_unpack_input())).empty()) {
             ui->set_album_tools_unpack_input(slint::SharedString(sel_path));
         }
@@ -11108,8 +11208,15 @@ int run_interactive(int argc, char **argv) {
             const std::string year = ss(ui->get_album_tools_pack_year());
             const std::string genre = ss(ui->get_album_tools_pack_genre());
             const bool compute_rg = ui->get_album_tools_pack_rg();
+            const bool tool_use_v7 = ui->get_v7_encoders_enabled() && ui->get_album_tools_use_v7_container();
+            const int v7_chunk_ms = model.store.get_v7_chunk_ms();
+            const int v7_workers = model.store.get_v7_decode_workers();
+            const std::string v7_profile = zlaf::studio::resolve_effective_encoder_profile(
+                model.store.get_string("conversion/encoder_backend", ZLAF_BACKEND_V6_STANDARD),
+                model.store.get_string("conversion/encoder_profile", "Fast")
+            );
 
-            const EncodePipelineMode tool_mode = insp.fast_v6_merge
+            const EncodePipelineMode tool_mode = (!tool_use_v7 && insp.fast_v6_merge)
                                                      ? EncodePipelineMode::AlbumMergeFast
                                                      : EncodePipelineMode::AlbumPack;
             ui->set_album_tools_busy(true);
@@ -11117,12 +11224,13 @@ int run_interactive(int argc, char **argv) {
             ui->set_album_tools_progress(8.0f);
             ui->set_album_tools_stages(make_encode_stage_model(tool_mode, 0, false, false));
             ui->set_album_tools_status(slint::SharedString(
-                insp.fast_v6_merge ? "Running zero-reencode chunk merge..." : "Packing Album .7ZLAF..."
+                tool_use_v7 ? "Packing Album .7ZLAF v7 (Cov-LPC-36)..."
+                            : (insp.fast_v6_merge ? "Running zero-reencode chunk merge..." : "Packing Album .7ZLAF...")
             ));
             auto summary = std::make_shared<std::string>();
             player.run_job(
                 "AlbumTools",
-                [ui_ptr = ui.operator->(), safe_post, insp, out_path, title, artist, year, genre, compute_rg, tool_mode, summary](
+                [ui_ptr = ui.operator->(), safe_post, insp, out_path, title, artist, year, genre, compute_rg, tool_use_v7, v7_chunk_ms, v7_workers, v7_profile, tool_mode, summary](
                     zlaf::studio::CancellationToken &cancel,
                     const std::function<void(const std::string &)> &progress,
                     std::string &err_out
@@ -11141,7 +11249,36 @@ int run_interactive(int argc, char **argv) {
                     for (const auto &f : insp.input_files) ptrs.push_back(f.c_str());
                     char cerr[512]{};
 
-                    if (insp.fast_v6_merge) {
+                    if (tool_use_v7) {
+                        safe_post([ui_ptr, tool_mode]() {
+                            ui_ptr->set_album_tools_progress(30.0f);
+                            ui_ptr->set_album_tools_stages(make_encode_stage_model(tool_mode, 2, false, false));
+                            ui_ptr->set_album_tools_status(slint::SharedString("Encoding ZCK v7 chunks..."));
+                        });
+                        auto tramp = [](const char *msg, void *ud) {
+                            auto *fn = static_cast<const std::function<void(const std::string &)> *>(ud);
+                            if (fn && msg && msg[0]) (*fn)(std::string(msg));
+                        };
+                        zlaf::studio::AlbumPackOptions pack_opts;
+                        pack_opts.use_v7 = true;
+                        pack_opts.v7_chunk_ms = static_cast<uint32_t>(v7_chunk_ms);
+                        pack_opts.worker_threads = v7_workers;
+                        pack_opts.profile_name = v7_profile;
+                        pack_opts.compute_replaygain = compute_rg;
+                        pack_opts.verify_after_encode = true;
+                        pack_opts.overwrite = false;
+                        pack_opts.cancel_flag = &cancel.c_flag;
+                        pack_opts.progress_cb = tramp;
+                        pack_opts.progress_user_data = const_cast<void *>(static_cast<const void *>(&progress));
+                        std::string pack_err;
+                        if (!zlaf::studio::pack_album_files_with_options(
+                                insp.input_files, out_path, &am, nullptr, pack_opts, &pack_err)) {
+                            if (!cancel.is_cancelled()) {
+                                err_out = pack_err.empty() ? "7ZLAF v7 album pack failed." : pack_err;
+                            }
+                            return;
+                        }
+                    } else if (insp.fast_v6_merge) {
                         safe_post([ui_ptr, tool_mode]() {
                             ui_ptr->set_album_tools_progress(35.0f);
                             ui_ptr->set_album_tools_stages(make_encode_stage_model(tool_mode, 2, false, false));
@@ -11237,7 +11374,8 @@ int run_interactive(int argc, char **argv) {
                     }
                     *summary = "Created Album container " +
                                zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(out_path).filename()) +
-                               (insp.fast_v6_merge ? " (zero-reencode fast merge)." : ".");
+                               (tool_use_v7 ? " (7ZLAF v7 / ZCK v7)."
+                                            : (insp.fast_v6_merge ? " (zero-reencode fast merge)." : "."));
                 },
                 [&, out_path, tool_mode, summary]() {
                     ui->set_album_tools_busy(false);

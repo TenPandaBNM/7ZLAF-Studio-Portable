@@ -50,6 +50,9 @@ struct CdRipJob {
     std::string encoder_backend;
     std::string compression_profile;
     bool single_file_album = false;
+    bool use_v7 = false;
+    int v7_chunk_ms = 0;       /* 0 -> 4000 ms (valid: 0/2000/4000/8000) */
+    int v7_worker_threads = 0; /* 0 -> auto (effective cores), or 1/2/4/8 */
 };
 
 struct CdRipPlannedTrack {

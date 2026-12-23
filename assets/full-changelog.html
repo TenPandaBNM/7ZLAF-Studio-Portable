@@ -2,6 +2,13 @@
 <h1>7ZLAF Studio - Full change log</h1>
 <h2>Release candidate and Experimental Qt preview test builds</h2>
 <p>Release candidate and historical preview notes describe each build at that stage; hardware acceptance items remain noted explicitly.</p>
+<h3>0.0.6.2-b5</h3><ul>
+<li>Unified chunked 7ZLAF v7 (Cov-LPC-36) codec &amp; CLI: adds the 7ZLAF\x07 container and ZCK\x07 chunk engine with 64-byte CRC-32 header, 32-byte O(1) seek table, Cov-LPC-36/48/64 + cross-FIR + Sign-LMS predictors, chunk-bounded LZMA2, runtime AVX2/SSE4.1/scalar dispatch, mmap/POSIX FD random-access reader, parallel chunk encode/decode, and CLI --v7 / --chunk-ms / benchmark-v7 support.</li>
+<li>Studio universal V7 playback &amp; opt-in Developer Mode V7 encoders: enables 7ZLAF\x07 single-track and Album playback, gapless transitions, O(1) seeking, and ZCK v7 (Cov-LPC-36) chunk/bitrate readout unconditionally for all users (honouring developer/v7_decode_workers), while gating experimental V7 encoders behind quad-tap Developer options (developer/enabled, developer/enable_v7_encoders, developer/v7_chunk_ms, developer/v7_decode_workers) in Single-track, Batch, CD ripper, and Album Tools.</li>
+<li>Settings info popups &amp; System info layout (#72, #73, #74): restores the soft-focus artwork blur description (#72), reflows System info header and responsive action buttons (#73), and enables single-click/tap switching between SettingInfoIcon popups inside the clipped viewport with light-dismiss fallthrough (#74). (Note: PRs #69, #70, and #71 landed in 0.0.6.2-b3.)</li>
+<li>Android Symphonia crate &amp; API-26-safe decoder preference: adds the isolated MPL-2.0 Symphonia Rust/JNI crate (API 26, 4 ABIs) and an API-26-safe c2.android.inproc prober with user decoder preference for companion Android Player 0.0.0.8-a (versionCode 10, 7ZLAF-Player-V0.0.0.8-a.apk).</li>
+<li>Synchronised 0.0.6.2-b5 desktop identity: desktop application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version identity synchronise to 0.0.6.2-b5 (Windows MSI ProductVersion 0.6.23, Linux AppStream 0.0.6.2~b5, companion Android Player 0.0.0.8-a, versionCode 10, 7ZLAF-Player-V0.0.0.8-a.apk).</li>
+</ul>
 <h3>0.0.6.2-b4</h3><ul>
 <li>Touch- &amp; keyboard-accessible Settings SettingInfoIcon buttons (#69): replaces hover-only Settings helper tooltips with OrchidIcons.info buttons opening on hover, click, tap, and Enter/Space, with Escape, light-dismiss, scroll, tab, and reset close paths plus accessible-description exposure.</li>
 <li>About 7ZLAF Studio Beta 3 &#x27;&amp;&#x27; fix (#70): fixes literal &#x27;&amp;&amp;&#x27; in About 7ZLAF Studio Beta 3 history (&#x27;Windows SPTD &amp; Linux SG_IO&#x27;) while leaving Qt mnemonic escapes unchanged.</li>
@@ -149,7 +156,7 @@
 <li>Added native Wayland review packages and an AppImage, window transparency, the About dialog, and appearance fixes.</li>
 <li>These builds were experimental and did not connect the preview media controls.</li>
 </ul>
-<p>Master build source: bf593aa80ef7b57222bcd55e15789d4cdc225d3f<br>Commit date: 2026-12-23T18:22:09Z</p>
+<p>Master build source: d56c7d7e4709a3258c258b16886dc8dc546867d3<br>Commit date: 2026-12-23T18:35:26Z</p>
 <p>Release notes and benchmarks reproduced from master. These describe the production player, not features connected in the experimental Qt preview.</p>
 <h2>Windows and Linux release history</h2>
 <h3>v5.37 - Bit-Perfect S16_LE 44.1kHz Audio CD Playback Unified Into Main File Player UI</h3>

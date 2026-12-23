@@ -1844,6 +1844,220 @@ bool test_studio_diagnostics() {
     return true;
 }
 
+bool test_developer_mode_and_v7_wiring() {
+    ScopedTempDir tmp;
+
+    /* 1. Normalization helpers */
+    REQUIRE_TRUE(normalize_v7_chunk_ms(0) == 0 &&
+                     normalize_v7_chunk_ms(2000) == 2000 &&
+                     normalize_v7_chunk_ms(4000) == 4000 &&
+                     normalize_v7_chunk_ms(8000) == 8000 &&
+                     normalize_v7_chunk_ms(9999) == 0,
+                 "normalize_v7_chunk_ms mismatch");
+    REQUIRE_TRUE(normalize_v7_decode_workers(0) == 0 &&
+                     normalize_v7_decode_workers(1) == 1 &&
+                     normalize_v7_decode_workers(2) == 2 &&
+                     normalize_v7_decode_workers(4) == 4 &&
+                     normalize_v7_decode_workers(8) == 8 &&
+                     normalize_v7_decode_workers(3) == 0,
+                 "normalize_v7_decode_workers mismatch");
+
+    /* 2. Developer Mode 4-key persistence, gating & reset */
+    const auto settings_file = tmp.path / "dev_settings.json";
+    {
+        SettingsStore store(settings_file, false);
+        REQUIRE_TRUE(!store.get_developer_enabled() &&
+                         !store.get_v7_encoders_enabled() &&
+                         store.get_v7_chunk_ms() == 0 &&
+                         store.get_v7_decode_workers() == 0,
+                     "Developer Mode defaults must be disabled / auto");
+
+        /* Enabling v7 encoders while developer/enabled is false must stay gated off */
+        store.set_v7_encoders_enabled(true);
+        REQUIRE_TRUE(!store.get_v7_encoders_enabled(),
+                     "v7 encoders must remain gated off when developer/enabled is false");
+
+        store.set_developer_enabled(true);
+        store.set_v7_encoders_enabled(true);
+        store.set_v7_chunk_ms(2000);
+        store.set_v7_decode_workers(4);
+        REQUIRE_TRUE(store.save(), "Failed saving Developer Mode settings");
+    }
+    {
+        SettingsStore reloaded(settings_file, false);
+        REQUIRE_TRUE(reloaded.get_developer_enabled() &&
+                         reloaded.get_v7_encoders_enabled() &&
+                         reloaded.get_v7_chunk_ms() == 2000 &&
+                         reloaded.get_v7_decode_workers() == 4,
+                     "Developer Mode 4 keys failed to persist across reload");
+
+        /* Turning developer/enabled off must gate get_v7_encoders_enabled() off */
+        reloaded.set_developer_enabled(false);
+        REQUIRE_TRUE(!reloaded.get_v7_encoders_enabled(),
+                     "get_v7_encoders_enabled() must be false when developer/enabled is false");
+
+        reloaded.set_developer_enabled(true);
+        reloaded.set_v7_encoders_enabled(true);
+        reloaded.reset_developer_options();
+        REQUIRE_TRUE(!reloaded.get_developer_enabled() &&
+                         !reloaded.get_v7_encoders_enabled() &&
+                         reloaded.get_v7_chunk_ms() == 0 &&
+                         reloaded.get_v7_decode_workers() == 0,
+                     "reset_developer_options() did not clear all 4 keys");
+
+        reloaded.set_developer_enabled(true);
+        reloaded.set_v7_encoders_enabled(true);
+        reloaded.set_v7_chunk_ms(8000);
+        reloaded.set_v7_decode_workers(8);
+        reloaded.reset_preserving_setup_keys();
+        REQUIRE_TRUE(!reloaded.get_developer_enabled() &&
+                         !reloaded.get_v7_encoders_enabled() &&
+                         reloaded.get_v7_chunk_ms() == 0 &&
+                         reloaded.get_v7_decode_workers() == 0,
+                     "reset_preserving_setup_keys() must clear all 4 Developer Mode keys");
+    }
+
+    /* 3. Preserve mandatory V6 - ... encoder backend labels */
+    const auto &specs = encoder_backend_specs();
+    bool saw_v6_std = false;
+    bool saw_v6_potato = false;
+    for (const auto &s : specs) {
+        if (s.short_label == "V6 Standard (8T)") saw_v6_std = true;
+        if (s.short_label == "V6 Potato (1T)") saw_v6_potato = true;
+    }
+    REQUIRE_TRUE(saw_v6_std && saw_v6_potato, "Mandatory V6 encoder backend labels must stay intact");
+
+    /* 4. V7 single-track & album container encode, readout, chunk accounting & markers */
+    const auto w1 = tmp.path / "01_v7_a.wav";
+    const auto w2 = tmp.path / "02_v7_b.wav";
+    const auto b1 = make_sine_wav_bytes(44100, 11025, 440.0, 0.4);
+    const auto b2 = make_sine_wav_bytes(44100, 11025, 660.0, 0.35);
+    {
+        std::ofstream f1(w1, std::ios::binary);
+        f1.write(reinterpret_cast<const char *>(b1.data()), static_cast<std::streamsize>(b1.size()));
+        std::ofstream f2(w2, std::ios::binary);
+        f2.write(reinterpret_cast<const char *>(b2.data()), static_cast<std::streamsize>(b2.size()));
+    }
+    const std::string w1_u8 = path_to_u8(w1);
+    const std::string w2_u8 = path_to_u8(w2);
+
+    /* Single-track V7 encode + readout */
+    const auto single_v7_path = tmp.path / "single_v7.7zlaf";
+    const std::string single_v7_u8 = path_to_u8(single_v7_path);
+    zlaf_v7_encode_options_t s_opts{};
+    s_opts.chunk_duration_ms = 2000;
+    s_opts.worker_threads = 2;
+    s_opts.profile_name = "Fast";
+    s_opts.compute_replaygain = 1;
+    s_opts.verify_after_encode = 1;
+    s_opts.overwrite = 1;
+    zlaf_v7_encode_stats_t s_stats{};
+    char verr[512]{};
+    REQUIRE_TRUE(zlaf_v7_encode_wav_to_file(w1_u8.c_str(), single_v7_u8.c_str(), &s_opts, &s_stats, verr, sizeof(verr)) == ZLAF_OK,
+                 "zlaf_v7_encode_wav_to_file failed");
+    REQUIRE_TRUE(is_chunked_container_file(single_v7_u8.c_str()),
+                 "is_chunked_container_file must return true for 7ZLAF v7");
+
+    const TrackMetadataInfo single_meta = inspect_audio_tags_and_art(single_v7_u8);
+    REQUIRE_TRUE(single_meta.container_version == "v7" &&
+                     single_meta.container_version_num == 7 &&
+                     single_meta.encoder_generation == "V7" &&
+                     single_meta.compressed_audio_bytes > 0 &&
+                     single_meta.effective_kbps > 0.0 &&
+                     single_meta.mode_label.find("ZCK v7 (Cov-LPC-36)") != std::string::npos,
+                 "Single-track V7 metadata/chunk accounting mismatch");
+    const std::string codec_line = format_track_codec_line(single_meta, true);
+    REQUIRE_TRUE(codec_line.find("7ZLAF v7") != std::string::npos &&
+                     codec_line.find("ZCK v7 (Cov-LPC-36)") != std::string::npos,
+                 "format_track_codec_line must display 7ZLAF v7 · ZCK v7 (Cov-LPC-36)");
+
+    /* Multi-track V7 album pack via pack_album_files_with_options */
+    const auto album_v7_path = tmp.path / "album_v7.7zlaf";
+    const std::string album_v7_u8 = path_to_u8(album_v7_path);
+    zlaf_album_metadata_t am{};
+    std::snprintf(am.album, sizeof(am.album), "V7 Studio Album");
+    std::snprintf(am.album_artist, sizeof(am.album_artist), "TenPanda");
+    std::vector<zlaf_album_track_info_t> overrides(2);
+    overrides[0].index = 1;
+    std::snprintf(overrides[0].title, sizeof(overrides[0].title), "First Movement");
+    overrides[1].index = 2;
+    std::snprintf(overrides[1].title, sizeof(overrides[1].title), "Second Movement");
+
+    AlbumPackOptions pack_opts;
+    pack_opts.use_v7 = true;
+    pack_opts.v7_chunk_ms = 2000;
+    pack_opts.worker_threads = 2;
+    pack_opts.profile_name = "Fast";
+    pack_opts.compute_replaygain = true;
+    pack_opts.verify_after_encode = true;
+    pack_opts.overwrite = true;
+    std::string pack_err;
+    zlaf_v7_encode_stats_t a_stats{};
+    REQUIRE_TRUE(pack_album_files_with_options(
+                     {w1_u8, w2_u8}, album_v7_u8, &am, &overrides, pack_opts, &pack_err, &a_stats
+                 ),
+                 "pack_album_files_with_options(use_v7=true) failed");
+    REQUIRE_TRUE(a_stats.lossless_verified != 0 && a_stats.chunk_count > 0,
+                 "V7 album pack stats missing verification or chunk count");
+
+    const auto handle = load_container_handle(album_v7_u8);
+    REQUIRE_TRUE(handle != nullptr && handle->probe.version == 7 && handle->tracks.size() == 2 &&
+                     !handle->chunks.empty(),
+                 "load_container_handle failed on V7 album container");
+    const TrackMetadataInfo tr0_meta = build_container_track_metadata(*handle, 0, true);
+    REQUIRE_TRUE(tr0_meta.container_version == "v7" &&
+                     tr0_meta.compressed_audio_bytes > 0 &&
+                     tr0_meta.effective_kbps > 0.0 &&
+                     tr0_meta.mode_label.find("ZCK v7 (Cov-LPC-36)") != std::string::npos &&
+                     tr0_meta.mode_label.find("Album 1/2") != std::string::npos,
+                 "V7 album track 0 readout/chunk byte accounting mismatch");
+    const auto markers = build_album_markers(handle);
+    REQUIRE_TRUE(markers.size() == 2 && std::fabs(markers[0].end_norm - 0.5) < 1e-6 &&
+                     std::fabs(markers[1].end_norm - 1.0) < 1e-6,
+                 "V7 album markers mismatch");
+    const auto click = resolve_album_bar_click(handle, 0.75);
+    REQUIRE_TRUE(click.has_value() && click->track_vec_index == 1 && click->track_number == 2,
+                 "V7 album scrubber click resolution mismatch");
+
+    /* Queue expansion & reader O(1) seek work even with Developer Mode disabled */
+    SettingsStore dev_off_store(tmp.path / "dev_off.json", false);
+    REQUIRE_TRUE(!dev_off_store.get_developer_enabled(), "dev_off_store must have Developer Mode disabled");
+    AudioQueue v7_queue;
+    REQUIRE_TRUE(v7_queue.add_files({album_v7_u8}) == 2,
+                 "AudioQueue::add_files must expand V7 album container even when Developer Mode is off");
+    zlaf_v7_reader_t *vr = nullptr;
+    REQUIRE_TRUE(zlaf_v7_open_file(album_v7_u8.c_str(), dev_off_store.get_v7_decode_workers(), &vr, verr, sizeof(verr)) == ZLAF_OK && vr != nullptr,
+                 "zlaf_v7_open_file failed");
+    REQUIRE_TRUE(zlaf_v7_reader_seek(vr, 11025) == ZLAF_OK, "zlaf_v7_reader_seek failed");
+    std::vector<uint8_t> pcm_out(1024 * 4);
+    uint32_t got = 0;
+    REQUIRE_TRUE(zlaf_v7_reader_read(vr, pcm_out.data(), 1024, &got) == ZLAF_OK && got == 1024,
+                 "zlaf_v7_reader_read failed after seek");
+    zlaf_v7_close(vr);
+
+    /* CdRipJob V7 defaults + output planning compatibility */
+    CdRipJob rip_job;
+    REQUIRE_TRUE(!rip_job.use_v7 && rip_job.v7_chunk_ms == 0 && rip_job.v7_worker_threads == 0,
+                 "CdRipJob V7 options must default to opt-in false / auto");
+    rip_job.use_v7 = true;
+    rip_job.v7_chunk_ms = 4000;
+    rip_job.v7_worker_threads = 2;
+    rip_job.format = CdRipFormat::SevenZlaf;
+    rip_job.single_file_album = true;
+    rip_job.output_root = path_to_u8(tmp.path / "rip_out");
+    rip_job.album = "V7 Rip Album";
+    CdRipSelection sel;
+    sel.track.track_number = 1;
+    sel.title = "Track One";
+    rip_job.selected.push_back(sel);
+    CdRipPlan rip_plan;
+    std::string rip_err;
+    REQUIRE_TRUE(plan_cd_rip_outputs(rip_job, rip_plan, rip_err) && !rip_plan.album_zlaf_path.empty(),
+                 "plan_cd_rip_outputs failed with V7 options enabled");
+
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -1874,6 +2088,8 @@ int main() {
     std::printf("  [PASS] test_mixed_format_v6_and_audible_sync\n");
     if (!test_studio_diagnostics()) return 1;
     std::printf("  [PASS] test_studio_diagnostics\n");
+    if (!test_developer_mode_and_v7_wiring()) return 1;
+    std::printf("  [PASS] test_developer_mode_and_v7_wiring\n");
     std::printf("All zlaf_studio_logic tests passed.\n");
     return 0;
 }

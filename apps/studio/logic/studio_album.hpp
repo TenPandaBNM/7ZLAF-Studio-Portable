@@ -2,6 +2,7 @@
 
 #include "logic/studio_types.hpp"
 #include "zlaf/zlaf_album.h"
+#include "zlaf/zlaf_v7.h"
 
 #include <cstdint>
 #include <map>
@@ -53,7 +54,44 @@ private:
 /** Canonical path key (forward slashes, weakly_canonical/lexically_normal, lowercase on Windows). */
 std::string canonical_container_key(std::string_view utf8_path);
 
-/** Load and parse a 7ZLAF\x06 container into an immutable shared ContainerHandle. */
+/** True when `utf8_path` points to a chunked 7ZLAF container (`7ZLAF\x06` or `7ZLAF\x07`). */
+inline bool is_chunked_container_file(const char *utf8_path) noexcept {
+    return utf8_path != nullptr && utf8_path[0] != '\0' &&
+           (zlaf_album_is_v6_file(utf8_path) != 0 || zlaf_v7_is_file(utf8_path) != 0);
+}
+
+/** Shared options for packing a folder/list of WAV tracks into a 7ZLAF v6 or opt-in v7 Album container. */
+struct AlbumPackOptions {
+    bool use_v7 = false;
+    uint32_t v7_chunk_ms = 0;            /* 0 -> 4000 ms (valid: 0/2000/4000/8000) */
+    int32_t worker_threads = 0;          /* <= 0 -> auto (effective cores), or 1/2/4/8 */
+    int32_t compression_level = 6;       /* V6 only */
+    std::string profile_name = "Fast";   /* "Fast" | "Aggressive" | "Insane" */
+    bool compute_replaygain = true;
+    bool verify_after_encode = true;
+    bool overwrite = false;
+    volatile int *cancel_flag = nullptr;
+    zlaf_progress_cb progress_cb = nullptr;
+    void *progress_user_data = nullptr;
+    zlaf_encode_progress_event_cb event_cb = nullptr;
+    void *event_user_data = nullptr;
+};
+
+/**
+ * Pack WAV inputs into a 7ZLAF v6 or (when `options.use_v7` is true) 7ZLAF v7 Album container.
+ * Always honours `options.v7_chunk_ms` and `options.worker_threads` for V7 encodes.
+ */
+bool pack_album_files_with_options(
+    const std::vector<std::string> &input_paths,
+    std::string_view out_path,
+    const zlaf_album_metadata_t *album_meta,
+    const std::vector<zlaf_album_track_info_t> *track_overrides,
+    const AlbumPackOptions &options,
+    std::string *error_out = nullptr,
+    zlaf_v7_encode_stats_t *v7_stats_out = nullptr
+);
+
+/** Load and parse a 7ZLAF\x06 or 7ZLAF\x07 container into an immutable shared ContainerHandle. */
 std::shared_ptr<const ContainerHandle> load_container_handle(
     std::string_view utf8_path,
     std::string *error_out = nullptr,

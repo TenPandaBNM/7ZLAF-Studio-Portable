@@ -71,6 +71,25 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.6.2~b5" date="2026-12-23" type="development">
+      <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.2-b5</url>
+      <description>
+        <p>
+          0.0.6.2-b5 unified chunked 7ZLAF v7 (Cov-LPC-36) codec &amp; CLI,
+          universal V7 playback and opt-in Developer Mode V7 encoders, Settings
+          info popup fixes (#72, #73, #74), and companion Android Player
+          0.0.0.8-a (versionCode 10, 7ZLAF-Player-V0.0.0.8-a.apk): introduces
+          the 7ZLAF\x07 / ZCK\x07 codec with AVX2/SSE4.1/scalar runtime
+          dispatch, chunk-bounded LZMA2, O(1) seek table, mmap/FD random-access
+          reader, quad-tap Developer options gating experimental V7 encoders,
+          always-on V7 single-track/album playback with ZCK v7 (Cov-LPC-36)
+          readout, Symphonia Rust/JNI crate and API-26-safe c2.android.inproc
+          prober on Android, and synchronised desktop packaging identity
+          (Windows MSI ProductVersion 0.6.23, Linux AppStream 0.0.6.2~b5).
+          (Note: PRs #69, #70, and #71 landed in 0.0.6.2-b3.)
+        </p>
+      </description>
+    </release>
     <release version="0.0.6.2~b4" date="2026-12-23" type="development">
       <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.2-b4</url>
       <description>

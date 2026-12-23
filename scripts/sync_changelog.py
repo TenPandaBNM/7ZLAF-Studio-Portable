@@ -61,6 +61,13 @@ def commit_dates_equivalent(left, right):
 
 
 PREVIEW_HISTORY = (
+    ("0.0.6.2-b5", (
+        "Unified chunked 7ZLAF v7 (Cov-LPC-36) codec & CLI: adds the 7ZLAF\\x07 container and ZCK\\x07 chunk engine with 64-byte CRC-32 header, 32-byte O(1) seek table, Cov-LPC-36/48/64 + cross-FIR + Sign-LMS predictors, chunk-bounded LZMA2, runtime AVX2/SSE4.1/scalar dispatch, mmap/POSIX FD random-access reader, parallel chunk encode/decode, and CLI --v7 / --chunk-ms / benchmark-v7 support.",
+        "Studio universal V7 playback & opt-in Developer Mode V7 encoders: enables 7ZLAF\\x07 single-track and Album playback, gapless transitions, O(1) seeking, and ZCK v7 (Cov-LPC-36) chunk/bitrate readout unconditionally for all users (honouring developer/v7_decode_workers), while gating experimental V7 encoders behind quad-tap Developer options (developer/enabled, developer/enable_v7_encoders, developer/v7_chunk_ms, developer/v7_decode_workers) in Single-track, Batch, CD ripper, and Album Tools.",
+        "Settings info popups & System info layout (#72, #73, #74): restores the soft-focus artwork blur description (#72), reflows System info header and responsive action buttons (#73), and enables single-click/tap switching between SettingInfoIcon popups inside the clipped viewport with light-dismiss fallthrough (#74). (Note: PRs #69, #70, and #71 landed in 0.0.6.2-b3.)",
+        "Android Symphonia crate & API-26-safe decoder preference: adds the isolated MPL-2.0 Symphonia Rust/JNI crate (API 26, 4 ABIs) and an API-26-safe c2.android.inproc prober with user decoder preference for companion Android Player 0.0.0.8-a (versionCode 10, 7ZLAF-Player-V0.0.0.8-a.apk).",
+        "Synchronised 0.0.6.2-b5 desktop identity: desktop application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version identity synchronise to 0.0.6.2-b5 (Windows MSI ProductVersion 0.6.23, Linux AppStream 0.0.6.2~b5, companion Android Player 0.0.0.8-a, versionCode 10, 7ZLAF-Player-V0.0.0.8-a.apk).",
+    )),
     ("0.0.6.2-b4", (
         "Touch- & keyboard-accessible Settings SettingInfoIcon buttons (#69): replaces hover-only Settings helper tooltips with OrchidIcons.info buttons opening on hover, click, tap, and Enter/Space, with Escape, light-dismiss, scroll, tab, and reset close paths plus accessible-description exposure.",
         "About 7ZLAF Studio Beta 3 '&' fix (#70): fixes literal '&&' in About 7ZLAF Studio Beta 3 history ('Windows SPTD & Linux SG_IO') while leaving Qt mnemonic escapes unchanged.",

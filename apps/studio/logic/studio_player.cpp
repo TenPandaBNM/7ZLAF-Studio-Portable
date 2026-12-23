@@ -636,7 +636,7 @@ void PlayerController::play_index(int index) {
 
     if (!item.is_cd_track &&
         (item.album_container != nullptr ||
-         (!item.file_path.empty() && zlaf_album_is_v6_file(item.file_path.c_str()) != 0))) {
+         (!item.file_path.empty() && is_chunked_container_file(item.file_path.c_str())))) {
         auto prepared_handle = std::make_shared<std::shared_ptr<const ContainerHandle>>(item.album_container);
         auto prepared_item = std::make_shared<QueueItem>(item);
         auto prepared_meta = std::make_shared<TrackMetadataInfo>();
@@ -653,7 +653,7 @@ void PlayerController::play_index(int index) {
                 if (!*prepared_handle) {
                     *prepared_handle = load_container_handle(item.file_path, &err_out);
                     if (!*prepared_handle) {
-                        if (err_out.empty()) err_out = "Failed probing 7ZLAF v6 container.";
+                        if (err_out.empty()) err_out = "Failed probing 7ZLAF container.";
                         return;
                     }
                     uint32_t vec_idx = 0;
@@ -1302,18 +1302,57 @@ bool PlayerController::start_v6_container_stream(
     uint64_t initial_container_sample
 ) {
     stop_playback_stream();
-    if (!container || meta.sample_rate == 0 || meta.channels == 0 || meta.sample_width == 0) {
-        emit_job_failed("Invalid 7ZLAF v6 audio stream format.");
+    const bool is_v7 = (container->probe.version == 7);
+    const char *ver_tag = is_v7 ? "7ZLAF v7" : "7ZLAF v6";
+    if (meta.sample_rate == 0 || meta.channels == 0 || meta.sample_width == 0) {
+        emit_job_failed(std::string("Invalid ") + ver_tag + " audio stream format.");
         return false;
     }
 
-    zlaf_album_reader_t *raw_reader = nullptr;
+    struct UnifiedContainerReader {
+        zlaf_album_reader_t *v6 = nullptr;
+        zlaf_v7_reader_t *v7 = nullptr;
+        bool is_v7 = false;
+
+        int seek(uint64_t sample_index) const {
+            return v7 ? zlaf_v7_reader_seek(v7, sample_index)
+                      : zlaf_album_reader_seek(v6, sample_index);
+        }
+        int read(uint8_t *out_pcm, uint32_t max_frames, uint32_t *out_frames_read) const {
+            return v7 ? zlaf_v7_reader_read(v7, out_pcm, max_frames, out_frames_read)
+                      : zlaf_album_reader_read(v6, out_pcm, max_frames, out_frames_read);
+        }
+        void close() {
+            if (v7) {
+                zlaf_v7_close(v7);
+                v7 = nullptr;
+            }
+            if (v6) {
+                zlaf_album_close(v6);
+                v6 = nullptr;
+            }
+        }
+    };
+
+    auto raw_reader = std::make_shared<UnifiedContainerReader>();
+    raw_reader->is_v7 = is_v7;
     char rerr[512]{};
-    const int orc = zlaf_album_open(container->file_path.c_str(), &raw_reader, rerr, sizeof(rerr));
-    if (orc != ZLAF_OK || !raw_reader) {
+    int orc = ZLAF_OK;
+    if (is_v7) {
+        /* Universal V7 playback is always enabled regardless of Developer Mode;
+         * honour developer/v7_decode_workers whenever configured (0 = auto cores). */
+        const int32_t v7_workers = settings_store_
+                                       ? static_cast<int32_t>(settings_store_->get_v7_decode_workers())
+                                       : 0;
+        orc = zlaf_v7_open_file(container->file_path.c_str(), v7_workers, &raw_reader->v7, rerr, sizeof(rerr));
+    } else {
+        orc = zlaf_album_open(container->file_path.c_str(), &raw_reader->v6, rerr, sizeof(rerr));
+    }
+    if (orc != ZLAF_OK || (!raw_reader->v6 && !raw_reader->v7)) {
         const std::string msg = rerr[0]
             ? std::string(rerr)
-            : ("Failed opening 7ZLAF v6 container stream (" + std::string(zlaf_status_message(orc)) + ")");
+            : (std::string("Failed opening ") + ver_tag + " container stream (" +
+               std::string(zlaf_status_message(orc)) + ")");
         emit_job_failed(msg);
         emit_changed();
         return false;
@@ -1341,7 +1380,7 @@ bool PlayerController::start_v6_container_stream(
     char err[512]{};
     const int rc = zlaf_audio_stream_open(&cfg, &audio_stream_, &st_info, err, sizeof(err));
     if (rc != ZLAF_OK || !audio_stream_) {
-        zlaf_album_close(raw_reader);
+        raw_reader->close();
         const std::string msg = err[0]
             ? std::string(err)
             : ("Audio output open failed (" + std::string(zlaf_status_message(rc)) + ")");
@@ -1367,7 +1406,7 @@ bool PlayerController::start_v6_container_stream(
         item.start_sample,
         std::max(item.start_sample, item.end_sample)
     );
-    zlaf_album_reader_seek(raw_reader, clamped_init);
+    raw_reader->seek(clamped_init);
     const uint64_t init_rel = clamped_init - item.start_sample;
 
     const double preceding_sec = compute_track_preceding_duration_seconds(*container, item.album_track_vec_index);
@@ -1426,9 +1465,9 @@ bool PlayerController::start_v6_container_stream(
         init_rel
     ]() mutable {
         struct ScopedReader {
-            zlaf_album_reader_t *ptr = nullptr;
+            std::shared_ptr<UnifiedContainerReader> ptr;
             ~ScopedReader() {
-                if (ptr) zlaf_album_close(ptr);
+                if (ptr) ptr->close();
             }
         } reader{raw_reader};
 
@@ -1473,7 +1512,7 @@ bool PlayerController::start_v6_container_stream(
                 stream_cursor = (container_cursor > feeder_item.start_sample)
                                     ? (container_cursor - feeder_item.start_sample)
                                     : 0ULL;
-                zlaf_album_reader_seek(reader.ptr, container_cursor);
+                reader.ptr->seek(container_cursor);
                 played_frames_.store(stream_cursor, std::memory_order_relaxed);
                 for (auto &f : filters) f.reset_state();
                 microfade_cursor = 0u;
@@ -1498,7 +1537,7 @@ bool PlayerController::start_v6_container_stream(
                 }
 
                 if (loop_one && track_end_sample > feeder_item.start_sample) {
-                    zlaf_album_reader_seek(reader.ptr, feeder_item.start_sample);
+                    reader.ptr->seek(feeder_item.start_sample);
                     container_cursor = feeder_item.start_sample;
                     TrackBoundaryEvent ev;
                     ev.boundary_stream_frame = stream_cursor;
@@ -1535,7 +1574,7 @@ bool PlayerController::start_v6_container_stream(
                         tkind == TrackTransitionKind::SeekSameContainer) {
                         if (tkind == TrackTransitionKind::SeekSameContainer) {
                             /* Non-contiguous jump in same container: seek reader without closing audio stream */
-                            zlaf_album_reader_seek(reader.ptr, next_item.start_sample);
+                            reader.ptr->seek(next_item.start_sample);
                             microfade_cursor = 0u;
                         }
                         /* For ContiguousSameContainer: ZERO seek, ZERO flush, ZERO stream reopen! */
@@ -1569,15 +1608,16 @@ bool PlayerController::start_v6_container_stream(
                 break;
             }
 
-            /* 3. Stream next bounded PCM chunk from 7ZLAF\x06 reader */
+            /* 3. Stream next bounded PCM chunk from 7ZLAF v6/v7 reader */
             const uint32_t ask_frames = static_cast<uint32_t>(
                 std::min<uint64_t>(kChunkFrames, track_end_sample - container_cursor)
             );
             uint32_t got_frames = 0;
-            const int rrc = zlaf_album_reader_read(reader.ptr, read_buf.data(), ask_frames, &got_frames);
+            const int rrc = reader.ptr->read(read_buf.data(), ask_frames, &got_frames);
             if (rrc != ZLAF_OK) {
                 std::lock_guard<std::mutex> lk(pcm_mutex_);
-                stream_fatal_error_ = std::string("7ZLAF v6 container decode/CRC error (") +
+                stream_fatal_error_ = std::string(reader.ptr->is_v7 ? "7ZLAF v7" : "7ZLAF v6") +
+                                      " container decode/CRC error (" +
                                       zlaf_status_message(rrc) + "); playback stopped.";
                 stream_abort_.store(true);
                 break;
