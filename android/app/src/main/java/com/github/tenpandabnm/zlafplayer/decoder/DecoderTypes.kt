@@ -121,6 +121,7 @@ data class DecodedAudio(
     val pcm: ByteArray,
     val pcmFile: File? = null,
     val progressive: ProgressiveDecodeHandle? = null,
+    val decoderBackend: String = "",
 )
 
 data class ProbeInfo(

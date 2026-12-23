@@ -10,14 +10,21 @@ import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
+import com.github.tenpandabnm.zlafplayer.prefs.PlayerPreferences
+import com.github.tenpandabnm.zlafplayer.prefs.StandardDecoderPreference
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileInputStream
 import java.io.IOException
+import java.nio.Buffer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -26,7 +33,137 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
+/** Decoder backend tier for standard (non-`.7ZLAF`) audio formats. */
+enum class StandardDecoderTier {
+    INPROC_MEDIACODEC,
+    SYMPHONIA_JNI,
+    PLATFORM_MEDIACODEC,
+}
+
+/**
+ * Pure JVM-testable 3-tier routing policy for standard (non-`.7ZLAF`) audio streams:
+ * 1. OS in-process software decoder (`c2.android.inproc.*`, Android 17 QPR2+)
+ * 2. Bundled `Symphonia 0.5.5 (JNI)` (Android 8.0 AOSP–17 pre-QPR2, API 26+)
+ * 3. Platform `MediaCodec` fallback (Opus on API 26–36, xHE-AAC, unsupported profiles)
+ */
+object StandardDecoderRouter {
+    const val BACKEND_SYMPHONIA = "Symphonia 0.5.5 (JNI)"
+
+    private val SYMPHONIA_SUPPORTED_MIMES = setOf(
+        "audio/flac",
+        "audio/x-flac",
+        "audio/mpeg",
+        "audio/mp3",
+        "audio/mp4a-latm",
+        "audio/mp4",
+        "audio/m4a",
+        "audio/aac",
+        "audio/alac",
+        "audio/ogg",
+        "audio/vorbis",
+        "audio/wav",
+        "audio/x-wav",
+        "audio/wave",
+        "audio/vnd.wave",
+        "audio/aiff",
+        "audio/x-aiff",
+    )
+
+    fun isSymphoniaCandidateMime(mime: String?): Boolean {
+        if (mime.isNullOrBlank()) return false
+        return mime.trim().lowercase(Locale.ROOT) in SYMPHONIA_SUPPORTED_MIMES
+    }
+
+    fun decideOrder(
+        mime: String?,
+        inprocName: String?,
+        symphoniaLoaded: Boolean,
+        pref: StandardDecoderPreference = StandardDecoderPreference.AUTO,
+    ): List<StandardDecoderTier> {
+        val hasInproc = !inprocName.isNullOrBlank()
+        val symphoniaEligible = symphoniaLoaded && (mime.isNullOrBlank() || isSymphoniaCandidateMime(mime))
+
+        return when (pref) {
+            StandardDecoderPreference.FORCE_PLATFORM_MEDIACODEC -> {
+                listOf(StandardDecoderTier.PLATFORM_MEDIACODEC)
+            }
+            StandardDecoderPreference.PREFER_SYMPHONIA -> buildList {
+                if (symphoniaEligible) add(StandardDecoderTier.SYMPHONIA_JNI)
+                if (hasInproc) add(StandardDecoderTier.INPROC_MEDIACODEC)
+                add(StandardDecoderTier.PLATFORM_MEDIACODEC)
+            }
+            StandardDecoderPreference.PREFER_OS_INPROC,
+            StandardDecoderPreference.AUTO -> buildList {
+                if (hasInproc) add(StandardDecoderTier.INPROC_MEDIACODEC)
+                if (symphoniaEligible) add(StandardDecoderTier.SYMPHONIA_JNI)
+                add(StandardDecoderTier.PLATFORM_MEDIACODEC)
+            }
+        }
+    }
+
+    fun formatMediaCodecBackend(codecName: String?): String =
+        if (codecName.isNullOrBlank()) "MediaCodec (default)" else "MediaCodec ($codecName)"
+}
+
 class StandardAudioDecoder(private val context: Context) {
+    private val playerPrefs by lazy { runCatching { PlayerPreferences(context) }.getOrNull() }
+
+    private fun currentPreference(): StandardDecoderPreference =
+        playerPrefs?.standardDecoderPreference ?: StandardDecoderPreference.AUTO
+
+    private fun recordActiveBackend(backend: String) {
+        if (backend.isNotBlank()) {
+            runCatching { playerPrefs?.lastActiveDecoderBackend = backend }
+        }
+    }
+
+    private fun isSeekableFd(fd: FileDescriptor): Boolean =
+        try {
+            Os.lseek(fd, 0L, OsConstants.SEEK_CUR) >= 0L
+        } catch (_: ErrnoException) {
+            false
+        } catch (_: Throwable) {
+            false
+        }
+
+    private fun sniffMimeHintFromHeader(header: ByteArray?, fallbackName: String? = null): String? {
+        if (header != null && header.size >= 4) {
+            val h4 = String(header, 0, 4, Charsets.ISO_8859_1)
+            when {
+                h4 == "fLaC" -> return InprocMediaCodecProber.MIME_FLAC
+                h4 == "RIFF" && header.size >= 12 &&
+                    String(header, 8, 4, Charsets.ISO_8859_1) == "WAVE" -> return "audio/wav"
+                h4 == "FORM" && header.size >= 12 &&
+                    String(header, 8, 4, Charsets.ISO_8859_1).let { it == "AIFF" || it == "AIFC" } -> return "audio/aiff"
+                h4 == "OggS" -> {
+                    val text = String(header, 0, minOf(header.size, 64), Charsets.ISO_8859_1)
+                    if (text.contains("OpusHead")) return InprocMediaCodecProber.MIME_OPUS
+                    if (text.contains("vorbis")) return "audio/vorbis"
+                    return "audio/ogg"
+                }
+                h4.startsWith("ID3") -> return InprocMediaCodecProber.MIME_MP3
+                (header[0].toInt() and 0xFF) == 0xFF && (header[1].toInt() and 0xE0) == 0xE0 ->
+                    return InprocMediaCodecProber.MIME_MP3
+                header.size >= 8 &&
+                    header[4] == 'f'.code.toByte() &&
+                    header[5] == 't'.code.toByte() &&
+                    header[6] == 'y'.code.toByte() &&
+                    header[7] == 'p'.code.toByte() -> return InprocMediaCodecProber.MIME_AAC
+            }
+        }
+        val ext = fallbackName?.substringAfterLast('.', "")?.lowercase(Locale.ROOT)
+        return when (ext) {
+            "flac" -> InprocMediaCodecProber.MIME_FLAC
+            "mp3" -> InprocMediaCodecProber.MIME_MP3
+            "m4a", "mp4", "aac" -> InprocMediaCodecProber.MIME_AAC
+            "opus" -> InprocMediaCodecProber.MIME_OPUS
+            "ogg", "oga" -> "audio/ogg"
+            "wav" -> "audio/wav"
+            "aif", "aiff", "aifc" -> "audio/aiff"
+            else -> null
+        }
+    }
+
     companion object {
         private const val TAG = "StandardAudioDecoder"
         private const val ENCODING_PCM_24BIT_PACKED_Compat = 21
@@ -103,13 +240,14 @@ class StandardAudioDecoder(private val context: Context) {
             }
         }
 
-        // Fast zero-copy path for seekable SAF content:// URIs on MediaCodec formats (FLAC/MP3/M4A/ALAC/OGG/Opus).
+        // Fast zero-copy path for seekable SAF content:// URIs across Tiers 1/2/3.
         if (uri.scheme == "content") {
             val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
             if (pfd != null) {
                 val statSize = pfd.statSize
-                if (statSize >= 12L) {
-                    val header = peekHeader(pfd.fileDescriptor, 12)
+                val seekable = statSize >= 12L && isSeekableFd(pfd.fileDescriptor)
+                if (seekable) {
+                    val header = peekHeader(pfd.fileDescriptor, 64)
                     val isUncompressed = header != null && isUncompressedContainerMagic(header)
                     if (!isUncompressed && header != null) {
                         var ownsPfd = true
@@ -121,7 +259,20 @@ class StandardAudioDecoder(private val context: Context) {
                             var retained = false
                             try {
                                 val flacProbe = probeFlacHeaderFromFd(pfd.fileDescriptor, statSize, includeArtwork)
-                                val decoded = decodeWithMediaCodec(
+                                val mimeHint = sniffMimeHintFromHeader(header, uri.lastPathSegment)
+                                val decoded = decodeWithRouter(
+                                    mimeHint = mimeHint,
+                                    symphoniaOpener = {
+                                        SymphoniaJniBridge.openFd(
+                                            fd = pfd.fileDescriptor.let {
+                                                // ParcelFileDescriptor.fd duplicates cleanly inside Symphonia.
+                                                pfd.fd
+                                            },
+                                            offset = 0L,
+                                            length = statSize,
+                                            mimeHint = mimeHint,
+                                        )
+                                    },
                                     setDataSource = { extractor ->
                                         extractor.setDataSource(pfd.fileDescriptor, 0L, statSize)
                                     },
@@ -138,6 +289,7 @@ class StandardAudioDecoder(private val context: Context) {
                                 )
                                 ownsPfd = decoded.progressive == null
                                 retained = true
+                                recordActiveBackend(decoded.decoderBackend)
                                 if (decoded.progressive == null) {
                                     ctx[Job]?.invokeOnCompletion { error ->
                                         if (error is CancellationException) output.delete()
@@ -153,7 +305,7 @@ class StandardAudioDecoder(private val context: Context) {
                         } catch (io: IOException) {
                             if (ownsPfd) runCatching { pfd.close() }
                             if (io.message?.contains("DRM", ignoreCase = true) == true) throw io
-                            // Fall through to stream copy if provider FD isn't truly seekable for MediaExtractor.
+                            // Fall through to stream copy if provider FD isn't truly seekable.
                             Log.d(TAG, "FD zero-copy decode failed for $uri, falling back to stream copy: ${io.message}")
                         } catch (t: Throwable) {
                             if (ownsPfd) runCatching { pfd.close() }
@@ -256,15 +408,84 @@ class StandardAudioDecoder(private val context: Context) {
         val output = File.createTempFile("zlaf-audio-", ".pcm", context.cacheDir)
         var retained = false
         try {
-            val direct = UncompressedAudioReader.tryDecodeToPcmFile(input, output, checkCancelled)
-            if (direct != null) {
-                val enriched = enrichMetadataWithRetriever(input, direct, includeArtwork)
-                ctx[Job]?.invokeOnCompletion { error ->
-                    if (error is CancellationException) output.delete()
+            val pref = currentPreference()
+            val header = runCatching {
+                FileInputStream(input).use { fis ->
+                    val buf = ByteArray(64)
+                    val n = fis.read(buf)
+                    if (n > 0) buf.copyOf(n) else null
                 }
-                retained = true
-                if (deleteInputWhenDone) input.delete()
-                return enriched
+            }.getOrNull()
+            val mimeHint = sniffMimeHintFromHeader(header, input.name)
+            val isUncompressed = header != null && isUncompressedContainerMagic(header)
+            val symphoniaLoaded = SymphoniaJniBridge.tryLoad()
+
+            // For uncompressed WAV/AIFF/CAF, preserve bit-exact UncompressedAudioReader unless user prefers Symphonia.
+            if (isUncompressed && pref != StandardDecoderPreference.PREFER_SYMPHONIA) {
+                val direct = UncompressedAudioReader.tryDecodeToPcmFile(input, output, checkCancelled)
+                if (direct != null) {
+                    val enriched = enrichMetadataWithRetriever(input, direct, includeArtwork)
+                        .copy(decoderBackend = "Direct PCM Reader")
+                    recordActiveBackend(enriched.decoderBackend)
+                    ctx[Job]?.invokeOnCompletion { error ->
+                        if (error is CancellationException) output.delete()
+                    }
+                    retained = true
+                    if (deleteInputWhenDone) input.delete()
+                    return enriched
+                }
+            } else if (isUncompressed && pref == StandardDecoderPreference.PREFER_SYMPHONIA && symphoniaLoaded) {
+                val symPfd = runCatching { ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY) }.getOrNull()
+                if (symPfd != null) {
+                    val symDecoded = runCatching {
+                        decodeWithSymphoniaSession(
+                            sessionOpener = {
+                                SymphoniaJniBridge.openFd(symPfd.fd, 0L, input.length(), mimeHint)
+                            },
+                            closeSourceInBackground = if (deleteInputWhenDone) {
+                                AutoCloseable {
+                                    runCatching { symPfd.close() }
+                                    input.delete()
+                                }
+                            } else {
+                                symPfd
+                            },
+                            retrieverSource = { retriever -> retriever.setDataSource(input.absolutePath) },
+                            output = output,
+                            flacProbe = null,
+                            cancelled = cancelled,
+                            progressive = progressive,
+                            includeArtwork = includeArtwork,
+                            checkCancelled = checkCancelled,
+                        )
+                    }.getOrNull()
+                    if (symDecoded != null) {
+                        recordActiveBackend(symDecoded.decoderBackend)
+                        if (symDecoded.progressive == null) {
+                            ctx[Job]?.invokeOnCompletion { error ->
+                                if (error is CancellationException) output.delete()
+                            }
+                            runCatching { symPfd.close() }
+                            if (deleteInputWhenDone) input.delete()
+                        }
+                        retained = true
+                        return symDecoded
+                    } else {
+                        runCatching { symPfd.close() }
+                        val direct = UncompressedAudioReader.tryDecodeToPcmFile(input, output, checkCancelled)
+                        if (direct != null) {
+                            val enriched = enrichMetadataWithRetriever(input, direct, includeArtwork)
+                                .copy(decoderBackend = "Direct PCM Reader")
+                            recordActiveBackend(enriched.decoderBackend)
+                            ctx[Job]?.invokeOnCompletion { error ->
+                                if (error is CancellationException) output.delete()
+                            }
+                            retained = true
+                            if (deleteInputWhenDone) input.delete()
+                            return enriched
+                        }
+                    }
+                }
             }
 
             val flacProbe = UncompressedAudioReader.probeFlacMetadata(input)
@@ -273,7 +494,16 @@ class StandardAudioDecoder(private val context: Context) {
             } else {
                 null
             }
-            val decoded = decodeWithMediaCodec(
+            val decoded = decodeWithRouter(
+                mimeHint = mimeHint,
+                symphoniaOpener = {
+                    val pfd = runCatching {
+                        ParcelFileDescriptor.open(input, ParcelFileDescriptor.MODE_READ_ONLY)
+                    }.getOrNull() ?: return@decodeWithRouter null
+                    pfd.use {
+                        SymphoniaJniBridge.openFd(it.fd, 0L, input.length(), mimeHint)
+                    }
+                },
                 setDataSource = { extractor -> extractor.setDataSource(input.absolutePath) },
                 closeSourceInBackground = cleanupFile,
                 retrieverSource = { retriever -> retriever.setDataSource(input.absolutePath) },
@@ -284,7 +514,9 @@ class StandardAudioDecoder(private val context: Context) {
                 includeArtwork = includeArtwork,
                 checkCancelled = checkCancelled,
             )
+            recordActiveBackend(decoded.decoderBackend)
             if (decoded.progressive == null) {
+                runCatching { cleanupFile?.close() }
                 ctx[Job]?.invokeOnCompletion { error ->
                     if (error is CancellationException) output.delete()
                 }
@@ -361,6 +593,326 @@ class StandardAudioDecoder(private val context: Context) {
         }
     }
 
+    private fun decodeWithRouter(
+        mimeHint: String?,
+        symphoniaOpener: () -> SymphoniaJniBridge.Session?,
+        setDataSource: (MediaExtractor) -> Unit,
+        closeSourceInBackground: AutoCloseable?,
+        retrieverSource: (MediaMetadataRetriever) -> Unit,
+        output: File,
+        flacProbe: FlacProbeMetadata?,
+        cancelled: AtomicBoolean,
+        progressive: Boolean,
+        includeArtwork: Boolean,
+        checkCancelled: () -> Unit,
+    ): DecodedAudio {
+        val pref = currentPreference()
+        val inprocName = mimeHint?.let { InprocMediaCodecProber.findInprocDecoderName(it) }
+        val symphoniaLoaded = SymphoniaJniBridge.tryLoad()
+        val tiers = StandardDecoderRouter.decideOrder(
+            mime = mimeHint,
+            inprocName = inprocName,
+            symphoniaLoaded = symphoniaLoaded,
+            pref = pref,
+        )
+
+        var lastError: Throwable? = null
+        for ((index, tier) in tiers.withIndex()) {
+            val isLastTier = index == tiers.lastIndex
+            when (tier) {
+                StandardDecoderTier.INPROC_MEDIACODEC -> {
+                    if (inprocName.isNullOrBlank()) continue
+                    try {
+                        return decodeWithMediaCodec(
+                            setDataSource = setDataSource,
+                            closeSourceInBackground = closeSourceInBackground,
+                            retrieverSource = retrieverSource,
+                            output = output,
+                            flacProbe = flacProbe,
+                            cancelled = cancelled,
+                            progressive = progressive,
+                            includeArtwork = includeArtwork,
+                            checkCancelled = checkCancelled,
+                            forcedCodecName = inprocName,
+                            ownCloseOnError = isLastTier,
+                        )
+                    } catch (c: DecodeCancelled) {
+                        throw c
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Tier 1 inproc decoder ($inprocName) failed, falling back: ${t.message}")
+                        lastError = t
+                    }
+                }
+                StandardDecoderTier.SYMPHONIA_JNI -> {
+                    try {
+                        val decoded = decodeWithSymphoniaSession(
+                            sessionOpener = symphoniaOpener,
+                            closeSourceInBackground = closeSourceInBackground,
+                            retrieverSource = retrieverSource,
+                            output = output,
+                            flacProbe = flacProbe,
+                            cancelled = cancelled,
+                            progressive = progressive,
+                            includeArtwork = includeArtwork,
+                            checkCancelled = checkCancelled,
+                            ownCloseOnError = isLastTier,
+                        )
+                        if (decoded != null) return decoded
+                    } catch (c: DecodeCancelled) {
+                        throw c
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Tier 2 Symphonia JNI decode failed ($mimeHint), falling back: ${t.message}")
+                        lastError = t
+                    }
+                }
+                StandardDecoderTier.PLATFORM_MEDIACODEC -> {
+                    return decodeWithMediaCodec(
+                        setDataSource = setDataSource,
+                        closeSourceInBackground = closeSourceInBackground,
+                        retrieverSource = retrieverSource,
+                        output = output,
+                        flacProbe = flacProbe,
+                        cancelled = cancelled,
+                        progressive = progressive,
+                        includeArtwork = includeArtwork,
+                        checkCancelled = checkCancelled,
+                        forcedCodecName = null,
+                        ownCloseOnError = true,
+                    )
+                }
+            }
+        }
+        throw (lastError as? IOException) ?: IOException("No decoder available for $mimeHint", lastError)
+    }
+
+    private fun decodeWithSymphoniaSession(
+        sessionOpener: () -> SymphoniaJniBridge.Session?,
+        closeSourceInBackground: AutoCloseable?,
+        retrieverSource: (MediaMetadataRetriever) -> Unit,
+        output: File,
+        flacProbe: FlacProbeMetadata?,
+        cancelled: AtomicBoolean,
+        progressive: Boolean,
+        includeArtwork: Boolean,
+        checkCancelled: () -> Unit,
+        ownCloseOnError: Boolean = true,
+    ): DecodedAudio? {
+        val session = sessionOpener() ?: return null
+        var transferredToBackground = false
+        var pcmOut: BufferedOutputStream? = null
+        try {
+            val info = session.streamInfo
+            val sampleRate = info.sampleRate
+            val srcChannels = info.channels
+            if (sampleRate <= 0 || srcChannels <= 0) {
+                throw IOException("Symphonia reported invalid stream format: ${sampleRate}Hz/${srcChannels}ch")
+            }
+            val sourceBits = maxOf(flacProbe?.bitsPerSample ?: 0, info.bitsPerSample).let {
+                if (it > 0) it else 16
+            }
+            val targetSampleWidth = when {
+                info.encodingType == SymphoniaJniBridge.ENCODING_PCM_FLOAT && sourceBits > 24 -> 4
+                info.encodingType == SymphoniaJniBridge.ENCODING_PCM_FLOAT -> 3
+                sourceBits in 17..24 -> 3
+                sourceBits > 24 -> 4
+                else -> 2
+            }
+            val srcEncoding = if (info.encodingType == SymphoniaJniBridge.ENCODING_PCM_FLOAT) {
+                AudioFormat.ENCODING_PCM_FLOAT
+            } else {
+                AudioFormat.ENCODING_PCM_16BIT
+            }
+            val outChannels = if (srcChannels > 2) 2 else srcChannels
+            val estimatedFrames = when {
+                info.totalFrames > 0L -> info.totalFrames.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                flacProbe != null && flacProbe.totalSamples > 0L ->
+                    flacProbe.totalSamples.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                else -> 0
+            }
+
+            val directBuf = ByteBuffer.allocateDirect(256 * 1024).order(ByteOrder.LITTLE_ENDIAN)
+            val codecScratch = CodecScratchBuffers()
+            val outStream = BufferedOutputStream(output.outputStream(), 65536)
+            pcmOut = outStream
+
+            val canGoProgressive = progressive && estimatedFrames > 0
+            val prebufferTargetFrames = if (canGoProgressive) {
+                minOf(
+                    estimatedFrames.toLong(),
+                    maxOf(2048L, (sampleRate.toLong() * PREBUFFER_NUMERATOR) / PREBUFFER_DENOMINATOR),
+                )
+            } else {
+                Long.MAX_VALUE
+            }
+
+            var writtenFrames = 0L
+            while (true) {
+                checkCancelled()
+                val nBytes = session.decodeInto(directBuf, (directBuf as Buffer).capacity())
+                if (nBytes == 0) break
+                if (nBytes < 0) {
+                    throw IOException("Symphonia decode error ($nBytes)")
+                }
+                val buf = directBuf as Buffer
+                buf.position(0)
+                buf.limit(nBytes)
+                val frames = writeCodecBufferAsTargetPcm(
+                    src = directBuf,
+                    byteLen = nBytes,
+                    srcEncoding = srcEncoding,
+                    srcChannels = srcChannels,
+                    dstSampleWidth = targetSampleWidth,
+                    scratch = codecScratch,
+                    out = outStream,
+                )
+                writtenFrames += frames.toLong()
+
+                if (canGoProgressive && writtenFrames >= prebufferTargetFrames) {
+                    outStream.flush()
+                    val tags = LinkedHashMap<String, String>()
+                    flacProbe?.tags?.forEach { (k, v) -> tags[k] = v }
+                    if (tags.isEmpty()) {
+                        extractRetrieverMetadata(retrieverSource, tags, needArtwork = false)
+                    }
+                    val reportedFrames = maxOf(writtenFrames, estimatedFrames.toLong())
+                        .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    val handle = ProgressiveDecodeHandle(reportedFrames, cancelled)
+                    handle.publishProgress(writtenFrames.coerceAtMost(reportedFrames.toLong()).toInt())
+
+                    val bgStream = outStream
+                    val bgCloseSource = closeSourceInBackground
+                    val bgOutChannels = outChannels
+                    val bgTargetSw = targetSampleWidth
+                    val bgReportedFrames = reportedFrames
+                    pcmOut = null
+                    transferredToBackground = true
+
+                    Thread(
+                        {
+                            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + 4) }
+                            var succeeded = false
+                            var lastFlushed = writtenFrames
+                            try {
+                                while (!cancelled.get()) {
+                                    val more = session.decodeInto(directBuf, (directBuf as Buffer).capacity())
+                                    if (more == 0) break
+                                    if (more < 0) throw IOException("Symphonia decode error ($more)")
+                                    val bb = directBuf as Buffer
+                                    bb.position(0)
+                                    bb.limit(more)
+                                    val f = writeCodecBufferAsTargetPcm(
+                                        src = directBuf,
+                                        byteLen = more,
+                                        srcEncoding = srcEncoding,
+                                        srcChannels = srcChannels,
+                                        dstSampleWidth = bgTargetSw,
+                                        scratch = codecScratch,
+                                        out = bgStream,
+                                    )
+                                    writtenFrames += f.toLong()
+                                    if (writtenFrames - lastFlushed >= 4096L) {
+                                        bgStream.flush()
+                                        lastFlushed = writtenFrames
+                                        handle.publishProgress(
+                                            writtenFrames.coerceAtMost(bgReportedFrames.toLong()).toInt(),
+                                        )
+                                    }
+                                }
+                                bgStream.flush()
+                                if (cancelled.get()) {
+                                    handle.markFailed(DecodeCancelled())
+                                } else {
+                                    val actualBytes = output.length()
+                                    val frameSize = bgOutChannels * bgTargetSw
+                                    if (actualBytes == 0L || frameSize <= 0) {
+                                        handle.markFailed(IOException("Decoded audio is empty"))
+                                    } else {
+                                        succeeded = true
+                                        handle.markCompleted()
+                                    }
+                                }
+                            } catch (t: Throwable) {
+                                handle.markFailed(t)
+                            } finally {
+                                runCatching { bgStream.close() }
+                                runCatching { session.close() }
+                                runCatching { bgCloseSource?.close() }
+                                if (!succeeded) output.delete()
+                                handle.onWorkerCleanupFinished()
+                            }
+                        },
+                        "ZlafSymphoniaProgDec",
+                    ).apply {
+                        isDaemon = true
+                        start()
+                    }
+
+                    val meta = LinkedHashMap<String, Any?>()
+                    meta["tags"] = tags
+                    meta["has_embedded_artwork"] = (flacProbe?.artwork != null) || !includeArtwork
+                    if (includeArtwork && flacProbe?.artwork != null) {
+                        meta["art_bytes"] = flacProbe.artwork
+                    }
+                    return DecodedAudio(
+                        metadata = meta,
+                        channels = outChannels,
+                        sampleWidth = targetSampleWidth,
+                        sampleRate = sampleRate,
+                        numFrames = reportedFrames,
+                        pcm = ByteArray(0),
+                        pcmFile = output,
+                        progressive = handle,
+                        decoderBackend = StandardDecoderRouter.BACKEND_SYMPHONIA,
+                    )
+                }
+            }
+
+            outStream.flush()
+            outStream.close()
+            pcmOut = null
+            checkCancelled()
+
+            val frameSize = outChannels * targetSampleWidth
+            val byteCount = output.length()
+            if (byteCount == 0L || byteCount % frameSize != 0L) {
+                throw IOException("Symphonia decoded audio is empty or contains an incomplete frame")
+            }
+            val frames = byteCount / frameSize
+            if (frames > Int.MAX_VALUE) throw IOException("Decoded audio is too long")
+
+            val tags = LinkedHashMap<String, String>()
+            flacProbe?.tags?.forEach { (k, v) -> tags[k] = v }
+            val retrieverArt = extractRetrieverMetadata(
+                configure = retrieverSource,
+                tagsOut = tags,
+                needArtwork = includeArtwork && flacProbe?.artwork == null,
+            )
+            val artwork = if (includeArtwork) (flacProbe?.artwork ?: retrieverArt) else null
+            val meta = LinkedHashMap<String, Any?>()
+            meta["tags"] = tags
+            meta["art_bytes"] = artwork
+            meta["has_embedded_artwork"] = (artwork != null) || (flacProbe?.artwork != null) || !includeArtwork
+            return DecodedAudio(
+                metadata = meta,
+                channels = outChannels,
+                sampleWidth = targetSampleWidth,
+                sampleRate = sampleRate,
+                numFrames = frames.toInt(),
+                pcm = ByteArray(0),
+                pcmFile = output,
+                decoderBackend = StandardDecoderRouter.BACKEND_SYMPHONIA,
+            )
+        } finally {
+            if (!transferredToBackground) {
+                runCatching { pcmOut?.close() }
+                runCatching { session.close() }
+                if (ownCloseOnError) {
+                    runCatching { closeSourceInBackground?.close() }
+                }
+            }
+        }
+    }
+
     private fun decodeWithMediaCodec(
         setDataSource: (MediaExtractor) -> Unit,
         closeSourceInBackground: AutoCloseable?,
@@ -371,6 +923,8 @@ class StandardAudioDecoder(private val context: Context) {
         progressive: Boolean,
         includeArtwork: Boolean,
         checkCancelled: () -> Unit,
+        forcedCodecName: String? = null,
+        ownCloseOnError: Boolean = true,
     ): DecodedAudio {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
@@ -420,7 +974,7 @@ class StandardAudioDecoder(private val context: Context) {
             }
 
             if (targetSampleWidth >= 3) {
-                trackFormat.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT)
+                InprocMediaCodecProber.configureHighPrecisionPcmFormat(trackFormat, sourceBits)
             }
 
             val durationUs = trackFormat.getLongOrDefault(MediaFormat.KEY_DURATION, 0L)
@@ -433,9 +987,19 @@ class StandardAudioDecoder(private val context: Context) {
             }
 
             codec = try {
-                MediaCodec.createDecoderByType(mime)
+                if (!forcedCodecName.isNullOrBlank()) {
+                    MediaCodec.createByCodecName(forcedCodecName)
+                } else {
+                    MediaCodec.createDecoderByType(mime)
+                }
             } catch (e: Exception) {
                 throw IOException("Unsupported audio codec ($mime): ${e.message}", e)
+            }
+            val resolvedCodecName = runCatching { codec.name }.getOrNull() ?: forcedCodecName
+            val activeBackendLabel = if (!forcedCodecName.isNullOrBlank() && forcedCodecName.startsWith("c2.android.inproc.", ignoreCase = true)) {
+                forcedCodecName
+            } else {
+                StandardDecoderRouter.formatMediaCodecBackend(resolvedCodecName)
             }
             try {
                 codec.configure(trackFormat, null, null, 0)
@@ -641,6 +1205,7 @@ class StandardAudioDecoder(private val context: Context) {
                         pcm = ByteArray(0),
                         pcmFile = output,
                         progressive = handle,
+                        decoderBackend = activeBackendLabel,
                     )
                 }
             }
@@ -679,6 +1244,7 @@ class StandardAudioDecoder(private val context: Context) {
                 numFrames = frames.toInt(),
                 pcm = ByteArray(0),
                 pcmFile = output,
+                decoderBackend = activeBackendLabel,
             )
         } finally {
             if (!transferredToBackground) {
@@ -686,7 +1252,9 @@ class StandardAudioDecoder(private val context: Context) {
                 runCatching { codec?.stop() }
                 runCatching { codec?.release() }
                 runCatching { extractor.release() }
-                runCatching { closeSourceInBackground?.close() }
+                if (ownCloseOnError) {
+                    runCatching { closeSourceInBackground?.close() }
+                }
             }
         }
     }

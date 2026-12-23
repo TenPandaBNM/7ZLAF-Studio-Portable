@@ -847,6 +847,33 @@ object SevenZlafDecoder {
         }
     }
 
+    private const val BACKEND_KOTLIN_V5_V6 = "7ZLAF Kotlin V5/V6"
+    private const val V7_PREBUFFER_NUMERATOR = 35L
+    private const val V7_PREBUFFER_DENOMINATOR = 100L
+    private const val V7_PREFETCH_CHUNKS = 2
+
+    fun isV7Channel(channel: FileChannel): Boolean {
+        val buf = ByteBuffer.allocate(6)
+        var pos = 0L
+        return try {
+            while ((buf as java.nio.Buffer).hasRemaining()) {
+                val n = channel.read(buf, pos)
+                if (n < 0) return false
+                pos += n.toLong()
+            }
+            NativeV7Bridge.isV7Magic(buf.array())
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isV7FileDescriptor(fd: FileDescriptor): Boolean =
+        try {
+            isV7Channel(FileInputStream(fd).channel)
+        } catch (_: Exception) {
+            false
+        }
+
     fun decode(
         data: ByteArray,
         cancelled: AtomicBoolean = AtomicBoolean(false),
@@ -854,6 +881,22 @@ object SevenZlafDecoder {
         trackIndex: Int = -1,
         includeArtwork: Boolean = true,
     ): DecodedAudio {
+        if (NativeV7Bridge.isV7Magic(data)) {
+            val tmp = File.createTempFile("zlaf-v7-", ".7zlaf", cacheDir)
+            try {
+                tmp.writeBytes(data)
+                return decodeV7File(
+                    inputFile = tmp,
+                    trackIndex = trackIndex,
+                    cancelled = cancelled,
+                    cacheDir = cacheDir,
+                    includeArtwork = includeArtwork,
+                    progressive = false,
+                )
+            } finally {
+                tmp.delete()
+            }
+        }
         if (AlbumManifestParser.isV6Magic(data)) {
             val tmp = File.createTempFile("zlaf-v6-", ".7zlaf", cacheDir)
             try {
@@ -864,7 +907,7 @@ object SevenZlafDecoder {
                     cancelled = cancelled,
                     cacheDir = cacheDir,
                     includeArtwork = includeArtwork,
-                )
+                ).copy(decoderBackend = BACKEND_KOTLIN_V5_V6)
             } finally {
                 tmp.delete()
             }
@@ -877,7 +920,7 @@ object SevenZlafDecoder {
             progressive = false,
             closeSourceOnExit = true,
             includeArtwork = includeArtwork,
-        )
+        ).copy(decoderBackend = BACKEND_KOTLIN_V5_V6)
     }
 
     fun decodeFile(
@@ -889,6 +932,16 @@ object SevenZlafDecoder {
         includeArtwork: Boolean = true,
         verifyChunkCrcs: Boolean = true,
     ): DecodedAudio {
+        if (NativeV7Bridge.isV7File(inputFile)) {
+            return decodeV7File(
+                inputFile = inputFile,
+                trackIndex = trackIndex,
+                cancelled = cancelled,
+                cacheDir = cacheDir,
+                includeArtwork = includeArtwork,
+                progressive = progressive,
+            )
+        }
         if (AlbumManifestParser.isV6File(inputFile)) {
             return decodeV6TrackFile(
                 inputFile = inputFile,
@@ -898,7 +951,7 @@ object SevenZlafDecoder {
                 verifyChunkCrcs = verifyChunkCrcs,
                 includeArtwork = includeArtwork,
                 progressive = progressive,
-            )
+            ).copy(decoderBackend = BACKEND_KOTLIN_V5_V6)
         }
         val source = ChannelByteSource.open(inputFile, deleteOnClose = false)
         return decodeSource(
@@ -908,7 +961,7 @@ object SevenZlafDecoder {
             progressive = progressive,
             closeSourceOnExit = true,
             includeArtwork = includeArtwork,
-        )
+        ).copy(decoderBackend = BACKEND_KOTLIN_V5_V6)
     }
 
     fun decodeChannel(
@@ -925,6 +978,21 @@ object SevenZlafDecoder {
     ): DecodedAudio {
         var transferred = false
         try {
+            if (isV7Channel(channel)) {
+                val effectiveLen = if (length > 0L) length else channel.size()
+                val tmp = spoolChannelToTempFile(channel, effectiveLen, cacheDir, cancelled)
+                runCatching { closeOnExit?.close() }
+                transferred = true
+                return decodeV7File(
+                    inputFile = tmp,
+                    trackIndex = trackIndex,
+                    cancelled = cancelled,
+                    cacheDir = cacheDir,
+                    includeArtwork = includeArtwork,
+                    progressive = progressive,
+                    deleteInputWhenDone = true,
+                )
+            }
             if (AlbumManifestParser.isV6Channel(channel)) {
                 val effectiveLen = if (length > 0L) length else channel.size()
                 transferred = true
@@ -939,7 +1007,7 @@ object SevenZlafDecoder {
                     includeArtwork = includeArtwork,
                     progressive = progressive,
                     closeOnExit = closeOnExit,
-                )
+                ).copy(decoderBackend = BACKEND_KOTLIN_V5_V6)
             }
             val source = ChannelByteSource.openChannel(channel, length, closeTarget = closeOnExit)
             transferred = true
@@ -950,7 +1018,7 @@ object SevenZlafDecoder {
                 progressive = progressive,
                 closeSourceOnExit = true,
                 includeArtwork = includeArtwork,
-            )
+            ).copy(decoderBackend = BACKEND_KOTLIN_V5_V6)
         } finally {
             if (!transferred) {
                 runCatching { closeOnExit?.close() }
@@ -967,6 +1035,17 @@ object SevenZlafDecoder {
         trackIndex: Int = -1,
         includeArtwork: Boolean = true,
     ): DecodedAudio {
+        if (isV7FileDescriptor(fd)) {
+            return decodeV7FileDescriptor(
+                fd = fd,
+                length = length,
+                trackIndex = trackIndex,
+                cancelled = cancelled,
+                cacheDir = cacheDir,
+                includeArtwork = includeArtwork,
+                progressive = progressive,
+            )
+        }
         if (AlbumManifestParser.isV6FileDescriptor(fd)) {
             return decodeV6TrackFileDescriptor(
                 fd = fd,
@@ -975,7 +1054,7 @@ object SevenZlafDecoder {
                 cancelled = cancelled,
                 cacheDir = cacheDir,
                 includeArtwork = includeArtwork,
-            )
+            ).copy(decoderBackend = BACKEND_KOTLIN_V5_V6)
         }
         val source = ChannelByteSource.openDescriptor(fd, length)
         return decodeSource(
@@ -985,15 +1064,399 @@ object SevenZlafDecoder {
             progressive = progressive,
             closeSourceOnExit = true,
             includeArtwork = includeArtwork,
-        )
+        ).copy(decoderBackend = BACKEND_KOTLIN_V5_V6)
+    }
+
+    fun decodeV7File(
+        inputFile: File,
+        trackIndex: Int = -1,
+        cancelled: AtomicBoolean = AtomicBoolean(false),
+        cacheDir: File? = inputFile.parentFile,
+        includeArtwork: Boolean = true,
+        progressive: Boolean = false,
+        deleteInputWhenDone: Boolean = false,
+    ): DecodedAudio {
+        val cleanup: AutoCloseable? = if (deleteInputWhenDone) AutoCloseable { inputFile.delete() } else null
+        var ownsCleanup = false
+        try {
+            val session = NativeV7Bridge.openFile(inputFile)
+            val (decoded, transferred) = decodeV7FromSession(
+                session = session,
+                trackIndex = trackIndex,
+                cancelled = cancelled,
+                cacheDir = cacheDir,
+                includeArtwork = includeArtwork,
+                progressive = progressive,
+                cleanupOnFinish = cleanup,
+            )
+            ownsCleanup = transferred
+            return decoded
+        } finally {
+            if (!ownsCleanup) {
+                runCatching { cleanup?.close() }
+            }
+        }
+    }
+
+    fun decodeV7FileDescriptor(
+        fd: FileDescriptor,
+        length: Long = 0L,
+        trackIndex: Int = -1,
+        cancelled: AtomicBoolean = AtomicBoolean(false),
+        cacheDir: File? = null,
+        includeArtwork: Boolean = true,
+        progressive: Boolean = false,
+    ): DecodedAudio {
+        val session = NativeV7Bridge.openFileDescriptor(fd, length)
+        return decodeV7FromSession(
+            session = session,
+            trackIndex = trackIndex,
+            cancelled = cancelled,
+            cacheDir = cacheDir,
+            includeArtwork = includeArtwork,
+            progressive = progressive,
+            cleanupOnFinish = null,
+        ).first
+    }
+
+    private fun spoolChannelToTempFile(
+        channel: FileChannel,
+        length: Long,
+        cacheDir: File?,
+        cancelled: AtomicBoolean,
+    ): File {
+        val tmp = File.createTempFile("zlaf-v7-", ".7zlaf", cacheDir)
+        try {
+            RandomAccessFile(tmp, "rw").use { outRaf ->
+                val outCh = outRaf.channel
+                val buf = ByteBuffer.allocate(65536)
+                val asBuf = buf as java.nio.Buffer
+                var pos = 0L
+                while (length <= 0L || pos < length) {
+                    if (cancelled.get()) throw DecodeCancelled()
+                    asBuf.clear()
+                    val n = channel.read(buf, pos)
+                    if (n < 0) break
+                    if (n == 0) continue
+                    asBuf.flip()
+                    while (asBuf.hasRemaining()) {
+                        outCh.write(buf)
+                    }
+                    pos += n.toLong()
+                }
+            }
+            return tmp
+        } catch (t: Throwable) {
+            tmp.delete()
+            throw t
+        }
+    }
+
+    private fun decodeV7FromSession(
+        session: NativeV7Bridge.Session,
+        trackIndex: Int,
+        cancelled: AtomicBoolean,
+        cacheDir: File?,
+        includeArtwork: Boolean,
+        progressive: Boolean,
+        cleanupOnFinish: AutoCloseable?,
+    ): Pair<DecodedAudio, Boolean> {
+        var transferred = false
+        try {
+            if (cancelled.get()) throw DecodeCancelled()
+            val probe = session.probe
+            val tracks = session.getTracks()
+            val track = when {
+                tracks.isEmpty() -> null
+                trackIndex < 0 -> tracks.first()
+                else -> tracks.firstOrNull { it.index == trackIndex }
+                    ?: tracks.getOrNull(trackIndex)
+                    ?: throw IllegalArgumentException("Track index $trackIndex not found in 7ZLAF v7 container")
+            }
+
+            val startSample = track?.startSample ?: 0L
+            val endSample = track?.endSample ?: probe.totalSamples
+            val frameCountLong = (endSample - startSample).coerceAtLeast(0L)
+            val sr = track?.sampleRate ?: probe.sampleRate
+            val ch = track?.channels ?: probe.channels
+            val sw = track?.sampleWidth ?: probe.sampleWidth
+            val totalFrames = validateAndCheckHeapBudget(ch, sw, frameCountLong, cacheDir)
+            val frameSize = ch * sw
+
+            val seekRc = session.seek(startSample)
+            if (seekRc != 0) {
+                throw IOException("Native V7 seek failed (rc=$seekRc): ${NativeV7Bridge.lastError()}")
+            }
+
+            val tags = LinkedHashMap<String, String>()
+            if (track != null) {
+                if (track.title.isNotBlank()) tags["title"] = track.title
+                if (track.artist.isNotBlank()) tags["artist"] = track.artist
+                if (track.isrc.isNotBlank()) tags["isrc"] = track.isrc
+            }
+            val manifestJson = session.manifestJson()
+            if (!manifestJson.isNullOrBlank()) {
+                runCatching {
+                    val root = org.json.JSONObject(manifestJson)
+                    val albumObj = root.optJSONObject("album")
+                    if (albumObj != null) {
+                        albumObj.optString("title").takeIf { it.isNotBlank() }?.let { tags.putIfAbsent("album", it) }
+                        albumObj.optString("album_artist").takeIf { it.isNotBlank() }?.let { tags.putIfAbsent("album_artist", it) }
+                        albumObj.optString("genre").takeIf { it.isNotBlank() }?.let { tags.putIfAbsent("genre", it) }
+                        albumObj.optString("release_date").takeIf { it.isNotBlank() }?.let { tags.putIfAbsent("year", it.take(4)) }
+                    }
+                    val rgObj = root.optJSONObject("replaygain")
+                    if (rgObj != null) {
+                        if (rgObj.has("album_gain_db")) tags["replaygain_album_gain"] = "%.2f dB".format(rgObj.optDouble("album_gain_db"))
+                        if (rgObj.has("album_peak")) tags["replaygain_album_peak"] = "%.6f".format(rgObj.optDouble("album_peak"))
+                    }
+                    val trkArr = root.optJSONArray("tracks")
+                    val targetIdx = track?.index ?: 0
+                    if (trkArr != null) {
+                        for (i in 0 until trkArr.length()) {
+                            val tObj = trkArr.optJSONObject(i) ?: continue
+                            if (tObj.optInt("index", i) == targetIdx) {
+                                val tRg = tObj.optJSONObject("replaygain")
+                                if (tRg != null) {
+                                    if (tRg.has("track_gain_db")) tags["replaygain_track_gain"] = "%.2f dB".format(tRg.optDouble("track_gain_db"))
+                                    if (tRg.has("track_peak")) tags["replaygain_track_peak"] = "%.6f".format(tRg.optDouble("track_peak"))
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+
+            val artId = track?.artId?.takeIf { it.isNotBlank() } ?: session.getArtworkIds().firstOrNull()
+            val artBytes = if (includeArtwork && !artId.isNullOrBlank()) {
+                session.extractArtwork(artId)?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+
+            val metadata = LinkedHashMap<String, Any?>()
+            metadata["tags"] = tags
+            metadata["art_bytes"] = artBytes
+            metadata["has_embedded_artwork"] = (artBytes != null) || !artId.isNullOrBlank()
+            metadata["container_version"] = 7
+
+            val chunkFrames = (NativeV7Bridge.DEFAULT_BUFFER_CAPACITY_BYTES / frameSize.coerceAtLeast(1))
+                .coerceIn(1024, 32768)
+            val prebufferTargetFrames = if (progressive && cacheDir != null && totalFrames > chunkFrames) {
+                minOf(
+                    totalFrames.toLong(),
+                    maxOf(2048L, (sr.toLong() * V7_PREBUFFER_NUMERATOR) / V7_PREBUFFER_DENOMINATOR),
+                ).toInt()
+            } else {
+                Int.MAX_VALUE
+            }
+
+            val streamingToDisk = cacheDir != null
+            val outFile: File? = if (streamingToDisk) File.createTempFile("zlaf-audio-", ".pcm", cacheDir) else null
+            var outStream: BufferedOutputStream? = null
+            val memOut: ByteArrayOutputStream? = if (!streamingToDisk) ByteArrayOutputStream(totalFrames * frameSize) else null
+            val directBuf = NativeV7Bridge.acquireDirectBuffer(NativeV7Bridge.DEFAULT_BUFFER_CAPACITY_BYTES)
+            var releaseDirectHere = true
+            var transferScratch = ByteArray(minOf(NativeV7Bridge.DEFAULT_BUFFER_CAPACITY_BYTES, 65536))
+
+            fun drainChunkToOut(target: OutputStream, framesRead: Int) {
+                val byteCount = framesRead * frameSize
+                val asBuf = directBuf as java.nio.Buffer
+                asBuf.position(0)
+                asBuf.limit(byteCount)
+                var copied = 0
+                while (copied < byteCount) {
+                    val take = minOf(transferScratch.size, byteCount - copied)
+                    directBuf.get(transferScratch, 0, take)
+                    target.write(transferScratch, 0, take)
+                    copied += take
+                }
+            }
+
+            var retainedFile = false
+            try {
+                val sink: OutputStream = if (outFile != null) {
+                    BufferedOutputStream(outFile.outputStream(), 65536).also { outStream = it }
+                } else {
+                    memOut!!
+                }
+                var framesWritten = 0
+                while (framesWritten < totalFrames) {
+                    if (cancelled.get()) throw DecodeCancelled()
+                    val want = minOf(chunkFrames, totalFrames - framesWritten)
+                    val got = session.readInto(directBuf, want)
+                    if (got < 0) throw IOException("Native V7 read failed (rc=$got): ${NativeV7Bridge.lastError()}")
+                    if (got == 0) break
+                    drainChunkToOut(sink, got)
+                    framesWritten += got
+
+                    if (outFile != null && progressive && framesWritten >= prebufferTargetFrames && framesWritten < totalFrames) {
+                        sink.flush()
+                        val handle = ProgressiveDecodeHandle(totalFrames, cancelled)
+                        handle.publishProgress(framesWritten)
+                        val bgFile = outFile
+                        val bgStream = outStream!!
+                        val bgStartWritten = framesWritten
+                        val bgDirect = directBuf
+                        outStream = null
+                        releaseDirectHere = false
+                        transferred = true
+                        retainedFile = true
+
+                        // 1–2 chunk prefetch producer feeding background PCM writer thread.
+                        val prefetchQueue = java.util.concurrent.ArrayBlockingQueue<ByteArray?>(V7_PREFETCH_CHUNKS)
+                        val producerError = AtomicReference<Throwable?>(null)
+                        val eofMarker = ByteArray(0)
+                        val prefetchThread = Thread(
+                            {
+                                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + 2) }
+                                try {
+                                    var remaining = totalFrames - bgStartWritten
+                                    while (remaining > 0 && !cancelled.get()) {
+                                        val req = minOf(chunkFrames, remaining)
+                                        val n = session.readInto(bgDirect, req)
+                                        if (n < 0) {
+                                            throw IOException("Native V7 read failed (rc=$n): ${NativeV7Bridge.lastError()}")
+                                        }
+                                        if (n == 0) break
+                                        val chunk = ByteArray(n * frameSize)
+                                        bgDirect.get(chunk)
+                                        prefetchQueue.put(chunk)
+                                        remaining -= n
+                                    }
+                                } catch (t: Throwable) {
+                                    producerError.set(t)
+                                } finally {
+                                    runCatching { NativeV7Bridge.releaseDirectBuffer(bgDirect) }
+                                    runCatching { session.close() }
+                                    runCatching { cleanupOnFinish?.close() }
+                                    while (!prefetchQueue.offer(eofMarker, 20L, TimeUnit.MILLISECONDS)) {
+                                        if (cancelled.get()) break
+                                    }
+                                }
+                            },
+                            "ZlafV7Prefetch",
+                        ).apply {
+                            isDaemon = true
+                            start()
+                        }
+
+                        Thread(
+                            {
+                                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + 4) }
+                                var succeeded = false
+                                var written = bgStartWritten
+                                try {
+                                    while (!cancelled.get()) {
+                                        val next = prefetchQueue.poll(25L, TimeUnit.MILLISECONDS) ?: continue
+                                        if (next.isEmpty()) break
+                                        bgStream.write(next)
+                                        written += next.size / frameSize
+                                        handle.publishProgress(written.coerceAtMost(totalFrames))
+                                    }
+                                    bgStream.flush()
+                                    val err = producerError.get()
+                                    when {
+                                        cancelled.get() -> handle.markFailed(DecodeCancelled())
+                                        err != null -> handle.markFailed(err)
+                                        else -> {
+                                            succeeded = true
+                                            handle.markCompleted()
+                                        }
+                                    }
+                                } catch (t: Throwable) {
+                                    handle.markFailed(t)
+                                } finally {
+                                    runCatching { bgStream.close() }
+                                    runCatching { prefetchThread.join(500L) }
+                                    if (!succeeded) bgFile.delete()
+                                    handle.onWorkerCleanupFinished()
+                                }
+                            },
+                            "ZlafV7ProgWriter",
+                        ).apply {
+                            isDaemon = true
+                            start()
+                        }
+
+                        return DecodedAudio(
+                            metadata = metadata,
+                            channels = ch,
+                            sampleWidth = sw,
+                            sampleRate = sr,
+                            numFrames = totalFrames,
+                            pcm = ByteArray(0),
+                            pcmFile = bgFile,
+                            progressive = handle,
+                            decoderBackend = NativeV7Bridge.BACKEND_LABEL,
+                        ) to true
+                    }
+                }
+
+                sink.flush()
+                outStream?.close()
+                outStream = null
+                retainedFile = true
+                return if (outFile != null) {
+                    DecodedAudio(
+                        metadata = metadata,
+                        channels = ch,
+                        sampleWidth = sw,
+                        sampleRate = sr,
+                        numFrames = framesWritten,
+                        pcm = ByteArray(0),
+                        pcmFile = outFile,
+                        decoderBackend = NativeV7Bridge.BACKEND_LABEL,
+                    ) to false
+                } else {
+                    DecodedAudio(
+                        metadata = metadata,
+                        channels = ch,
+                        sampleWidth = sw,
+                        sampleRate = sr,
+                        numFrames = framesWritten,
+                        pcm = memOut!!.toByteArray(),
+                        decoderBackend = NativeV7Bridge.BACKEND_LABEL,
+                    ) to false
+                }
+            } finally {
+                if (releaseDirectHere) {
+                    NativeV7Bridge.releaseDirectBuffer(directBuf)
+                }
+                if (!transferred) {
+                    runCatching { outStream?.close() }
+                    if (!retainedFile) outFile?.delete()
+                }
+            }
+        } finally {
+            if (!transferred) {
+                runCatching { session.close() }
+                runCatching { cleanupOnFinish?.close() }
+            }
+        }
     }
 
     fun extractEmbeddedArtworkFile(
         inputFile: File,
         trackIndex: Int = -1,
         containerUriKey: String? = null,
-    ): ByteArray? =
-        RandomAccessFile(inputFile, "r").use { raf ->
+    ): ByteArray? {
+        if (NativeV7Bridge.isV7File(inputFile)) {
+            return runCatching {
+                NativeV7Bridge.openFile(inputFile, maxWorkers = 1).use { session ->
+                    val tracks = session.getTracks()
+                    val trk = when {
+                        tracks.isEmpty() -> null
+                        trackIndex < 0 -> tracks.first()
+                        else -> tracks.firstOrNull { it.index == trackIndex } ?: tracks.getOrNull(trackIndex)
+                    }
+                    val artId = trk?.artId?.takeIf { it.isNotBlank() } ?: session.getArtworkIds().firstOrNull()
+                    if (artId.isNullOrBlank()) null else session.extractArtwork(artId)?.takeIf { it.isNotEmpty() }
+                }
+            }.getOrNull()
+        }
+        return RandomAccessFile(inputFile, "r").use { raf ->
             extractEmbeddedArtworkChannel(
                 channel = raf.channel,
                 length = raf.length(),
@@ -1001,6 +1464,7 @@ object SevenZlafDecoder {
                 containerUriKey = containerUriKey ?: inputFile.absolutePath,
             )
         }
+    }
 
     fun extractEmbeddedArtworkChannel(
         channel: FileChannel,
@@ -1010,6 +1474,15 @@ object SevenZlafDecoder {
     ): ByteArray? {
         val effectiveLen = if (length > 0L) length else channel.size()
         if (effectiveLen < 40L) return null
+        if (isV7Channel(channel)) {
+            val tmp = runCatching { spoolChannelToTempFile(channel, effectiveLen, null, AtomicBoolean(false)) }.getOrNull()
+                ?: return null
+            return try {
+                extractEmbeddedArtworkFile(tmp, trackIndex, containerUriKey)
+            } finally {
+                tmp.delete()
+            }
+        }
         if (AlbumManifestParser.isV6Channel(channel)) {
             val cachedParsed = if (containerUriKey != null) getCachedParsedV6(containerUriKey, effectiveLen) else null
             val parsed = cachedParsed ?: AlbumManifestParser.parseChannel(channel, effectiveLen, verifyAllChunkCrcs = false).also {
@@ -3784,7 +4257,7 @@ object SevenZlafProbe {
             magic[2] == 0x4c.toByte() && magic[3] == 0x41.toByte() && magic[4] == 0x46.toByte()
         if (!prefixOk) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
         val version = when (val v = magic[5].toInt() and 0xff) {
-            in 1..5 -> v
+            in 1..5, 7 -> v
             else -> throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
         }
         val ch = u16(data, 6)
