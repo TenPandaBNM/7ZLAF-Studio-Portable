@@ -960,17 +960,14 @@ class VirusTotalGateTests(unittest.TestCase):
                     break
             return "\n".join(job_lines[start:end])
 
-        # 1. Triggers: push (branches: ['**'], tags: ['v*']), pull_request, workflow_dispatch
+        # 1. Triggers: push (branches: ['**'], no tags trigger), pull_request, workflow_dispatch
         on_block = _extract_top_section("on")
         self.assertRegex(on_block, r"(?m)^\s+push:\s*$")
         self.assertRegex(
             on_block,
             r"(?ms)branches:\s*(?:\[\s*['\"]?\*\*['\"]?\s*\]|\r?\n\s+-\s+['\"]?\*\*['\"]?)",
         )
-        self.assertRegex(
-            on_block,
-            r"(?ms)tags:\s*(?:\[\s*['\"]?v\*['\"]?\s*\]|\r?\n\s+-\s+['\"]?v\*['\"]?)",
-        )
+        self.assertNotRegex(on_block, r"(?m)^\s+tags:\s*($|\[)")
         self.assertRegex(on_block, r"(?m)^\s+pull_request:\s*(#.*)?$")
         self.assertRegex(on_block, r"(?m)^\s+paths-ignore:\s*$")
         self.assertIn("**.md", on_block)

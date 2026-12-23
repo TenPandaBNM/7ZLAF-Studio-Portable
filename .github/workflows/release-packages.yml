@@ -4,8 +4,8 @@ on:
   push:
     branches:
       - '**'
-    tags:
-      - 'v*'
+    # Releases are built via workflow_dispatch (draft_only=true). Publishing a Draft pushes
+    # its v* tag, so omit push.tags to avoid a duplicate 40-minute rebuild and --clobber.
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -487,20 +487,26 @@ jobs:
             ASSETS+=("$APK_FILE")
             ROWS+=$'\n'"| \`${APK_FILE}\` | Android 8.0+ (\`minSdk 26\`) | \`$(sha256sum "$APK_FILE" | awk '{print $1}')\` |"
           else
-            GAPS+=$'\n'"- Android Player \`0.0.0.7-a\` APK was not produced by this build; \`0.0.0.5-a\` (from \`v0.0.6.1\`) remains the latest published APK."
+            GAPS+=$'\n'"- Android Player \`0.0.0.7-a+\` APK (\`versionCode 9\`, \`7ZLAF-Player-V0.0.0.7-a-plus.apk\`) was not produced by this build; \`0.0.0.7-a\` (from \`v0.0.6.2-b3\`) remains the latest published APK."
           fi
 
           sha256sum "${ASSETS[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-          TITLE="7ZLAF Studio 0.0.6.2-b3 — Hover Tooltips, Edge-to-Edge Backdrop, Mixed-Format v6, Android Auto & 0.0.0.7-a"
+          TITLE="7ZLAF Studio 0.0.6.2-b4 — Touch-Friendly Settings Info Icons, Scrub Bubble, Tag-Trigger Fix & Android 0.0.0.7-a+"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES_FILE" <<EOF
-          ## 7ZLAF Studio \`0.0.6.2-b3\` — Hover Tooltips, Edge-to-Edge Backdrop, Mixed-Format v6, Android Auto & \`0.0.0.7-a\`
+          ## 7ZLAF Studio \`0.0.6.2-b4\` — Touch-Friendly Settings Info Icons, Scrub Bubble, Tag-Trigger Fix & Android \`0.0.0.7-a+\`
 
-          Beta 3 (**\`0.0.6.2-b3\`**) preview of the native **C11/C++23** desktop line (MSI \`ProductVersion\` \`0.6.21\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`, alongside **Android Player \`0.0.0.7-a\`** (\`versionCode 8\`, asset filename \`7ZLAF-Player-V0.0.0.7-a.apk\`).
+          Beta 4 (**\`0.0.6.2-b4\`**) preview of the native **C11/C++23** desktop line (MSI \`ProductVersion\` \`0.6.22\`), shipping **Windows x64** and **Linux x86_64** with the **Slint** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`, alongside **Android Player \`0.0.0.7-a+\`** (\`versionCode 9\`, asset filename \`7ZLAF-Player-V0.0.0.7-a-plus.apk\`).
 
-          ### What's new in \`0.0.6.2-b3\`
+          ### What's new in \`0.0.6.2-b4\`
+          - **Touch- & keyboard-accessible Settings \`SettingInfoIcon\` buttons (#69):** replaces hover-only Settings helper tooltips with \`OrchidIcons.info\` buttons opening on hover, click, tap, and \`Enter\`/\`Space\`, with \`Escape\`/light-dismiss/scroll/tab/reset close paths and \`accessible-description\` exposure.
+          - **Drag-driven album scrubber track bubble (#71) & About history polish (#70):** adds a thumb-following per-marker \`[start, end)\` track bubble and press-on-marker drag-to-scrub in \`album_scrubber.slint\` (preserving click-to-jump and #52 cancel-before-button handling), and fixes literal \`&&\` in \`About 7ZLAF Studio\` Beta 3 history.
+          - **Release workflow tag-push protection:** removes \`on.push.tags: ['v*']\` from \`release-packages.yml\` so publishing a vetted GitHub Draft release no longer triggers a redundant rebuild and \`--clobber\` asset re-upload.
+          - **Synchronised \`0.0.6.2-b4\` desktop & companion \`0.0.0.7-a+\` Android identity:** desktop application, \`lib7zlaf\`, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version strings synchronise to \`0.0.6.2-b4\` (MSI \`ProductVersion\` \`0.6.22\`, Linux AppStream \`0.0.6.2~b4\`, Android \`0.0.0.7-a+\`, \`versionCode 9\`, \`7ZLAF-Player-V0.0.0.7-a-plus.apk\`).
+
+          ### Highlights carried from \`0.0.6.2-b3\`
           - **Settings hover tooltips & row-height fix:** converts permanent descriptive helper text across all 8 Settings tabs into a single unclipped floating hover tooltip card outside the \`ScrollView\` (preserving required Discogs attribution and 1-line audio output status) and binds \`ControlledCheckBox\` height to its inner layout so wrapped labels never overlap sibling rows.
           - **Full-window edge-to-edge blurred album-art & Aero backdrop:** promotes \`main-art-backdrop\`, scrim gradient, and \`AeroBackdrop\` to the root \`shell-surface\` with frosted translucent chrome bands so blurred artwork extends cleanly across all four window edges (fixing Linux 16:10 transport-dock cut-offs).
           - **Visualiser \`Audible:\` timer sync & touch-cancel fix (#52):** adds \`AudiblePositionSnapshot\` so \`VisualiserBridge\` tracks gapless v6 \`Track\` and \`Album\` audible positions without clamping to Track 1 duration, and handles \`PointerEventKind.cancel\` before left-button filtering in \`DragSlider\`, \`AlbumTrackScrubber\`, and \`QueueGridRow\`.
