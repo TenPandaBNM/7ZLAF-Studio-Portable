@@ -101,6 +101,7 @@ if(WIN32)
     slint_target_sources(7ZLAF-Studio
         apps/studio/slint/studio_shell.slint
         NAMESPACE zlaf::slint_ui
+        COMPILATION_UNITS 16
     )
     # Embed @image-url assets (original app logo PNG, Orchid icons) so title-bar /
     # taskbar icons work without the source-tree path surviving into MSI builds.
@@ -135,7 +136,7 @@ else()
         # Installed Slint package path: keep an explicit trailing link.
         target_link_libraries(7zlaf-studio PRIVATE Fontconfig::Fontconfig)
     endif()
-    target_compile_options(7zlaf-studio PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O3>)
+    target_compile_options(7zlaf-studio PRIVATE -Wall -Wextra $<$<NOT:$<CONFIG:Debug>>:-O2;-g0>)
     # mini_player.slint, album_scrubber.slint, and album_dialogs.slint are re-exported by studio_shell.slint (one compilation unit).
     if(SLINT_FEATURE_SYSTEM_TESTING)
         set(SLINT_COMPILER_ENV_VARS "SLINT_EMIT_DEBUG_INFO=1")
@@ -143,6 +144,14 @@ else()
     slint_target_sources(7zlaf-studio
         apps/studio/slint/studio_shell.slint
         NAMESPACE zlaf::slint_ui
+        COMPILATION_UNITS 16
+    )
+    set(_zlaf_slint_gen_shards "")
+    foreach(_idx RANGE 1 16)
+        list(APPEND _zlaf_slint_gen_shards "${CMAKE_CURRENT_BINARY_DIR}/slint_generated_studio_shell_${_idx}.cpp")
+    endforeach()
+    set_source_files_properties(${_zlaf_slint_gen_shards} PROPERTIES
+        COMPILE_OPTIONS "$<$<NOT:$<CONFIG:Debug>>:-O1;-g0>"
     )
     set_property(TARGET 7zlaf-studio PROPERTY SLINT_EMBED_RESOURCES embed-files)
 endif()

@@ -90,14 +90,20 @@ install -Dm755 "$ROOT/uninstall/7ZLAF-Studio-Uninstall.sh" "$APPDIR/usr/bin/7zla
 install -Dm644 "$REPO_ROOT/assets/full-changelog.html" "$APPDIR/usr/share/zlaf-studio/full-changelog.html"
 install -Dm644 "$REPO_ROOT/assets/default-album-art.png" "$APPDIR/usr/share/zlaf-studio/default-album-art.png"
 
-install -Dm755 "$ROOT/appimage/AppRun" "$APPDIR/AppRun"
+if command -v "${CC:-cc}" >/dev/null 2>&1 && [[ -f "$ROOT/appimage/apprun.c" ]]; then
+  "${CC:-cc}" -std=c11 -O2 -g0 -fno-ident -Wl,--build-id=none -Wall -Wextra \
+    "$ROOT/appimage/apprun.c" -o "$APPDIR/AppRun"
+  chmod 0755 "$APPDIR/AppRun"
+else
+  install -Dm755 "$ROOT/appimage/AppRun" "$APPDIR/AppRun"
+  sed -i 's/\r$//' "$APPDIR/AppRun"
+fi
 install -Dm644 "$ROOT/appimage/7zlaf-studio-preview.desktop" "$APPDIR/com.github.TenPandaBNM.ZLAFStudio.desktop"
 install -Dm644 "$ROOT/appimage/7zlaf-studio-preview.desktop" "$APPDIR/usr/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop"
 install -Dm644 "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.appdata.xml" \
   "$APPDIR/usr/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.metainfo.xml"
 install -Dm644 "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.xml" "$APPDIR/usr/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml"
 sed -i 's/\r$//' \
-  "$APPDIR/AppRun" \
   "$APPDIR/usr/bin/7zlaf-studio-uninstall" \
   "$APPDIR/com.github.TenPandaBNM.ZLAFStudio.desktop" \
   "$APPDIR/usr/share/applications/com.github.TenPandaBNM.ZLAFStudio.desktop" \
@@ -118,6 +124,13 @@ install -Dm644 "$HWINFO_MIT_LIC" "$APPDIR/usr/share/licenses/7zlaf-studio/lfreis
 install -Dm644 "$PCI_IDS_LIC" "$APPDIR/usr/share/licenses/7zlaf-studio/PCI-IDS-LICENSE.txt"
 install -Dm644 "$PCI_IDS_SRC" "$APPDIR/usr/share/licenses/7zlaf-studio/pci.ids-source.txt"
 
+if command -v strip >/dev/null 2>&1; then
+  strip --strip-unneeded -R .comment "$APPDIR/usr/bin/7zlaf-studio" "$APPDIR/usr/bin/7zlaf-cli"
+  if file "$APPDIR/AppRun" | grep -q ELF; then
+    strip --strip-unneeded -R .comment "$APPDIR/AppRun"
+  fi
+fi
+
 if [[ "${ZLAF_AUDIT_STAGE:-1}" == "1" ]]; then
   python3 "$REPO_ROOT/scripts/audit_artifacts.py" \
     --linux-stage "$APPDIR" \
@@ -135,6 +148,11 @@ rm -f "$OUTPUT"
 # appimagetool 1.9.1 injects `-mkfs-time 0`, and mksquashfs aborts if SOURCE_DATE_EPOCH
 # is also present in its environment alongside CLI timestamp flags.
 env -u SOURCE_DATE_EPOCH ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" \
+  --comp zstd \
+  --mksquashfs-opt -Xcompression-level \
+  --mksquashfs-opt 19 \
+  --mksquashfs-opt -b \
+  --mksquashfs-opt 1048576 \
   --mksquashfs-opt -all-time \
   --mksquashfs-opt "${SOURCE_DATE_EPOCH}" \
   --mksquashfs-opt -processors \

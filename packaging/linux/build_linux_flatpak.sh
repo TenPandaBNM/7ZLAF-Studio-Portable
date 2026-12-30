@@ -49,7 +49,7 @@ FLATPAK_BUILD="$BUILD_ROOT/flatpak-build"
 STATE_DIR="$BUILD_ROOT/flatpak-state"
 mkdir -p "$BUILD_ROOT"
 cd "$ROOT"
-FB_ARGS=(--force-clean --default-branch="$BRANCH" --state-dir="$STATE_DIR" --repo="$REPO")
+FB_ARGS=(--force-clean --default-branch="$BRANCH" --state-dir="$STATE_DIR" --repo="$REPO" --jobs="${ZLAF_FLATPAK_JOBS:-2}")
 if [[ "${ZLAF_FLATPAK_USER:-0}" == "1" ]]; then
   FB_ARGS+=(--user)
 fi
