@@ -194,6 +194,7 @@ struct PlayerController::V6SeekCommand {
     QueueItem item;
     TrackMetadataInfo meta;
     uint64_t target_container_sample = 0;
+    uint64_t seek_gen = 0;
 };
 
 struct PlayerController::JobHandle {
@@ -1281,12 +1282,6 @@ bool PlayerController::perform_in_stream_v6_seek(
     cmd->meta = new_meta;
     cmd->target_container_sample = clamped_sample;
 
-    {
-        std::lock_guard<std::mutex> lk(boundary_mutex_);
-        pending_boundaries_.clear();
-        pending_v6_seek_ = std::move(cmd);
-    }
-
     const double preceding_sec = active_v6_container_
                                      ? compute_track_preceding_duration_seconds(*active_v6_container_, new_item.album_track_vec_index)
                                      : 0.0;
@@ -1294,7 +1289,6 @@ bool PlayerController::perform_in_stream_v6_seek(
                                      ? compute_container_duration_seconds(*active_v6_container_)
                                      : new_meta.duration_sec;
 
-    seek_generation_.fetch_add(1, std::memory_order_acq_rel);
     set_active_track_audible_state(
         true,
         0,
@@ -1305,8 +1299,15 @@ bool PlayerController::perform_in_stream_v6_seek(
         preceding_sec,
         album_dur_sec
     );
-    played_frames_.store(rel_frames, std::memory_order_release);
-    reset_audible_cursor(rel_frames);
+    {
+        std::lock_guard<std::mutex> lk(boundary_mutex_);
+        const uint64_t new_gen = seek_generation_.fetch_add(1, std::memory_order_acq_rel) + 1;
+        cmd->seek_gen = new_gen;
+        pending_boundaries_.clear();
+        pending_v6_seek_ = std::move(cmd);
+        played_frames_.store(rel_frames, std::memory_order_release);
+        reset_audible_cursor(rel_frames);
+    }
 
     zlaf_audio_stream_flush(audio_stream_);
     {
@@ -1576,7 +1577,6 @@ bool PlayerController::start_v6_container_stream(
                     zlaf_audio_stream_flush(audio_stream_);
                 }
                 reader.ptr->seek(container_cursor);
-                played_frames_.store(stream_cursor, std::memory_order_relaxed);
                 for (auto &f : filters) f.reset_state();
                 microfade_cursor = 0u;
                 if (reader.ptr->is_v7) {
@@ -1585,8 +1585,23 @@ bool PlayerController::start_v6_container_stream(
                         " sample " + std::to_string(container_cursor) + " (O(log N) seek table + CRC-32 verified)"
                     );
                 }
+                bool superseded = false;
+                {
+                    std::lock_guard<std::mutex> lk(boundary_mutex_);
+                    if (pending_v6_seek_ ||
+                        seek_generation_.load(std::memory_order_acquire) != seek_cmd->seek_gen) {
+                        superseded = true;
+                    } else {
+                        played_frames_.store(stream_cursor, std::memory_order_release);
+                    }
+                }
+                if (superseded) {
+                    continue;
+                }
             }
-            const uint64_t chunk_seek_gen = seek_generation_.load(std::memory_order_acquire);
+            const uint64_t chunk_seek_gen = seek_cmd
+                                                ? seek_cmd->seek_gen
+                                                : seek_generation_.load(std::memory_order_acquire);
 
             if (paused_.load(std::memory_order_relaxed)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(15));
@@ -1830,15 +1845,23 @@ bool PlayerController::start_v6_container_stream(
                     continue;
                 }
                 written_bytes += wb;
-                if (seek_generation_.load(std::memory_order_acquire) == chunk_seek_gen) {
-                    played_frames_.store(stream_cursor + (written_bytes / frame_bytes), std::memory_order_relaxed);
+                {
+                    std::lock_guard<std::mutex> lk(boundary_mutex_);
+                    if (!pending_v6_seek_ &&
+                        seek_generation_.load(std::memory_order_acquire) == chunk_seek_gen) {
+                        played_frames_.store(stream_cursor + (written_bytes / frame_bytes), std::memory_order_release);
+                    }
                 }
             }
             const uint64_t advanced = written_bytes / frame_bytes;
             stream_cursor += advanced;
             container_cursor += advanced;
-            if (!interrupted_by_seek && seek_generation_.load(std::memory_order_acquire) == chunk_seek_gen) {
-                played_frames_.store(stream_cursor, std::memory_order_relaxed);
+            if (!interrupted_by_seek) {
+                std::lock_guard<std::mutex> lk(boundary_mutex_);
+                if (!pending_v6_seek_ &&
+                    seek_generation_.load(std::memory_order_acquire) == chunk_seek_gen) {
+                    played_frames_.store(stream_cursor, std::memory_order_release);
+                }
             }
         }
     });
