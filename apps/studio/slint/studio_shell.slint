@@ -56,6 +56,7 @@ component RectButton inherits Rectangle {
     opacity: root.enabled ? 1.0 : 0.72;
     horizontal-stretch: 0;
     accessible-role: button;
+    accessible-enabled: root.enabled;
     accessible-label: root.label;
     accessible-action-default => { if (root.enabled) { root.clicked(); } }
 
@@ -659,6 +660,7 @@ component SidebarNav inherits Rectangle {
         ? root.active-tint.with-alpha(Theme.dark ? 0.52 : 0.36)
         : (root.lit ? root.active-tint.with-alpha(0.32) : transparent);
     accessible-role: button;
+    accessible-enabled: true;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
 
@@ -768,6 +770,7 @@ component TreeSubNav inherits Rectangle {
         ? (Theme.art-tinted ? Theme.art-tint.with-alpha(0.75) : Theme.nav-selected-border)
         : root.active-tint.with-alpha(0.70);
     accessible-role: button;
+    accessible-enabled: true;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
 
@@ -886,6 +889,7 @@ component OrganiseMenuItem inherits Rectangle {
     border-radius: 4px * Theme.ui-scale;
     background: ta.has-hover ? (Theme.art-tinted ? Theme.art-tint.with-alpha(0.28) : Theme.nav-hover) : transparent;
     accessible-role: button;
+    accessible-enabled: true;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
 
@@ -992,7 +996,7 @@ component CoverArtWell inherits Rectangle {
     in property <length> side: 108px;
     width: root.side;
     height: root.side;
-    background: #142433;
+    background: Theme.dark ? Theme.panel-bg.darker(0.32) : Theme.sidebar-bg.darker(0.04);
     border-radius: 4px;
     border-width: 1px;
     border-color: Theme.panel-border;
@@ -1004,14 +1008,15 @@ component CoverArtWell inherits Rectangle {
         y: 0px;
         width: root.side;
         height: root.side;
-        image-fit: contain;
+        image-fit: cover;
     }
     if !root.has-artwork: Image {
         source: BrandAssets.app-emblem;
-        width: root.side * 0.72;
+        width: root.side * 0.68;
         height: self.width;
         x: (root.side - self.width) / 2;
         y: (root.side - self.height) / 2;
+        opacity: Theme.dark ? 0.85 : 0.92;
         image-fit: contain;
     }
 }
@@ -1741,6 +1746,52 @@ export struct LibraryAlbumTile {
     concept-sample: bool,
 }
 
+export struct LibraryMusicTrackRow {
+    queue-index: int,
+    track-label: string,
+    title: string,
+    artist: string,
+    length: string,
+    badge-text: string,
+    is-album-track: bool,
+    playing: bool,
+    unresolved: bool,
+}
+
+export struct LibraryMusicAlbumRow {
+    title: string,
+    artist: string,
+    year: string,
+    genre: string,
+    count-label: string,
+    length-label: string,
+    cover: image,
+    has-cover: bool,
+    first-queue-index: int,
+    playing: bool,
+    tracks: [LibraryMusicTrackRow],
+}
+
+export struct LibraryGroupTile {
+    name: string,
+    key: string,
+    album-count-label: string,
+    track-count-label: string,
+    count-label: string,
+    cover: image,
+    has-cover: bool,
+    playing: bool,
+}
+
+export struct LibraryPlaylistRow {
+    name: string,
+    path: string,
+    format-label: string,
+    folder-label: string,
+    count-label: string,
+    missing: bool,
+}
+
 component AlbumTileCard inherits Rectangle {
     in property <LibraryAlbumTile> tile;
     in property <bool> selected: false;
@@ -1763,8 +1814,9 @@ component AlbumTileCard inherits Rectangle {
             : root.active-tint.mix(#ffffff, 0.16).with-alpha(0.94))
         : (root.hot
             ? Theme.nav-hover.with-alpha(Theme.dark ? 0.58 : 0.76)
-            : Theme.panel-bg.with-alpha(Theme.art-backdrop-visible ? (Theme.dark ? 0.54 : 0.72) : (Theme.dark ? 0.58 : 0.72)));
+            : Theme.panel-bg.with-alpha(Theme.art-backdrop-visible ? (Theme.dark ? 0.58 : 0.78) : (Theme.dark ? 0.64 : 0.80)));
     accessible-role: button;
+    accessible-enabled: true;
     accessible-label: root.tile.title + " by " + root.tile.artist;
     accessible-action-default => { root.activate-double-clicked(); }
 
@@ -1776,7 +1828,8 @@ component AlbumTileCard inherits Rectangle {
         height: self.width;
         border-radius: 5px * Theme.ui-scale;
         clip: true;
-        background: Theme.dark ? #102032 : #cfe0ef;
+        // Neutral glass well (no saturated blue placeholder blocks).
+        background: Theme.dark ? Theme.panel-bg.darker(0.32) : Theme.sidebar-bg.darker(0.05);
         border-width: 1px;
         border-color: root.selected ? root.active-tint.with-alpha(0.85) : Theme.panel-border.with-alpha(0.45);
 
@@ -1842,9 +1895,9 @@ component AlbumTileCard inherits Rectangle {
 
     Text {
         x: 6px * Theme.ui-scale;
-        y: cover-well.y + cover-well.height + 4px * Theme.ui-scale;
+        y: cover-well.y + cover-well.height + 5px * Theme.ui-scale;
         width: max(0px, root.width - 12px * Theme.ui-scale);
-        height: 15px * Theme.ui-scale;
+        height: 16px * Theme.ui-scale;
         text: root.tile.title;
         color: root.selected ? Theme.text-title : Theme.text-primary;
         font-size: 11.5px * Theme.ui-scale;
@@ -1854,9 +1907,9 @@ component AlbumTileCard inherits Rectangle {
     }
     Text {
         x: 6px * Theme.ui-scale;
-        y: cover-well.y + cover-well.height + 19px * Theme.ui-scale;
+        y: cover-well.y + cover-well.height + 21px * Theme.ui-scale;
         width: max(0px, root.width - 12px * Theme.ui-scale);
-        height: 14px * Theme.ui-scale;
+        height: 15px * Theme.ui-scale;
         text: root.tile.artist;
         color: root.selected ? Theme.text-primary : Theme.text-muted;
         font-size: 10.5px * Theme.ui-scale;
@@ -1865,13 +1918,14 @@ component AlbumTileCard inherits Rectangle {
     }
     if root.tile.count-label != "": Text {
         x: 6px * Theme.ui-scale;
-        y: cover-well.y + cover-well.height + 33px * Theme.ui-scale;
+        y: cover-well.y + cover-well.height + 36px * Theme.ui-scale;
         width: max(0px, root.width - 12px * Theme.ui-scale);
-        height: 13px * Theme.ui-scale;
-        text: root.tile.count-label;
+        height: 14px * Theme.ui-scale;
+        text: root.tile.year != "" ? (root.tile.count-label + " \u{00B7} " + root.tile.year) : root.tile.count-label;
         color: root.selected ? Theme.text-primary.with-alpha(0.90) : Theme.text-muted;
         font-size: 9.5px * Theme.ui-scale;
         vertical-alignment: center;
+        overflow: elide;
         wrap: no-wrap;
     }
 
@@ -1879,6 +1933,457 @@ component AlbumTileCard inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.select-clicked(); }
         double-clicked => { root.activate-double-clicked(); }
+    }
+}
+
+component GroupTileCard inherits Rectangle {
+    in property <LibraryGroupTile> tile;
+    in property <image> fallback-icon;
+    in property <bool> has-fallback-icon: false;
+    callback clicked();
+
+    private property <color> active-tint: Theme.art-tinted ? Theme.art-tint : Theme.accent;
+    private property <color> active-tint-2: Theme.art-tinted ? Theme.art-tint-secondary : Theme.accent-button-face;
+    private property <bool> hot: ta.has-hover;
+
+    border-radius: 6px * Theme.ui-scale;
+    clip: true;
+    border-width: root.tile.playing ? 2px : 1px;
+    border-color: root.tile.playing
+        ? root.active-tint
+        : (root.hot ? root.active-tint.with-alpha(0.75) : Theme.panel-border.with-alpha(Theme.dark ? 0.48 : 0.65));
+    background: root.hot
+        ? Theme.nav-hover.with-alpha(Theme.dark ? 0.62 : 0.80)
+        : Theme.panel-bg.with-alpha(Theme.art-backdrop-visible ? (Theme.dark ? 0.58 : 0.78) : (Theme.dark ? 0.64 : 0.80));
+    accessible-role: button;
+    accessible-enabled: true;
+    accessible-label: root.tile.name + ", " + root.tile.count-label;
+    accessible-action-default => { root.clicked(); }
+
+    art-well := Rectangle {
+        x: 5px * Theme.ui-scale;
+        y: 5px * Theme.ui-scale;
+        width: max(48px * Theme.ui-scale, root.width - 10px * Theme.ui-scale);
+        height: self.width;
+        border-radius: 5px * Theme.ui-scale;
+        clip: true;
+        background: Theme.dark ? Theme.panel-bg.darker(0.32) : Theme.sidebar-bg.darker(0.05);
+        border-width: 1px;
+        border-color: Theme.panel-border.with-alpha(0.45);
+
+        if root.tile.has-cover: Image {
+            source: root.tile.cover;
+            x: 0px;
+            y: 0px;
+            width: art-well.width;
+            height: art-well.height;
+            image-fit: cover;
+        }
+        if !root.tile.has-cover: Image {
+            source: BrandAssets.app-emblem;
+            width: art-well.width * 0.54;
+            height: self.width;
+            x: (art-well.width - self.width) / 2;
+            y: (art-well.height - self.height) / 2;
+            opacity: Theme.dark ? 0.78 : 0.88;
+            image-fit: contain;
+        }
+        if root.has-fallback-icon && !root.tile.has-cover: Rectangle {
+            x: art-well.width - self.width - 6px * Theme.ui-scale;
+            y: art-well.height - self.height - 6px * Theme.ui-scale;
+            width: 22px * Theme.ui-scale;
+            height: 22px * Theme.ui-scale;
+            border-radius: 11px * Theme.ui-scale;
+            background: Theme.panel-bg.with-alpha(0.88);
+            border-width: 1px;
+            border-color: Theme.panel-border.with-alpha(0.60);
+            Image {
+                source: root.fallback-icon;
+                width: 13px * Theme.ui-scale;
+                height: 13px * Theme.ui-scale;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                colorize: Theme.text-primary;
+            }
+        }
+        if root.tile.playing: Rectangle {
+            x: art-well.width - self.width - 5px * Theme.ui-scale;
+            y: 5px * Theme.ui-scale;
+            width: 18px * Theme.ui-scale;
+            height: 18px * Theme.ui-scale;
+            border-radius: 9px * Theme.ui-scale;
+            background: @linear-gradient(135deg, root.active-tint 0%, root.active-tint-2 100%);
+            border-width: 1px;
+            border-color: #ffffffd0;
+            Image {
+                source: OrchidIcons.play;
+                width: 8px * Theme.ui-scale;
+                height: 8px * Theme.ui-scale;
+                x: (parent.width - self.width) / 2 + 1px;
+                y: (parent.height - self.height) / 2;
+                colorize: #ffffff;
+            }
+        }
+    }
+
+    Text {
+        x: 6px * Theme.ui-scale;
+        y: art-well.y + art-well.height + 5px * Theme.ui-scale;
+        width: max(0px, root.width - 12px * Theme.ui-scale);
+        height: 16px * Theme.ui-scale;
+        text: root.tile.name;
+        color: Theme.text-primary;
+        font-size: 11.5px * Theme.ui-scale;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: 6px * Theme.ui-scale;
+        y: art-well.y + art-well.height + 22px * Theme.ui-scale;
+        width: max(0px, root.width - 12px * Theme.ui-scale);
+        height: 14px * Theme.ui-scale;
+        text: root.tile.album-count-label;
+        color: Theme.text-muted;
+        font-size: 10px * Theme.ui-scale;
+        vertical-alignment: center;
+        overflow: elide;
+        wrap: no-wrap;
+    }
+    Text {
+        x: 6px * Theme.ui-scale;
+        y: art-well.y + art-well.height + 36px * Theme.ui-scale;
+        width: max(0px, root.width - 12px * Theme.ui-scale);
+        height: 14px * Theme.ui-scale;
+        text: root.tile.track-count-label;
+        color: Theme.text-muted;
+        font-size: 9.5px * Theme.ui-scale;
+        vertical-alignment: center;
+        overflow: elide;
+        wrap: no-wrap;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component MusicAlbumGroupCard inherits Rectangle {
+    in property <LibraryMusicAlbumRow> album;
+    in property <int> selected-track: -1;
+    in property <bool> show-source: true;
+    callback play-album-clicked();
+    callback select-track-clicked(int);
+    callback activate-track-clicked(int);
+
+    private property <color> active-tint: Theme.art-tinted ? Theme.art-tint : Theme.accent;
+
+    border-radius: 8px * Theme.ui-scale;
+    background: Theme.panel-bg.with-alpha(Theme.art-backdrop-visible ? (Theme.dark ? 0.68 : 0.84) : (Theme.dark ? 0.78 : 0.90));
+    border-width: root.album.playing ? 1.5px : 1px;
+    border-color: root.album.playing
+        ? root.active-tint.with-alpha(0.85)
+        : Theme.panel-border.with-alpha(0.58);
+    clip: true;
+
+    HorizontalLayout {
+        padding: 10px * Theme.ui-scale;
+        spacing: 12px * Theme.ui-scale;
+        alignment: stretch;
+
+        // Album artwork anchored cleanly to the left of each grouped album section.
+        VerticalLayout {
+            alignment: start;
+            horizontal-stretch: 0;
+            Rectangle {
+                width: 68px * Theme.ui-scale;
+                height: 68px * Theme.ui-scale;
+                border-radius: 6px * Theme.ui-scale;
+                clip: true;
+                background: Theme.dark ? Theme.panel-bg.darker(0.32) : Theme.sidebar-bg.darker(0.05);
+                border-width: 1px;
+                border-color: root.album.playing ? root.active-tint.with-alpha(0.80) : Theme.panel-border.with-alpha(0.45);
+                if root.album.has-cover: Image {
+                    source: root.album.cover;
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    image-fit: cover;
+                }
+                if !root.album.has-cover: Image {
+                    source: BrandAssets.app-emblem;
+                    width: parent.width * 0.60;
+                    height: self.width;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    opacity: Theme.dark ? 0.82 : 0.90;
+                    image-fit: contain;
+                }
+            }
+        }
+
+        // Right column: album metadata header + every track belonging to this album.
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 4px * Theme.ui-scale;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: 8px * Theme.ui-scale;
+                alignment: stretch;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 1px * Theme.ui-scale;
+                    Text {
+                        text: root.album.title;
+                        color: root.album.playing ? Theme.text-title : Theme.text-primary;
+                        font-size: 13.5px * Theme.ui-scale;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.album.artist
+                            + (root.album.year != "" ? (" \u{00B7} " + root.album.year) : "")
+                            + (root.album.genre != "" ? (" \u{00B7} " + root.album.genre) : "")
+                            + " \u{00B7} " + root.album.count-label
+                            + (root.album.length-label != "" ? (" \u{00B7} " + root.album.length-label) : "");
+                        color: Theme.text-muted;
+                        font-size: 11px * Theme.ui-scale;
+                        overflow: elide;
+                    }
+                }
+                if root.album.first-queue-index >= 0: DockCell {
+                    GlassButton {
+                        icon: OrchidIcons.play;
+                        has-icon: true;
+                        compact-pad: true;
+                        label: "Play";
+                        height: 25px * Theme.ui-scale;
+                        accessible-name: "Play album " + root.album.title;
+                        clicked => { root.play-album-clicked(); }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.panel-border.with-alpha(0.35);
+            }
+
+            VerticalLayout {
+                spacing: 1px * Theme.ui-scale;
+                for tr in root.album.tracks: tr-row := Rectangle {
+                    private property <bool> is-sel: root.selected-track == tr.queue-index;
+                    private property <color> row-ink: tr.playing ? (Theme.dark ? #f4f9ff : #0f253e) : Theme.text-primary;
+                    private property <color> row-sub: tr.playing ? (Theme.dark ? #d5e6f7 : #1d3654) : Theme.text-muted;
+                    height: 26px * Theme.ui-scale;
+                    border-radius: 4px * Theme.ui-scale;
+                    border-width: tr.playing ? 1px : 0px;
+                    border-color: tr.playing ? root.active-tint.with-alpha(0.75) : transparent;
+                    background: tr.playing
+                        ? (Theme.dark
+                            ? root.active-tint.mix(#0c1e33, 0.24).with-alpha(0.90)
+                            : root.active-tint.mix(#f4f9ff, 0.18).with-alpha(0.95))
+                        : (self.is-sel
+                            ? Theme.list-selected
+                            : (tr-ta.has-hover ? Theme.nav-hover.with-alpha(0.55) : transparent));
+                    tr-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.select-track-clicked(tr.queue-index); }
+                        double-clicked => { root.activate-track-clicked(tr.queue-index); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 6px * Theme.ui-scale;
+                        padding-right: 8px * Theme.ui-scale;
+                        spacing: 8px * Theme.ui-scale;
+                        Text {
+                            text: tr.playing ? ("\u{25B6} " + tr.track-label) : tr.track-label;
+                            width: 32px * Theme.ui-scale;
+                            horizontal-stretch: 0;
+                            color: tr.playing ? root.active-tint : tr-row.row-sub;
+                            font-size: 11px * Theme.ui-scale;
+                            font-weight: tr.playing ? 700 : 400;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: tr.title;
+                            preferred-width: 0px;
+                            horizontal-stretch: 2;
+                            min-width: 0px;
+                            color: tr-row.row-ink;
+                            font-size: 11.5px * Theme.ui-scale;
+                            font-weight: tr.playing ? 700 : 500;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: tr.artist;
+                            preferred-width: 0px;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            color: tr-row.row-sub;
+                            font-size: 10.5px * Theme.ui-scale;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if root.show-source: HorizontalLayout {
+                            width: 74px * Theme.ui-scale;
+                            horizontal-stretch: 0;
+                            padding-top: 4px * Theme.ui-scale;
+                            padding-bottom: 4px * Theme.ui-scale;
+                            alignment: start;
+                            Rectangle {
+                                border-radius: 9px * Theme.ui-scale;
+                                background: tr.is-album-track
+                                    ? root.active-tint.with-alpha(Theme.dark ? 0.20 : 0.13)
+                                    : (Theme.dark ? #ffffff0d : #0f253e0a);
+                                border-width: 1px;
+                                border-color: tr.is-album-track
+                                    ? root.active-tint.with-alpha(Theme.dark ? 0.62 : 0.50)
+                                    : Theme.panel-border.with-alpha(0.50);
+                                HorizontalLayout {
+                                    padding-left: 6px * Theme.ui-scale;
+                                    padding-right: 6px * Theme.ui-scale;
+                                    Text {
+                                        text: tr.badge-text;
+                                        color: tr.is-album-track
+                                            ? (tr.playing ? tr-row.row-ink : root.active-tint.mix(Theme.text-primary, 0.55))
+                                            : tr-row.row-sub;
+                                        font-size: 9.5px * Theme.ui-scale;
+                                        font-weight: tr.is-album-track ? 600 : 400;
+                                        vertical-alignment: center;
+                                        wrap: no-wrap;
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            text: tr.length;
+                            width: 44px * Theme.ui-scale;
+                            horizontal-stretch: 0;
+                            color: tr-row.row-ink;
+                            font-size: 11px * Theme.ui-scale;
+                            vertical-alignment: center;
+                            horizontal-alignment: right;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component PlaylistListCard inherits Rectangle {
+    in property <LibraryPlaylistRow> item;
+    callback load-clicked();
+    callback play-clicked();
+
+    private property <color> active-tint: Theme.art-tinted ? Theme.art-tint : Theme.accent;
+
+    border-radius: 8px * Theme.ui-scale;
+    background: Theme.panel-bg.with-alpha(Theme.art-backdrop-visible ? (Theme.dark ? 0.66 : 0.84) : (Theme.dark ? 0.78 : 0.90));
+    border-width: 1px;
+    border-color: Theme.panel-border.with-alpha(0.58);
+    height: 60px * Theme.ui-scale;
+
+    HorizontalLayout {
+        padding-left: 10px * Theme.ui-scale;
+        padding-right: 10px * Theme.ui-scale;
+        spacing: 10px * Theme.ui-scale;
+        alignment: stretch;
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Rectangle {
+                width: 40px * Theme.ui-scale;
+                height: 40px * Theme.ui-scale;
+                border-radius: 6px * Theme.ui-scale;
+                background: Theme.dark ? Theme.panel-bg.darker(0.32) : Theme.sidebar-bg.darker(0.05);
+                border-width: 1px;
+                border-color: Theme.panel-border.with-alpha(0.45);
+                Image {
+                    source: OrchidIcons.playlist;
+                    width: 20px * Theme.ui-scale;
+                    height: 20px * Theme.ui-scale;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    colorize: root.active-tint.mix(Theme.text-primary, 0.55);
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 2px * Theme.ui-scale;
+            HorizontalLayout {
+                spacing: 6px * Theme.ui-scale;
+                alignment: start;
+                Text {
+                    text: root.item.name;
+                    color: Theme.text-primary;
+                    font-size: 12.5px * Theme.ui-scale;
+                    font-weight: 600;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    border-radius: 8px * Theme.ui-scale;
+                    background: root.item.missing ? #b43c3c33 : root.active-tint.with-alpha(Theme.dark ? 0.18 : 0.12);
+                    border-width: 1px;
+                    border-color: root.item.missing ? #d85a5a88 : root.active-tint.with-alpha(0.48);
+                    HorizontalLayout {
+                        padding-left: 6px * Theme.ui-scale;
+                        padding-right: 6px * Theme.ui-scale;
+                        Text {
+                            text: root.item.missing ? "Missing" : root.item.format-label;
+                            color: root.item.missing ? #e57a7a : Theme.text-primary;
+                            font-size: 9.5px * Theme.ui-scale;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            Text {
+                text: (root.item.count-label != "" ? (root.item.count-label + " \u{00B7} ") : "")
+                    + (root.item.folder-label != "" ? root.item.folder-label : root.item.path);
+                color: Theme.text-muted;
+                font-size: 10.5px * Theme.ui-scale;
+                overflow: elide;
+            }
+        }
+
+        DockCell {
+            HorizontalLayout {
+                spacing: 6px * Theme.ui-scale;
+                GlassButton {
+                    label: "Load";
+                    compact-pad: true;
+                    height: 26px * Theme.ui-scale;
+                    enabled: !root.item.missing;
+                    accessible-name: "Load playlist " + root.item.name;
+                    clicked => { root.load-clicked(); }
+                }
+                GlassButton {
+                    icon: OrchidIcons.play;
+                    has-icon: true;
+                    label: "Play";
+                    compact-pad: true;
+                    accent: true;
+                    height: 26px * Theme.ui-scale;
+                    enabled: !root.item.missing;
+                    accessible-name: "Play playlist " + root.item.name;
+                    clicked => { root.play-clicked(); }
+                }
+            }
+        }
     }
 }
 
@@ -2374,7 +2879,18 @@ export component StudioShell inherits Window {
     in-out property <[string]> queue-labels: [];
     in-out property <[QueueTableRow]> queue-rows: [];
     in-out property <[LibraryAlbumTile]> library-albums: [];
+    in-out property <[LibraryMusicAlbumRow]> library-music-groups: [];
+    in-out property <[LibraryGroupTile]> library-artists: [];
+    in-out property <[LibraryGroupTile]> library-genres: [];
+    in-out property <[LibraryPlaylistRow]> library-playlists: [];
+    in-out property <[LibraryAlbumTile]> library-drilldown-albums: [];
+    in-out property <string> library-artist-drilldown: "";
+    in-out property <string> library-artist-drilldown-label: "";
+    in-out property <string> library-genre-drilldown: "";
+    in-out property <string> library-genre-drilldown-label: "";
+    in-out property <int> library-total-queued-tracks: 0;
     in-out property <int> selected-album-tile: 0;
+    in-out property <int> selected-drilldown-album-tile: -1;
     in-out property <string> library-search-query: "";
     in-out property <bool> library-tree-expanded: true;
     in-out property <int> library-subview-index: 1;
@@ -2543,6 +3059,16 @@ export component StudioShell inherits Window {
     callback library-search-edited(string);
     callback request-select-album-tile(int);
     callback request-activate-album-tile(int);
+    callback request-select-artist(string);
+    callback request-clear-artist-drilldown();
+    callback request-select-genre(string);
+    callback request-clear-genre-drilldown();
+    callback request-select-drilldown-album(int);
+    callback request-activate-drilldown-album(int);
+    callback request-load-playlist-path(string);
+    callback request-play-playlist-path(string);
+    callback request-refresh-playlists();
+    callback request-library-subview-changed(int);
     callback request-toggle-concept-library-preview(bool);
     callback request-library-sort(int);
     callback request-add-files();
@@ -3080,6 +3606,37 @@ export component StudioShell inherits Window {
                             label: root.library-subview-index == 2 ? "Artist"
                                 : (root.library-subview-index == 3 ? "Genre"
                                 : (root.library-subview-index == 4 ? "Playlist" : "Album"));
+                            active: (root.library-subview-index == 2 && root.library-artist-drilldown == "")
+                                || (root.library-subview-index == 3 && root.library-genre-drilldown == "")
+                                || (root.library-subview-index != 2 && root.library-subview-index != 3);
+                            clickable: (root.library-subview-index == 2 && root.library-artist-drilldown != "")
+                                || (root.library-subview-index == 3 && root.library-genre-drilldown != "");
+                            clicked => {
+                                if root.library-subview-index == 2 {
+                                    root.request-clear-artist-drilldown();
+                                } else if root.library-subview-index == 3 {
+                                    root.request-clear-genre-drilldown();
+                                }
+                            }
+                        }
+                        if root.current-page == 0 && root.library-subview-index == 2 && root.library-artist-drilldown != "": Text {
+                            text: "\u{203A}";
+                            color: Theme.text-muted;
+                            font-size: 13px * Theme.ui-scale;
+                            vertical-alignment: center;
+                        }
+                        if root.current-page == 0 && root.library-subview-index == 2 && root.library-artist-drilldown != "": BreadcrumbSeg {
+                            label: root.library-artist-drilldown-label != "" ? root.library-artist-drilldown-label : root.library-artist-drilldown;
+                            active: true;
+                        }
+                        if root.current-page == 0 && root.library-subview-index == 3 && root.library-genre-drilldown != "": Text {
+                            text: "\u{203A}";
+                            color: Theme.text-muted;
+                            font-size: 13px * Theme.ui-scale;
+                            vertical-alignment: center;
+                        }
+                        if root.current-page == 0 && root.library-subview-index == 3 && root.library-genre-drilldown != "": BreadcrumbSeg {
+                            label: root.library-genre-drilldown-label != "" ? root.library-genre-drilldown-label : root.library-genre-drilldown;
                             active: true;
                         }
                         if root.current-page == 1: BreadcrumbSeg { label: "Queue"; active: true; }
@@ -3177,7 +3734,7 @@ export component StudioShell inherits Window {
                                     x: 0px;
                                     width: parent.width;
                                     height: parent.height;
-                                    text: "Search (concept / queue)";
+                                    text: "Search library...";
                                     color: Theme.input-placeholder;
                                     font-size: 11.5px * Theme.ui-scale;
                                     vertical-alignment: center;
@@ -3206,7 +3763,12 @@ export component StudioShell inherits Window {
                                     border-radius: 9px * Theme.ui-scale;
                                     background: clear-ta.has-hover ? Theme.nav-hover : transparent;
                                     accessible-role: button;
+                                    accessible-enabled: true;
                                     accessible-label: "Clear search";
+                                    accessible-action-default => {
+                                        root.library-search-query = "";
+                                        root.library-search-edited("");
+                                    }
                                     Text {
                                         text: "\u{00D7}";
                                         color: Theme.text-muted;
@@ -3273,11 +3835,11 @@ export component StudioShell inherits Window {
                         if root.library-tree-expanded: VerticalLayout {
                             padding: 0px;
                             spacing: 1px * Theme.ui-scale;
-                            TreeSubNav { label: "Music"; icon: OrchidIcons.music-player; selected: root.current-page == 0 && root.library-subview-index == 0; clicked => { root.library-subview-index = 0; root.nav-to(0); } }
-                            TreeSubNav { label: "Album"; icon: OrchidIcons.album-disc; selected: root.current-page == 0 && root.library-subview-index == 1; clicked => { root.library-subview-index = 1; root.nav-to(0); } }
-                            TreeSubNav { label: "Artist"; icon: OrchidIcons.artist; selected: root.current-page == 0 && root.library-subview-index == 2; clicked => { root.library-subview-index = 2; root.nav-to(0); } }
-                            TreeSubNav { label: "Genre"; icon: OrchidIcons.metadata; selected: root.current-page == 0 && root.library-subview-index == 3; clicked => { root.library-subview-index = 3; root.nav-to(0); } }
-                            TreeSubNav { label: "Playlist"; icon: OrchidIcons.playlist; selected: root.current-page == 0 && root.library-subview-index == 4; clicked => { root.library-subview-index = 4; root.nav-to(0); } }
+                            TreeSubNav { label: "Music"; icon: OrchidIcons.music-player; selected: root.current-page == 0 && root.library-subview-index == 0; clicked => { root.library-subview-index = 0; root.request-library-subview-changed(0); root.nav-to(0); } }
+                            TreeSubNav { label: "Album"; icon: OrchidIcons.album-disc; selected: root.current-page == 0 && root.library-subview-index == 1; clicked => { root.library-subview-index = 1; root.request-library-subview-changed(1); root.nav-to(0); } }
+                            TreeSubNav { label: "Artist"; icon: OrchidIcons.artist; selected: root.current-page == 0 && root.library-subview-index == 2; clicked => { root.library-subview-index = 2; root.request-clear-artist-drilldown(); root.request-library-subview-changed(2); root.nav-to(0); } }
+                            TreeSubNav { label: "Genre"; icon: OrchidIcons.metadata; selected: root.current-page == 0 && root.library-subview-index == 3; clicked => { root.library-subview-index = 3; root.request-clear-genre-drilldown(); root.request-library-subview-changed(3); root.nav-to(0); } }
+                            TreeSubNav { label: "Playlist"; icon: OrchidIcons.playlist; selected: root.current-page == 0 && root.library-subview-index == 4; clicked => { root.library-subview-index = 4; root.request-library-subview-changed(4); root.nav-to(0); } }
                         }
 
                         Rectangle {
@@ -3416,8 +3978,8 @@ export component StudioShell inherits Window {
                             spacing: 7px * Theme.ui-scale;
                             alignment: stretch;
 
-                            // WMPL Column Header Strip
-                            Rectangle {
+                            // WMPL Column Header Strip (shown for Music / Album views)
+                            if root.library-subview-index == 0 || root.library-subview-index == 1: Rectangle {
                                 height: 26px * Theme.ui-scale;
                                 border-radius: 6px * Theme.ui-scale;
                                 background: Theme.table-header-bg.with-alpha(Theme.art-backdrop-visible ? (Theme.dark ? 0.70 : 0.82) : 0.88);
@@ -3431,11 +3993,10 @@ export component StudioShell inherits Window {
                                     alignment: start;
                                     HeaderColumnBtn { label: "Album"; sortable: true; active: root.library-sort-index == 0; clicked => { root.library-sort-index = 0; root.request-library-sort(0); } }
                                     HeaderColumnBtn { label: "Album artist"; sortable: true; active: root.library-sort-index == 1; clicked => { root.library-sort-index = 1; root.request-library-sort(1); } }
-                                    if root.width >= 1040px * Theme.ui-scale: HeaderColumnBtn { label: "Genre"; }
-                                    HeaderColumnBtn { label: "Release year"; sortable: true; active: root.library-sort-index == 2; clicked => { root.library-sort-index = 2; root.request-library-sort(2); } }
-                                    if root.width >= 1040px * Theme.ui-scale: HeaderColumnBtn { label: "Count"; }
-                                    if root.width >= 1040px * Theme.ui-scale: HeaderColumnBtn { label: "Length"; }
-                                    if root.width >= 1040px * Theme.ui-scale: HeaderColumnBtn { label: "Rating"; }
+                                    if root.width >= 1040px * Theme.ui-scale: HeaderColumnBtn { label: "Genre"; sortable: true; active: root.library-sort-index == 2; clicked => { root.library-sort-index = 2; root.request-library-sort(2); } }
+                                    HeaderColumnBtn { label: "Release year"; sortable: true; active: root.library-sort-index == 3; clicked => { root.library-sort-index = 3; root.request-library-sort(3); } }
+                                    if root.width >= 1040px * Theme.ui-scale: HeaderColumnBtn { label: "Count"; sortable: true; active: root.library-sort-index == 4; clicked => { root.library-sort-index = 4; root.request-library-sort(4); } }
+                                    if root.width >= 1040px * Theme.ui-scale: HeaderColumnBtn { label: "Length"; sortable: true; active: root.library-sort-index == 5; clicked => { root.library-sort-index = 5; root.request-library-sort(5); } }
                                 }
                             }
 
@@ -3485,8 +4046,8 @@ export component StudioShell inherits Window {
                                 }
                             }
 
-                            // Honest concept-only disclosure strip
-                            if root.library-albums.length == 0 || root.library-concept-preview-enabled: Rectangle {
+                            // Honest concept-only disclosure strip (never shown over search empty state or populated non-preview views)
+                            if root.library-concept-preview-enabled || (root.library-subview-index == 1 && root.library-albums.length == 0 && root.library-search-query == ""): Rectangle {
                                 border-radius: 6px * Theme.ui-scale;
                                 background: Theme.notice-bg.with-alpha(Theme.art-backdrop-visible ? 0.72 : 0.90);
                                 border-width: 1px;
@@ -3499,7 +4060,7 @@ export component StudioShell inherits Window {
                                     spacing: 8px * Theme.ui-scale;
                                     alignment: stretch;
                                     Text {
-                                        text: "Concept-only library preview \u{2014} persistent library indexing & search are not yet built. Use + Add files / Add folder to load live queued albums.";
+                                        text: "Concept-only preview \u{2014} persistent library indexing is not yet built. Views show your live queued library & playlists.";
                                         color: Theme.text-muted;
                                         font-size: 11px * Theme.ui-scale;
                                         wrap: word-wrap;
@@ -3516,8 +4077,112 @@ export component StudioShell inherits Window {
                                 }
                             }
 
-                            // Responsive Multi-Row Filled Album Tile Grid (or honest empty state)
-                            grid-host := Rectangle {
+                            // =========================================================================
+                            // SUBVIEW 0 — MUSIC (full-height scrollable list grouped by album, art left)
+                            // =========================================================================
+                            if root.library-subview-index == 0: music-host := Rectangle {
+                                horizontal-stretch: 1;
+                                vertical-stretch: 1;
+                                min-height: 160px * Theme.ui-scale;
+                                background: transparent;
+                                clip: true;
+
+                                if root.library-music-groups.length == 0: Rectangle {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    border-radius: 8px * Theme.ui-scale;
+                                    background: Theme.panel-bg.with-alpha(Theme.art-backdrop-visible ? 0.56 : 0.72);
+                                    border-width: 1px;
+                                    border-color: Theme.panel-border.with-alpha(0.55);
+                                    VerticalLayout {
+                                        padding: 20px * Theme.ui-scale;
+                                        spacing: 10px * Theme.ui-scale;
+                                        alignment: center;
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            Image {
+                                                source: BrandAssets.app-emblem;
+                                                width: 48px * Theme.ui-scale;
+                                                height: 48px * Theme.ui-scale;
+                                                opacity: 0.75;
+                                                image-fit: contain;
+                                            }
+                                        }
+                                        Text {
+                                            text: root.library-search-query != ""
+                                                ? ("No tracks match \"" + root.library-search-query + "\"")
+                                                : "No music in library yet";
+                                            color: Theme.text-title;
+                                            font-size: 15px * Theme.ui-scale;
+                                            font-weight: 600;
+                                            horizontal-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: root.library-search-query != ""
+                                                ? "Try a different search term or clear the search filter."
+                                                : "Add audio files or a folder to browse every track grouped by album.";
+                                            color: Theme.text-muted;
+                                            font-size: 12px * Theme.ui-scale;
+                                            wrap: word-wrap;
+                                            horizontal-alignment: center;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px * Theme.ui-scale;
+                                            alignment: center;
+                                            if root.library-search-query != "": GlassButton {
+                                                label: "Clear search";
+                                                accent: true;
+                                                clicked => {
+                                                    root.library-search-query = "";
+                                                    root.library-search-edited("");
+                                                }
+                                            }
+                                            if root.library-search-query == "": GlassButton { icon: OrchidIcons.plus; has-icon: true; label: "Add files"; clicked => { root.request-add-files(); } }
+                                            if root.library-search-query == "": GlassButton { icon: OrchidIcons.folder; has-icon: true; label: "Add folder"; clicked => { root.request-add-folder(); } }
+                                        }
+                                    }
+                                }
+
+                                if root.library-music-groups.length > 0: music-scroll := ScrollView {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: music-host.width;
+                                    height: music-host.height;
+                                    VerticalLayout {
+                                        width: max(220px * Theme.ui-scale, music-host.width - 14px * Theme.ui-scale);
+                                        padding: 4px * Theme.ui-scale;
+                                        spacing: 10px * Theme.ui-scale;
+                                        alignment: start;
+                                        for sec in root.library-music-groups: MusicAlbumGroupCard {
+                                            album: sec;
+                                            selected-track: root.selected-track;
+                                            show-source: root.width >= 1040px * Theme.ui-scale;
+                                            play-album-clicked => {
+                                                if sec.first-queue-index >= 0 {
+                                                    root.selected-track = sec.first-queue-index;
+                                                    root.request-activate-track(sec.first-queue-index);
+                                                }
+                                            }
+                                            select-track-clicked(qidx) => {
+                                                root.selected-track = qidx;
+                                                root.request-select-track(qidx);
+                                            }
+                                            activate-track-clicked(qidx) => {
+                                                root.selected-track = qidx;
+                                                root.request-activate-track(qidx);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // =========================================================================
+                            // SUBVIEW 1 — ALBUM (clean full-height responsive album art grid)
+                            // =========================================================================
+                            if root.library-subview-index == 1: grid-host := Rectangle {
                                 horizontal-stretch: 1;
                                 vertical-stretch: 1;
                                 min-height: 160px * Theme.ui-scale;
@@ -3527,10 +4192,10 @@ export component StudioShell inherits Window {
                                 private property <length> grid-gap: 10px * Theme.ui-scale;
                                 private property <length> grid-pad: 4px * Theme.ui-scale;
                                 private property <length> avail-w: max(220px * Theme.ui-scale, grid-host.width - 2 * self.grid-pad - 12px * Theme.ui-scale);
-                                private property <length> target-tile-w: (root.width < 1000px * Theme.ui-scale ? 114px : 132px) * Theme.ui-scale;
+                                private property <length> target-tile-w: (root.width < 1000px * Theme.ui-scale ? 118px : 138px) * Theme.ui-scale;
                                 private property <int> grid-cols: max(2, floor((self.avail-w + self.grid-gap) / (self.target-tile-w + self.grid-gap)));
-                                private property <length> tile-w: max(96px * Theme.ui-scale, min(164px * Theme.ui-scale, (self.avail-w - (self.grid-cols - 1) * self.grid-gap) / self.grid-cols));
-                                private property <length> tile-h: self.tile-w + 50px * Theme.ui-scale;
+                                private property <length> tile-w: max(96px * Theme.ui-scale, min(176px * Theme.ui-scale, (self.avail-w - (self.grid-cols - 1) * self.grid-gap) / self.grid-cols));
+                                private property <length> tile-h: self.tile-w + 56px * Theme.ui-scale;
                                 private property <int> grid-rows: root.library-albums.length == 0 ? 0 : ceil(root.library-albums.length * 1.0 / self.grid-cols);
                                 private property <length> canvas-h: self.grid-rows == 0 ? 0px : (2 * self.grid-pad + self.grid-rows * self.tile-h + max(0, self.grid-rows - 1) * self.grid-gap);
                                 private property <length> scroll-y: 0px;
@@ -3559,14 +4224,19 @@ export component StudioShell inherits Window {
                                             }
                                         }
                                         Text {
-                                            text: "No albums in library view yet";
+                                            text: root.library-search-query != ""
+                                                ? ("No albums match \"" + root.library-search-query + "\"")
+                                                : "No albums in library view yet";
                                             color: Theme.text-title;
                                             font-size: 15px * Theme.ui-scale;
                                             font-weight: 600;
                                             horizontal-alignment: center;
+                                            wrap: word-wrap;
                                         }
                                         Text {
-                                            text: "Add audio files or a folder to populate live queued albums, or preview the concept grid layout.";
+                                            text: root.library-search-query != ""
+                                                ? "Try a different search term or clear the search filter."
+                                                : "Add audio files or a folder to populate live queued albums, or preview the concept grid layout.";
                                             color: Theme.text-muted;
                                             font-size: 12px * Theme.ui-scale;
                                             wrap: word-wrap;
@@ -3575,9 +4245,17 @@ export component StudioShell inherits Window {
                                         HorizontalLayout {
                                             spacing: 8px * Theme.ui-scale;
                                             alignment: center;
-                                            GlassButton { icon: OrchidIcons.plus; has-icon: true; label: "Add files"; clicked => { root.request-add-files(); } }
-                                            GlassButton { icon: OrchidIcons.folder; has-icon: true; label: "Add folder"; clicked => { root.request-add-folder(); } }
-                                            GlassButton { label: "Show concept preview"; accent: true; clicked => { root.request-toggle-concept-library-preview(true); } }
+                                            if root.library-search-query != "": GlassButton {
+                                                label: "Clear search";
+                                                accent: true;
+                                                clicked => {
+                                                    root.library-search-query = "";
+                                                    root.library-search-edited("");
+                                                }
+                                            }
+                                            if root.library-search-query == "": GlassButton { icon: OrchidIcons.plus; has-icon: true; label: "Add files"; clicked => { root.request-add-files(); } }
+                                            if root.library-search-query == "": GlassButton { icon: OrchidIcons.folder; has-icon: true; label: "Add folder"; clicked => { root.request-add-folder(); } }
+                                            if root.library-search-query == "": GlassButton { label: "Show concept preview"; accent: true; clicked => { root.request-toggle-concept-library-preview(true); } }
                                         }
                                     }
                                 }
@@ -3615,7 +4293,6 @@ export component StudioShell inherits Window {
                                     }
                                 }
 
-                                // Subtle always-visible scrollbar indicator when album grid overflows vertically
                                 if grid-host.canvas-h > grid-host.height + 2px: Rectangle {
                                     x: grid-host.width - 6px * Theme.ui-scale;
                                     y: 4px * Theme.ui-scale;
@@ -3635,76 +4312,637 @@ export component StudioShell inherits Window {
                                 }
                             }
 
-                            // Compact Track Table Below Grid (exact whole-row heights; aligned columns)
-                            if root.queue-rows.length > 0 && root.height >= 640px * Theme.ui-scale: Rectangle {
-                                private property <int> vis-rows: min(5, root.queue-rows.length);
-                                height: 24px * Theme.ui-scale + 6px * Theme.ui-scale + self.vis-rows * 26px * Theme.ui-scale + max(0, self.vis-rows - 1) * 1px * Theme.ui-scale;
-                                border-radius: 8px * Theme.ui-scale;
-                                background: Theme.table-bg.with-alpha(Theme.art-backdrop-visible ? (Theme.dark ? 0.78 : 0.86) : 0.94);
-                                border-width: 1px;
-                                border-color: Theme.panel-border.with-alpha(0.62);
-                                clip: true;
-                                VerticalLayout {
-                                    padding: 0px;
-                                    spacing: 0px;
-                                    Rectangle {
-                                        height: 24px * Theme.ui-scale;
-                                        background: Theme.table-header-bg;
-                                        HorizontalLayout {
-                                            padding-left: 11px * Theme.ui-scale;
-                                            padding-right: 13px * Theme.ui-scale;
-                                            spacing: 8px * Theme.ui-scale;
-                                            Text { text: "#"; width: 34px * Theme.ui-scale; color: Theme.text-muted; font-size: 10.5px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
-                                            Text { text: "Title"; preferred-width: 0px; horizontal-stretch: 2; min-width: 0px; color: Theme.text-muted; font-size: 10.5px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
-                                            if root.width >= 1000px * Theme.ui-scale: Text { text: "Album"; preferred-width: 0px; horizontal-stretch: 1; min-width: 0px; color: Theme.text-muted; font-size: 10.5px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
-                                            if root.width >= 1120px * Theme.ui-scale: Text { text: "Source"; width: 78px * Theme.ui-scale; color: Theme.text-muted; font-size: 10.5px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; }
-                                            Text { text: "Length"; width: 44px * Theme.ui-scale; color: Theme.text-muted; font-size: 10.5px * Theme.ui-scale; font-weight: 600; vertical-alignment: center; horizontal-alignment: right; }
+                            // =========================================================================
+                            // SUBVIEW 2 — ARTIST (artist names grid -> click artist -> their albums)
+                            // =========================================================================
+                            if root.library-subview-index == 2: VerticalLayout {
+                                horizontal-stretch: 1;
+                                vertical-stretch: 1;
+                                spacing: 8px * Theme.ui-scale;
+
+                                if root.library-artist-drilldown != "": Rectangle {
+                                    height: 36px * Theme.ui-scale;
+                                    border-radius: 7px * Theme.ui-scale;
+                                    background: Theme.panel-bg.with-alpha(Theme.art-backdrop-visible ? 0.68 : 0.84);
+                                    border-width: 1px;
+                                    border-color: Theme.panel-border.with-alpha(0.58);
+                                    HorizontalLayout {
+                                        padding-left: 8px * Theme.ui-scale;
+                                        padding-right: 12px * Theme.ui-scale;
+                                        spacing: 10px * Theme.ui-scale;
+                                        alignment: start;
+                                        DockCell {
+                                            GlassButton {
+                                                label: "\u{2190} All artists";
+                                                compact-pad: true;
+                                                height: 24px * Theme.ui-scale;
+                                                accessible-name: "Back to all artists";
+                                                clicked => { root.request-clear-artist-drilldown(); }
+                                            }
+                                        }
+                                        Text {
+                                            text: root.library-artist-drilldown-label != "" ? root.library-artist-drilldown-label : root.library-artist-drilldown;
+                                            color: Theme.text-title;
+                                            font-size: 13.5px * Theme.ui-scale;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: root.library-drilldown-albums.length == 1
+                                                ? "1 album"
+                                                : (root.library-drilldown-albums.length + " albums");
+                                            color: Theme.text-muted;
+                                            font-size: 11px * Theme.ui-scale;
+                                            vertical-alignment: center;
                                         }
                                     }
-                                    track-list-host := Rectangle {
-                                        vertical-stretch: 1;
-                                        clip: true;
-                                        background: transparent;
-                                        track-scroll := ScrollView {
-                                            x: 0px;
-                                            y: 0px;
-                                            width: parent.width;
-                                            height: parent.height;
-                                            VerticalLayout {
-                                                width: max(100px, track-list-host.width - 8px * Theme.ui-scale);
-                                                padding: 3px * Theme.ui-scale;
-                                                spacing: 1px * Theme.ui-scale;
-                                                alignment: start;
-                                                for row[ridx] in root.queue-rows: LibraryTrackRow {
-                                                    entry: row;
-                                                    selected: root.selected-track == ridx;
-                                                    show-album: root.width >= 1000px * Theme.ui-scale;
-                                                    show-source: root.width >= 1120px * Theme.ui-scale;
-                                                    select-clicked => {
-                                                        root.selected-track = ridx;
-                                                        root.request-select-track(ridx);
+                                }
+
+                                // Artist names grid
+                                if root.library-artist-drilldown == "": artist-grid-host := Rectangle {
+                                    horizontal-stretch: 1;
+                                    vertical-stretch: 1;
+                                    min-height: 160px * Theme.ui-scale;
+                                    clip: true;
+
+                                    private property <length> grid-gap: 10px * Theme.ui-scale;
+                                    private property <length> grid-pad: 4px * Theme.ui-scale;
+                                    private property <length> avail-w: max(220px * Theme.ui-scale, artist-grid-host.width - 2 * self.grid-pad - 12px * Theme.ui-scale);
+                                    private property <length> target-tile-w: (root.width < 1000px * Theme.ui-scale ? 118px : 138px) * Theme.ui-scale;
+                                    private property <int> grid-cols: max(2, floor((self.avail-w + self.grid-gap) / (self.target-tile-w + self.grid-gap)));
+                                    private property <length> tile-w: max(96px * Theme.ui-scale, min(176px * Theme.ui-scale, (self.avail-w - (self.grid-cols - 1) * self.grid-gap) / self.grid-cols));
+                                    private property <length> tile-h: self.tile-w + 56px * Theme.ui-scale;
+                                    private property <int> grid-rows: root.library-artists.length == 0 ? 0 : ceil(root.library-artists.length * 1.0 / self.grid-cols);
+                                    private property <length> canvas-h: self.grid-rows == 0 ? 0px : (2 * self.grid-pad + self.grid-rows * self.tile-h + max(0, self.grid-rows - 1) * self.grid-gap);
+                                    private property <length> scroll-y: 0px;
+
+                                    if root.library-artists.length == 0: Rectangle {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        border-radius: 8px * Theme.ui-scale;
+                                        background: Theme.panel-bg.with-alpha(Theme.art-backdrop-visible ? 0.56 : 0.72);
+                                        border-width: 1px;
+                                        border-color: Theme.panel-border.with-alpha(0.55);
+                                        VerticalLayout {
+                                            padding: 20px * Theme.ui-scale;
+                                            spacing: 10px * Theme.ui-scale;
+                                            alignment: center;
+                                            HorizontalLayout {
+                                                alignment: center;
+                                                Image {
+                                                    source: BrandAssets.app-emblem;
+                                                    width: 48px * Theme.ui-scale;
+                                                    height: 48px * Theme.ui-scale;
+                                                    opacity: 0.75;
+                                                    image-fit: contain;
+                                                }
+                                            }
+                                            Text {
+                                                text: root.library-search-query != ""
+                                                    ? ("No artists match \"" + root.library-search-query + "\"")
+                                                    : "No artists in library yet";
+                                                color: Theme.text-title;
+                                                font-size: 15px * Theme.ui-scale;
+                                                font-weight: 600;
+                                                horizontal-alignment: center;
+                                            }
+                                            Text {
+                                                text: root.library-search-query != ""
+                                                    ? "Try a different search term or clear the search filter."
+                                                    : "Add audio files or a folder to browse artists and drill into their albums.";
+                                                color: Theme.text-muted;
+                                                font-size: 12px * Theme.ui-scale;
+                                                horizontal-alignment: center;
+                                                wrap: word-wrap;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 8px * Theme.ui-scale;
+                                                alignment: center;
+                                                if root.library-search-query != "": GlassButton {
+                                                    label: "Clear search";
+                                                    accent: true;
+                                                    clicked => {
+                                                        root.library-search-query = "";
+                                                        root.library-search-edited("");
                                                     }
-                                                    activate-double-clicked => {
-                                                        root.selected-track = ridx;
-                                                        root.request-activate-track(ridx);
+                                                }
+                                                if root.library-search-query == "": GlassButton { icon: OrchidIcons.plus; has-icon: true; label: "Add files"; clicked => { root.request-add-files(); } }
+                                                if root.library-search-query == "": GlassButton { icon: OrchidIcons.folder; has-icon: true; label: "Add folder"; clicked => { root.request-add-folder(); } }
+                                            }
+                                        }
+                                    }
+
+                                    if root.library-artists.length > 0: ScrollView {
+                                        width: artist-grid-host.width;
+                                        height: artist-grid-host.height;
+                                        content-y <=> artist-grid-host.scroll-y;
+                                        Rectangle {
+                                            width: max(artist-grid-host.avail-w + 2 * artist-grid-host.grid-pad, artist-grid-host.width - 10px * Theme.ui-scale);
+                                            height: max(artist-grid-host.height, artist-grid-host.canvas-h);
+                                            background: transparent;
+                                            for art[idx] in root.library-artists: GroupTileCard {
+                                                private property <int> tile-row: floor(idx * 1.0 / artist-grid-host.grid-cols);
+                                                private property <int> tile-col: idx - self.tile-row * artist-grid-host.grid-cols;
+                                                x: artist-grid-host.grid-pad + self.tile-col * (artist-grid-host.tile-w + artist-grid-host.grid-gap);
+                                                y: artist-grid-host.grid-pad + self.tile-row * (artist-grid-host.tile-h + artist-grid-host.grid-gap);
+                                                width: artist-grid-host.tile-w;
+                                                height: artist-grid-host.tile-h;
+                                                tile: art;
+                                                fallback-icon: OrchidIcons.artist;
+                                                has-fallback-icon: true;
+                                                clicked => { root.request-select-artist(art.key); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Artist drill-down album grid
+                                if root.library-artist-drilldown != "": artist-albums-host := Rectangle {
+                                    horizontal-stretch: 1;
+                                    vertical-stretch: 1;
+                                    min-height: 160px * Theme.ui-scale;
+                                    clip: true;
+
+                                    private property <length> grid-gap: 10px * Theme.ui-scale;
+                                    private property <length> grid-pad: 4px * Theme.ui-scale;
+                                    private property <length> avail-w: max(220px * Theme.ui-scale, artist-albums-host.width - 2 * self.grid-pad - 12px * Theme.ui-scale);
+                                    private property <length> target-tile-w: (root.width < 1000px * Theme.ui-scale ? 118px : 138px) * Theme.ui-scale;
+                                    private property <int> grid-cols: max(2, floor((self.avail-w + self.grid-gap) / (self.target-tile-w + self.grid-gap)));
+                                    private property <length> tile-w: max(96px * Theme.ui-scale, min(176px * Theme.ui-scale, (self.avail-w - (self.grid-cols - 1) * self.grid-gap) / self.grid-cols));
+                                    private property <length> tile-h: self.tile-w + 56px * Theme.ui-scale;
+                                    private property <int> grid-rows: root.library-drilldown-albums.length == 0 ? 0 : ceil(root.library-drilldown-albums.length * 1.0 / self.grid-cols);
+                                    private property <length> canvas-h: self.grid-rows == 0 ? 0px : (2 * self.grid-pad + self.grid-rows * self.tile-h + max(0, self.grid-rows - 1) * self.grid-gap);
+                                    private property <length> scroll-y: 0px;
+
+                                    if root.library-drilldown-albums.length == 0: Rectangle {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        border-radius: 8px * Theme.ui-scale;
+                                        background: Theme.panel-bg.with-alpha(Theme.art-backdrop-visible ? 0.56 : 0.72);
+                                        border-width: 1px;
+                                        border-color: Theme.panel-border.with-alpha(0.55);
+                                        VerticalLayout {
+                                            padding: 20px * Theme.ui-scale;
+                                            spacing: 10px * Theme.ui-scale;
+                                            alignment: center;
+                                            Text {
+                                                text: root.library-search-query != ""
+                                                    ? ("No albums by this artist match \"" + root.library-search-query + "\"")
+                                                    : "No albums found for this artist";
+                                                color: Theme.text-title;
+                                                font-size: 14px * Theme.ui-scale;
+                                                font-weight: 600;
+                                                horizontal-alignment: center;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 8px * Theme.ui-scale;
+                                                alignment: center;
+                                                if root.library-search-query != "": GlassButton {
+                                                    label: "Clear search";
+                                                    clicked => {
+                                                        root.library-search-query = "";
+                                                        root.library-search-edited("");
+                                                    }
+                                                }
+                                                GlassButton {
+                                                    label: "Back to artists";
+                                                    accent: true;
+                                                    clicked => { root.request-clear-artist-drilldown(); }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if root.library-drilldown-albums.length > 0: ScrollView {
+                                        width: artist-albums-host.width;
+                                        height: artist-albums-host.height;
+                                        content-y <=> artist-albums-host.scroll-y;
+                                        Rectangle {
+                                            width: max(artist-albums-host.avail-w + 2 * artist-albums-host.grid-pad, artist-albums-host.width - 10px * Theme.ui-scale);
+                                            height: max(artist-albums-host.height, artist-albums-host.canvas-h);
+                                            background: transparent;
+                                            for tile[idx] in root.library-drilldown-albums: AlbumTileCard {
+                                                private property <int> tile-row: floor(idx * 1.0 / artist-albums-host.grid-cols);
+                                                private property <int> tile-col: idx - self.tile-row * artist-albums-host.grid-cols;
+                                                x: artist-albums-host.grid-pad + self.tile-col * (artist-albums-host.tile-w + artist-albums-host.grid-gap);
+                                                y: artist-albums-host.grid-pad + self.tile-row * (artist-albums-host.tile-h + artist-albums-host.grid-gap);
+                                                width: artist-albums-host.tile-w;
+                                                height: artist-albums-host.tile-h;
+                                                tile: tile;
+                                                selected: idx == root.selected-drilldown-album-tile;
+                                                select-clicked => {
+                                                    root.selected-drilldown-album-tile = idx;
+                                                    root.request-select-drilldown-album(idx);
+                                                }
+                                                activate-double-clicked => {
+                                                    root.selected-drilldown-album-tile = idx;
+                                                    root.request-activate-drilldown-album(idx);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // =========================================================================
+                            // SUBVIEW 3 — GENRE (genre names grid -> click genre -> its albums)
+                            // =========================================================================
+                            if root.library-subview-index == 3: VerticalLayout {
+                                horizontal-stretch: 1;
+                                vertical-stretch: 1;
+                                spacing: 8px * Theme.ui-scale;
+
+                                if root.library-genre-drilldown != "": Rectangle {
+                                    height: 36px * Theme.ui-scale;
+                                    border-radius: 7px * Theme.ui-scale;
+                                    background: Theme.panel-bg.with-alpha(Theme.art-backdrop-visible ? 0.68 : 0.84);
+                                    border-width: 1px;
+                                    border-color: Theme.panel-border.with-alpha(0.58);
+                                    HorizontalLayout {
+                                        padding-left: 8px * Theme.ui-scale;
+                                        padding-right: 12px * Theme.ui-scale;
+                                        spacing: 10px * Theme.ui-scale;
+                                        alignment: start;
+                                        DockCell {
+                                            GlassButton {
+                                                label: "\u{2190} All genres";
+                                                compact-pad: true;
+                                                height: 24px * Theme.ui-scale;
+                                                accessible-name: "Back to all genres";
+                                                clicked => { root.request-clear-genre-drilldown(); }
+                                            }
+                                        }
+                                        Text {
+                                            text: root.library-genre-drilldown-label != "" ? root.library-genre-drilldown-label : root.library-genre-drilldown;
+                                            color: Theme.text-title;
+                                            font-size: 13.5px * Theme.ui-scale;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: root.library-drilldown-albums.length == 1
+                                                ? "1 album"
+                                                : (root.library-drilldown-albums.length + " albums");
+                                            color: Theme.text-muted;
+                                            font-size: 11px * Theme.ui-scale;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                // Genre names grid
+                                if root.library-genre-drilldown == "": genre-grid-host := Rectangle {
+                                    horizontal-stretch: 1;
+                                    vertical-stretch: 1;
+                                    min-height: 160px * Theme.ui-scale;
+                                    clip: true;
+
+                                    private property <length> grid-gap: 10px * Theme.ui-scale;
+                                    private property <length> grid-pad: 4px * Theme.ui-scale;
+                                    private property <length> avail-w: max(220px * Theme.ui-scale, genre-grid-host.width - 2 * self.grid-pad - 12px * Theme.ui-scale);
+                                    private property <length> target-tile-w: (root.width < 1000px * Theme.ui-scale ? 118px : 138px) * Theme.ui-scale;
+                                    private property <int> grid-cols: max(2, floor((self.avail-w + self.grid-gap) / (self.target-tile-w + self.grid-gap)));
+                                    private property <length> tile-w: max(96px * Theme.ui-scale, min(176px * Theme.ui-scale, (self.avail-w - (self.grid-cols - 1) * self.grid-gap) / self.grid-cols));
+                                    private property <length> tile-h: self.tile-w + 56px * Theme.ui-scale;
+                                    private property <int> grid-rows: root.library-genres.length == 0 ? 0 : ceil(root.library-genres.length * 1.0 / self.grid-cols);
+                                    private property <length> canvas-h: self.grid-rows == 0 ? 0px : (2 * self.grid-pad + self.grid-rows * self.tile-h + max(0, self.grid-rows - 1) * self.grid-gap);
+                                    private property <length> scroll-y: 0px;
+
+                                    if root.library-genres.length == 0: Rectangle {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        border-radius: 8px * Theme.ui-scale;
+                                        background: Theme.panel-bg.with-alpha(Theme.art-backdrop-visible ? 0.56 : 0.72);
+                                        border-width: 1px;
+                                        border-color: Theme.panel-border.with-alpha(0.55);
+                                        VerticalLayout {
+                                            padding: 20px * Theme.ui-scale;
+                                            spacing: 10px * Theme.ui-scale;
+                                            alignment: center;
+                                            HorizontalLayout {
+                                                alignment: center;
+                                                Image {
+                                                    source: BrandAssets.app-emblem;
+                                                    width: 48px * Theme.ui-scale;
+                                                    height: 48px * Theme.ui-scale;
+                                                    opacity: 0.75;
+                                                    image-fit: contain;
+                                                }
+                                            }
+                                            Text {
+                                                text: root.library-search-query != ""
+                                                    ? ("No genres match \"" + root.library-search-query + "\"")
+                                                    : "No genres in library yet";
+                                                color: Theme.text-title;
+                                                font-size: 15px * Theme.ui-scale;
+                                                font-weight: 600;
+                                                horizontal-alignment: center;
+                                            }
+                                            Text {
+                                                text: root.library-search-query != ""
+                                                    ? "Try a different search term or clear the search filter."
+                                                    : "Add audio files or a folder to browse genres and drill into their albums.";
+                                                color: Theme.text-muted;
+                                                font-size: 12px * Theme.ui-scale;
+                                                horizontal-alignment: center;
+                                                wrap: word-wrap;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 8px * Theme.ui-scale;
+                                                alignment: center;
+                                                if root.library-search-query != "": GlassButton {
+                                                    label: "Clear search";
+                                                    accent: true;
+                                                    clicked => {
+                                                        root.library-search-query = "";
+                                                        root.library-search-edited("");
+                                                    }
+                                                }
+                                                if root.library-search-query == "": GlassButton { icon: OrchidIcons.plus; has-icon: true; label: "Add files"; clicked => { root.request-add-files(); } }
+                                                if root.library-search-query == "": GlassButton { icon: OrchidIcons.folder; has-icon: true; label: "Add folder"; clicked => { root.request-add-folder(); } }
+                                            }
+                                        }
+                                    }
+
+                                    if root.library-genres.length > 0: ScrollView {
+                                        width: genre-grid-host.width;
+                                        height: genre-grid-host.height;
+                                        content-y <=> genre-grid-host.scroll-y;
+                                        Rectangle {
+                                            width: max(genre-grid-host.avail-w + 2 * genre-grid-host.grid-pad, genre-grid-host.width - 10px * Theme.ui-scale);
+                                            height: max(genre-grid-host.height, genre-grid-host.canvas-h);
+                                            background: transparent;
+                                            for gen[idx] in root.library-genres: GroupTileCard {
+                                                private property <int> tile-row: floor(idx * 1.0 / genre-grid-host.grid-cols);
+                                                private property <int> tile-col: idx - self.tile-row * genre-grid-host.grid-cols;
+                                                x: genre-grid-host.grid-pad + self.tile-col * (genre-grid-host.tile-w + genre-grid-host.grid-gap);
+                                                y: genre-grid-host.grid-pad + self.tile-row * (genre-grid-host.tile-h + genre-grid-host.grid-gap);
+                                                width: genre-grid-host.tile-w;
+                                                height: genre-grid-host.tile-h;
+                                                tile: gen;
+                                                fallback-icon: OrchidIcons.metadata;
+                                                has-fallback-icon: true;
+                                                clicked => { root.request-select-genre(gen.key); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Genre drill-down album grid
+                                if root.library-genre-drilldown != "": genre-albums-host := Rectangle {
+                                    horizontal-stretch: 1;
+                                    vertical-stretch: 1;
+                                    min-height: 160px * Theme.ui-scale;
+                                    clip: true;
+
+                                    private property <length> grid-gap: 10px * Theme.ui-scale;
+                                    private property <length> grid-pad: 4px * Theme.ui-scale;
+                                    private property <length> avail-w: max(220px * Theme.ui-scale, genre-albums-host.width - 2 * self.grid-pad - 12px * Theme.ui-scale);
+                                    private property <length> target-tile-w: (root.width < 1000px * Theme.ui-scale ? 118px : 138px) * Theme.ui-scale;
+                                    private property <int> grid-cols: max(2, floor((self.avail-w + self.grid-gap) / (self.target-tile-w + self.grid-gap)));
+                                    private property <length> tile-w: max(96px * Theme.ui-scale, min(176px * Theme.ui-scale, (self.avail-w - (self.grid-cols - 1) * self.grid-gap) / self.grid-cols));
+                                    private property <length> tile-h: self.tile-w + 56px * Theme.ui-scale;
+                                    private property <int> grid-rows: root.library-drilldown-albums.length == 0 ? 0 : ceil(root.library-drilldown-albums.length * 1.0 / self.grid-cols);
+                                    private property <length> canvas-h: self.grid-rows == 0 ? 0px : (2 * self.grid-pad + self.grid-rows * self.tile-h + max(0, self.grid-rows - 1) * self.grid-gap);
+                                    private property <length> scroll-y: 0px;
+
+                                    if root.library-drilldown-albums.length == 0: Rectangle {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        border-radius: 8px * Theme.ui-scale;
+                                        background: Theme.panel-bg.with-alpha(Theme.art-backdrop-visible ? 0.56 : 0.72);
+                                        border-width: 1px;
+                                        border-color: Theme.panel-border.with-alpha(0.55);
+                                        VerticalLayout {
+                                            padding: 20px * Theme.ui-scale;
+                                            spacing: 10px * Theme.ui-scale;
+                                            alignment: center;
+                                            Text {
+                                                text: root.library-search-query != ""
+                                                    ? ("No albums in this genre match \"" + root.library-search-query + "\"")
+                                                    : "No albums found for this genre";
+                                                color: Theme.text-title;
+                                                font-size: 14px * Theme.ui-scale;
+                                                font-weight: 600;
+                                                horizontal-alignment: center;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 8px * Theme.ui-scale;
+                                                alignment: center;
+                                                if root.library-search-query != "": GlassButton {
+                                                    label: "Clear search";
+                                                    clicked => {
+                                                        root.library-search-query = "";
+                                                        root.library-search-edited("");
+                                                    }
+                                                }
+                                                GlassButton {
+                                                    label: "Back to genres";
+                                                    accent: true;
+                                                    clicked => { root.request-clear-genre-drilldown(); }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if root.library-drilldown-albums.length > 0: ScrollView {
+                                        width: genre-albums-host.width;
+                                        height: genre-albums-host.height;
+                                        content-y <=> genre-albums-host.scroll-y;
+                                        Rectangle {
+                                            width: max(genre-albums-host.avail-w + 2 * genre-albums-host.grid-pad, genre-albums-host.width - 10px * Theme.ui-scale);
+                                            height: max(genre-albums-host.height, genre-albums-host.canvas-h);
+                                            background: transparent;
+                                            for tile[idx] in root.library-drilldown-albums: AlbumTileCard {
+                                                private property <int> tile-row: floor(idx * 1.0 / genre-albums-host.grid-cols);
+                                                private property <int> tile-col: idx - self.tile-row * genre-albums-host.grid-cols;
+                                                x: genre-albums-host.grid-pad + self.tile-col * (genre-albums-host.tile-w + genre-albums-host.grid-gap);
+                                                y: genre-albums-host.grid-pad + self.tile-row * (genre-albums-host.tile-h + genre-albums-host.grid-gap);
+                                                width: genre-albums-host.tile-w;
+                                                height: genre-albums-host.tile-h;
+                                                tile: tile;
+                                                selected: idx == root.selected-drilldown-album-tile;
+                                                select-clicked => {
+                                                    root.selected-drilldown-album-tile = idx;
+                                                    root.request-select-drilldown-album(idx);
+                                                }
+                                                activate-double-clicked => {
+                                                    root.selected-drilldown-album-tile = idx;
+                                                    root.request-activate-drilldown-album(idx);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // =========================================================================
+                            // SUBVIEW 4 — PLAYLIST (dedicated playlists page; never reuses album grid)
+                            // =========================================================================
+                            if root.library-subview-index == 4: VerticalLayout {
+                                horizontal-stretch: 1;
+                                vertical-stretch: 1;
+                                spacing: 8px * Theme.ui-scale;
+
+                                Rectangle {
+                                    height: 38px * Theme.ui-scale;
+                                    border-radius: 7px * Theme.ui-scale;
+                                    background: Theme.panel-bg.with-alpha(Theme.art-backdrop-visible ? 0.68 : 0.84);
+                                    border-width: 1px;
+                                    border-color: Theme.panel-border.with-alpha(0.58);
+                                    HorizontalLayout {
+                                        padding-left: 12px * Theme.ui-scale;
+                                        padding-right: 8px * Theme.ui-scale;
+                                        spacing: 8px * Theme.ui-scale;
+                                        alignment: start;
+                                        Text {
+                                            text: "Playlists";
+                                            color: Theme.text-title;
+                                            font-size: 13.5px * Theme.ui-scale;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: root.library-playlists.length == 1
+                                                ? "1 playlist"
+                                                : (root.library-playlists.length + " playlists");
+                                            color: Theme.text-muted;
+                                            font-size: 11px * Theme.ui-scale;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                        }
+                                        DockCell {
+                                            GlassButton {
+                                                label: "Refresh";
+                                                compact-pad: true;
+                                                height: 25px * Theme.ui-scale;
+                                                accessible-name: "Refresh playlists";
+                                                clicked => { root.request-refresh-playlists(); }
+                                            }
+                                        }
+                                        DockCell {
+                                            GlassButton {
+                                                label: "Load file...";
+                                                compact-pad: true;
+                                                height: 25px * Theme.ui-scale;
+                                                accessible-name: "Load playlist file";
+                                                clicked => { root.request-load-playlist(); }
+                                            }
+                                        }
+                                        DockCell {
+                                            GlassButton {
+                                                icon: OrchidIcons.new-playlist;
+                                                has-icon: true;
+                                                label: "Save queue...";
+                                                compact-pad: true;
+                                                accent: true;
+                                                height: 25px * Theme.ui-scale;
+                                                accessible-name: "Save queue as playlist";
+                                                clicked => {
+                                                    if root.queue-rows.length > 0 {
+                                                        root.request-save-playlist();
+                                                    } else {
+                                                        root.status-text = "Queue is empty — add tracks before saving a playlist.";
                                                     }
                                                 }
                                             }
                                         }
-                                        if root.queue-rows.length > 5: Rectangle {
-                                            x: parent.width - 6px * Theme.ui-scale;
-                                            y: 3px * Theme.ui-scale;
-                                            width: 4px * Theme.ui-scale;
-                                            height: max(0px, parent.height - 6px * Theme.ui-scale);
-                                            border-radius: 2px * Theme.ui-scale;
-                                            background: Theme.scrollbar-track.with-alpha(0.55);
-                                            Rectangle {
-                                                private property <length> max-scroll: max(1px, track-scroll.viewport-height - track-scroll.visible-height);
-                                                width: parent.width;
-                                                height: max(20px * Theme.ui-scale, parent.height * min(1.0, track-scroll.visible-height / max(1px, track-scroll.viewport-height)));
-                                                y: max(0px, min(parent.height - self.height, (-track-scroll.viewport-y / self.max-scroll) * (parent.height - self.height)));
-                                                border-radius: 2px * Theme.ui-scale;
-                                                background: Theme.scrollbar-thumb.with-alpha(0.85);
+                                    }
+                                }
+
+                                playlist-host := Rectangle {
+                                    horizontal-stretch: 1;
+                                    vertical-stretch: 1;
+                                    min-height: 160px * Theme.ui-scale;
+                                    clip: true;
+
+                                    if root.library-playlists.length == 0: Rectangle {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        border-radius: 8px * Theme.ui-scale;
+                                        background: Theme.panel-bg.with-alpha(Theme.art-backdrop-visible ? 0.56 : 0.72);
+                                        border-width: 1px;
+                                        border-color: Theme.panel-border.with-alpha(0.55);
+                                        VerticalLayout {
+                                            padding: 20px * Theme.ui-scale;
+                                            spacing: 10px * Theme.ui-scale;
+                                            alignment: center;
+                                            HorizontalLayout {
+                                                alignment: center;
+                                                Image {
+                                                    source: BrandAssets.app-emblem;
+                                                    width: 48px * Theme.ui-scale;
+                                                    height: 48px * Theme.ui-scale;
+                                                    opacity: 0.75;
+                                                    image-fit: contain;
+                                                }
+                                            }
+                                            Text {
+                                                text: root.library-search-query != ""
+                                                    ? ("No playlists match \"" + root.library-search-query + "\"")
+                                                    : "No saved playlists found yet";
+                                                color: Theme.text-title;
+                                                font-size: 15px * Theme.ui-scale;
+                                                font-weight: 600;
+                                                horizontal-alignment: center;
+                                            }
+                                            Text {
+                                                text: root.library-search-query != ""
+                                                    ? "Try a different search term or clear the search filter."
+                                                    : "Save the current queue as a .zlafpl or .m3u8 playlist, or load an existing playlist file.";
+                                                color: Theme.text-muted;
+                                                font-size: 12px * Theme.ui-scale;
+                                                horizontal-alignment: center;
+                                                wrap: word-wrap;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 8px * Theme.ui-scale;
+                                                alignment: center;
+                                                if root.library-search-query != "": GlassButton {
+                                                    label: "Clear search";
+                                                    accent: true;
+                                                    clicked => {
+                                                        root.library-search-query = "";
+                                                        root.library-search-edited("");
+                                                    }
+                                                }
+                                                if root.library-search-query == "": GlassButton {
+                                                    label: "Load playlist...";
+                                                    clicked => { root.request-load-playlist(); }
+                                                }
+                                                if root.library-search-query == "": GlassButton {
+                                                    icon: OrchidIcons.new-playlist;
+                                                    has-icon: true;
+                                                    label: "Save queue as playlist";
+                                                    accent: true;
+                                                    clicked => {
+                                                        if root.queue-rows.length > 0 {
+                                                            root.request-save-playlist();
+                                                        } else {
+                                                            root.status-text = "Queue is empty — add tracks before saving a playlist.";
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if root.library-playlists.length > 0: ScrollView {
+                                        width: playlist-host.width;
+                                        height: playlist-host.height;
+                                        VerticalLayout {
+                                            width: max(220px * Theme.ui-scale, playlist-host.width - 14px * Theme.ui-scale);
+                                            padding: 4px * Theme.ui-scale;
+                                            spacing: 7px * Theme.ui-scale;
+                                            alignment: start;
+                                            for pl in root.library-playlists: PlaylistListCard {
+                                                item: pl;
+                                                load-clicked => { root.request-load-playlist-path(pl.path); }
+                                                play-clicked => { root.request-play-playlist-path(pl.path); }
                                             }
                                         }
                                     }
@@ -5572,11 +6810,20 @@ export component StudioShell inherits Window {
                 }
             }
             OrganiseMenuItem {
-                label: "Sort by Release year";
+                label: "Sort by Genre";
                 checked: root.library-sort-index == 2;
                 clicked => {
                     root.library-sort-index = 2;
                     root.request-library-sort(2);
+                    root.library-organise-open = false;
+                }
+            }
+            OrganiseMenuItem {
+                label: "Sort by Release year";
+                checked: root.library-sort-index == 3;
+                clicked => {
+                    root.library-sort-index = 3;
+                    root.request-library-sort(3);
                     root.library-organise-open = false;
                 }
             }

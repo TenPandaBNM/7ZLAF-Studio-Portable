@@ -83,6 +83,12 @@ bundled alongside each release package (`licenses/` on Windows,
   budgeting. Full texts and data source notice:
   `licenses/lfreist-hwinfo-MIT.txt`, `licenses/PCI-IDS-LICENSE.txt`, and
   `licenses/pci.ids-source.txt`.
+- **`nothings/stb` `stb_vorbis.c` (`v1.25`)** — Dual-licensed `MIT` / `Unlicense`
+  (Public Domain). Vendored at `src/stb_vorbis.c` (commit
+  `21866938dc8288aec83f31bb02e655a0d3847cd7`) for Ogg Vorbis audio probing and
+  decoding.
+- **`xiph/opus` `libopus` (`v1.5.2`)** — `BSD-3-Clause`. Statically linked from
+  commit `5ec2f3c915d0529b94a3a302969c673531654824` for Ogg Opus decoding.
 
 2. Desktop Graphical Interfaces (Slint RF default; optional Qt 6)
 ----------------------------------------------------------------

@@ -422,16 +422,62 @@ slint::Image image_from_rgba(const zlaf::studio::RgbaImageBuffer &src) {
     }
     slint::SharedPixelBuffer<slint::Rgba8Pixel> buffer(dw, dh);
     slint::Rgba8Pixel *dst = buffer.begin();
+    const bool downscale = (dw != src.width || dh != src.height);
     for (uint32_t y = 0; y < dh; ++y) {
-        const uint32_t sy = (dh == src.height) ? y : (y * src.height) / dh;
-        const uint8_t *row = src.pixels.data() + static_cast<size_t>(sy) * src.stride;
         for (uint32_t x = 0; x < dw; ++x) {
-            const uint32_t sx = (dw == src.width) ? x : (x * src.width) / dw;
-            const uint8_t *px = row + static_cast<size_t>(sx) * 4u;
-            const uint8_t a = px[3];
-            uint8_t r = px[0];
-            uint8_t g = px[1];
-            uint8_t b = px[2];
+            uint8_t r = 0;
+            uint8_t g = 0;
+            uint8_t b = 0;
+            uint8_t a = 255;
+            if (!downscale) {
+                const uint8_t *px = src.pixels.data() + static_cast<size_t>(y) * src.stride + static_cast<size_t>(x) * 4u;
+                r = px[0];
+                g = px[1];
+                b = px[2];
+                a = px[3];
+            } else {
+                // Area-averaging box downsample eliminates aliasing/pixelation on high-res cover art.
+                const double sy0 = (static_cast<double>(y) * src.height) / dh;
+                const double sy1 = (static_cast<double>(y + 1u) * src.height) / dh;
+                const double sx0 = (static_cast<double>(x) * src.width) / dw;
+                const double sx1 = (static_cast<double>(x + 1u) * src.width) / dw;
+                const uint32_t iy0 = std::min<uint32_t>(src.height - 1u, static_cast<uint32_t>(std::floor(sy0)));
+                const uint32_t iy1 = std::min<uint32_t>(src.height, std::max<uint32_t>(iy0 + 1u, static_cast<uint32_t>(std::ceil(sy1))));
+                const uint32_t ix0 = std::min<uint32_t>(src.width - 1u, static_cast<uint32_t>(std::floor(sx0)));
+                const uint32_t ix1 = std::min<uint32_t>(src.width, std::max<uint32_t>(ix0 + 1u, static_cast<uint32_t>(std::ceil(sx1))));
+                double sum_r = 0.0;
+                double sum_g = 0.0;
+                double sum_b = 0.0;
+                double sum_a = 0.0;
+                double sum_w = 0.0;
+                for (uint32_t sy = iy0; sy < iy1; ++sy) {
+                    const double wy = std::min(sy1, static_cast<double>(sy + 1u)) - std::max(sy0, static_cast<double>(sy));
+                    if (wy <= 0.0) continue;
+                    const uint8_t *row = src.pixels.data() + static_cast<size_t>(sy) * src.stride;
+                    for (uint32_t sx = ix0; sx < ix1; ++sx) {
+                        const double wx = std::min(sx1, static_cast<double>(sx + 1u)) - std::max(sx0, static_cast<double>(sx));
+                        if (wx <= 0.0) continue;
+                        const double w = wx * wy;
+                        const uint8_t *px = row + static_cast<size_t>(sx) * 4u;
+                        const double pa = static_cast<double>(px[3]) / 255.0;
+                        sum_r += static_cast<double>(px[0]) * pa * w;
+                        sum_g += static_cast<double>(px[1]) * pa * w;
+                        sum_b += static_cast<double>(px[2]) * pa * w;
+                        sum_a += static_cast<double>(px[3]) * w;
+                        sum_w += w;
+                    }
+                }
+                if (sum_w > 0.0) {
+                    const double out_a = std::clamp(sum_a / sum_w, 0.0, 255.0);
+                    a = static_cast<uint8_t>(std::lround(out_a));
+                    if (sum_a > 1e-6) {
+                        const double inv_a = 255.0 / sum_a;
+                        r = static_cast<uint8_t>(std::clamp(std::lround(sum_r * inv_a), 0L, 255L));
+                        g = static_cast<uint8_t>(std::clamp(std::lround(sum_g * inv_a), 0L, 255L));
+                        b = static_cast<uint8_t>(std::clamp(std::lround(sum_b * inv_a), 0L, 255L));
+                    }
+                }
+            }
             /* Slint Rgba8Pixel is premultiplied. Opaque covers (A=255) are unchanged. */
             if (a != 255) {
                 r = static_cast<uint8_t>((static_cast<unsigned>(r) * a + 127u) / 255u);
@@ -1111,21 +1157,151 @@ void push_spectrum_to_ui(
     ));
 }
 
+namespace {
+
+std::mutex g_session_playlist_mu;
+std::vector<std::string> g_session_playlist_paths;
+
+void record_session_playlist_path(const std::string &path) {
+    if (path.empty()) return;
+    const std::string key = zlaf::studio::canonical_container_key(path);
+    std::lock_guard<std::mutex> lock(g_session_playlist_mu);
+    for (const auto &existing : g_session_playlist_paths) {
+        if (zlaf::studio::canonical_container_key(existing) == key && !key.empty()) {
+            return;
+        }
+        if (zlaf::studio::ascii_iequals(existing, path)) {
+            return;
+        }
+    }
+    g_session_playlist_paths.push_back(path);
+}
+
+std::vector<std::string> snapshot_session_playlist_paths() {
+    std::lock_guard<std::mutex> lock(g_session_playlist_mu);
+    return g_session_playlist_paths;
+}
+
+zlaf::slint_ui::LibraryAlbumTile make_album_tile_from_group(
+    const zlaf::slint_v6::V6AlbumGroup &g,
+    bool selected,
+    std::map<std::pair<size_t, uint64_t>, slint::Image> &decoded_cache
+) {
+    zlaf::slint_ui::LibraryAlbumTile tile{};
+    tile.title = slint::SharedString(g.title);
+    tile.artist = slint::SharedString(g.artist);
+    tile.year = slint::SharedString(g.year);
+    tile.genre = slint::SharedString(g.genre);
+    tile.count_label = slint::SharedString(g.count_label);
+    tile.length_label = slint::SharedString(g.length_label);
+    tile.first_queue_index = g.first_queue_index;
+    tile.selected = selected;
+    tile.playing = g.playing;
+    tile.concept_sample = g.concept_sample;
+    tile.has_cover = false;
+    if (!g.cover_bytes.empty()) {
+        const auto key = std::make_pair(g.cover_bytes.size(), art_fingerprint(g.cover_bytes));
+        auto it = decoded_cache.find(key);
+        if (it != decoded_cache.end()) {
+            tile.cover = it->second;
+            tile.has_cover = (tile.cover.size().width > 0 && tile.cover.size().height > 0);
+        } else {
+            slint::Image decoded;
+            if (decode_cover_image(g.cover_bytes, decoded)) {
+                tile.cover = decoded;
+                tile.has_cover = true;
+                decoded_cache.emplace(key, std::move(decoded));
+            }
+        }
+    }
+    return tile;
+}
+
+zlaf::slint_ui::LibraryGroupTile make_group_tile_from_summary(
+    const zlaf::slint_v6::V6GroupSummary &s,
+    std::map<std::pair<size_t, uint64_t>, slint::Image> &decoded_cache
+) {
+    zlaf::slint_ui::LibraryGroupTile tile{};
+    tile.name = slint::SharedString(s.name);
+    tile.key = slint::SharedString(s.key);
+    tile.album_count_label = slint::SharedString(s.album_count_label);
+    tile.track_count_label = slint::SharedString(s.track_count_label);
+    tile.count_label = slint::SharedString(s.count_label);
+    tile.playing = s.playing;
+    tile.has_cover = false;
+    if (!s.cover_bytes.empty()) {
+        const auto key = std::make_pair(s.cover_bytes.size(), art_fingerprint(s.cover_bytes));
+        auto it = decoded_cache.find(key);
+        if (it != decoded_cache.end()) {
+            tile.cover = it->second;
+            tile.has_cover = (tile.cover.size().width > 0 && tile.cover.size().height > 0);
+        } else {
+            slint::Image decoded;
+            if (decode_cover_image(s.cover_bytes, decoded)) {
+                tile.cover = decoded;
+                tile.has_cover = true;
+                decoded_cache.emplace(key, std::move(decoded));
+            }
+        }
+    }
+    return tile;
+}
+
+} // namespace
+
+void push_v6_library_playlists_to_ui(
+    zlaf::slint_ui::StudioShell &ui,
+    const zlaf::studio::AudioQueue &queue,
+    const std::vector<std::string> &extra_dirs = {}
+) {
+    const auto query_ss = ui.get_library_search_query();
+    const std::string search = query_ss.data() ? std::string(query_ss.data()) : std::string{};
+    const auto playlists = zlaf::slint_v6::discover_v6_playlists(
+        queue,
+        extra_dirs,
+        snapshot_session_playlist_paths(),
+        search
+    );
+    std::vector<zlaf::slint_ui::LibraryPlaylistRow> pl_rows;
+    pl_rows.reserve(playlists.size());
+    for (const auto &p : playlists) {
+        zlaf::slint_ui::LibraryPlaylistRow row{};
+        row.name = slint::SharedString(p.name);
+        row.path = slint::SharedString(p.path);
+        row.format_label = slint::SharedString(p.format_label);
+        row.folder_label = slint::SharedString(p.folder_label);
+        row.count_label = slint::SharedString(p.count_label);
+        row.missing = p.missing;
+        pl_rows.push_back(std::move(row));
+    }
+    ui.set_library_playlists(
+        std::make_shared<slint::VectorModel<zlaf::slint_ui::LibraryPlaylistRow>>(std::move(pl_rows))
+    );
+}
+
 void push_v6_library_to_ui(
     zlaf::slint_ui::StudioShell &ui,
     const zlaf::studio::AudioQueue &queue,
-    int active_index = -1
+    int active_index = -1,
+    double active_track_duration_sec = 0.0
 ) {
     const auto query_ss = ui.get_library_search_query();
     const std::string search = query_ss.data() ? std::string(query_ss.data()) : std::string{};
     const int sort_mode = ui.get_library_sort_index();
     const bool include_concept = ui.get_library_concept_preview_enabled();
+
+    ui.set_library_total_queued_tracks(static_cast<int>(queue.items.size()));
+
+    std::map<std::pair<size_t, uint64_t>, slint::Image> decoded_cache;
+
+    // 1. Album view tiles (live-filtered by album metadata AND track titles)
     const auto groups = zlaf::slint_v6::build_v6_album_groups(
         queue,
         active_index,
         search,
         sort_mode,
-        include_concept
+        include_concept,
+        active_track_duration_sec
     );
     const int count = static_cast<int>(groups.size());
     int selected = ui.get_selected_album_tile();
@@ -1138,41 +1314,131 @@ void push_v6_library_to_ui(
 
     std::vector<zlaf::slint_ui::LibraryAlbumTile> tiles;
     tiles.reserve(groups.size());
-    std::map<std::pair<size_t, uint64_t>, slint::Image> decoded_cache;
     for (size_t i = 0; i < groups.size(); ++i) {
-        const auto &g = groups[i];
-        zlaf::slint_ui::LibraryAlbumTile tile{};
-        tile.title = slint::SharedString(g.title);
-        tile.artist = slint::SharedString(g.artist);
-        tile.year = slint::SharedString(g.year);
-        tile.genre = slint::SharedString(g.genre);
-        tile.count_label = slint::SharedString(g.count_label);
-        tile.length_label = slint::SharedString(g.length_label);
-        tile.first_queue_index = g.first_queue_index;
-        tile.selected = (static_cast<int>(i) == selected);
-        tile.playing = g.playing;
-        tile.concept_sample = g.concept_sample;
-        tile.has_cover = false;
-        if (!g.cover_bytes.empty()) {
-            const auto key = std::make_pair(g.cover_bytes.size(), art_fingerprint(g.cover_bytes));
-            auto it = decoded_cache.find(key);
-            if (it != decoded_cache.end()) {
-                tile.cover = it->second;
-                tile.has_cover = (tile.cover.size().width > 0 && tile.cover.size().height > 0);
-            } else {
-                slint::Image decoded;
-                if (decode_cover_image(g.cover_bytes, decoded)) {
-                    tile.cover = decoded;
-                    tile.has_cover = true;
-                    decoded_cache.emplace(key, std::move(decoded));
-                }
-            }
-        }
-        tiles.push_back(std::move(tile));
+        tiles.push_back(make_album_tile_from_group(groups[i], static_cast<int>(i) == selected, decoded_cache));
     }
     ui.set_library_albums(
         std::make_shared<slint::VectorModel<zlaf::slint_ui::LibraryAlbumTile>>(std::move(tiles))
     );
+
+    // 2. Music view sections (every track grouped by album, album art to the left, live-filtered)
+    const auto music_sections = zlaf::slint_v6::build_v6_music_sections(
+        queue,
+        active_index,
+        search,
+        sort_mode,
+        active_track_duration_sec
+    );
+    std::vector<zlaf::slint_ui::LibraryMusicAlbumRow> music_rows;
+    music_rows.reserve(music_sections.size());
+    for (const auto &sec : music_sections) {
+        zlaf::slint_ui::LibraryMusicAlbumRow mr{};
+        mr.title = slint::SharedString(sec.album.title);
+        mr.artist = slint::SharedString(sec.album.artist);
+        mr.year = slint::SharedString(sec.album.year);
+        mr.genre = slint::SharedString(sec.album.genre);
+        mr.count_label = slint::SharedString(sec.album.count_label);
+        mr.length_label = slint::SharedString(sec.album.length_label);
+        mr.first_queue_index = sec.album.first_queue_index;
+        mr.playing = sec.album.playing;
+        mr.has_cover = false;
+        if (!sec.album.cover_bytes.empty()) {
+            const auto key = std::make_pair(sec.album.cover_bytes.size(), art_fingerprint(sec.album.cover_bytes));
+            auto it = decoded_cache.find(key);
+            if (it != decoded_cache.end()) {
+                mr.cover = it->second;
+                mr.has_cover = (mr.cover.size().width > 0 && mr.cover.size().height > 0);
+            } else {
+                slint::Image decoded;
+                if (decode_cover_image(sec.album.cover_bytes, decoded)) {
+                    mr.cover = decoded;
+                    mr.has_cover = true;
+                    decoded_cache.emplace(key, std::move(decoded));
+                }
+            }
+        }
+        std::vector<zlaf::slint_ui::LibraryMusicTrackRow> tr_rows;
+        tr_rows.reserve(sec.tracks.size());
+        for (const auto &tr : sec.tracks) {
+            zlaf::slint_ui::LibraryMusicTrackRow row{};
+            row.queue_index = tr.queue_index;
+            row.track_label = slint::SharedString(tr.track_label);
+            row.title = slint::SharedString(tr.title);
+            row.artist = slint::SharedString(tr.artist);
+            row.length = slint::SharedString(tr.length_label);
+            row.badge_text = slint::SharedString(tr.badge_text);
+            row.is_album_track = tr.is_album_track;
+            row.playing = tr.playing;
+            row.unresolved = tr.unresolved;
+            tr_rows.push_back(std::move(row));
+        }
+        mr.tracks = std::make_shared<slint::VectorModel<zlaf::slint_ui::LibraryMusicTrackRow>>(std::move(tr_rows));
+        music_rows.push_back(std::move(mr));
+    }
+    ui.set_library_music_groups(
+        std::make_shared<slint::VectorModel<zlaf::slint_ui::LibraryMusicAlbumRow>>(std::move(music_rows))
+    );
+
+    // 3. Artist & Genre grids (derived from search-filtered real albums so track-level queries work too)
+    const auto artists = zlaf::slint_v6::build_v6_artist_groups(groups, "");
+    std::vector<zlaf::slint_ui::LibraryGroupTile> artist_tiles;
+    artist_tiles.reserve(artists.size());
+    for (const auto &a : artists) {
+        artist_tiles.push_back(make_group_tile_from_summary(a, decoded_cache));
+    }
+    ui.set_library_artists(
+        std::make_shared<slint::VectorModel<zlaf::slint_ui::LibraryGroupTile>>(std::move(artist_tiles))
+    );
+
+    const auto genres = zlaf::slint_v6::build_v6_genre_groups(groups, "");
+    std::vector<zlaf::slint_ui::LibraryGroupTile> genre_tiles;
+    genre_tiles.reserve(genres.size());
+    for (const auto &ge : genres) {
+        genre_tiles.push_back(make_group_tile_from_summary(ge, decoded_cache));
+    }
+    ui.set_library_genres(
+        std::make_shared<slint::VectorModel<zlaf::slint_ui::LibraryGroupTile>>(std::move(genre_tiles))
+    );
+
+    // 4. Drill-down albums for active Artist or Genre subview
+    const int subview = ui.get_library_subview_index();
+    const auto ad_ss = ui.get_library_artist_drilldown();
+    const auto gd_ss = ui.get_library_genre_drilldown();
+    const std::string artist_drill = ad_ss.data() ? std::string(ad_ss.data()) : std::string{};
+    const std::string genre_drill = gd_ss.data() ? std::string(gd_ss.data()) : std::string{};
+    std::vector<zlaf::slint_ui::LibraryAlbumTile> drill_tiles;
+    if (subview == 2 && !artist_drill.empty()) {
+        const auto dgroups = zlaf::slint_v6::filter_v6_albums_by_group(groups, "artist", artist_drill, "");
+        drill_tiles.reserve(dgroups.size());
+        for (size_t i = 0; i < dgroups.size(); ++i) {
+            drill_tiles.push_back(make_album_tile_from_group(
+                dgroups[i],
+                static_cast<int>(i) == ui.get_selected_drilldown_album_tile(),
+                decoded_cache
+            ));
+        }
+    } else if (subview == 3 && !genre_drill.empty()) {
+        const auto dgroups = zlaf::slint_v6::filter_v6_albums_by_group(groups, "genre", genre_drill, "");
+        drill_tiles.reserve(dgroups.size());
+        for (size_t i = 0; i < dgroups.size(); ++i) {
+            drill_tiles.push_back(make_album_tile_from_group(
+                dgroups[i],
+                static_cast<int>(i) == ui.get_selected_drilldown_album_tile(),
+                decoded_cache
+            ));
+        }
+    }
+    if (drill_tiles.empty()) {
+        ui.set_selected_drilldown_album_tile(-1);
+    } else if (ui.get_selected_drilldown_album_tile() >= static_cast<int>(drill_tiles.size())) {
+        ui.set_selected_drilldown_album_tile(0);
+    }
+    ui.set_library_drilldown_albums(
+        std::make_shared<slint::VectorModel<zlaf::slint_ui::LibraryAlbumTile>>(std::move(drill_tiles))
+    );
+
+    // 5. Playlist view (bounded scan of session + queued library folders)
+    push_v6_library_playlists_to_ui(ui, queue);
 }
 
 struct CachedSingleTrackQueueMeta {
@@ -1245,7 +1511,8 @@ CachedSingleTrackQueueMeta lookup_cached_single_track_queue_meta(const std::stri
 void push_queue_to_ui(
     zlaf::slint_ui::StudioShell &ui,
     const zlaf::studio::AudioQueue &queue,
-    int active_index = -1
+    int active_index = -1,
+    double active_track_duration_sec = 0.0
 ) {
     ui.set_active_queue_index(active_index);
     std::vector<slint::SharedString> labels;
@@ -1267,6 +1534,24 @@ void push_queue_to_ui(
         std::string resolved_album = zlaf::studio::trim_ascii(item.album);
         double resolved_duration = item.duration_sec;
 
+        if (!(resolved_duration > 0.0) && item.album_container != nullptr) {
+            if (item.album_track_vec_index < item.album_container->tracks.size()) {
+                const auto &tr = item.album_container->tracks[item.album_track_vec_index];
+                const uint32_t tr_sr = tr.sample_rate > 0u
+                                           ? tr.sample_rate
+                                           : item.album_container->probe.sample_rate;
+                if (tr.end_sample > tr.start_sample && tr_sr > 0u) {
+                    resolved_duration = static_cast<double>(tr.end_sample - tr.start_sample) /
+                                        static_cast<double>(tr_sr);
+                }
+            }
+            if (!(resolved_duration > 0.0) && item.end_sample > item.start_sample &&
+                item.album_container->probe.sample_rate > 0u) {
+                resolved_duration = static_cast<double>(item.end_sample - item.start_sample) /
+                                    static_cast<double>(item.album_container->probe.sample_rate);
+            }
+        }
+
         if (!item.is_cd_track && !item.unresolved && item.album_container == nullptr && !item.file_path.empty()) {
             if (resolved_title.empty() || resolved_artist.empty() ||
                 resolved_album.empty() || !(resolved_duration > 0.0)) {
@@ -1276,6 +1561,10 @@ void push_queue_to_ui(
                 if (resolved_album.empty()) resolved_album = cached.album;
                 if (!(resolved_duration > 0.0)) resolved_duration = cached.duration_sec;
             }
+        }
+        if (!(resolved_duration > 0.0) && active_index >= 0 &&
+            static_cast<int>(i) == active_index && active_track_duration_sec > 0.0) {
+            resolved_duration = active_track_duration_sec;
         }
 
         std::string file;
@@ -1355,7 +1644,7 @@ void push_queue_to_ui(
         summary += " \u00b7 " + std::to_string(unresolved_count) + " unresolved";
     }
     ui.set_queue_summary_label(slint::SharedString(summary));
-    push_v6_library_to_ui(ui, queue, active_index);
+    push_v6_library_to_ui(ui, queue, active_index, active_track_duration_sec);
 }
 
 bool tag_name_is(std::string_view tag, std::string_view name) {
@@ -2345,6 +2634,11 @@ void push_now_playing(
         ui.set_now_playing_codec(slint::SharedString(""));
         ui.set_now_playing_metrics(slint::SharedString(""));
         ui.set_track_status_label(slint::SharedString("No track loaded"));
+        ui.set_now_playing_has_track_art(false);
+        ui.set_scrubber_track_summary(slint::SharedString(""));
+        ui.set_transport_time_label(slint::SharedString("0:00 / 0:00"));
+        ui.set_seek_position(0.0f);
+        ui.set_transport_playing(false);
         return;
     }
     const auto &item = player.current_item();
@@ -5786,6 +6080,97 @@ int self_test_ui_v6(
     if (filtered.size() != 1 || filtered[0].title != "Lossless Horizons") {
         return fail("search filter for 'lossless' failed");
     }
+    const auto by_track_search = zlaf::slint_v6::build_v6_music_sections(q, 0, "Prism Contiguity", 0);
+    if (by_track_search.size() != 1 || by_track_search[0].album.title != "Lossless Horizons" ||
+        by_track_search[0].tracks.size() != 1) {
+        return fail("music section track-level search filter failed");
+    }
+    const auto by_album_track_search = zlaf::slint_v6::build_v6_album_groups(q, 0, "Prism Contiguity", 0, false);
+    if (by_album_track_search.size() != 1 || by_album_track_search[0].title != "Lossless Horizons") {
+        return fail("album group track-level search filter failed");
+    }
+
+    // Duplicate "Unknown Album" normalization + Unknown Artist / Unknown Genre grouping
+    {
+        zlaf::studio::AudioQueue q_unknown;
+        zlaf::studio::QueueItem u1;
+        u1.title = "Messy Demo One";
+        u1.artist = "Alice";
+        u1.album = "   ";
+        u1.duration_sec = 123.0;
+        zlaf::studio::QueueItem u2;
+        u2.title = "Demo Two";
+        u2.artist = "  alice  ";
+        u2.album = "  unknown   Album ";
+        u2.duration_sec = 45.0;
+        zlaf::studio::QueueItem u3;
+        u3.title = "Mystery Song";
+        u3.artist = "";
+        u3.album = "";
+        u3.duration_sec = 60.0;
+        q_unknown.items = {u1, u2, u3};
+
+        const auto ug = zlaf::slint_v6::build_v6_album_groups(q_unknown, -1, "", 0, false);
+        if (ug.size() != 1 || ug[0].title != "Unknown Album" || ug[0].track_count != 3) {
+            return fail("expected single normalized 'Unknown Album' group with 3 tracks");
+        }
+        const auto m_search = zlaf::slint_v6::build_v6_music_sections(q_unknown, -1, "Messy", 0);
+        if (m_search.size() != 1 || m_search[0].tracks.size() != 1 ||
+            m_search[0].tracks[0].title != "Messy Demo One") {
+            return fail("Music view live search for 'Messy' did not filter to 1 matching track");
+        }
+        const auto art_groups = zlaf::slint_v6::build_v6_artist_groups(
+            zlaf::slint_v6::build_v6_album_groups(q, 0, "", 0, false), ""
+        );
+        if (art_groups.empty() || art_groups.size() < 2) {
+            return fail("build_v6_artist_groups expected multiple artist groups");
+        }
+        const auto gen_groups = zlaf::slint_v6::build_v6_genre_groups(
+            zlaf::slint_v6::build_v6_album_groups(q, 0, "", 0, false), ""
+        );
+        if (gen_groups.empty() || gen_groups.size() < 2) {
+            return fail("build_v6_genre_groups expected multiple genre groups");
+        }
+        const auto drill = zlaf::slint_v6::filter_v6_albums_by_group(
+            zlaf::slint_v6::build_v6_album_groups(q, 0, "", 0, false),
+            "artist",
+            "neon relay",
+            ""
+        );
+        if (drill.size() != 1 || drill[0].title != "Night Drive") {
+            return fail("filter_v6_albums_by_group artist drilldown failed");
+        }
+
+        // Playlist discovery + search filtering
+        const auto pl_dir = v6_dir / "pl_discovery";
+        std::filesystem::create_directories(pl_dir);
+        const auto pl_path = pl_dir / "Night_Mix.zlafpl";
+        const auto m3u_path = pl_dir / "Ambient_Set.m3u8";
+        std::string pl_err;
+        if (!q_unknown.save_playlist(zlaf::studio::path_to_u8(pl_path), "Night Mix", &pl_err) ||
+            !q_unknown.save_playlist(zlaf::studio::path_to_u8(m3u_path), "Ambient Set", &pl_err)) {
+            return fail("playlist fixture save failed: " + pl_err);
+        }
+        const auto found_pls = zlaf::slint_v6::discover_v6_playlists(
+            zlaf::studio::AudioQueue{},
+            {zlaf::studio::path_to_u8(pl_dir)},
+            {},
+            ""
+        );
+        if (found_pls.size() != 2) {
+            return fail("discover_v6_playlists expected 2 playlists, got " + std::to_string(found_pls.size()));
+        }
+        const auto filtered_pls = zlaf::slint_v6::discover_v6_playlists(
+            zlaf::studio::AudioQueue{},
+            {zlaf::studio::path_to_u8(pl_dir)},
+            {},
+            "night"
+        );
+        if (filtered_pls.size() != 1 || filtered_pls[0].name != "Night Mix") {
+            return fail("discover_v6_playlists search filter failed");
+        }
+    }
+
     const auto by_count = zlaf::slint_v6::build_v6_album_groups(q, 0, "", 4, false);
     if (by_count.empty() || by_count[0].track_count != 6) {
         return fail("sort_mode=4 (track count desc) did not place 6-track album first");
@@ -9201,11 +9586,16 @@ int run_interactive(int argc, char **argv) {
 #endif
         refresh_pinned_diagnostics_footer();
     }
-    populate_about_texts(*ui);
-    ui->set_system_info_text(slint::SharedString(build_system_info_report({}, model.settings_path)));
-    ui->set_system_info_status(slint::SharedString(
-        "Detection finished. Source and any provider failures are listed in the report."
-    ));
+    bool about_loaded = false;
+    auto ensure_about_loaded = [&]() {
+        if (!about_loaded) {
+            populate_about_texts(*ui);
+            about_loaded = true;
+        }
+    };
+    ensure_about_loaded();
+    ui->set_system_info_text(slint::SharedString("Detecting hardware..."));
+    ui->set_system_info_status(slint::SharedString("Detecting hardware..."));
     ui->set_activity_text(slint::SharedString(model.status));
     apply_shell_min_size(*ui);
     bind_ui_scale(*ui, model);
@@ -9219,6 +9609,28 @@ int run_interactive(int argc, char **argv) {
     NowPlayingArtwork now_playing_art;
     now_playing_art.allow_online = true;
     now_playing_art.dispatcher = &dispatcher;
+    {
+        auto sys_report = std::make_shared<std::string>();
+        const auto settings_path_copy = model.settings_path;
+        auto alive = now_playing_art.session_alive;
+        player.run_job(
+            "SystemInfo",
+            [sys_report, settings_path_copy](
+                zlaf::studio::CancellationToken &,
+                const std::function<void(const std::string &)> &,
+                std::string &
+            ) {
+                *sys_report = build_system_info_report({}, settings_path_copy);
+            },
+            [&, sys_report, alive]() {
+                if (!alive->load() || player.is_closing()) return;
+                ui->set_system_info_text(slint::SharedString(*sys_report));
+                ui->set_system_info_status(slint::SharedString(
+                    "Detection finished. Source and any provider failures are listed in the report."
+                ));
+            }
+        );
+    }
     OutputStatusState output_state;
     std::array<int, 10> eq_gains{};
     for (int i = 0; i < 10; ++i) {
@@ -9311,9 +9723,13 @@ int run_interactive(int argc, char **argv) {
         ui->set_audio_output_index(idx);
     };
 
-    std::string cached_hw_vol_key;
-    bool cached_hw_vol_exclusive = false;
-    bool cached_hw_vol_supported = true;
+    struct HwVolCache {
+        std::string key;
+        bool exclusive = false;
+        bool supported = true;
+        bool probed = false;
+    };
+    auto hw_vol_cache = std::make_shared<HwVolCache>();
     auto resolve_volume_control_enabled = [&](bool excl, std::string_view key) -> bool {
         if (!excl) {
             return true;
@@ -9321,19 +9737,47 @@ int run_interactive(int argc, char **argv) {
         if (player.has_loaded_track() && player.is_playing()) {
             return player.hardware_volume_available();
         }
-        if (cached_hw_vol_key != key || cached_hw_vol_exclusive != excl) {
-            cached_hw_vol_key = std::string(key);
-            cached_hw_vol_exclusive = excl;
-            int supported = 0;
-            const int rc = zlaf_audio_device_supports_hardware_volume(
-                cached_hw_vol_key.empty() ? nullptr : cached_hw_vol_key.c_str(),
-                &supported,
-                nullptr,
-                0
-            );
-            cached_hw_vol_supported = (rc == ZLAF_OK && supported != 0);
+        if (hw_vol_cache->key != key || hw_vol_cache->exclusive != excl) {
+            hw_vol_cache->key = std::string(key);
+            hw_vol_cache->exclusive = excl;
+            hw_vol_cache->supported = true; // default enabled while async probe runs
+            hw_vol_cache->probed = false;
         }
-        return cached_hw_vol_supported;
+        if (!hw_vol_cache->probed && !player.has_job("HwVolProbe") && !player.is_closing()) {
+            const std::string req_key = hw_vol_cache->key;
+            const bool req_excl = excl;
+            auto probed_result = std::make_shared<bool>(true);
+            auto alive = now_playing_art.session_alive;
+            player.run_job(
+                "HwVolProbe",
+                [req_key, probed_result](
+                    zlaf::studio::CancellationToken &,
+                    const std::function<void(const std::string &)> &,
+                    std::string &
+                ) {
+                    int supported = 0;
+                    const int rc = zlaf_audio_device_supports_hardware_volume(
+                        req_key.empty() ? nullptr : req_key.c_str(),
+                        &supported,
+                        nullptr,
+                        0
+                    );
+                    *probed_result = (rc == ZLAF_OK && supported != 0);
+                },
+                [&, hw_vol_cache, req_key, req_excl, probed_result, alive]() {
+                    if (!alive->load() || player.is_closing()) return;
+                    if (hw_vol_cache->key != req_key || hw_vol_cache->exclusive != req_excl) {
+                        return;
+                    }
+                    hw_vol_cache->supported = *probed_result;
+                    hw_vol_cache->probed = true;
+                    if (player.exclusive_enabled() && !player.is_playing()) {
+                        ui->set_volume_control_enabled(*probed_result);
+                    }
+                }
+            );
+        }
+        return hw_vol_cache->supported;
     };
 
     auto apply_playback_routing = [&](bool announce_warning = false) {
@@ -9364,8 +9808,18 @@ int run_interactive(int argc, char **argv) {
     };
 
     auto refresh_transport = [&]() {
-        if (ui->get_active_queue_index() != player.current_index()) {
-            push_queue_to_ui(*ui, queue, player.current_index());
+        const bool has_loaded = player.has_loaded_track();
+        const double active_dur = has_loaded ? player.duration_seconds() : 0.0;
+        bool active_row_missing_len = false;
+        if (has_loaded && active_dur > 0.0 && player.current_index() >= 0) {
+            if (const auto qrows = ui->get_queue_rows()) {
+                if (const auto r = qrows->row_data(static_cast<size_t>(player.current_index()))) {
+                    active_row_missing_len = (ss(r->length) == "\xE2\x80\x94" || ss(r->length).empty());
+                }
+            }
+        }
+        if (ui->get_active_queue_index() != player.current_index() || active_row_missing_len) {
+            push_queue_to_ui(*ui, queue, player.current_index(), active_dur);
         }
         push_album_scrubber_state(*ui, player);
         push_transport_readout(*ui, player, ui->get_seek_dragging());
@@ -9523,11 +9977,23 @@ int run_interactive(int argc, char **argv) {
                 ui->set_album_tools_busy(false);
                 ui->set_album_meta_busy(false);
                 sync_audio_output_busy();
+                now_playing_art.cache_key.clear();
+                push_queue_to_ui(
+                    *ui,
+                    queue,
+                    player.current_index(),
+                    player.has_loaded_track() ? player.duration_seconds() : 0.0
+                );
                 refresh_transport();
             },
         .on_track_loaded =
             [&](const zlaf::studio::QueueItem &, const zlaf::studio::TrackMetadataInfo &) {
-                push_queue_to_ui(*ui, queue, player.current_index());
+                push_queue_to_ui(
+                    *ui,
+                    queue,
+                    player.current_index(),
+                    player.has_loaded_track() ? player.duration_seconds() : 0.0
+                );
                 refresh_transport();
                 win_platform_bridge.on_track_loaded();
                 linux_mpris_bridge.on_track_loaded();
@@ -9542,7 +10008,7 @@ int run_interactive(int argc, char **argv) {
     ui->on_request_open_settings([&]() {
         publish_settings_toggles(*ui, model.store);
         ui->set_diagnostics_log_text(slint::SharedString(diagnostics.text(400)));
-        populate_about_texts(*ui);
+        ensure_about_loaded();
         if (!encoder_settings_warning.empty()) {
             ui->set_settings_status_line(slint::SharedString(encoder_settings_warning));
         } else {
@@ -9966,7 +10432,7 @@ int run_interactive(int argc, char **argv) {
         refresh_pinned_diagnostics_footer();
     });
     ui->on_request_about([&]() {
-        populate_about_texts(*ui);
+        ensure_about_loaded();
         ui->set_about_visible(true);
     });
     ui->on_request_changelog([&]() {
@@ -11290,21 +11756,185 @@ int run_interactive(int argc, char **argv) {
     ui->on_request_activate_track([&](int index) {
         zlaf::slint_bridge::input_trace("activate-track", std::to_string(index));
         ui->set_selected_track(index);
+        now_playing_art.cache_key.clear();
         player.play_index(index);
         refresh_transport();
-        ui->set_status_text(slint::SharedString("Playing track " + std::to_string(index + 1)));
+        if (player.has_loaded_track()) {
+            ui->set_status_text(slint::SharedString("Playing track " + std::to_string(index + 1)));
+        }
     });
     ui->on_library_search_edited([&](slint::SharedString query) {
         ui->set_library_search_query(query);
-        push_v6_library_to_ui(*ui, queue, player.current_index());
+        push_v6_library_to_ui(
+            *ui,
+            queue,
+            player.current_index(),
+            player.has_loaded_track() ? player.duration_seconds() : 0.0
+        );
     });
     ui->on_request_library_sort([&](int sort_mode) {
         ui->set_library_sort_index(sort_mode);
-        push_v6_library_to_ui(*ui, queue, player.current_index());
+        push_v6_library_to_ui(
+            *ui,
+            queue,
+            player.current_index(),
+            player.has_loaded_track() ? player.duration_seconds() : 0.0
+        );
+    });
+    ui->on_request_library_subview_changed([&](int) {
+        push_v6_library_to_ui(
+            *ui,
+            queue,
+            player.current_index(),
+            player.has_loaded_track() ? player.duration_seconds() : 0.0
+        );
+    });
+    ui->on_request_select_artist([&](slint::SharedString artist_key) {
+        const std::string key = ss(artist_key);
+        std::string label = key;
+        if (const auto artists = ui->get_library_artists()) {
+            for (size_t i = 0; i < artists->row_count(); ++i) {
+                if (const auto row = artists->row_data(i); row && ss(row->key) == key) {
+                    label = ss(row->name);
+                    break;
+                }
+            }
+        }
+        ui->set_library_artist_drilldown(artist_key);
+        ui->set_library_artist_drilldown_label(slint::SharedString(label));
+        ui->set_selected_drilldown_album_tile(0);
+        push_v6_library_to_ui(
+            *ui,
+            queue,
+            player.current_index(),
+            player.has_loaded_track() ? player.duration_seconds() : 0.0
+        );
+    });
+    ui->on_request_clear_artist_drilldown([&]() {
+        ui->set_library_artist_drilldown(slint::SharedString(""));
+        ui->set_library_artist_drilldown_label(slint::SharedString(""));
+        ui->set_selected_drilldown_album_tile(-1);
+        push_v6_library_to_ui(
+            *ui,
+            queue,
+            player.current_index(),
+            player.has_loaded_track() ? player.duration_seconds() : 0.0
+        );
+    });
+    ui->on_request_select_genre([&](slint::SharedString genre_key) {
+        const std::string key = ss(genre_key);
+        std::string label = key;
+        if (const auto genres = ui->get_library_genres()) {
+            for (size_t i = 0; i < genres->row_count(); ++i) {
+                if (const auto row = genres->row_data(i); row && ss(row->key) == key) {
+                    label = ss(row->name);
+                    break;
+                }
+            }
+        }
+        ui->set_library_genre_drilldown(genre_key);
+        ui->set_library_genre_drilldown_label(slint::SharedString(label));
+        ui->set_selected_drilldown_album_tile(0);
+        push_v6_library_to_ui(
+            *ui,
+            queue,
+            player.current_index(),
+            player.has_loaded_track() ? player.duration_seconds() : 0.0
+        );
+    });
+    ui->on_request_clear_genre_drilldown([&]() {
+        ui->set_library_genre_drilldown(slint::SharedString(""));
+        ui->set_library_genre_drilldown_label(slint::SharedString(""));
+        ui->set_selected_drilldown_album_tile(-1);
+        push_v6_library_to_ui(
+            *ui,
+            queue,
+            player.current_index(),
+            player.has_loaded_track() ? player.duration_seconds() : 0.0
+        );
+    });
+    ui->on_request_select_drilldown_album([&](int tile_idx) {
+        ui->set_selected_drilldown_album_tile(tile_idx);
+        const auto tiles = ui->get_library_drilldown_albums();
+        if (!tiles || tile_idx < 0 || static_cast<size_t>(tile_idx) >= tiles->row_count()) {
+            return;
+        }
+        if (const auto tile = tiles->row_data(static_cast<size_t>(tile_idx))) {
+            if (tile->first_queue_index >= 0 &&
+                static_cast<size_t>(tile->first_queue_index) < queue.items.size()) {
+                ui->set_selected_track(tile->first_queue_index);
+                ui->set_status_text(slint::SharedString("Selected album: " + ss(tile->title)));
+            }
+        }
+    });
+    ui->on_request_activate_drilldown_album([&](int tile_idx) {
+        ui->set_selected_drilldown_album_tile(tile_idx);
+        const auto tiles = ui->get_library_drilldown_albums();
+        if (!tiles || tile_idx < 0 || static_cast<size_t>(tile_idx) >= tiles->row_count()) {
+            return;
+        }
+        if (const auto tile = tiles->row_data(static_cast<size_t>(tile_idx))) {
+            if (tile->first_queue_index >= 0 &&
+                static_cast<size_t>(tile->first_queue_index) < queue.items.size()) {
+                ui->set_selected_track(tile->first_queue_index);
+                now_playing_art.cache_key.clear();
+                player.play_index(tile->first_queue_index);
+                refresh_transport();
+                if (player.has_loaded_track()) {
+                    ui->set_status_text(slint::SharedString("Playing album: " + ss(tile->title)));
+                }
+            }
+        }
+    });
+    auto load_playlist_from_path = [&](const std::string &pl_path, bool auto_play) {
+        if (pl_path.empty()) return;
+        player.stop();
+        std::string err;
+        if (!queue.load_playlist(pl_path, {}, false, &err)) {
+            ui->set_status_text(slint::SharedString(err.empty() ? "Failed loading playlist." : err));
+            return;
+        }
+        record_session_playlist_path(pl_path);
+        ui->set_selected_track(queue.items.empty() ? -1 : 0);
+        player.queue_changed();
+        push_queue_to_ui(*ui, queue, player.current_index());
+        if (auto_play && !queue.items.empty()) {
+            now_playing_art.cache_key.clear();
+            player.play_index(0);
+        }
+        refresh_transport();
+        size_t unresolved = 0;
+        for (const auto &it : queue.items) {
+            if (it.unresolved) ++unresolved;
+        }
+        std::string msg = (auto_play ? "Playing playlist " : "Loaded playlist ") +
+                          zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(pl_path).filename()) +
+                          " (" + std::to_string(queue.items.size()) + " tracks";
+        if (unresolved > 0) {
+            msg += ", " + std::to_string(unresolved) + " unresolved — click Relink... to restore";
+        }
+        msg += ").";
+        diagnostics.log("queue", msg);
+        ui->set_status_text(slint::SharedString(msg));
+    };
+    ui->on_request_load_playlist_path([&](slint::SharedString pl_path) {
+        load_playlist_from_path(ss(pl_path), false);
+    });
+    ui->on_request_play_playlist_path([&](slint::SharedString pl_path) {
+        load_playlist_from_path(ss(pl_path), true);
+    });
+    ui->on_request_refresh_playlists([&]() {
+        push_v6_library_playlists_to_ui(*ui, queue);
+        ui->set_status_text(slint::SharedString("Playlists refreshed."));
     });
     ui->on_request_toggle_concept_library_preview([&](bool enabled) {
         ui->set_library_concept_preview_enabled(enabled);
-        push_v6_library_to_ui(*ui, queue, player.current_index());
+        push_v6_library_to_ui(
+            *ui,
+            queue,
+            player.current_index(),
+            player.has_loaded_track() ? player.duration_seconds() : 0.0
+        );
         ui->set_status_text(slint::SharedString(
             enabled
                 ? "Showing concept-only sample albums (library database is concept-only in v0.0.7.0-b1)."
@@ -11350,10 +11980,12 @@ int run_interactive(int argc, char **argv) {
         } else if (tile->first_queue_index >= 0 &&
                    static_cast<size_t>(tile->first_queue_index) < queue.items.size()) {
             ui->set_selected_track(tile->first_queue_index);
-            player.play_index(tile->first_queue_index);
             now_playing_art.cache_key.clear();
+            player.play_index(tile->first_queue_index);
             refresh_transport();
-            ui->set_status_text(slint::SharedString("Playing album: " + title));
+            if (player.has_loaded_track()) {
+                ui->set_status_text(slint::SharedString("Playing album: " + title));
+            }
         }
     });
 
@@ -11478,6 +12110,8 @@ int run_interactive(int argc, char **argv) {
                     return;
                 }
                 diagnostics.log("queue", "Saved playlist (" + std::to_string(queue.items.size()) + " rows): " + path);
+                record_session_playlist_path(path);
+                push_v6_library_playlists_to_ui(*ui, queue);
                 ui->set_status_text(slint::SharedString(
                     "Saved playlist (" + std::to_string(queue.items.size()) + " rows) to " +
                     zlaf::studio::path_to_u8(zlaf::studio::u8_to_path(path).filename()) + "."
@@ -11509,6 +12143,7 @@ int run_interactive(int argc, char **argv) {
                     ui->set_status_text(slint::SharedString(err.empty() ? "Failed loading playlist." : err));
                     return;
                 }
+                record_session_playlist_path(files.front());
                 ui->set_selected_track(queue.items.empty() ? -1 : 0);
                 player.queue_changed();
                 push_queue_to_ui(*ui, queue, player.current_index());

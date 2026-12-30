@@ -1,6 +1,8 @@
 #include "zlaf/zlaf_core.h"
 
+#include "aiff_reader.hpp"
 #include "audio_ring.hpp"
+#include "ogg_reader.hpp"
 #include "sha256.hpp"
 #include "wav_io.hpp"
 #include "xz_codec.hpp"
@@ -2125,6 +2127,349 @@ void test_xz_decompression_bomb_and_7zart_bounds() {
     }
 }
 
+void wr_u16_be(std::vector<uint8_t> &b, uint16_t v) {
+    b.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
+    b.push_back(static_cast<uint8_t>(v & 0xFFu));
+}
+void wr_ieee80_be(std::vector<uint8_t> &b, uint32_t sr) {
+    int exp = 0;
+    uint64_t mant = 0;
+    if (sr > 0) {
+        double d = static_cast<double>(sr);
+        double norm = std::frexp(d, &exp); // d = norm * 2^exp, norm in [0.5, 1)
+        exp += 16383 - 1;
+        mant = static_cast<uint64_t>(std::ldexp(norm, 64));
+    }
+    wr_u16_be(b, static_cast<uint16_t>(exp));
+    wr_u32_be(b, static_cast<uint32_t>(mant >> 32));
+    wr_u32_be(b, static_cast<uint32_t>(mant & 0xFFFFFFFFULL));
+}
+
+uint32_t test_ogg_crc32(const uint8_t *data, size_t len) {
+    uint32_t crc = 0;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= static_cast<uint32_t>(data[i]) << 24;
+        for (int bit = 0; bit < 8; ++bit) {
+            crc = (crc & 0x80000000u) ? ((crc << 1) ^ 0x04C11DB7u) : (crc << 1);
+        }
+    }
+    return crc;
+}
+
+void append_test_ogg_page(
+    std::vector<uint8_t> &out,
+    uint8_t htype,
+    uint64_t gran,
+    uint32_t serial,
+    uint32_t seq,
+    const std::vector<std::vector<uint8_t>> &packets
+) {
+    std::vector<uint8_t> segs;
+    std::vector<uint8_t> body;
+    for (const auto &pkt : packets) {
+        size_t rem = pkt.size();
+        while (rem >= 255) { segs.push_back(255); rem -= 255; }
+        segs.push_back(static_cast<uint8_t>(rem));
+        body.insert(body.end(), pkt.begin(), pkt.end());
+    }
+    const size_t start = out.size();
+    out.insert(out.end(), {'O', 'g', 'g', 'S', 0x00, htype});
+    for (int i = 0; i < 8; ++i) out.push_back(static_cast<uint8_t>((gran >> (8 * i)) & 0xFFu));
+    wr_u32_le(out, serial);
+    wr_u32_le(out, seq);
+    wr_u32_le(out, 0u);
+    out.push_back(static_cast<uint8_t>(segs.size()));
+    out.insert(out.end(), segs.begin(), segs.end());
+    out.insert(out.end(), body.begin(), body.end());
+    const uint32_t crc = test_ogg_crc32(out.data() + start, out.size() - start);
+    out[start + 22] = static_cast<uint8_t>(crc & 0xFFu);
+    out[start + 23] = static_cast<uint8_t>((crc >> 8) & 0xFFu);
+    out[start + 24] = static_cast<uint8_t>((crc >> 16) & 0xFFu);
+    out[start + 25] = static_cast<uint8_t>((crc >> 24) & 0xFFu);
+}
+
+void test_aiff_and_aifc_decode_and_probe() {
+    auto tmp_dir = std::filesystem::temp_directory_path();
+    auto aiff_path = tmp_dir / "zlaf_test_be16.aiff";
+    auto aifc_sowt_path = tmp_dir / "zlaf_test_sowt.aifc";
+    auto aifc_f32_path = tmp_dir / "zlaf_test_fl32.aifc";
+    auto out_7zlaf = tmp_dir / "zlaf_test_from_aiff.7zlaf";
+    const uint32_t sr = 44100;
+    const uint16_t ch = 2;
+    const uint32_t frames = 4410; // 0.100 s
+
+    auto build_aiff_file = [&](bool is_aifc, const char comp[4], uint16_t bits, const std::vector<uint8_t> &samples, bool with_id3) {
+        std::vector<uint8_t> comm;
+        wr_u16_be(comm, ch);
+        wr_u32_be(comm, frames);
+        wr_u16_be(comm, bits);
+        wr_ieee80_be(comm, sr);
+        if (is_aifc) {
+            comm.insert(comm.end(), comp, comp + 4);
+            comm.push_back(0); // pstring empty
+            comm.push_back(0); // even pad
+        }
+        std::vector<uint8_t> ssnd;
+        wr_u32_be(ssnd, 0); // offset
+        wr_u32_be(ssnd, 0); // blockSize
+        ssnd.insert(ssnd.end(), samples.begin(), samples.end());
+
+        std::vector<uint8_t> body;
+        body.insert(body.end(), is_aifc ? "AIFC" : "AIFF", (is_aifc ? "AIFC" : "AIFF") + 4);
+        body.insert(body.end(), {'C', 'O', 'M', 'M'});
+        wr_u32_be(body, static_cast<uint32_t>(comm.size()));
+        body.insert(body.end(), comm.begin(), comm.end());
+        if (comm.size() & 1u) body.push_back(0);
+
+        const char *name = "AIFF Test Track";
+        body.insert(body.end(), {'N', 'A', 'M', 'E'});
+        wr_u32_be(body, static_cast<uint32_t>(std::strlen(name)));
+        body.insert(body.end(), name, name + std::strlen(name));
+        if (std::strlen(name) & 1u) body.push_back(0);
+
+        body.insert(body.end(), {'S', 'S', 'N', 'D'});
+        wr_u32_be(body, static_cast<uint32_t>(ssnd.size()));
+        body.insert(body.end(), ssnd.begin(), ssnd.end());
+        if (ssnd.size() & 1u) body.push_back(0);
+
+        if (with_id3) {
+            const std::string artist = "Synth AIFF";
+            std::vector<uint8_t> frame;
+            frame.insert(frame.end(), {'T', 'P', 'E', '1'});
+            wr_u32_be(frame, static_cast<uint32_t>(1 + artist.size()));
+            frame.push_back(0); frame.push_back(0);
+            frame.push_back(3); // UTF-8
+            frame.insert(frame.end(), artist.begin(), artist.end());
+            std::vector<uint8_t> id3 = {'I', 'D', '3', 4, 0, 0, 0, 0, 0, static_cast<uint8_t>(frame.size())};
+            id3.insert(id3.end(), frame.begin(), frame.end());
+            body.insert(body.end(), {'I', 'D', '3', ' '});
+            wr_u32_be(body, static_cast<uint32_t>(id3.size()));
+            body.insert(body.end(), id3.begin(), id3.end());
+            if (id3.size() & 1u) body.push_back(0);
+        }
+
+        std::vector<uint8_t> file = {'F', 'O', 'R', 'M'};
+        wr_u32_be(file, static_cast<uint32_t>(body.size()));
+        file.insert(file.end(), body.begin(), body.end());
+        return file;
+    };
+
+    // 1. BE 16-bit AIFF
+    std::vector<uint8_t> be16, exp_le16;
+    for (uint32_t i = 0; i < frames * ch; ++i) {
+        const int16_t s = static_cast<int16_t>(std::sin(static_cast<double>(i) * 0.05) * 20000.0);
+        wr_u16_be(be16, static_cast<uint16_t>(s));
+        wr_u16_le(exp_le16, static_cast<uint16_t>(s));
+    }
+    int io_err = 0;
+    const auto aiff_bytes = build_aiff_file(false, "NONE", 16, be16, true);
+    CHECK(zlaf::write_file_bytes_atomic(aiff_path, aiff_bytes.data(), aiff_bytes.size(), true, io_err),
+          "write AIFF BE16 fixture");
+    zlaf_media_tags_t mt{};
+    CHECK(zlaf_read_media_tags(zlaf::path_to_utf8(aiff_path).c_str(), &mt) == ZLAF_OK, "AIFF zlaf_read_media_tags");
+    CHECK(mt.sample_rate == sr && mt.channels == ch && mt.bits_per_sample == 16, "AIFF tagger stream params");
+    CHECK(std::fabs(mt.duration_sec - 0.100) < 0.002, "AIFF tagger exact duration_sec");
+    CHECK(std::strcmp(mt.title, "AIFF Test Track") == 0, "AIFF NAME chunk title");
+    CHECK(std::strcmp(mt.artist, "Synth AIFF") == 0, "AIFF ID3 artist");
+    zlaf_free_media_tags(&mt);
+
+    zlaf_decoded_audio_t dec{};
+    char err[256]{};
+    CHECK(zlaf_decode_any_audio_file(zlaf::path_to_utf8(aiff_path).c_str(), 0, nullptr, &dec, err, sizeof(err)) == ZLAF_OK,
+          "AIFF decode_any succeeds");
+    CHECK(dec.info.sample_rate == sr && dec.info.channels == ch && dec.info.sample_width == 2 && dec.info.num_frames == frames,
+          "AIFF decoded format matches");
+    CHECK(std::fabs(dec.info.duration_sec - 0.100) < 0.002, "AIFF decoded duration_sec");
+    CHECK(dec.pcm_len == exp_le16.size() && std::memcmp(dec.pcm_data, exp_le16.data(), exp_le16.size()) == 0,
+          "AIFF BE16 -> LE16 PCM exact match");
+    zlaf_free_decoded_audio(&dec);
+
+    // Convert AIFF -> .7ZLAF v5
+    zlaf_encode_options_t eopts{};
+    eopts.backend = ZLAF_BACKEND_V6_POTATO;
+    CHECK(zlaf_convert_any_audio_to_v5_file(zlaf::path_to_utf8(aiff_path).c_str(),
+                                            zlaf::path_to_utf8(out_7zlaf).c_str(), 1, &eopts, nullptr, err, sizeof(err)) == ZLAF_OK,
+          "AIFF -> .7ZLAF conversion succeeds");
+
+    // 2. AIFC 'sowt' LE 16-bit
+    auto sowt_bytes = build_aiff_file(true, "sowt", 16, exp_le16, false);
+    CHECK(zlaf::write_file_bytes_atomic(aifc_sowt_path, sowt_bytes.data(), sowt_bytes.size(), true, io_err), "write AIFC sowt");
+    CHECK(zlaf_decode_any_audio_file(zlaf::path_to_utf8(aifc_sowt_path).c_str(), 0, nullptr, &dec, err, sizeof(err)) == ZLAF_OK,
+          "AIFC sowt decode succeeds");
+    CHECK(dec.pcm_len == exp_le16.size() && std::memcmp(dec.pcm_data, exp_le16.data(), exp_le16.size()) == 0,
+          "AIFC sowt PCM exact match");
+    zlaf_free_decoded_audio(&dec);
+
+    // 3. AIFC 'fl32' BE IEEE float32 -> 32-bit signed LE PCM
+    std::vector<uint8_t> f32_be;
+    for (uint32_t i = 0; i < frames * ch; ++i) {
+        const float fv = static_cast<float>(0.5 * std::sin(static_cast<double>(i) * 0.05));
+        uint32_t u = 0;
+        std::memcpy(&u, &fv, sizeof(u));
+        wr_u32_be(f32_be, u);
+    }
+    auto f32_bytes = build_aiff_file(true, "fl32", 32, f32_be, false);
+    CHECK(zlaf::write_file_bytes_atomic(aifc_f32_path, f32_bytes.data(), f32_bytes.size(), true, io_err), "write AIFC fl32");
+    CHECK(zlaf_decode_any_audio_file(zlaf::path_to_utf8(aifc_f32_path).c_str(), 0, nullptr, &dec, err, sizeof(err)) == ZLAF_OK,
+          "AIFC fl32 decode succeeds");
+    CHECK(dec.info.sample_width == 4 && dec.info.num_frames == frames, "AIFC fl32 decoded to 32-bit PCM");
+    zlaf_free_decoded_audio(&dec);
+
+    std::error_code ec;
+    std::filesystem::remove(aiff_path, ec);
+    std::filesystem::remove(aifc_sowt_path, ec);
+    std::filesystem::remove(aifc_f32_path, ec);
+    std::filesystem::remove(out_7zlaf, ec);
+}
+
+void test_mp3_duration_and_tags_probe() {
+    auto tmp = std::filesystem::temp_directory_path() / "zlaf_test_mp3_probe.mp3";
+    // MPEG1 Layer 3, 48000 Hz, 128 kbps, mono -> frame size = 144 * 128000 / 48000 = 384 bytes
+    // Build ID3v2.4 tag + 100 frames with Xing header (exact duration = 100 * 1152 / 48000 = 2.400 s)
+    std::vector<uint8_t> mp3;
+    const std::string title = "MP3 Probe Test";
+    std::vector<uint8_t> tf = {'T', 'I', 'T', '2', 0, 0, 0, static_cast<uint8_t>(1 + title.size()), 0, 0, 3};
+    tf.insert(tf.end(), title.begin(), title.end());
+    mp3.insert(mp3.end(), {'I', 'D', '3', 4, 0, 0, 0, 0, 0, static_cast<uint8_t>(tf.size())});
+    mp3.insert(mp3.end(), tf.begin(), tf.end());
+
+    std::vector<uint8_t> frame0(384, 0);
+    frame0[0] = 0xFF; frame0[1] = 0xFB; frame0[2] = 0x94; frame0[3] = 0xC0; // MPEG1 L3 128k 48kHz mono
+    const size_t xoff = 4 + 17; // MPEG1 mono side info = 17 bytes
+    std::memcpy(frame0.data() + xoff, "Xing", 4);
+    frame0[xoff + 7] = 0x01; // frames field present
+    frame0[xoff + 11] = 100; // 100 frames
+    mp3.insert(mp3.end(), frame0.begin(), frame0.end());
+    std::vector<uint8_t> frame1(384, 0);
+    frame1[0] = 0xFF; frame1[1] = 0xFB; frame1[2] = 0x94; frame1[3] = 0xC0;
+    mp3.insert(mp3.end(), frame1.begin(), frame1.end());
+
+    int io_err = 0;
+    CHECK(zlaf::write_file_bytes_atomic(tmp, mp3.data(), mp3.size(), true, io_err), "write synthetic MP3");
+    zlaf_media_tags_t mt{};
+    CHECK(zlaf_read_media_tags(zlaf::path_to_utf8(tmp).c_str(), &mt) == ZLAF_OK, "MP3 zlaf_read_media_tags");
+    CHECK(std::strcmp(mt.title, "MP3 Probe Test") == 0, "MP3 ID3 title");
+    CHECK(mt.sample_rate == 48000 && mt.channels == 1, "MP3 sample_rate/channels");
+    CHECK(std::fabs(mt.duration_sec - 2.400) < 0.01, "MP3 Xing exact duration_sec == 2.4s");
+    zlaf_free_media_tags(&mt);
+
+    std::error_code ec;
+    std::filesystem::remove(tmp, ec);
+}
+
+void test_ogg_opus_and_real_ogg_decode() {
+    auto opus_path = std::filesystem::temp_directory_path() / "zlaf_test_stream.opus";
+    auto out_7zlaf = std::filesystem::temp_directory_path() / "zlaf_test_opus.7zlaf";
+    const uint32_t serial = 0x12345678u;
+    const uint16_t pre_skip = 312u;
+
+    std::vector<uint8_t> ogg;
+    // Page 0: OpusHead (2ch, 48kHz, family 0)
+    std::vector<uint8_t> head = {'O','p','u','s','H','e','a','d', 1, 2};
+    wr_u16_le(head, pre_skip);
+    wr_u32_le(head, 48000u);
+    wr_u16_le(head, 0u);
+    head.push_back(0u);
+    append_test_ogg_page(ogg, 0x02, 0, serial, 0, {head});
+
+    // Page 1: OpusTags
+    std::vector<uint8_t> tags = {'O','p','u','s','T','a','g','s'};
+    const std::string vendor = "7ZLAF";
+    wr_u32_le(tags, static_cast<uint32_t>(vendor.size()));
+    tags.insert(tags.end(), vendor.begin(), vendor.end());
+    wr_u32_le(tags, 2u);
+    const std::string t1 = "TITLE=Opus Test";
+    const std::string t2 = "ARTIST=ZLAF Synth";
+    wr_u32_le(tags, static_cast<uint32_t>(t1.size())); tags.insert(tags.end(), t1.begin(), t1.end());
+    wr_u32_le(tags, static_cast<uint32_t>(t2.size())); tags.insert(tags.end(), t2.begin(), t2.end());
+    append_test_ogg_page(ogg, 0x00, 0, serial, 1, {tags});
+
+    // Page 2: 6 valid 20ms stereo CELT FB Opus packets (0xFC, 0xFF, 0xFE) -> 6 * 960 = 5760 raw samples;
+    // with pre_skip=312 and end_gran=312+4800=5112, exact trimmed output is 4800 frames (0.100s).
+    const std::vector<uint8_t> pkt = {0xFCu, 0xFFu, 0xFEu};
+    const uint64_t end_gran = static_cast<uint64_t>(pre_skip) + 4800u;
+    append_test_ogg_page(ogg, 0x04, end_gran, serial, 2, {pkt, pkt, pkt, pkt, pkt, pkt});
+
+    int io_err = 0;
+    CHECK(zlaf::write_file_bytes_atomic(opus_path, ogg.data(), ogg.size(), true, io_err), "write synthetic Opus");
+
+    zlaf_media_tags_t mt{};
+    CHECK(zlaf_read_media_tags(zlaf::path_to_utf8(opus_path).c_str(), &mt) == ZLAF_OK, "Opus zlaf_read_media_tags");
+    CHECK(std::strcmp(mt.title, "Opus Test") == 0 && std::strcmp(mt.artist, "ZLAF Synth") == 0, "Opus tags");
+    CHECK(mt.channels == 2 && std::fabs(mt.duration_sec - 0.100) < 0.002, "Opus duration_sec == 0.100s");
+    zlaf_free_media_tags(&mt);
+
+    zlaf_decoded_audio_t dec{};
+    char err[256]{};
+    CHECK(zlaf_decode_any_audio_file(zlaf::path_to_utf8(opus_path).c_str(), 0, nullptr, &dec, err, sizeof(err)) == ZLAF_OK,
+          "Opus decode_any succeeds");
+    CHECK(dec.info.sample_rate == 48000 && dec.info.channels == 2 && dec.info.sample_width == 2, "Opus decoded fmt");
+    CHECK(dec.info.num_frames == 4800 - 0 && std::fabs(dec.info.duration_sec - 0.100) < 0.002, "Opus trimmed frames == 4800");
+    zlaf_free_decoded_audio(&dec);
+
+    zlaf_encode_options_t eopts{};
+    eopts.backend = ZLAF_BACKEND_V6_POTATO;
+    CHECK(zlaf_convert_any_audio_to_v5_file(zlaf::path_to_utf8(opus_path).c_str(),
+                                            zlaf::path_to_utf8(out_7zlaf).c_str(), 1, &eopts, nullptr, err, sizeof(err)) == ZLAF_OK,
+          "Opus -> .7ZLAF conversion succeeds");
+
+    std::error_code ec;
+    std::filesystem::remove(opus_path, ec);
+    std::filesystem::remove(out_7zlaf, ec);
+
+    // Guard-tested real D:\OGGs\ files (skip cleanly if absent on CI)
+    const std::filesystem::path real_ogg(L"D:\\OGGs\\WOKE UP [SINGLE].ogg");
+    if (std::filesystem::is_regular_file(real_ogg, ec)) {
+        const std::string u8 = zlaf::path_to_utf8(real_ogg);
+        zlaf_media_tags_t rmt{};
+        CHECK(zlaf_read_media_tags(u8.c_str(), &rmt) == ZLAF_OK, "real WOKE UP .ogg read_media_tags");
+        CHECK(rmt.sample_rate == 192000 && rmt.channels == 2 && rmt.duration_sec > 300.0, "real WOKE UP .ogg duration > 300s");
+        zlaf_free_media_tags(&rmt);
+
+        zlaf_decoded_audio_t rdec{};
+        CHECK(zlaf_decode_any_audio_file(u8.c_str(), 0, nullptr, &rdec, err, sizeof(err)) == ZLAF_OK,
+              "real WOKE UP .ogg decode_any succeeds");
+        CHECK(rdec.info.sample_rate == 192000 && rdec.info.channels == 2 && rdec.info.num_frames > 50000000ULL,
+              "real WOKE UP .ogg decoded frames valid");
+        zlaf_free_decoded_audio(&rdec);
+    }
+
+    const std::filesystem::path real_unicode_ogg(L"D:\\OGGs\\Ado\u306E\u6B4C\u3063\u3066\u307F\u305F\u30A2\u30EB\u30D0\u30E0 [LP].ogg");
+    if (std::filesystem::is_regular_file(real_unicode_ogg, ec)) {
+        const std::string u8 = zlaf::path_to_utf8(real_unicode_ogg);
+        zlaf_media_tags_t rmt{};
+        CHECK(zlaf_read_media_tags(u8.c_str(), &rmt) == ZLAF_OK, "real Unicode Ado .ogg read_media_tags");
+        CHECK(rmt.sample_rate == 192000 && rmt.channels == 2 && rmt.duration_sec > 2000.0, "real Unicode Ado .ogg duration");
+        zlaf_free_media_tags(&rmt);
+    }
+}
+
+void test_legacy_and_v7_fixtures_probe_and_decode() {
+    const std::vector<const char *> rel_paths = {
+        "tests/parity/fixtures/legacy_v0/c_major_16_44100_stereo_potato.7zlaf",
+        "tests/parity/fixtures/legacy_v0/c_major_16_48000_mono_standard.7zlaf",
+        "tests/parity/fixtures/legacy_v0/impulse_24_96000_stereo_high.7zlaf",
+        "android/app/src/androidTest/assets/v7_single_44k16.7zlaf",
+    };
+    for (const char *rp : rel_paths) {
+        std::filesystem::path p = rp;
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(p, ec)) {
+            // CTest cwd may be build-p1/
+            p = std::filesystem::path("..") / rp;
+        }
+        if (!std::filesystem::is_regular_file(p, ec)) continue;
+        const std::string u8 = zlaf::path_to_utf8(p);
+        zlaf_decoded_audio_t dec{};
+        char err[256]{};
+        CHECK(zlaf_decode_any_audio_file(u8.c_str(), 0, nullptr, &dec, err, sizeof(err)) == ZLAF_OK,
+              "fixture decode_any succeeds");
+        CHECK(dec.info.num_frames > 0 && dec.info.sample_rate > 0 && dec.info.duration_sec > 0.0,
+              "fixture has positive frames/rate/duration");
+        zlaf_free_decoded_audio(&dec);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2159,6 +2504,10 @@ int main() {
     test_concurrent_audio_stream_flush_handshake();
     test_ctdb_verify_and_gf16_rs_repair_offline();
     test_online_metadata_sanitizer_and_scorer();
+    test_aiff_and_aifc_decode_and_probe();
+    test_mp3_duration_and_tags_probe();
+    test_ogg_opus_and_real_ogg_decode();
+    test_legacy_and_v7_fixtures_probe_and_decode();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "FAILED with %d failure(s).\n", g_failures);

@@ -11,6 +11,9 @@
 namespace zlaf::slint_v6 {
 
 struct V6AlbumGroup {
+    std::string album_key;
+    std::string artist_key;
+    std::string genre_key;
     std::string title;
     std::string artist;
     std::string year;
@@ -18,12 +21,58 @@ struct V6AlbumGroup {
     std::string count_label;
     std::string length_label;
     int first_queue_index = -1;
+    std::vector<int> queue_indices;
     int track_count = 0;
     double total_duration_sec = 0.0;
     bool playing = false;
     bool concept_sample = false;
     std::vector<uint8_t> cover_bytes;
 };
+
+struct V6MusicTrackEntry {
+    int queue_index = -1;
+    std::string track_label;
+    std::string title;
+    std::string artist;
+    std::string length_label;
+    std::string badge_text;
+    bool is_album_track = false;
+    bool playing = false;
+    bool unresolved = false;
+};
+
+struct V6MusicAlbumSection {
+    V6AlbumGroup album;
+    std::vector<V6MusicTrackEntry> tracks;
+};
+
+struct V6GroupSummary {
+    std::string name;
+    std::string key;
+    int album_count = 0;
+    int track_count = 0;
+    std::string album_count_label;
+    std::string track_count_label;
+    std::string count_label;
+    bool playing = false;
+    std::vector<uint8_t> cover_bytes;
+};
+
+struct V6PlaylistEntry {
+    std::string name;
+    std::string path;
+    std::string format_label;
+    std::string folder_label;
+    int track_count = -1;
+    std::string count_label;
+    bool missing = false;
+};
+
+/** Trim ASCII whitespace and collapse internal whitespace runs to single spaces. */
+std::string normalize_library_label(std::string_view raw);
+
+/** Normalized case-insensitive grouping key (trimmed, collapsed whitespace, lowercased). */
+std::string normalize_library_key(std::string_view raw);
 
 enum class V6DemoPalette {
     Sunset,
@@ -50,7 +99,9 @@ struct V6MultiAlbumFixture {
 
 /**
  * Group real AudioQueue items into V6 album cards with accurate track count pluralization,
- * formatted durations, optional case-insensitive search filtering, deterministic sorting,
+ * normalized grouping (single "Unknown Album" group regardless of artist or whitespace),
+ * formatted durations, optional case-insensitive search filtering (matching album title,
+ * artist, genre, year, or any contained track title/artist), deterministic sorting,
  * real cover art extraction (never fabricating art for real no-artwork tracks), and optional
  * clearly marked concept preview albums.
  *
@@ -68,7 +119,52 @@ std::vector<V6AlbumGroup> build_v6_album_groups(
     int active_queue_idx,
     std::string_view search_query,
     int sort_mode,
-    bool include_concept_preview
+    bool include_concept_preview,
+    double active_track_duration_sec = 0.0
+);
+
+/**
+ * Build full Music view sections: every queued track grouped under its normalized album,
+ * carrying album cover art bytes, track numbers, badges, and formatted lengths. Live search
+ * keeps an album if its metadata matches (all tracks shown) or keeps only matching tracks.
+ */
+std::vector<V6MusicAlbumSection> build_v6_music_sections(
+    const zlaf::studio::AudioQueue &queue,
+    int active_queue_idx,
+    std::string_view search_query,
+    int sort_mode,
+    double active_track_duration_sec = 0.0
+);
+
+/** Group real album groups by normalized artist (empty -> "Unknown Artist"). */
+std::vector<V6GroupSummary> build_v6_artist_groups(
+    const std::vector<V6AlbumGroup> &albums,
+    std::string_view search_query
+);
+
+/** Group real album groups by normalized genre (empty -> "Unknown Genre"). */
+std::vector<V6GroupSummary> build_v6_genre_groups(
+    const std::vector<V6AlbumGroup> &albums,
+    std::string_view search_query
+);
+
+/** Filter a full album list down to a single artist_key or genre_key plus optional search query. */
+std::vector<V6AlbumGroup> filter_v6_albums_by_group(
+    const std::vector<V6AlbumGroup> &albums,
+    std::string_view group_kind, /* "artist" or "genre" */
+    std::string_view group_key,
+    std::string_view search_query
+);
+
+/**
+ * Discover `.zlafpl`, `.m3u8`, and `.m3u` playlists across bounded user/library directories
+ * (session playlist paths, extra_dirs, and queued track parent folders / Playlists subfolders).
+ */
+std::vector<V6PlaylistEntry> discover_v6_playlists(
+    const zlaf::studio::AudioQueue &queue,
+    const std::vector<std::string> &extra_dirs,
+    const std::vector<std::string> &session_paths,
+    std::string_view search_query
 );
 
 /**

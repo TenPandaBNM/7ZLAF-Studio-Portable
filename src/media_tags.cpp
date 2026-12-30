@@ -1,5 +1,6 @@
 #include "zlaf/zlaf_core.h"
 
+#include "aiff_reader.hpp"
 #include "sha256.hpp"
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -287,46 +289,7 @@ void update_vorbis_entries(
     }
 }
 
-/* =========================== 1. FLAC =========================== */
-int read_flac_tags(const std::vector<uint8_t> &raw, zlaf_media_tags_t *out) {
-    if (raw.size() < 8 || std::memcmp(raw.data(), "fLaC", 4) != 0) return ZLAF_ERR_CORRUPT;
-    size_t pos = 4;
-    bool last = false;
-    while (!last && pos + 4 <= raw.size()) {
-        last = (raw[pos] & 0x80u) != 0;
-        uint8_t btype = raw[pos] & 0x7Fu;
-        uint32_t blen = rd_u24_be(raw.data() + pos + 1);
-        pos += 4;
-        if (pos + blen > raw.size()) return ZLAF_ERR_CORRUPT;
-        const uint8_t *bp = raw.data() + pos;
-
-        if (btype == 0 && blen >= 18) { /* STREAMINFO */
-            uint32_t sr = (static_cast<uint32_t>(bp[10]) << 12) |
-                          (static_cast<uint32_t>(bp[11]) << 4) |
-                          (static_cast<uint32_t>(bp[12]) >> 4);
-            uint16_t ch = static_cast<uint16_t>(((bp[12] >> 1) & 0x07u) + 1u);
-            uint16_t bps = static_cast<uint16_t>((((bp[12] & 0x01u) << 4) | (bp[13] >> 4)) + 1u);
-            uint64_t total_samples = ((static_cast<uint64_t>(bp[13] & 0x0Fu)) << 32) | rd_u32_be(bp + 14);
-            out->sample_rate = sr;
-            out->channels = ch;
-            out->bits_per_sample = bps;
-            if (sr > 0) out->duration_sec = static_cast<double>(total_samples) / static_cast<double>(sr);
-        } else if (btype == 4) { /* VORBIS_COMMENT */
-            VorbisComments vc;
-            if (parse_vorbis_comments(bp, blen, vc)) {
-                apply_vorbis_to_media_tags(vc, out, "Embedded FLAC");
-            }
-        } else if (btype == 6 && !out->artwork_data) { /* PICTURE */
-            std::vector<uint8_t> img;
-            if (parse_flac_picture_block(bp, blen, img)) {
-                set_artwork(out, img.data(), img.size(), "Embedded FLAC");
-            }
-        }
-        pos += blen;
-    }
-    return ZLAF_OK;
-}
-
+/* =========================== 1. FLAC (write) =========================== */
 int write_flac_tags(
     const std::filesystem::path &path,
     const std::vector<uint8_t> &raw,
@@ -969,63 +932,6 @@ void append_serialized_ogg_page(
     out[start + 25] = static_cast<uint8_t>((crc >> 24) & 0xFFu);
 }
 
-int read_ogg_or_opus_tags(const std::vector<uint8_t> &raw, zlaf_media_tags_t *out) {
-    size_t pos = 0;
-    OggPage p0;
-    if (!read_next_ogg_page(raw, pos, p0)) return ZLAF_ERR_CORRUPT;
-
-    bool is_opus = (p0.body.size() >= 19 && std::memcmp(p0.body.data(), "OpusHead", 8) == 0);
-    bool is_vorbis = (p0.body.size() >= 30 && std::memcmp(p0.body.data(), "\x01vorbis", 7) == 0);
-    if (is_opus) {
-        out->channels = p0.body[9];
-        uint32_t orig_sr = rd_u32_le(p0.body.data() + 12);
-        out->sample_rate = (orig_sr > 0) ? orig_sr : 48000u;
-    } else if (is_vorbis) {
-        out->channels = p0.body[11];
-        out->sample_rate = rd_u32_le(p0.body.data() + 12);
-    } else {
-        return ZLAF_ERR_UNSUPPORTED;
-    }
-
-    /* Assemble Packet #2 (comment header) across pages */
-    std::vector<uint8_t> comment_pkt;
-    bool done_pkt = false;
-    while (!done_pkt && pos < raw.size()) {
-        OggPage pg;
-        if (!read_next_ogg_page(raw, pos, pg)) break;
-        size_t bpos = 0;
-        for (uint8_t slen : pg.seg_table) {
-            comment_pkt.insert(comment_pkt.end(), pg.body.data() + bpos, pg.body.data() + bpos + slen);
-            bpos += slen;
-            if (slen < 255u) { done_pkt = true; break; }
-        }
-    }
-
-    VorbisComments vc;
-    if (is_opus && comment_pkt.size() >= 16 && std::memcmp(comment_pkt.data(), "OpusTags", 8) == 0) {
-        if (parse_vorbis_comments(comment_pkt.data() + 8, comment_pkt.size() - 8, vc)) {
-            apply_vorbis_to_media_tags(vc, out, "Embedded Ogg");
-        }
-    } else if (is_vorbis && comment_pkt.size() >= 16 && std::memcmp(comment_pkt.data(), "\x03vorbis", 7) == 0) {
-        if (parse_vorbis_comments(comment_pkt.data() + 7, comment_pkt.size() - 7, vc)) {
-            apply_vorbis_to_media_tags(vc, out, "Embedded Ogg");
-        }
-    }
-
-    /* Scan final granule_pos for duration */
-    uint64_t last_gran = 0;
-    while (pos < raw.size()) {
-        OggPage pg;
-        if (!read_next_ogg_page(raw, pos, pg)) break;
-        if (pg.serial == p0.serial && pg.granule_pos != UINT64_MAX) last_gran = pg.granule_pos;
-    }
-    if (last_gran > 0) {
-        double denom = is_opus ? 48000.0 : static_cast<double>(out->sample_rate);
-        if (denom > 0.0) out->duration_sec = static_cast<double>(last_gran) / denom;
-    }
-    return ZLAF_OK;
-}
-
 int write_ogg_or_opus_tags(
     const std::filesystem::path &path,
     const std::vector<uint8_t> &raw,
@@ -1298,6 +1204,430 @@ int write_wav_tags(
     return zlaf::write_file_bytes_atomic(path, out.data(), out.size(), true, err) ? ZLAF_OK : err;
 }
 
+/* =========================== 6. STREAMING HEADER-ONLY READERS =========================== */
+struct MpegFrameHeader {
+    int version = 0;       // 1 = MPEG1, 2 = MPEG2, 25 = MPEG2.5
+    int layer = 0;         // 1, 2, 3
+    uint32_t bitrate_kbps = 0;
+    uint32_t sample_rate = 0;
+    uint16_t channels = 0;
+    uint32_t padding = 0;
+    uint32_t samples_per_frame = 0;
+    uint32_t frame_bytes = 0;
+};
+
+bool parse_mpeg_frame_header(const uint8_t h[4], MpegFrameHeader &out) noexcept {
+    if (h[0] != 0xFFu || (h[1] & 0xE0u) != 0xE0u) return false;
+    const uint8_t ver_id = (h[1] >> 3) & 0x03u;
+    const uint8_t layer_id = (h[1] >> 1) & 0x03u;
+    const uint8_t br_idx = (h[2] >> 4) & 0x0Fu;
+    const uint8_t sr_idx = (h[2] >> 2) & 0x03u;
+    const uint8_t pad = (h[2] >> 1) & 0x01u;
+    const uint8_t ch_mode = (h[3] >> 6) & 0x03u;
+
+    if (ver_id == 1 || layer_id == 0 || br_idx == 0 || br_idx == 15 || sr_idx == 3) return false;
+
+    const int ver = (ver_id == 3) ? 1 : ((ver_id == 2) ? 2 : 25);
+    const int layer = 4 - static_cast<int>(layer_id); // 3->L1, 2->L2, 1->L3
+
+    static constexpr uint32_t kSr1[3] = {44100, 48000, 32000};
+    static constexpr uint32_t kSr2[3] = {22050, 24000, 16000};
+    static constexpr uint32_t kSr25[3] = {11025, 12000, 8000};
+    const uint32_t sr = (ver == 1) ? kSr1[sr_idx] : ((ver == 2) ? kSr2[sr_idx] : kSr25[sr_idx]);
+
+    static constexpr uint16_t kV1L1[16] = {0,32,64,96,128,160,192,224,256,288,320,352,384,416,448,0};
+    static constexpr uint16_t kV1L2[16] = {0,32,48,56,64,80,96,112,128,160,192,224,256,320,384,0};
+    static constexpr uint16_t kV1L3[16] = {0,32,40,48,56,64,80,96,112,128,160,192,224,256,320,0};
+    static constexpr uint16_t kV2L1[16] = {0,32,48,56,64,80,96,112,128,144,160,176,192,224,256,0};
+    static constexpr uint16_t kV2L23[16] = {0,8,16,24,32,40,48,56,64,80,96,112,128,144,160,0};
+
+    uint32_t br = 0;
+    if (ver == 1) {
+        br = (layer == 1) ? kV1L1[br_idx] : ((layer == 2) ? kV1L2[br_idx] : kV1L3[br_idx]);
+    } else {
+        br = (layer == 1) ? kV2L1[br_idx] : kV2L23[br_idx];
+    }
+    if (br == 0 || sr == 0) return false;
+
+    uint32_t spf = 0;
+    uint32_t flen = 0;
+    if (layer == 1) {
+        spf = 384;
+        flen = ((12u * br * 1000u) / sr + pad) * 4u;
+    } else if (layer == 2) {
+        spf = 1152;
+        flen = (144u * br * 1000u) / sr + pad;
+    } else {
+        spf = (ver == 1) ? 1152u : 576u;
+        flen = (((ver == 1) ? 144u : 72u) * br * 1000u) / sr + pad;
+    }
+    if (flen < 4) return false;
+
+    out.version = ver;
+    out.layer = layer;
+    out.bitrate_kbps = br;
+    out.sample_rate = sr;
+    out.channels = (ch_mode == 3) ? 1u : 2u;
+    out.padding = pad;
+    out.samples_per_frame = spf;
+    out.frame_bytes = flen;
+    return true;
+}
+
+void probe_mp3_stream_metrics(std::ifstream &ifs, uint64_t file_size, uint64_t audio_start, zlaf_media_tags_t *out) {
+    uint64_t audio_end = file_size;
+    if (file_size >= 128) {
+        ifs.clear();
+        ifs.seekg(static_cast<std::streamoff>(file_size - 128), std::ios::beg);
+        char tag3[3]{};
+        if (ifs.read(tag3, 3) && std::memcmp(tag3, "TAG", 3) == 0) {
+            audio_end -= 128;
+        }
+    }
+    if (audio_start >= audio_end) return;
+
+    const size_t scan_len = static_cast<size_t>(std::min<uint64_t>(audio_end - audio_start, 256u * 1024u));
+    std::vector<uint8_t> buf(scan_len);
+    ifs.clear();
+    ifs.seekg(static_cast<std::streamoff>(audio_start), std::ios::beg);
+    ifs.read(reinterpret_cast<char *>(buf.data()), static_cast<std::streamsize>(scan_len));
+    const size_t got = static_cast<size_t>(ifs.gcount());
+
+    size_t first_off = std::string::npos;
+    MpegFrameHeader first_hdr{};
+    for (size_t i = 0; i + 4 <= got; ++i) {
+        MpegFrameHeader mh{};
+        if (!parse_mpeg_frame_header(buf.data() + i, mh)) continue;
+        // Confirm sync with a second consecutive valid frame (or end of short buffer)
+        const size_t next = i + mh.frame_bytes;
+        bool confirmed = false;
+        if (next + 4 <= got) {
+            MpegFrameHeader mh2{};
+            if (parse_mpeg_frame_header(buf.data() + next, mh2) &&
+                mh2.version == mh.version && mh2.layer == mh.layer && mh2.sample_rate == mh.sample_rate) {
+                confirmed = true;
+            }
+        } else if (next <= audio_end - audio_start) {
+            confirmed = true;
+        }
+        if (confirmed) {
+            first_off = i;
+            first_hdr = mh;
+            break;
+        }
+    }
+    if (first_off == std::string::npos) return;
+
+    out->sample_rate = first_hdr.sample_rate;
+    out->channels = first_hdr.channels;
+    out->bits_per_sample = 16;
+
+    // 1. Check Xing / Info VBR/CBR header
+    const size_t side_info = (first_hdr.version == 1)
+        ? ((first_hdr.channels == 1) ? 17u : 32u)
+        : ((first_hdr.channels == 1) ? 9u : 17u);
+    const size_t xing_off = first_off + 4 + side_info;
+    if (xing_off + 12 <= got &&
+        (std::memcmp(buf.data() + xing_off, "Xing", 4) == 0 ||
+         std::memcmp(buf.data() + xing_off, "Info", 4) == 0)) {
+        const uint32_t xflags = rd_u32_be(buf.data() + xing_off + 4);
+        if ((xflags & 0x01u) != 0) {
+            const uint32_t nframes = rd_u32_be(buf.data() + xing_off + 8);
+            if (nframes > 0 && first_hdr.sample_rate > 0) {
+                out->duration_sec = (static_cast<double>(nframes) * static_cast<double>(first_hdr.samples_per_frame)) /
+                                    static_cast<double>(first_hdr.sample_rate);
+                return;
+            }
+        }
+    }
+
+    // 2. Check VBRI header (Fraunhofer)
+    const size_t vbri_off = first_off + 4 + 32;
+    if (vbri_off + 18 <= got && std::memcmp(buf.data() + vbri_off, "VBRI", 4) == 0) {
+        const uint32_t nframes = rd_u32_be(buf.data() + vbri_off + 14);
+        if (nframes > 0 && first_hdr.sample_rate > 0) {
+            out->duration_sec = (static_cast<double>(nframes) * static_cast<double>(first_hdr.samples_per_frame)) /
+                                static_cast<double>(first_hdr.sample_rate);
+            return;
+        }
+    }
+
+    // 3. Fallback: estimate from CBR bitrate using remaining audio byte span
+    const uint64_t frame_start_abs = audio_start + first_off;
+    if (frame_start_abs < audio_end && first_hdr.bitrate_kbps > 0) {
+        const uint64_t audio_bytes = audio_end - frame_start_abs;
+        out->duration_sec = (static_cast<double>(audio_bytes) * 8.0) /
+                            (static_cast<double>(first_hdr.bitrate_kbps) * 1000.0);
+    }
+}
+
+bool read_ogg_page_stream(std::ifstream &ifs, OggPage &pg) {
+    uint8_t hdr[27]{};
+    ifs.read(reinterpret_cast<char *>(hdr), 27);
+    if (ifs.gcount() < 27 || std::memcmp(hdr, "OggS", 4) != 0 || hdr[4] != 0) return false;
+    const uint8_t nsegs = hdr[26];
+    pg.seg_table.resize(nsegs);
+    if (nsegs > 0) {
+        ifs.read(reinterpret_cast<char *>(pg.seg_table.data()), nsegs);
+        if (ifs.gcount() < nsegs) return false;
+    }
+    size_t bsz = 0;
+    for (uint8_t s : pg.seg_table) bsz += s;
+    pg.body.resize(bsz);
+    if (bsz > 0) {
+        ifs.read(reinterpret_cast<char *>(pg.body.data()), static_cast<std::streamsize>(bsz));
+        if (static_cast<size_t>(ifs.gcount()) < bsz) return false;
+    }
+    pg.header_type = hdr[5];
+    pg.granule_pos = rd_u64_le(hdr + 6);
+    pg.serial = rd_u32_le(hdr + 14);
+    pg.seq_no = rd_u32_le(hdr + 18);
+    return true;
+}
+
+int read_ogg_tags_streaming(std::ifstream &ifs, uint64_t file_size, zlaf_media_tags_t *out) {
+    ifs.clear();
+    ifs.seekg(0, std::ios::beg);
+    OggPage p0;
+    if (!read_ogg_page_stream(ifs, p0)) return ZLAF_ERR_CORRUPT;
+
+    const bool is_opus = (p0.body.size() >= 19 && std::memcmp(p0.body.data(), "OpusHead", 8) == 0);
+    const bool is_vorbis = (p0.body.size() >= 30 && std::memcmp(p0.body.data(), "\x01vorbis", 7) == 0);
+    uint16_t opus_pre_skip = 0;
+    if (is_opus) {
+        out->channels = p0.body[9];
+        opus_pre_skip = rd_u16_le(p0.body.data() + 10);
+        const uint32_t orig_sr = rd_u32_le(p0.body.data() + 12);
+        out->sample_rate = (orig_sr > 0) ? orig_sr : 48000u;
+        out->bits_per_sample = 16;
+    } else if (is_vorbis) {
+        out->channels = p0.body[11];
+        out->sample_rate = rd_u32_le(p0.body.data() + 12);
+        out->bits_per_sample = 16;
+    } else {
+        return ZLAF_ERR_UNSUPPORTED;
+    }
+
+    // Read packet #2 (comment header), capped at 16 MiB to guard malformed streams
+    constexpr size_t kMaxCommentBytes = 16u * 1024u * 1024u;
+    std::vector<uint8_t> comment_pkt;
+    bool done_pkt = false;
+    while (!done_pkt && comment_pkt.size() < kMaxCommentBytes) {
+        OggPage pg;
+        if (!read_ogg_page_stream(ifs, pg)) break;
+        size_t bpos = 0;
+        for (uint8_t slen : pg.seg_table) {
+            if (bpos + slen > pg.body.size()) break;
+            if (comment_pkt.size() + slen <= kMaxCommentBytes) {
+                comment_pkt.insert(comment_pkt.end(), pg.body.data() + bpos, pg.body.data() + bpos + slen);
+            }
+            bpos += slen;
+            if (slen < 255u) { done_pkt = true; break; }
+        }
+    }
+
+    VorbisComments vc;
+    if (is_opus && comment_pkt.size() >= 16 && std::memcmp(comment_pkt.data(), "OpusTags", 8) == 0) {
+        if (parse_vorbis_comments(comment_pkt.data() + 8, comment_pkt.size() - 8, vc)) {
+            apply_vorbis_to_media_tags(vc, out, "Embedded Ogg");
+        }
+    } else if (is_vorbis && comment_pkt.size() >= 16 && std::memcmp(comment_pkt.data(), "\x03vorbis", 7) == 0) {
+        if (parse_vorbis_comments(comment_pkt.data() + 7, comment_pkt.size() - 7, vc)) {
+            apply_vorbis_to_media_tags(vc, out, "Embedded Ogg");
+        }
+    }
+
+    // Seek to last 128 KB for final granule_pos (instant on 200 MB albums!)
+    const size_t tail_sz = static_cast<size_t>(std::min<uint64_t>(file_size, 128u * 1024u));
+    if (tail_sz >= 27) {
+        ifs.clear();
+        ifs.seekg(static_cast<std::streamoff>(file_size - tail_sz), std::ios::beg);
+        std::vector<uint8_t> tail(tail_sz);
+        ifs.read(reinterpret_cast<char *>(tail.data()), static_cast<std::streamsize>(tail_sz));
+        const size_t got = static_cast<size_t>(ifs.gcount());
+        if (got >= 27) {
+            for (size_t i = got - 27; ; --i) {
+                if (std::memcmp(tail.data() + i, "OggS", 4) == 0 && tail[i + 4] == 0) {
+                    const uint32_t ser = rd_u32_le(tail.data() + i + 14);
+                    const uint64_t gran = rd_u64_le(tail.data() + i + 6);
+                    if (ser == p0.serial && gran != UINT64_MAX && gran > 0) {
+                        if (is_opus) {
+                            const uint64_t eff = (gran > opus_pre_skip) ? (gran - opus_pre_skip) : 0;
+                            out->duration_sec = static_cast<double>(eff) / 48000.0;
+                        } else if (out->sample_rate > 0) {
+                            out->duration_sec = static_cast<double>(gran) / static_cast<double>(out->sample_rate);
+                        }
+                        break;
+                    }
+                }
+                if (i == 0) break;
+            }
+        }
+    }
+    return ZLAF_OK;
+}
+
+int read_mp4_tags_streaming(std::ifstream &ifs, uint64_t file_size, zlaf_media_tags_t *out) {
+    // Walk top-level atoms by seeking over mdat/free so we only read moov (never 200 MB audio!)
+    uint64_t pos = 0;
+    while (pos + 8 <= file_size) {
+        ifs.clear();
+        ifs.seekg(static_cast<std::streamoff>(pos), std::ios::beg);
+        uint8_t ahdr[16]{};
+        if (!ifs.read(reinterpret_cast<char *>(ahdr), 8)) break;
+        uint64_t sz = rd_u32_be(ahdr);
+        const char type[4] = {
+            static_cast<char>(ahdr[4]), static_cast<char>(ahdr[5]),
+            static_cast<char>(ahdr[6]), static_cast<char>(ahdr[7])
+        };
+        uint64_t hlen = 8;
+        if (sz == 1) {
+            if (!ifs.read(reinterpret_cast<char *>(ahdr + 8), 8)) break;
+            sz = rd_u64_be(ahdr + 8);
+            hlen = 16;
+        } else if (sz == 0) {
+            sz = file_size - pos;
+        }
+        if (sz < hlen || sz > file_size - pos) break;
+
+        if (std::memcmp(type, "moov", 4) == 0) {
+            if (sz > 64ULL * 1024ULL * 1024ULL) return ZLAF_ERR_CORRUPT;
+            std::vector<uint8_t> moov_buf(static_cast<size_t>(sz));
+            ifs.clear();
+            ifs.seekg(static_cast<std::streamoff>(pos), std::ios::beg);
+            if (!ifs.read(reinterpret_cast<char *>(moov_buf.data()), static_cast<std::streamsize>(sz))) {
+                return ZLAF_ERR_IO;
+            }
+            return read_mp4_tags(moov_buf, out);
+        }
+        pos += sz;
+    }
+    return ZLAF_ERR_CORRUPT;
+}
+
+int read_flac_tags_streaming(std::ifstream &ifs, zlaf_media_tags_t *out) {
+    ifs.clear();
+    ifs.seekg(4, std::ios::beg);
+    bool last = false;
+    while (!last) {
+        uint8_t bhdr[4]{};
+        if (!ifs.read(reinterpret_cast<char *>(bhdr), 4)) return ZLAF_ERR_CORRUPT;
+        last = (bhdr[0] & 0x80u) != 0;
+        const uint8_t btype = bhdr[0] & 0x7Fu;
+        const uint32_t blen = rd_u24_be(bhdr + 1);
+        if (btype == 0 && blen >= 18 && blen <= 65536) {
+            std::vector<uint8_t> bp(blen);
+            if (!ifs.read(reinterpret_cast<char *>(bp.data()), blen)) return ZLAF_ERR_CORRUPT;
+            const uint32_t sr = (static_cast<uint32_t>(bp[10]) << 12) |
+                                (static_cast<uint32_t>(bp[11]) << 4) |
+                                (static_cast<uint32_t>(bp[12]) >> 4);
+            const uint16_t ch = static_cast<uint16_t>(((bp[12] >> 1) & 0x07u) + 1u);
+            const uint16_t bps = static_cast<uint16_t>((((bp[12] & 0x01u) << 4) | (bp[13] >> 4)) + 1u);
+            const uint64_t total_samples = ((static_cast<uint64_t>(bp[13] & 0x0Fu)) << 32) | rd_u32_be(bp.data() + 14);
+            out->sample_rate = sr;
+            out->channels = ch;
+            out->bits_per_sample = bps;
+            if (sr > 0) out->duration_sec = static_cast<double>(total_samples) / static_cast<double>(sr);
+        } else if ((btype == 4 || btype == 6) && blen <= 32u * 1024u * 1024u) {
+            std::vector<uint8_t> bp(blen);
+            if (!ifs.read(reinterpret_cast<char *>(bp.data()), blen)) return ZLAF_ERR_CORRUPT;
+            if (btype == 4) {
+                VorbisComments vc;
+                if (parse_vorbis_comments(bp.data(), bp.size(), vc)) {
+                    apply_vorbis_to_media_tags(vc, out, "Embedded FLAC");
+                }
+            } else if (!out->artwork_data) {
+                std::vector<uint8_t> img;
+                if (parse_flac_picture_block(bp.data(), bp.size(), img)) {
+                    set_artwork(out, img.data(), img.size(), "Embedded FLAC");
+                }
+            }
+        } else {
+            ifs.seekg(static_cast<std::streamoff>(blen), std::ios::cur);
+        }
+    }
+    return ZLAF_OK;
+}
+
+int read_wav_tags_streaming(std::ifstream &ifs, uint64_t file_size, zlaf_media_tags_t *out) {
+    uint64_t pos = 12;
+    uint32_t byte_rate = 0;
+    while (pos + 8 <= file_size) {
+        ifs.clear();
+        ifs.seekg(static_cast<std::streamoff>(pos), std::ios::beg);
+        uint8_t chdr[8]{};
+        if (!ifs.read(reinterpret_cast<char *>(chdr), 8)) break;
+        const std::string_view cid(reinterpret_cast<const char *>(chdr), 4);
+        const uint32_t csz = rd_u32_le(chdr + 4);
+        const uint64_t cstart = pos + 8;
+        if (cstart + csz > file_size) break;
+
+        if (cid == "fmt " && csz >= 16 && csz <= 4096) {
+            std::vector<uint8_t> fb(csz);
+            if (!ifs.read(reinterpret_cast<char *>(fb.data()), csz)) break;
+            out->channels = rd_u16_le(fb.data() + 2);
+            out->sample_rate = rd_u32_le(fb.data() + 4);
+            byte_rate = rd_u32_le(fb.data() + 8);
+            out->bits_per_sample = rd_u16_le(fb.data() + 14);
+        } else if (cid == "data" && byte_rate > 0) {
+            out->duration_sec = static_cast<double>(csz) / static_cast<double>(byte_rate);
+        } else if (cid == "LIST" && csz >= 4 && csz <= 1024u * 1024u) {
+            std::vector<uint8_t> lb(csz);
+            if (ifs.read(reinterpret_cast<char *>(lb.data()), csz) && std::memcmp(lb.data(), "INFO", 4) == 0) {
+                size_t ipos = 4;
+                while (ipos + 8 <= lb.size()) {
+                    const std::string_view ikey(reinterpret_cast<const char *>(lb.data() + ipos), 4);
+                    const uint32_t isz = rd_u32_le(lb.data() + ipos + 4);
+                    const size_t istart = ipos + 8;
+                    if (istart + isz > lb.size()) break;
+                    const std::string val = trim_nulls_and_ws(std::string_view(reinterpret_cast<const char *>(lb.data() + istart), isz));
+                    if (!val.empty()) {
+                        if (ikey == "INAM" && !out->title[0]) copy_str(out->title, sizeof(out->title), val);
+                        else if (ikey == "IART" && !out->artist[0]) copy_str(out->artist, sizeof(out->artist), val);
+                        else if (ikey == "IPRD" && !out->album[0]) copy_str(out->album, sizeof(out->album), val);
+                        else if (ikey == "ICRD" && !out->year[0]) copy_str(out->year, sizeof(out->year), std::string_view(val).substr(0, std::min<size_t>(4, val.size())));
+                        else if (ikey == "IGNR" && !out->genre[0]) copy_str(out->genre, sizeof(out->genre), val);
+                        else if (ikey == "ITRK" && !out->track_number[0]) copy_str(out->track_number, sizeof(out->track_number), val);
+                    }
+                    ipos = istart + isz + (isz & 1u);
+                }
+            }
+        } else if ((cid == "ID3 " || cid == "id3 ") && csz >= 10 && csz <= 32u * 1024u * 1024u) {
+            std::vector<uint8_t> ib(csz);
+            if (ifs.read(reinterpret_cast<char *>(ib.data()), csz)) {
+                size_t dummy = 0;
+                parse_id3v2_blob(ib.data(), ib.size(), out, dummy);
+            }
+        }
+        pos = cstart + csz + (csz & 1u);
+    }
+    return ZLAF_OK;
+}
+
+int read_aiff_tags_streaming(const std::filesystem::path &path, zlaf_media_tags_t *out) {
+    zlaf::aiff::AiffInfo ai{};
+    const int rc = zlaf::aiff::probe_file(path, ai);
+    if (rc != ZLAF_OK) return rc;
+    out->sample_rate = ai.sample_rate;
+    out->channels = ai.channels;
+    out->bits_per_sample = ai.bits_per_sample;
+    out->duration_sec = ai.duration_sec;
+    if (!ai.title.empty()) copy_str(out->title, sizeof(out->title), ai.title);
+    if (!ai.artist.empty()) copy_str(out->artist, sizeof(out->artist), ai.artist);
+    if (ai.id3_offset > 0 && ai.id3_size >= 10 && ai.id3_size <= 32u * 1024u * 1024u) {
+        std::ifstream ifs(path, std::ios::binary);
+        if (ifs) {
+            std::vector<uint8_t> ib(static_cast<size_t>(ai.id3_size));
+            ifs.seekg(static_cast<std::streamoff>(ai.id3_offset), std::ios::beg);
+            if (ifs.read(reinterpret_cast<char *>(ib.data()), static_cast<std::streamsize>(ib.size()))) {
+                size_t dummy = 0;
+                parse_id3v2_blob(ib.data(), ib.size(), out, dummy);
+            }
+        }
+    }
+    return ZLAF_OK;
+}
+
 } // namespace
 
 extern "C" {
@@ -1310,11 +1640,76 @@ ZLAF_API int zlaf_read_media_tags(
     std::memset(out_tags, 0, sizeof(*out_tags));
 
     auto path = zlaf::path_from_utf8(utf8_path);
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) return ZLAF_ERR_IO;
+    ifs.seekg(0, std::ios::end);
+    const std::streamoff fsz_off = ifs.tellg();
+    if (fsz_off < 8) return ZLAF_ERR_CORRUPT;
+    const uint64_t file_size = static_cast<uint64_t>(fsz_off);
+    ifs.seekg(0, std::ios::beg);
+
+    uint8_t magic[12]{};
+    ifs.read(reinterpret_cast<char *>(magic), std::min<size_t>(sizeof(magic), static_cast<size_t>(file_size)));
+    const size_t magic_len = static_cast<size_t>(ifs.gcount());
+    if (magic_len < 8) return ZLAF_ERR_CORRUPT;
+
+    /* Streaming header-only paths for large media files (avoid loading 100-200 MB payloads into RAM) */
+    if (std::memcmp(magic, "fLaC", 4) == 0) {
+        return read_flac_tags_streaming(ifs, out_tags);
+    }
+    if (magic_len >= 12 && std::memcmp(magic, "RIFF", 4) == 0 && std::memcmp(magic + 8, "WAVE", 4) == 0) {
+        return read_wav_tags_streaming(ifs, file_size, out_tags);
+    }
+    if (magic_len >= 12 && std::memcmp(magic, "FORM", 4) == 0 &&
+        (std::memcmp(magic + 8, "AIFF", 4) == 0 || std::memcmp(magic + 8, "AIFC", 4) == 0)) {
+        return read_aiff_tags_streaming(path, out_tags);
+    }
+    if (std::memcmp(magic, "OggS", 4) == 0) {
+        return read_ogg_tags_streaming(ifs, file_size, out_tags);
+    }
+    if (magic_len >= 12 && std::memcmp(magic + 4, "ftyp", 4) == 0) {
+        return read_mp4_tags_streaming(ifs, file_size, out_tags);
+    }
+
+    const std::string ext = to_lower_ascii(zlaf::path_to_utf8(path.extension()));
+    if (std::memcmp(magic, "ID3", 3) == 0 || ext == ".mp3") {
+        uint64_t id3_total = 0;
+        if (magic_len >= 10 && std::memcmp(magic, "ID3", 3) == 0) {
+            const uint8_t flags = magic[5];
+            const uint32_t tag_sz = rd_synchsafe32(magic + 6);
+            id3_total = std::min<uint64_t>(file_size, 10ULL + tag_sz + ((flags & 0x10u) ? 10ULL : 0ULL));
+            if (id3_total >= 10 && id3_total <= 64ULL * 1024ULL * 1024ULL) {
+                std::vector<uint8_t> id3_buf(static_cast<size_t>(id3_total));
+                ifs.clear();
+                ifs.seekg(0, std::ios::beg);
+                if (ifs.read(reinterpret_cast<char *>(id3_buf.data()), static_cast<std::streamsize>(id3_total))) {
+                    size_t parsed_len = 0;
+                    parse_id3v2_blob(id3_buf.data(), id3_buf.size(), out_tags, parsed_len);
+                }
+            }
+        }
+        /* ID3v1 fallback at last 128 bytes */
+        if (file_size >= 128) {
+            uint8_t v1[128]{};
+            ifs.clear();
+            ifs.seekg(static_cast<std::streamoff>(file_size - 128), std::ios::beg);
+            if (ifs.read(reinterpret_cast<char *>(v1), 128) && std::memcmp(v1, "TAG", 3) == 0) {
+                if (!out_tags->title[0]) copy_str(out_tags->title, sizeof(out_tags->title), decode_id3_text(0, v1 + 3, 30));
+                if (!out_tags->artist[0]) copy_str(out_tags->artist, sizeof(out_tags->artist), decode_id3_text(0, v1 + 33, 30));
+                if (!out_tags->album[0]) copy_str(out_tags->album, sizeof(out_tags->album), decode_id3_text(0, v1 + 63, 30));
+                if (!out_tags->year[0]) copy_str(out_tags->year, sizeof(out_tags->year), decode_id3_text(0, v1 + 93, 4));
+            }
+        }
+        probe_mp3_stream_metrics(ifs, file_size, id3_total, out_tags);
+        return ZLAF_OK;
+    }
+
+    ifs.close();
     std::vector<uint8_t> raw;
     if (!zlaf::read_file_bytes(path, raw)) return ZLAF_ERR_IO;
     if (raw.size() < 8) return ZLAF_ERR_CORRUPT;
 
-    /* Detect container by magic bytes first, then extension */
+    /* Detect .7ZLAF containers by magic bytes */
     if (std::memcmp(raw.data(), "7ZLAF", 5) == 0 && raw[5] == 6) {
         zlaf_album_probe_t ap{};
         int rc = zlaf_album_probe_buffer(raw.data(), raw.size(), &ap, nullptr, 0);
@@ -1380,34 +1775,6 @@ ZLAF_API int zlaf_read_media_tags(
             set_artwork(out_tags, info.artwork_data, info.artwork_len, "Embedded .7ZLAF");
         }
         zlaf_free_probe_info(&info);
-        return ZLAF_OK;
-    }
-
-    if (std::memcmp(raw.data(), "fLaC", 4) == 0) {
-        return read_flac_tags(raw, out_tags);
-    }
-    if (raw.size() >= 12 && std::memcmp(raw.data(), "RIFF", 4) == 0 && std::memcmp(raw.data() + 8, "WAVE", 4) == 0) {
-        return read_wav_tags(raw, out_tags);
-    }
-    if (std::memcmp(raw.data(), "OggS", 4) == 0) {
-        return read_ogg_or_opus_tags(raw, out_tags);
-    }
-    if (raw.size() >= 12 && std::memcmp(raw.data() + 4, "ftyp", 4) == 0) {
-        return read_mp4_tags(raw, out_tags);
-    }
-
-    std::string ext = to_lower_ascii(zlaf::path_to_utf8(path.extension()));
-    if (std::memcmp(raw.data(), "ID3", 3) == 0 || ext == ".mp3") {
-        size_t id3_len = 0;
-        parse_id3v2_blob(raw.data(), raw.size(), out_tags, id3_len);
-        /* ID3v1 fallback at last 128 bytes */
-        if (raw.size() >= 128 && std::memcmp(raw.data() + raw.size() - 128, "TAG", 3) == 0) {
-            const uint8_t *v1 = raw.data() + raw.size() - 128;
-            if (!out_tags->title[0]) copy_str(out_tags->title, sizeof(out_tags->title), decode_id3_text(0, v1 + 3, 30));
-            if (!out_tags->artist[0]) copy_str(out_tags->artist, sizeof(out_tags->artist), decode_id3_text(0, v1 + 33, 30));
-            if (!out_tags->album[0]) copy_str(out_tags->album, sizeof(out_tags->album), decode_id3_text(0, v1 + 63, 30));
-            if (!out_tags->year[0]) copy_str(out_tags->year, sizeof(out_tags->year), decode_id3_text(0, v1 + 93, 4));
-        }
         return ZLAF_OK;
     }
 

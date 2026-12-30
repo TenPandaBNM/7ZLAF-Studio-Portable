@@ -1,3 +1,5 @@
+#include "aiff_reader.hpp"
+#include "ogg_reader.hpp"
 #include "sha256.hpp"
 #include "wav_io.hpp"
 #include "zlaf/zlaf_core.h"
@@ -138,12 +140,16 @@ std::wstring utf8_to_wide(const char *s) {
 bool decode_with_media_foundation(
     const char *utf8_path,
     volatile int *cancel_flag,
-    std::vector<uint8_t>& out_pcm,
+    uint8_t **out_pcm,
+    size_t& out_pcm_len,
     uint16_t& out_ch,
     uint16_t& out_sw,
     uint32_t& out_sr,
     std::string& err_msg
 ) {
+    *out_pcm = nullptr;
+    out_pcm_len = 0;
+
     MfGuard mf;
     if (!mf.started_mf) {
         err_msg = "Windows Media Foundation initialization failed.";
@@ -151,8 +157,15 @@ bool decode_with_media_foundation(
     }
 
     const std::wstring wpath = utf8_to_wide(utf8_path);
+    IMFAttributes *attrs = nullptr;
+    if (SUCCEEDED(MFCreateAttributes(&attrs, 2)) && attrs != nullptr) {
+        // Audio-only decode: disable DXVA/video hardware setup overhead.
+        attrs->SetUINT32(MF_SOURCE_READER_DISABLE_DXVA, TRUE);
+        attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, FALSE);
+    }
     IMFSourceReader *reader = nullptr;
-    HRESULT hr = MFCreateSourceReaderFromURL(wpath.c_str(), nullptr, &reader);
+    HRESULT hr = MFCreateSourceReaderFromURL(wpath.c_str(), attrs, &reader);
+    if (attrs) attrs->Release();
     if (FAILED(hr) || reader == nullptr) {
         char hbuf[32];
         std::snprintf(hbuf, sizeof(hbuf), "0x%08lX", static_cast<unsigned long>(hr));
@@ -222,8 +235,9 @@ bool decode_with_media_foundation(
     out_ch = static_cast<uint16_t>(ch);
     out_sw = static_cast<uint16_t>(bits / 8);
     out_sr = static_cast<uint32_t>(sr);
-    out_pcm.clear();
 
+    const size_t frame_bytes = static_cast<size_t>(out_ch) * out_sw;
+    size_t cap = std::max<size_t>(frame_bytes * 65536u, 1024u * 1024u);
     {
         PROPVARIANT duration_var;
         PropVariantInit(&duration_var);
@@ -248,11 +262,31 @@ bool decode_with_media_foundation(
                 err_msg = mbuf;
                 return false;
             }
+            if (pcm_est > 0 && pcm_est != UINT64_MAX) {
+                // Pre-allocate once with slight headroom for encoder priming/rounding samples
+                // to eliminate repeated vector reallocations during ReadSample.
+                const uint64_t headroom = static_cast<uint64_t>(frame_bytes) * static_cast<uint64_t>(out_sr / 10u + 4096u);
+                const uint64_t desired = (pcm_est <= UINT64_MAX - headroom) ? (pcm_est + headroom) : pcm_est;
+                if (zlaf_decoder_check_ram_budget(desired) == ZLAF_OK) {
+                    cap = static_cast<size_t>(desired);
+                } else {
+                    cap = static_cast<size_t>(pcm_est);
+                }
+            }
         }
     }
 
+    uint8_t *pcm_buf = static_cast<uint8_t *>(std::malloc(cap));
+    if (pcm_buf == nullptr) {
+        reader->Release();
+        err_msg = "Out of memory allocating decoded PCM buffer.";
+        return false;
+    }
+    size_t used = 0;
+
     while (true) {
         if (cancel_flag != nullptr && *cancel_flag != 0) {
+            std::free(pcm_buf);
             reader->Release();
             err_msg = "Audio decode cancelled.";
             return false;
@@ -265,6 +299,7 @@ bool decode_with_media_foundation(
         );
         if (FAILED(hr)) {
             if (sample) sample->Release();
+            std::free(pcm_buf);
             reader->Release();
             err_msg = "Error reading PCM frames from Media Foundation decoder.";
             return false;
@@ -279,29 +314,45 @@ bool decode_with_media_foundation(
                 BYTE *ptr = nullptr;
                 DWORD cur_len = 0;
                 if (SUCCEEDED(buf->Lock(&ptr, nullptr, &cur_len)) && ptr != nullptr && cur_len > 0) {
-                    const uint64_t next_bytes = static_cast<uint64_t>(out_pcm.size()) + static_cast<uint64_t>(cur_len);
+                    const uint64_t next_bytes = static_cast<uint64_t>(used) + static_cast<uint64_t>(cur_len);
                     if (zlaf_decoder_check_ram_budget(next_bytes) != ZLAF_OK) {
                         buf->Unlock();
                         buf->Release();
                         sample->Release();
+                        std::free(pcm_buf);
                         reader->Release();
-                        out_pcm.clear();
-                        out_pcm.shrink_to_fit();
                         char mbuf[320];
                         zlaf_decoder_format_budget_exceeded(mbuf, sizeof(mbuf), next_bytes, zlaf_decoder_ram_cap_bytes());
                         err_msg = mbuf;
                         return false;
                     }
+                    if (next_bytes > cap) {
+                        uint64_t new_cap = std::max<uint64_t>(static_cast<uint64_t>(cap) * 2ULL, next_bytes);
+                        if (zlaf_decoder_check_ram_budget(new_cap) != ZLAF_OK) {
+                            new_cap = next_bytes;
+                        }
+                        uint8_t *grown = static_cast<uint8_t *>(std::realloc(pcm_buf, static_cast<size_t>(new_cap)));
+                        if (grown == nullptr) {
+                            buf->Unlock();
+                            buf->Release();
+                            sample->Release();
+                            std::free(pcm_buf);
+                            reader->Release();
+                            err_msg = "Out of memory growing decoded PCM buffer.";
+                            return false;
+                        }
+                        pcm_buf = grown;
+                        cap = static_cast<size_t>(new_cap);
+                    }
                     if (out_sw == 1) {
                         // Convert unsigned 8-bit PCM to signed 8-bit internal convention
-                        const size_t prev = out_pcm.size();
-                        out_pcm.resize(prev + cur_len);
                         for (DWORD i = 0; i < cur_len; ++i) {
-                            out_pcm[prev + i] = static_cast<uint8_t>(static_cast<int>(ptr[i]) - 128);
+                            pcm_buf[used + i] = static_cast<uint8_t>(static_cast<int>(ptr[i]) - 128);
                         }
                     } else {
-                        out_pcm.insert(out_pcm.end(), ptr, ptr + cur_len);
+                        std::memcpy(pcm_buf + used, ptr, cur_len);
                     }
+                    used += cur_len;
                     buf->Unlock();
                 }
                 buf->Release();
@@ -311,12 +362,14 @@ bool decode_with_media_foundation(
     }
 
     reader->Release();
-    const size_t frame_bytes = static_cast<size_t>(out_ch) * out_sw;
-    out_pcm.resize((out_pcm.size() / frame_bytes) * frame_bytes);
-    if (out_pcm.empty()) {
+    used = (used / frame_bytes) * frame_bytes;
+    if (used == 0) {
+        std::free(pcm_buf);
         err_msg = "Decoded audio stream contained zero PCM frames.";
         return false;
     }
+    *out_pcm = pcm_buf;
+    out_pcm_len = used;
     return true;
 }
 
@@ -433,21 +486,80 @@ ZLAF_API int zlaf_decode_any_audio_file(
         return ZLAF_OK;
     }
 
+    // Native AIFF / AIFC decoder (zero Media Foundation dependency)
+    if (ext == ".aiff" || ext == ".aif" || ext == ".aifc" || zlaf::aiff::is_aiff_file(fpath)) {
+        zlaf::aiff::AiffInfo ai{};
+        uint8_t *buf = nullptr;
+        size_t buf_len = 0;
+        std::string aerr;
+        const int arc = zlaf::aiff::decode_file(fpath, cancel_flag, ai, &buf, &buf_len, &aerr);
+        if (arc != ZLAF_OK) {
+            set_err(err_out, err_cap, aerr.empty() ? std::string(zlaf_status_message(arc)) : aerr);
+            return arc;
+        }
+        out_decoded->pcm_data = buf;
+        out_decoded->pcm_len = buf_len;
+        out_decoded->info.channels = ai.channels;
+        out_decoded->info.sample_width = ai.sample_width;
+        out_decoded->info.sample_rate = ai.sample_rate;
+        out_decoded->info.num_frames = ai.num_frames;
+        out_decoded->info.duration_sec = ai.duration_sec;
+        {
+            char mbuf[64];
+            if (std::memcmp(ai.compression, "fl32", 4) == 0 || std::memcmp(ai.compression, "FL32", 4) == 0) {
+                std::snprintf(mbuf, sizeof(mbuf), "AIFC float32 -> PCM (32-bit)");
+            } else if (std::memcmp(ai.compression, "fl64", 4) == 0 || std::memcmp(ai.compression, "FL64", 4) == 0) {
+                std::snprintf(mbuf, sizeof(mbuf), "AIFC float64 -> PCM (32-bit)");
+            } else {
+                std::snprintf(mbuf, sizeof(mbuf), "%s PCM (%u-bit)", ai.is_aifc ? "AIFC" : "AIFF", static_cast<unsigned>(ai.sample_width * 8));
+            }
+            copy_cstr(out_decoded->info.mode_label, sizeof(out_decoded->info.mode_label), mbuf);
+        }
+        const std::string sha = zlaf::Sha256::hex_of(buf, buf_len);
+        copy_cstr(out_decoded->pcm_sha256, sizeof(out_decoded->pcm_sha256), sha.c_str());
+        populate_tags_from_tagger(utf8_path, out_decoded->info);
+        attach_folder_cover_if_missing(fpath, out_decoded->info);
+        return ZLAF_OK;
+    }
+
+    // Native Ogg Vorbis (stb_vorbis, MIT/Unlicense) & Ogg Opus (libopus, BSD-3-Clause)
+    const zlaf::ogg::Codec ogg_codec = zlaf::ogg::sniff_codec(fpath);
+    if (ogg_codec == zlaf::ogg::Codec::Vorbis || ogg_codec == zlaf::ogg::Codec::Opus) {
+        zlaf::ogg::OggInfo oi{};
+        uint8_t *buf = nullptr;
+        size_t buf_len = 0;
+        std::string oerr;
+        const int orc = zlaf::ogg::decode_file(fpath, cancel_flag, oi, &buf, &buf_len, &oerr);
+        if (orc != ZLAF_OK) {
+            set_err(err_out, err_cap, oerr.empty() ? std::string(zlaf_status_message(orc)) : oerr);
+            return orc;
+        }
+        out_decoded->pcm_data = buf;
+        out_decoded->pcm_len = buf_len;
+        out_decoded->info.channels = oi.channels;
+        out_decoded->info.sample_width = oi.sample_width;
+        out_decoded->info.sample_rate = oi.sample_rate;
+        out_decoded->info.num_frames = oi.num_frames;
+        out_decoded->info.duration_sec = oi.duration_sec;
+        copy_cstr(out_decoded->info.mode_label, sizeof(out_decoded->info.mode_label),
+                  oi.codec == zlaf::ogg::Codec::Opus ? "Ogg Opus (16-bit)" : "Ogg Vorbis (16-bit)");
+        const std::string sha = zlaf::Sha256::hex_of(buf, buf_len);
+        copy_cstr(out_decoded->pcm_sha256, sizeof(out_decoded->pcm_sha256), sha.c_str());
+        populate_tags_from_tagger(utf8_path, out_decoded->info);
+        attach_folder_cover_if_missing(fpath, out_decoded->info);
+        return ZLAF_OK;
+    }
+
 #ifdef _WIN32
-    std::vector<uint8_t> mf_pcm;
+    uint8_t *mf_buf = nullptr;
+    size_t mf_len = 0;
     uint16_t ch = 0, sw = 0;
     uint32_t sr = 0;
     std::string mf_err;
-    if (decode_with_media_foundation(utf8_path, cancel_flag, mf_pcm, ch, sw, sr, mf_err)) {
-        uint8_t *buf = static_cast<uint8_t*>(std::malloc(mf_pcm.size()));
-        if (buf == nullptr) {
-            set_err(err_out, err_cap, "Out of memory allocating decoded PCM buffer.");
-            return ZLAF_ERR_OOM;
-        }
-        std::memcpy(buf, mf_pcm.data(), mf_pcm.size());
-        const uint64_t frames = mf_pcm.size() / (static_cast<size_t>(ch) * sw);
-        out_decoded->pcm_data = buf;
-        out_decoded->pcm_len = mf_pcm.size();
+    if (decode_with_media_foundation(utf8_path, cancel_flag, &mf_buf, mf_len, ch, sw, sr, mf_err)) {
+        const uint64_t frames = mf_len / (static_cast<size_t>(ch) * sw);
+        out_decoded->pcm_data = mf_buf;
+        out_decoded->pcm_len = mf_len;
         out_decoded->info.channels = ch;
         out_decoded->info.sample_width = sw;
         out_decoded->info.sample_rate = sr;
@@ -460,7 +572,7 @@ ZLAF_API int zlaf_decode_any_audio_file(
             std::snprintf(mbuf, sizeof(mbuf), "%s (%u-bit)", cname.c_str(), static_cast<unsigned>(sw * 8));
             copy_cstr(out_decoded->info.mode_label, sizeof(out_decoded->info.mode_label), mbuf);
         }
-        const std::string sha = zlaf::Sha256::hex_of(buf, mf_pcm.size());
+        const std::string sha = zlaf::Sha256::hex_of(mf_buf, mf_len);
         copy_cstr(out_decoded->pcm_sha256, sizeof(out_decoded->pcm_sha256), sha.c_str());
         populate_tags_from_tagger(utf8_path, out_decoded->info);
         attach_folder_cover_if_missing(fpath, out_decoded->info);

@@ -1064,6 +1064,7 @@ struct zlaf_audio_stream_s {
     std::atomic<bool> stop_requested{false};
     std::atomic<bool> paused{false};
     std::atomic<bool> worker_running{false};
+    std::atomic<bool> worker_finished{false};
     std::mutex flush_mtx;
     std::condition_variable flush_cv;
     std::atomic<uint64_t> flush_req_seq{0};
@@ -1112,6 +1113,7 @@ struct zlaf_audio_stream_s {
         {
             std::lock_guard<std::mutex> lk(flush_mtx);
             worker_running.store(false, std::memory_order_release);
+            worker_finished.store(true, std::memory_order_release);
             clear_buffered_output();
             const uint64_t req = flush_req_seq.load(std::memory_order_acquire);
             if (flush_ack_seq.load(std::memory_order_relaxed) < req) {
@@ -1509,113 +1511,83 @@ ZLAF_API int zlaf_audio_stream_open(
     }
 
 #ifdef _WIN32
-    ComInitGuard com;
-    if (FAILED(com.hr)) {
-        set_err(err_out, err_cap, "COM initialization failed for WASAPI.");
-        return ZLAF_ERR_IO;
-    }
+    struct WinInitHandshake {
+        std::mutex mtx;
+        std::condition_variable cv;
+        int state{0}; // 0 = pending, 1 = ok, -1 = failed
+        int err_code{ZLAF_ERR_IO};
+        std::string err_msg;
+        std::string dev_id;
+        std::string dev_name;
+        uint16_t container_bytes{4};
+        uint16_t valid_bits{32};
+        WAVEFORMATEXTENSIBLE wf{};
+    };
 
-    IMMDevice *dev = nullptr;
-    std::string resolve_err;
-    if (FAILED(resolve_wasapi_endpoint(cfg->device_hw_id, &dev, resolve_err)) || dev == nullptr) {
-        set_err(err_out, err_cap, resolve_err);
-        return ZLAF_ERR_IO;
-    }
-
-    const std::string dev_id = get_device_id_utf8(dev);
-    const std::string dev_name = get_device_friendly_name(dev);
-
-    IAudioClient *probe_client = nullptr;
-    HRESULT hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&probe_client));
-    if (FAILED(hr) || probe_client == nullptr) {
-        dev->Release();
-        set_err(err_out, err_cap, "Failed to activate WASAPI IAudioClient.");
-        return ZLAF_ERR_IO;
-    }
-
-    WAVEFORMATEXTENSIBLE wf{};
-    uint16_t container_bytes = 4;
-    uint16_t valid_bits = 32;
     const bool want_excl = (cfg->exclusive_bitperfect != 0);
-
-    if (want_excl) {
-        if (!negotiate_wasapi_exclusive(probe_client, cfg->sample_rate, cfg->channels, cfg->sample_width, wf, container_bytes, valid_bits)) {
-            probe_client->Release();
-            dev->Release();
-            char msg[256];
-            std::snprintf(
-                msg, sizeof(msg),
-                "WASAPI Exclusive rejected %u Hz / %u-bit / %u ch on '%s' (refusing silent fallback to Shared mixer).",
-                cfg->sample_rate, static_cast<unsigned>(cfg->sample_width * 8),
-                static_cast<unsigned>(cfg->channels), dev_name.c_str()
-            );
-            set_err(err_out, err_cap, msg);
-            return ZLAF_ERR_UNSUPPORTED;
-        }
-    } else {
-        build_waveformat_float(wf, cfg->sample_rate, cfg->channels);
-        container_bytes = 4;
-        valid_bits = 32;
-    }
-    probe_client->Release();
-
-    // Verify actual Initialize synchronously on a dedicated handshake promise so caller gets immediate
-    // deterministic failure if the device is in exclusive use by another process!
-    const size_t bytes_per_sec = static_cast<size_t>(cfg->sample_rate) * static_cast<size_t>(cfg->channels) * static_cast<size_t>(container_bytes);
+    const std::string req_hw_id = (cfg->device_hw_id != nullptr) ? cfg->device_hw_id : "";
+    const uint32_t req_rate = cfg->sample_rate;
+    const uint16_t req_ch = cfg->channels;
+    const uint16_t req_sw = cfg->sample_width;
+    const uint32_t req_buf_ms = (cfg->buffer_ms > 0) ? cfg->buffer_ms : (want_excl ? 40u : 60u);
+    const size_t est_container_bytes = want_excl ? std::max<size_t>(2, req_sw == 3 ? 4 : req_sw) : 4u;
+    const size_t bytes_per_sec = static_cast<size_t>(req_rate) * static_cast<size_t>(req_ch) * est_container_bytes;
     const size_t ring_bytes = std::max<size_t>(65536, bytes_per_sec); // ~1 second lock-free SPSC buffer
     auto *stream = new (std::nothrow) zlaf_audio_stream_s(ring_bytes);
     if (stream == nullptr) {
-        dev->Release();
         set_err(err_out, err_cap, "Out of memory allocating lock-free audio ring buffer.");
         return ZLAF_ERR_OOM;
     }
 
-    stream->src_channels = cfg->channels;
-    stream->src_sample_width = cfg->sample_width;
-    stream->stream_rate = cfg->sample_rate;
-    stream->device_rate = cfg->sample_rate;
-    stream->stream_channels = cfg->channels;
-    stream->stream_container_bytes = container_bytes;
-    stream->stream_valid_bits = valid_bits;
+    stream->src_channels = req_ch;
+    stream->src_sample_width = req_sw;
+    stream->stream_rate = req_rate;
+    stream->device_rate = req_rate;
+    stream->stream_channels = req_ch;
+    stream->stream_container_bytes = want_excl ? static_cast<uint16_t>(req_sw) : 4;
+    stream->stream_valid_bits = want_excl ? static_cast<uint16_t>(req_sw * 8) : 32;
     stream->exclusive = want_excl;
     stream->bitperfect = want_excl; // Strictly true ONLY in verified Exclusive mode!
-    stream->active_hw_id = dev_id;
-    stream->active_name = dev_name;
+    stream->active_hw_id = req_hw_id;
+    stream->active_name = req_hw_id.empty() ? "System default output" : req_hw_id;
     stream->backend_label = want_excl ? "WASAPI Exclusive (bit-perfect)" : "WASAPI Shared (not bit-perfect)";
-    stream->win_device_id = utf8_to_wide(dev_id.c_str());
-    stream->win_wf = wf;
-    stream->buffer_ms = (cfg->buffer_ms > 0) ? cfg->buffer_ms : (want_excl ? 40u : 60u);
+    stream->win_device_id = utf8_to_wide(req_hw_id.c_str());
+    stream->buffer_ms = req_buf_ms;
     stream->clear_buffered_output();
-    dev->Release();
 
-    std::atomic<int> init_state{0}; // 0 = pending, 1 = ok, -1 = failed
-    std::string init_err;
+    // Shared handshake state + bounded wait so a wedged headphone/USB DAC driver can NEVER
+    // freeze the UI thread or cause dangling stack reference writes on timeout.
+    // All COM/MMDevice/WASAPI endpoint resolution and format negotiation run exclusively on
+    // this MTA worker thread to avoid STA/MTA apartment contention with the UI thread.
+    auto handshake = std::make_shared<WinInitHandshake>();
 
-    stream->worker = std::jthread([stream, &init_state, &init_err]() {
+    stream->worker = std::jthread([stream, handshake, req_hw_id, req_rate, req_ch, req_sw, want_excl]() {
         ComInitGuard thread_com;
         DWORD mmcss_idx = 0;
         HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &mmcss_idx);
 
-        IMMDeviceEnumerator *en = nullptr;
         IMMDevice *endpoint = nullptr;
         IAudioClient *client = nullptr;
         IAudioRenderClient *render = nullptr;
         IAudioEndpointVolume *ep_volume = nullptr;
         DWORD ep_volume_mask = 0;
         HANDLE event_handle = nullptr;
+        bool hw_initialized = false;
+        bool hw_started = false;
 
-        auto fail_init = [&](const std::string& msg) {
-            init_err = msg;
-            init_state.store(-1, std::memory_order_release);
+        auto finish_init_err = [&](int code, const std::string& msg) {
             if (client) {
-                client->Stop();
-                client->Reset();
+                if (hw_started) {
+                    client->Stop();
+                }
+                if (hw_initialized) {
+                    client->Reset();
+                }
             }
             if (ep_volume) { ep_volume->Release(); ep_volume = nullptr; }
             if (render) { render->Release(); render = nullptr; }
             if (client) { client->Release(); client = nullptr; }
             if (endpoint) { endpoint->Release(); endpoint = nullptr; }
-            if (en) { en->Release(); en = nullptr; }
             if (event_handle) {
                 {
                     std::lock_guard<std::mutex> lk(stream->flush_mtx);
@@ -1627,29 +1599,82 @@ ZLAF_API int zlaf_audio_stream_open(
                 event_handle = nullptr;
             }
             if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
+            {
+                std::lock_guard<std::mutex> lk(handshake->mtx);
+                handshake->err_code = code;
+                handshake->err_msg = msg;
+                handshake->state = -1;
+            }
+            handshake->cv.notify_all();
+            stream->on_worker_exit();
         };
 
-        HRESULT hr_w = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&en));
-        if (FAILED(hr_w) || !en) {
-            fail_init("Failed to create MMDeviceEnumerator on WASAPI render thread.");
+        if (FAILED(thread_com.hr)) {
+            finish_init_err(ZLAF_ERR_IO, "COM initialization failed for WASAPI.");
             return;
         }
-        hr_w = en->GetDevice(stream->win_device_id.c_str(), &endpoint);
-        if (FAILED(hr_w) || !endpoint) {
-            fail_init("WASAPI endpoint disappeared before initialization.");
+
+        std::string resolve_err;
+        if (FAILED(resolve_wasapi_endpoint(req_hw_id.empty() ? nullptr : req_hw_id.c_str(), &endpoint, resolve_err)) ||
+            !endpoint) {
+            finish_init_err(ZLAF_ERR_IO, resolve_err);
             return;
         }
-        hr_w = endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client));
+
+        const std::string dev_id = get_device_id_utf8(endpoint);
+        const std::string dev_name = get_device_friendly_name(endpoint);
+        if (stream->stop_requested.load(std::memory_order_acquire)) {
+            finish_init_err(ZLAF_ERR_CANCELLED, "Audio stream open cancelled.");
+            return;
+        }
+
+        HRESULT hr_w = endpoint->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client));
         if (FAILED(hr_w) || !client) {
-            fail_init("Failed to activate IAudioClient on render thread.");
+            finish_init_err(ZLAF_ERR_IO, "Failed to activate WASAPI IAudioClient.");
             return;
+        }
+
+        WAVEFORMATEXTENSIBLE wf{};
+        uint16_t container_bytes = 4;
+        uint16_t valid_bits = 32;
+        if (want_excl) {
+            if (!negotiate_wasapi_exclusive(client, req_rate, req_ch, req_sw, wf, container_bytes, valid_bits)) {
+                char msg[256];
+                std::snprintf(
+                    msg, sizeof(msg),
+                    "WASAPI Exclusive rejected %u Hz / %u-bit / %u ch on '%s' (refusing silent fallback to Shared mixer).",
+                    req_rate, static_cast<unsigned>(req_sw * 8),
+                    static_cast<unsigned>(req_ch), dev_name.c_str()
+                );
+                finish_init_err(ZLAF_ERR_UNSUPPORTED, msg);
+                return;
+            }
+        } else {
+            build_waveformat_float(wf, req_rate, req_ch);
+            container_bytes = 4;
+            valid_bits = 32;
+        }
+
+        if (stream->stop_requested.load(std::memory_order_acquire)) {
+            finish_init_err(ZLAF_ERR_CANCELLED, "Audio stream open cancelled.");
+            return;
+        }
+
+        stream->stream_container_bytes = container_bytes;
+        stream->stream_valid_bits = valid_bits;
+        stream->win_wf = wf;
+        stream->win_device_id = utf8_to_wide(dev_id.c_str());
+        {
+            std::lock_guard<std::mutex> lk(stream->meta_mutex);
+            stream->active_hw_id = dev_id;
+            stream->active_name = dev_name;
         }
 
         const REFERENCE_TIME req_dur = static_cast<REFERENCE_TIME>(stream->buffer_ms) * 10000;
         if (stream->exclusive) {
             event_handle = CreateEventW(nullptr, FALSE, FALSE, nullptr);
             if (!event_handle) {
-                fail_init("Failed to create WASAPI Exclusive event handle.");
+                finish_init_err(ZLAF_ERR_IO, "Failed to create WASAPI Exclusive event handle.");
                 return;
             }
             {
@@ -1739,12 +1764,13 @@ ZLAF_API int zlaf_audio_stream_open(
                 }
             }
             if (FAILED(hr_w) || !client) {
-                fail_init(format_wasapi_hresult(hr_w) + " (refusing silent fallback to Shared mixer).");
+                finish_init_err(ZLAF_ERR_IO, format_wasapi_hresult(hr_w) + " (refusing silent fallback to Shared mixer).");
                 return;
             }
+            hw_initialized = true;
             hr_w = client->SetEventHandle(event_handle);
             if (FAILED(hr_w)) {
-                fail_init("WASAPI SetEventHandle failed.");
+                finish_init_err(ZLAF_ERR_IO, "WASAPI SetEventHandle failed.");
                 return;
             }
         } else {
@@ -1756,30 +1782,55 @@ ZLAF_API int zlaf_audio_stream_open(
                 reinterpret_cast<const WAVEFORMATEX*>(&stream->win_wf),
                 nullptr
             );
-            if (FAILED(hr_w)) {
-                fail_init(format_wasapi_hresult(hr_w));
+            if (hr_w == E_INVALIDARG || hr_w == AUDCLNT_E_BUFFER_SIZE_ERROR) {
+                if (client) {
+                    client->Release();
+                    client = nullptr;
+                }
+                const HRESULT act_hr = endpoint->Activate(
+                    __uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client));
+                if (SUCCEEDED(act_hr) && client) {
+                    hr_w = client->Initialize(
+                        AUDCLNT_SHAREMODE_SHARED,
+                        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                        0,
+                        0,
+                        reinterpret_cast<const WAVEFORMATEX*>(&stream->win_wf),
+                        nullptr
+                    );
+                } else {
+                    hr_w = FAILED(act_hr) ? act_hr : E_FAIL;
+                }
+            }
+            if (FAILED(hr_w) || !client) {
+                finish_init_err(ZLAF_ERR_IO, format_wasapi_hresult(hr_w));
                 return;
             }
+            hw_initialized = true;
         }
 
         UINT32 buffer_frames = 0;
-        client->GetBufferSize(&buffer_frames);
+        if (FAILED(client->GetBufferSize(&buffer_frames)) || buffer_frames == 0) {
+            finish_init_err(ZLAF_ERR_IO, "WASAPI GetBufferSize returned invalid buffer size.");
+            return;
+        }
         hr_w = client->GetService(__uuidof(IAudioRenderClient), reinterpret_cast<void**>(&render));
-        if (FAILED(hr_w) || !render || buffer_frames == 0) {
-            fail_init("WASAPI GetService(IAudioRenderClient) failed.");
+        if (FAILED(hr_w) || !render) {
+            finish_init_err(ZLAF_ERR_IO, "WASAPI GetService(IAudioRenderClient) failed.");
             return;
         }
 
         // Prime initial buffer with silence so Start() never clicks
         BYTE *init_buf = nullptr;
-        if (SUCCEEDED(render->GetBuffer(buffer_frames, &init_buf))) {
+        if (SUCCEEDED(render->GetBuffer(buffer_frames, &init_buf)) && init_buf != nullptr) {
             render->ReleaseBuffer(buffer_frames, AUDCLNT_BUFFERFLAGS_SILENT);
         }
         hr_w = client->Start();
         if (FAILED(hr_w)) {
-            fail_init("WASAPI IAudioClient::Start() failed.");
+            finish_init_err(ZLAF_ERR_IO, "WASAPI IAudioClient::Start() failed.");
             return;
         }
+        hw_started = true;
 
         REFERENCE_TIME stream_latency_hns = 0;
         if (SUCCEEDED(client->GetStreamLatency(&stream_latency_hns)) && stream_latency_hns > 0 &&
@@ -1800,7 +1851,16 @@ ZLAF_API int zlaf_audio_stream_open(
                 stream->supports_hw_volume.store(false, std::memory_order_release);
             }
         }
-        init_state.store(1, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lk(handshake->mtx);
+            handshake->dev_id = dev_id;
+            handshake->dev_name = dev_name;
+            handshake->container_bytes = container_bytes;
+            handshake->valid_bits = valid_bits;
+            handshake->wf = wf;
+            handshake->state = 1;
+        }
+        handshake->cv.notify_all();
 
         const size_t frame_bytes = static_cast<size_t>(stream->stream_channels) * static_cast<size_t>(stream->stream_container_bytes);
         bool running_hw = true;
@@ -1828,7 +1888,7 @@ ZLAF_API int zlaf_audio_stream_open(
         while (!stream->stop_requested.load(std::memory_order_acquire)) {
             apply_pending_hw_volume();
             stream->service_pending_flush([&]() {
-                if (!running_hw) {
+                if (!running_hw && hw_initialized) {
                     client->Reset();
                 }
             });
@@ -1940,14 +2000,17 @@ ZLAF_API int zlaf_audio_stream_open(
         }
 
         if (client) {
-            client->Stop();
-            client->Reset();
+            if (running_hw && hw_started) {
+                client->Stop();
+            }
+            if (hw_initialized) {
+                client->Reset();
+            }
         }
         if (ep_volume) { ep_volume->Release(); ep_volume = nullptr; }
         if (render) { render->Release(); render = nullptr; }
         if (client) { client->Release(); client = nullptr; }
         if (endpoint) { endpoint->Release(); endpoint = nullptr; }
-        if (en) { en->Release(); en = nullptr; }
         if (event_handle) {
             {
                 std::lock_guard<std::mutex> lk(stream->flush_mtx);
@@ -1962,18 +2025,53 @@ ZLAF_API int zlaf_audio_stream_open(
         stream->on_worker_exit();
     });
 
-    while (init_state.load(std::memory_order_acquire) == 0) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    int ready_state = 0;
+    int fail_code = ZLAF_ERR_IO;
+    std::string fail_err;
+    {
+        std::unique_lock<std::mutex> lk(handshake->mtx);
+        const bool signaled = handshake->cv.wait_for(
+            lk,
+            std::chrono::milliseconds(4000),
+            [&handshake]() { return handshake->state != 0; }
+        );
+        if (!signaled) {
+            ready_state = -2;
+            fail_code = ZLAF_ERR_IO;
+            fail_err = "Audio output endpoint did not respond within 4 seconds (driver may be hung).";
+        } else {
+            ready_state = handshake->state;
+            fail_code = handshake->err_code;
+            fail_err = handshake->err_msg;
+        }
     }
 
-    if (init_state.load(std::memory_order_acquire) < 0) {
+    if (ready_state != 1) {
         stream->stop_requested.store(true, std::memory_order_release);
-        if (stream->worker.joinable()) {
-            stream->worker.join();
+        {
+            std::lock_guard<std::mutex> lk(stream->flush_mtx);
+            if (stream->win_wake_event != nullptr) {
+                SetEvent(static_cast<HANDLE>(stream->win_wake_event));
+            }
         }
-        delete stream;
-        set_err(err_out, err_cap, init_err);
-        return ZLAF_ERR_IO;
+        stream->flush_cv.notify_all();
+        if (ready_state == -2) {
+            // Driver is wedged inside COM/WASAPI init: hand ownership to a detached reaper so the
+            // calling/UI thread never hangs and there is zero use-after-free.
+            std::thread([stream]() {
+                if (stream->worker.joinable()) {
+                    stream->worker.join();
+                }
+                delete stream;
+            }).detach();
+        } else {
+            if (stream->worker.joinable()) {
+                stream->worker.join();
+            }
+            delete stream;
+        }
+        set_err(err_out, err_cap, fail_err);
+        return fail_code;
     }
 
     *out_stream = stream;
@@ -2278,7 +2376,13 @@ ZLAF_API int zlaf_audio_stream_write_pcm(
     }
 
     const size_t stage_bytes = frames_to_stage * out_frame_bytes;
-    std::vector<uint8_t> staged(stage_bytes);
+    thread_local std::vector<uint8_t> staged;
+    if (staged.size() < stage_bytes) {
+        staged.resize(stage_bytes);
+    } else if (staged.capacity() > 4u * 1024u * 1024u && stage_bytes < 256u * 1024u) {
+        staged.resize(stage_bytes);
+        staged.shrink_to_fit();
+    }
 
     if (stream->bitperfect) {
         size_t written_stage = 0;
@@ -2349,6 +2453,14 @@ ZLAF_API int zlaf_audio_stream_set_paused(zlaf_audio_stream_t *stream, int pause
         return ZLAF_ERR_INVALID_ARG;
     }
     stream->paused.store(paused != 0, std::memory_order_release);
+#ifdef _WIN32
+    {
+        std::lock_guard<std::mutex> lk(stream->flush_mtx);
+        if (stream->win_wake_event != nullptr) {
+            SetEvent(static_cast<HANDLE>(stream->win_wake_event));
+        }
+    }
+#endif
     return ZLAF_OK;
 }
 
@@ -2400,6 +2512,11 @@ ZLAF_API int zlaf_audio_stream_flush(zlaf_audio_stream_t *stream) {
         return ZLAF_OK;
     }
     const uint64_t req = stream->flush_req_seq.fetch_add(1, std::memory_order_acq_rel) + 1;
+#ifdef _WIN32
+    if (stream->win_wake_event != nullptr) {
+        SetEvent(static_cast<HANDLE>(stream->win_wake_event));
+    }
+#endif
     stream->flush_cv.wait_for(lk, std::chrono::milliseconds(500), [stream, req]() {
         return stream->flush_ack_seq.load(std::memory_order_acquire) >= req ||
                !stream->worker_running.load(std::memory_order_acquire) ||
@@ -2451,6 +2568,28 @@ ZLAF_API void zlaf_audio_stream_close(zlaf_audio_stream_t *stream) {
 #endif
     stream->flush_cv.notify_all();
     if (stream->worker.joinable()) {
+#ifdef _WIN32
+        bool finished = false;
+        {
+            std::unique_lock<std::mutex> lk(stream->flush_mtx);
+            finished = stream->flush_cv.wait_for(
+                lk,
+                std::chrono::milliseconds(3000),
+                [stream]() { return stream->worker_finished.load(std::memory_order_acquire); }
+            );
+        }
+        if (!finished) {
+            // Driver is wedged inside COM/WASAPI Stop/Reset/Release; detach cleanup so the UI thread
+            // never locks up permanently.
+            std::thread([stream]() {
+                if (stream->worker.joinable()) {
+                    stream->worker.join();
+                }
+                delete stream;
+            }).detach();
+            return;
+        }
+#endif
         stream->worker.join();
     }
     delete stream;
@@ -2458,6 +2597,7 @@ ZLAF_API void zlaf_audio_stream_close(zlaf_audio_stream_t *stream) {
 
 ZLAF_API void zlaf_audio_handback_shared_device(const char *device_hw_id) {
 #ifdef _WIN32
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(350);
     ComInitGuard com;
     if (FAILED(com.hr)) {
         return;
@@ -2467,7 +2607,7 @@ ZLAF_API void zlaf_audio_handback_shared_device(const char *device_hw_id) {
     if (FAILED(resolve_wasapi_endpoint(device_hw_id, &dev, err)) || dev == nullptr) {
         return;
     }
-    for (int attempt = 0; attempt < 6; ++attempt) {
+    for (int attempt = 0; attempt < 4 && std::chrono::steady_clock::now() < deadline; ++attempt) {
         IAudioClient *client = nullptr;
         HRESULT hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&client));
         if (FAILED(hr) || !client) {
@@ -2491,17 +2631,17 @@ ZLAF_API void zlaf_audio_handback_shared_device(const char *device_hw_id) {
                     SUCCEEDED(client->GetService(__uuidof(IAudioRenderClient), reinterpret_cast<void**>(&render))) &&
                     render != nullptr) {
                     BYTE *data = nullptr;
-                    if (SUCCEEDED(render->GetBuffer(buf_frames, &data))) {
+                    if (SUCCEEDED(render->GetBuffer(buf_frames, &data)) && data != nullptr) {
                         render->ReleaseBuffer(buf_frames, AUDCLNT_BUFFERFLAGS_SILENT);
                     }
-                    client->Start();
-                    // #79: Give audiodg.exe ~3 mixer quanta to switch DAC clocks back to Shared mix format.
-                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-                    client->Stop();
+                    if (SUCCEEDED(client->Start())) {
+                        // #79: Give audiodg.exe ~2 mixer quanta to switch DAC clocks back to Shared mix format.
+                        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                        client->Stop();
+                    }
                     client->Reset();
                     render->Release();
                 } else {
-                    client->Stop();
                     client->Reset();
                 }
                 CoTaskMemFree(mix);

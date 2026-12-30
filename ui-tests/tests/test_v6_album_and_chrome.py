@@ -137,6 +137,41 @@ def test_v6_library_tree_and_new_playlist_chrome(window: object) -> None:
     music_btn = _find_buttons(root, "Music")[0]
     _invoke_button(music_btn, "Library tree -> Music (reset)")
 
+    # Verify search input is reachable, accepts typed query text, shows empty search state, and Clear search button works.
+    search_inputs = [
+        elem
+        for elem in root.query_descendants().find_all()
+        if getattr(elem, "accessible_label", None) == "Search library or queue"
+    ]
+    assert search_inputs, "Missing 'Search library or queue' TextInput"
+    search_input = search_inputs[0]
+    search_input.single_click(slint_testing.PointerEventButton.Left)
+    for ch in "Messy":
+        window.dispatch_event(slint_testing.KeyPressedEvent(ch))
+        window.dispatch_event(slint_testing.KeyReleasedEvent(ch))
+    clear_btn = slint_testing.wait_until(
+        lambda: _find_button_by_labels(root, ("Clear search",)),
+        timeout=5.0,
+        message="'Clear search' button after entering search text",
+    )
+    assert clear_btn.accessible_enabled is not False, "'Clear search' button is disabled"
+    slint_testing.wait_until(
+        lambda: _find_elements_containing(root, 'No tracks match "Messy"'),
+        timeout=5.0,
+        message="Music search empty state for 'Messy'",
+    )
+    _invoke_button(clear_btn, "Clear search")
+
+    # Verify Playlist sub-view shows dedicated Playlists controls (never reuses album grid).
+    playlist_btn = _find_buttons(root, "Playlist")[0]
+    _invoke_button(playlist_btn, "Library tree -> Playlist")
+    slint_testing.wait_until(
+        lambda: _find_button_by_labels(root, ("Load playlist file", "Load playlist...")),
+        timeout=5.0,
+        message="Dedicated Playlist view controls",
+    )
+    _invoke_button(music_btn, "Library tree -> Music (post-playlist)")
+
     # Organise menu button must be present and toggleable.
     organise_btns = _find_buttons(root, "Organise menu")
     assert organise_btns, "Missing 'Organise menu' button"

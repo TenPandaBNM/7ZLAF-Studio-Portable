@@ -194,7 +194,10 @@ private:
     struct V6SeekCommand;
     struct JobHandle;
 
-    void stop_playback_stream(bool handback_to_os = false);
+    void stop_playback_stream(bool handback_to_os = false, bool async_handback = false);
+    void clear_current_track_state() noexcept;
+    void schedule_handback_async(std::string hw_id);
+    void join_pending_handback(std::string_view only_if_hw_id = {});
     bool start_pcm_stream(const QueueItem &item, const TrackMetadataInfo &meta, std::vector<uint8_t> &&pcm);
     bool start_v6_container_stream(
         int queue_index,
@@ -267,6 +270,8 @@ private:
     std::atomic<bool> active_supports_hw_volume_{false};
     uint64_t last_rendered_frames_ = 0;
     uint64_t last_render_progress_us_ = 0;
+    uint64_t eof_ring_empty_us_ = 0;
+    uint64_t eof_initial_dev_q_ = 0;
     bool sink_stall_warned_ = false;
 
     mutable std::mutex pcm_mutex_;
@@ -280,6 +285,8 @@ private:
 
     zlaf_audio_stream_t *audio_stream_ = nullptr;
     std::jthread feeder_thread_;
+    std::jthread handback_thread_;
+    std::string handback_hw_id_;
     std::string claimed_cd_device_;
 
     mutable std::mutex audible_meta_mutex_;

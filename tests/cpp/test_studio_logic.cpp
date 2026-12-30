@@ -2272,6 +2272,143 @@ bool test_audio_handback_safety() {
     return true;
 }
 
+bool test_eof_advance_error_clear_and_bounded_switch() {
+    ScopedTempDir tmp;
+    MockUiDispatcher disp;
+    AudioQueue queue;
+
+    const auto wav1 = tmp.path / "eof_track_1.wav";
+    const auto wav2 = tmp.path / "eof_track_2.wav";
+    const auto empty_wav = tmp.path / "empty_zero_frames.wav";
+    const auto wav_bytes = make_minimal_wav_bytes(44100, 1024);
+    const auto zero_wav_bytes = make_minimal_wav_bytes(44100, 0);
+    {
+        std::ofstream f1(wav1, std::ios::binary);
+        f1.write(reinterpret_cast<const char *>(wav_bytes.data()), static_cast<std::streamsize>(wav_bytes.size()));
+        std::ofstream f2(wav2, std::ios::binary);
+        f2.write(reinterpret_cast<const char *>(wav_bytes.data()), static_cast<std::streamsize>(wav_bytes.size()));
+        std::ofstream f3(empty_wav, std::ios::binary);
+        f3.write(reinterpret_cast<const char *>(zero_wav_bytes.data()), static_cast<std::streamsize>(zero_wav_bytes.size()));
+    }
+
+    REQUIRE_TRUE(queue.add_files({path_to_u8(wav1), path_to_u8(wav2)}) == 2,
+                 "Failed adding EOF WAV test files");
+
+    PlayerController pc(&queue, &disp);
+    std::vector<int> loaded_indices;
+    std::string last_status;
+    std::string last_error;
+    int error_count = 0;
+    pc.set_callbacks({
+        .on_status = [&](const std::string &s) { last_status = s; },
+        .on_job_failed = [&](const std::string &e) { last_error = e; ++error_count; },
+        .on_track_loaded = [&](const QueueItem &, const TrackMetadataInfo &) {
+            loaded_indices.push_back(pc.current_index());
+        }
+    });
+    pc.set_output_routing("__null__", "Headless Null Sink", false);
+    pc.set_volume_percent(0);
+
+    /* 1. P1.4: Track 0 -> auto-advance to Track 1 -> stop cleanly with loop=off */
+    pc.play_index(0);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+    bool saw_finished = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        disp.drain();
+        pc.poll_playback_tick();
+        if (last_status == "Playback finished." && !pc.is_playing()) {
+            saw_finished = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    REQUIRE_TRUE(saw_finished, "EOF did not auto-advance and stop cleanly with loop=off");
+    REQUIRE_TRUE(loaded_indices.size() == 2 && loaded_indices[0] == 0 && loaded_indices[1] == 1,
+                 "Expected auto-advance from queue index 0 to index 1");
+
+    /* Now append empty WAV and unresolved track for P1.5 / P1.6 error-clear tests */
+    REQUIRE_TRUE(queue.add_files({path_to_u8(empty_wav)}) == 1,
+                 "Failed adding empty zero-frame WAV test file");
+    QueueItem unres;
+    unres.file_path = path_to_u8(tmp.path / "missing.wav");
+    unres.title = "Missing Track";
+    unres.unresolved = true;
+    unres.unresolved_reason = UnresolvedReason::FileMissing;
+    queue.items.push_back(unres);
+
+    /* 2. P1.6: Unresolved track clears stale Now Playing (no track 1 left loaded) */
+    REQUIRE_TRUE(pc.has_loaded_track(), "Track 1 should be loaded after natural finish");
+    error_count = 0;
+    last_error.clear();
+    pc.play_index(3);
+    disp.drain();
+    REQUIRE_TRUE(error_count == 1 && !last_error.empty(), "Unresolved track should emit on_job_failed");
+    REQUIRE_TRUE(!pc.has_loaded_track() && !pc.is_playing(),
+                 "Unresolved track failure must clear stale Now Playing state");
+
+    /* 3. P1.5 + P1.6: Zero-frame empty WAV fails gracefully without staying stuck at Playing 0:00/0:00 */
+    pc.play_index(0);
+    const auto load_dl = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < load_dl && !pc.has_loaded_track()) {
+        disp.drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE_TRUE(pc.has_loaded_track(), "Failed re-loading track 0 before empty WAV test");
+    error_count = 0;
+    last_error.clear();
+    pc.play_index(2);
+    const auto err_dl = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < err_dl && error_count == 0) {
+        disp.drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    disp.drain();
+    REQUIRE_TRUE(error_count == 1 && !last_error.empty(), "Zero-frame WAV should emit on_job_failed");
+    REQUIRE_TRUE(!pc.has_loaded_track() && !pc.is_playing(),
+                 "Zero-frame WAV must clear stale Now Playing and never stay stuck Playing 0:00/0:00");
+
+    /* 4. P0.1 / P0.2: Bounded non-deadlocking device switch to invalid endpoint + open error */
+    const auto t_open = std::chrono::steady_clock::now();
+    zlaf_audio_stream_config_t bad_cfg{};
+    bad_cfg.device_hw_id = "__zlaf_nonexistent_test_endpoint__";
+    bad_cfg.sample_rate = 48000;
+    bad_cfg.channels = 2;
+    bad_cfg.sample_width = 2;
+    bad_cfg.exclusive_bitperfect = 0;
+    zlaf_audio_stream_t *bad_stream = nullptr;
+    char aerr[256]{};
+    const int bad_rc = zlaf_audio_stream_open(&bad_cfg, &bad_stream, nullptr, aerr, sizeof(aerr));
+    const auto open_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t_open
+    ).count();
+    REQUIRE_TRUE(bad_rc != ZLAF_OK && bad_stream == nullptr && open_ms < 2000,
+                 "zlaf_audio_stream_open on nonexistent endpoint must fail quickly without hanging");
+
+    pc.play_index(0);
+    const auto load_dl2 = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < load_dl2 && !pc.has_loaded_track()) {
+        disp.drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE_TRUE(pc.has_loaded_track(), "Failed re-loading track 0 before device switch test");
+    error_count = 0;
+    const auto t_sw = std::chrono::steady_clock::now();
+    pc.set_output_routing("__zlaf_nonexistent_test_endpoint__", "Missing", false);
+    const auto sw_dl = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < sw_dl && error_count == 0) {
+        disp.drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    const auto sw_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t_sw
+    ).count();
+    REQUIRE_TRUE(sw_ms < 2500 && error_count >= 1 && !pc.has_loaded_track() && !pc.is_playing(),
+                 "Device switch to missing endpoint must finish boundedly, fail closed, and clear stale Now Playing");
+
+    REQUIRE_TRUE(pc.shutdown(), "PlayerController::shutdown() failed after bounded switch test");
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -2306,6 +2443,8 @@ int main() {
     std::printf("  [PASS] test_developer_mode_and_v7_wiring\n");
     if (!test_audio_handback_safety()) return 1;
     std::printf("  [PASS] test_audio_handback_safety\n");
+    if (!test_eof_advance_error_clear_and_bounded_switch()) return 1;
+    std::printf("  [PASS] test_eof_advance_error_clear_and_bounded_switch\n");
     std::printf("All zlaf_studio_logic tests passed.\n");
     return 0;
 }

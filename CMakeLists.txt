@@ -76,6 +76,43 @@ if(NOT ZLAF_LZMA_TARGET)
     set(ZLAF_LZMA_INCLUDE_DIR "${xz_liblzma_SOURCE_DIR}/src/liblzma/api")
 endif()
 
+# Permissively licensed Ogg Opus decoder (xiph/opus, BSD-3-Clause)
+set(ZLAF_OPUS_TARGET "")
+set(ZLAF_OPUS_INCLUDE_DIR "")
+set(ZLAF_HAS_OPUS_DEF "")
+include(FetchContent)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+set(OPUS_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
+set(OPUS_FORTIFY_SOURCE OFF CACHE BOOL "" FORCE)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/opus/CMakeLists.txt")
+    message(STATUS "Using pre-staged libopus v1.5.2 source tree at ${CMAKE_CURRENT_SOURCE_DIR}/external/opus")
+    FetchContent_Declare(
+        xiph_opus
+        SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/opus"
+    )
+    FetchContent_MakeAvailable(xiph_opus)
+    set(ZLAF_OPUS_TARGET opus)
+    set(ZLAF_OPUS_INCLUDE_DIR "${xiph_opus_SOURCE_DIR}/include")
+    set(ZLAF_HAS_OPUS_DEF "ZLAF_HAS_LIBOPUS=1")
+elseif(NOT FETCHCONTENT_FULLY_DISCONNECTED)
+    FetchContent_Declare(
+        xiph_opus
+        GIT_REPOSITORY https://github.com/xiph/opus.git
+        GIT_TAG 5ec2f3c915d0529b94a3a302969c673531654824
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(xiph_opus)
+    set(ZLAF_OPUS_TARGET opus)
+    set(ZLAF_OPUS_INCLUDE_DIR "${xiph_opus_SOURCE_DIR}/include")
+    set(ZLAF_HAS_OPUS_DEF "ZLAF_HAS_LIBOPUS=1")
+else()
+    message(WARNING "FETCHCONTENT_FULLY_DISCONNECTED=ON and external/opus not found; Ogg Opus decode disabled.")
+endif()
+
 set(ZLAF_CORE_SOURCES
     src/sha256.cpp
     src/xz_codec.cpp
@@ -102,8 +139,16 @@ set(ZLAF_CORE_SOURCES
     src/zlaf_v7_container.cpp
     src/r128_replaygain.cpp
     src/flac_reader.cpp
+    src/aiff_reader.cpp
+    src/ogg_reader.cpp
+    src/stb_vorbis.c
     src/cue_wav_codec.cpp
     src/zlaf_album_container.cpp
+)
+
+set_source_files_properties(src/stb_vorbis.c PROPERTIES
+    COMPILE_DEFINITIONS "STB_VORBIS_NO_PUSHDATA_API=1"
+    COMPILE_OPTIONS "$<IF:$<C_COMPILER_ID:MSVC>,/w,-w>"
 )
 
 set(ZLAF_PLATFORM_LIBS "")
@@ -150,9 +195,12 @@ endif()
 add_library(7zlaf_static STATIC ${ZLAF_CORE_SOURCES})
 target_include_directories(7zlaf_static
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR}
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR} ${ZLAF_OPUS_INCLUDE_DIR}
 )
-target_link_libraries(7zlaf_static PUBLIC ${ZLAF_LZMA_TARGET} Threads::Threads ${ZLAF_PLATFORM_LIBS} ${ZLAF_HWINFO_LIBS})
+target_link_libraries(7zlaf_static PUBLIC ${ZLAF_LZMA_TARGET} Threads::Threads ${ZLAF_PLATFORM_LIBS} ${ZLAF_HWINFO_LIBS} PRIVATE ${ZLAF_OPUS_TARGET})
+if(ZLAF_HAS_OPUS_DEF)
+    target_compile_definitions(7zlaf_static PRIVATE ${ZLAF_HAS_OPUS_DEF})
+endif()
 if(ZLAF_HAS_HWINFO_DEF)
     target_compile_definitions(7zlaf_static PRIVATE ${ZLAF_HAS_HWINFO_DEF})
 endif()
@@ -166,14 +214,17 @@ endif()
 # Shared library (7zlaf_core.dll / lib7zlaf_core.so) for desktop FFI & Android NDK JNI
 add_library(7zlaf_core SHARED ${ZLAF_CORE_SOURCES})
 target_compile_definitions(7zlaf_core PRIVATE ZLAF_BUILD_SHARED)
+if(ZLAF_HAS_OPUS_DEF)
+    target_compile_definitions(7zlaf_core PRIVATE ${ZLAF_HAS_OPUS_DEF})
+endif()
 if(ZLAF_HAS_HWINFO_DEF)
     target_compile_definitions(7zlaf_core PRIVATE ${ZLAF_HAS_HWINFO_DEF})
 endif()
 target_include_directories(7zlaf_core
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR}
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR} ${ZLAF_OPUS_INCLUDE_DIR}
 )
-target_link_libraries(7zlaf_core PRIVATE ${ZLAF_LZMA_TARGET} Threads::Threads ${ZLAF_PLATFORM_LIBS} ${ZLAF_HWINFO_LIBS})
+target_link_libraries(7zlaf_core PRIVATE ${ZLAF_LZMA_TARGET} ${ZLAF_OPUS_TARGET} Threads::Threads ${ZLAF_PLATFORM_LIBS} ${ZLAF_HWINFO_LIBS})
 set_target_properties(7zlaf_core PROPERTIES PREFIX "")
 if(UNIX AND NOT APPLE AND NOT ANDROID)
     set_target_properties(7zlaf_core PROPERTIES PREFIX "lib")

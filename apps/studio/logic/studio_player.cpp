@@ -376,7 +376,13 @@ void PlayerController::run_job(
                 return;
             }
             if (!err_msg.empty()) {
+                if (name == "DecodeTrack") {
+                    clear_current_track_state();
+                }
                 emit_job_failed(err_msg);
+                if (name == "DecodeTrack") {
+                    emit_changed();
+                }
                 return;
             }
             if (on_success) {
@@ -547,13 +553,62 @@ uint64_t PlayerController::get_audible_frame_position() const noexcept {
     return audible;
 }
 
-void PlayerController::stop_playback_stream(bool handback_to_os) {
+void PlayerController::schedule_handback_async(std::string hw_id) {
+    if (closing_.load()) {
+        zlaf_audio_handback_shared_device(hw_id.empty() ? nullptr : hw_id.c_str());
+        return;
+    }
+    if (handback_thread_.joinable()) {
+        handback_thread_.join();
+    }
+    handback_hw_id_ = hw_id;
+    handback_thread_ = std::jthread([hw_id = std::move(hw_id)]() {
+        zlaf_audio_handback_shared_device(hw_id.empty() ? nullptr : hw_id.c_str());
+    });
+}
+
+void PlayerController::join_pending_handback(std::string_view only_if_hw_id) {
+    if (!handback_thread_.joinable()) {
+        return;
+    }
+    if (!only_if_hw_id.empty() && !handback_hw_id_.empty() && handback_hw_id_ != only_if_hw_id) {
+        return;
+    }
+    handback_thread_.join();
+    handback_hw_id_.clear();
+}
+
+void PlayerController::clear_current_track_state() noexcept {
+    has_current_ = false;
+    current_index_ = -1;
+    current_item_ = QueueItem{};
+    current_meta_ = TrackMetadataInfo{};
+    played_frames_.store(0, std::memory_order_release);
+    seek_target_frame_.store(-1, std::memory_order_release);
+    stream_eof_.store(false, std::memory_order_release);
+    eof_ring_empty_us_ = 0;
+    eof_initial_dev_q_ = 0;
+    reset_audible_cursor(0);
+    set_active_track_audible_state(false, 0, 0, 0, 0, 0.0, 0.0, 0.0);
+    {
+        std::lock_guard<std::mutex> lk(pcm_mutex_);
+        active_pcm_.clear();
+        active_pcm_base_frame_ = 0;
+        clear_viz_pcm_history_unlocked();
+        stream_fatal_error_.clear();
+    }
+    last_spectrum_levels_.fill(0);
+    spectrum_snapshot_.clear();
+}
+
+void PlayerController::stop_playback_stream(bool handback_to_os, bool async_handback) {
     stream_abort_.store(true);
     playing_.store(false);
     paused_.store(false);
     if (feeder_thread_.joinable()) {
         feeder_thread_.join();
     }
+    stream_eof_.store(false);
     bool was_exclusive = false;
     std::string excl_hw_id;
     if (audio_stream_) {
@@ -580,7 +635,12 @@ void PlayerController::stop_playback_stream(bool handback_to_os) {
             excl_hw_id = std::move(saved_hw_id);
         }
         if (need_handback) {
-            zlaf_audio_handback_shared_device(excl_hw_id.empty() ? nullptr : excl_hw_id.c_str());
+            if (async_handback) {
+                schedule_handback_async(std::move(excl_hw_id));
+            } else {
+                join_pending_handback();
+                zlaf_audio_handback_shared_device(excl_hw_id.empty() ? nullptr : excl_hw_id.c_str());
+            }
         }
     }
     if (!claimed_cd_device_.empty()) {
@@ -590,6 +650,8 @@ void PlayerController::stop_playback_stream(bool handback_to_os) {
     active_supports_hw_volume_.store(false, std::memory_order_release);
     last_rendered_frames_ = 0;
     last_render_progress_us_ = 0;
+    eof_ring_empty_us_ = 0;
+    eof_initial_dev_q_ = 0;
     sink_stall_warned_ = false;
     is_v6_stream_ = false;
     active_v6_container_.reset();
@@ -616,7 +678,7 @@ void PlayerController::play_index(int index) {
     if (item.unresolved) {
         stop_playback_stream();
         cancel_job("DecodeTrack");
-        current_index_ = index;
+        clear_current_track_state();
         emit_job_failed(
             "Cannot play unresolved track '" + item.display_name() + "' (" +
             unresolved_reason_label(item.unresolved_reason) + ")."
@@ -698,6 +760,10 @@ void PlayerController::play_index(int index) {
                 }
                 if (cancel.is_cancelled()) return;
                 const auto &h = *prepared_handle;
+                if (!h || h->tracks.empty()) {
+                    err_out = "7ZLAF container contains no playable tracks.";
+                    return;
+                }
                 const uint32_t vec_idx = std::min<uint32_t>(
                     prepared_item->album_track_vec_index,
                     static_cast<uint32_t>(h->tracks.size() - 1)
@@ -871,6 +937,7 @@ void PlayerController::play_index(int index) {
                 TrackMetadataInfo cd_meta;
                 std::string err;
                 if (!start_primed_cd_stream(item, *primed, cd_meta, err)) {
+                    clear_current_track_state();
                     emit_job_failed(err);
                     emit_changed();
                     return;
@@ -908,6 +975,19 @@ void PlayerController::play_index(int index) {
             if (rc != ZLAF_OK) {
                 if (rc == ZLAF_ERR_CANCELLED || cancel.is_cancelled()) return;
                 err_out = err[0] ? std::string(err) : (std::string("Decode failed: ") + zlaf_status_message(rc));
+                return;
+            }
+            if (dec.pcm_data == nullptr || dec.pcm_len == 0 ||
+                dec.info.sample_rate == 0 || dec.info.channels == 0 ||
+                dec.info.sample_width < 1 || dec.info.sample_width > 4) {
+                zlaf_free_decoded_audio(&dec);
+                err_out = "Audio file '" + item.display_name() + "' contains no playable PCM frames.";
+                return;
+            }
+            const size_t dec_fb = static_cast<size_t>(dec.info.channels) * static_cast<size_t>(dec.info.sample_width);
+            if (dec.pcm_len < dec_fb) {
+                zlaf_free_decoded_audio(&dec);
+                err_out = "Audio file '" + item.display_name() + "' contains zero complete audio frames.";
                 return;
             }
             decoded_meta->sample_rate = dec.info.sample_rate;
@@ -992,6 +1072,17 @@ bool PlayerController::start_pcm_stream(
 ) {
     stop_playback_stream();
 
+    const size_t frame_bytes_chk = static_cast<size_t>(meta.channels) * static_cast<size_t>(meta.sample_width);
+    if (meta.sample_rate == 0 || meta.channels == 0 ||
+        meta.sample_width < 1 || meta.sample_width > 4 ||
+        frame_bytes_chk == 0 || pcm.size() < frame_bytes_chk) {
+        clear_current_track_state();
+        last_output_status_ = "Output error: audio file contains no playable PCM frames.";
+        emit_job_failed("Audio file '" + item.display_name() + "' contains no playable PCM frames.");
+        emit_changed();
+        return false;
+    }
+
     std::string dev_key_snap;
     bool excl_snap = false;
     bool cd_bypass_snap = true;
@@ -1003,6 +1094,8 @@ bool PlayerController::start_pcm_stream(
         cd_bypass_snap = cd_dsp_bypass_;
         vol_snap = volume_;
     }
+
+    join_pending_handback(dev_key_snap);
 
     zlaf_audio_stream_config_t cfg{};
     cfg.device_hw_id = dev_key_snap.empty() ? nullptr : dev_key_snap.c_str();
@@ -1017,6 +1110,7 @@ bool PlayerController::start_pcm_stream(
     const int rc = zlaf_audio_stream_open(&cfg, &audio_stream_, &st_info, err, sizeof(err));
     if (rc != ZLAF_OK || !audio_stream_) {
         const std::string msg = err[0] ? std::string(err) : ("Audio output open failed (" + std::string(zlaf_status_message(rc)) + ")");
+        clear_current_track_state();
         last_output_status_ = "Output error: " + msg;
         emit_job_failed(msg);
         emit_changed();
@@ -1339,10 +1433,24 @@ bool PlayerController::start_v6_container_stream(
     uint64_t initial_container_sample
 ) {
     stop_playback_stream();
+    if (!container) {
+        clear_current_track_state();
+        emit_job_failed("Invalid 7ZLAF container handle.");
+        emit_changed();
+        return false;
+    }
     const bool is_v7 = (container->probe.version == 7);
     const char *ver_tag = is_v7 ? "7ZLAF v7" : "7ZLAF v6";
-    if (meta.sample_rate == 0 || meta.channels == 0 || meta.sample_width == 0) {
+    if (meta.sample_rate == 0 || meta.channels == 0 || meta.sample_width < 1 || meta.sample_width > 4) {
+        clear_current_track_state();
         emit_job_failed(std::string("Invalid ") + ver_tag + " audio stream format.");
+        emit_changed();
+        return false;
+    }
+    if (item.end_sample <= item.start_sample) {
+        clear_current_track_state();
+        emit_job_failed(std::string(ver_tag) + " track '" + item.display_name() + "' has zero playable duration.");
+        emit_changed();
         return false;
     }
 
@@ -1390,6 +1498,7 @@ bool PlayerController::start_v6_container_stream(
             ? std::string(rerr)
             : (std::string("Failed opening ") + ver_tag + " container stream (" +
                std::string(zlaf_status_message(orc)) + ")");
+        clear_current_track_state();
         emit_job_failed(msg);
         emit_changed();
         return false;
@@ -1404,6 +1513,8 @@ bool PlayerController::start_v6_container_stream(
         excl_snap = exclusive_;
         vol_snap = volume_;
     }
+
+    join_pending_handback(dev_key_snap);
 
     zlaf_audio_stream_config_t cfg{};
     cfg.device_hw_id = dev_key_snap.empty() ? nullptr : dev_key_snap.c_str();
@@ -1421,6 +1532,7 @@ bool PlayerController::start_v6_container_stream(
         const std::string msg = err[0]
             ? std::string(err)
             : ("Audio output open failed (" + std::string(zlaf_status_message(rc)) + ")");
+        clear_current_track_state();
         last_output_status_ = "Output error: " + msg;
         emit_job_failed(msg);
         emit_changed();
@@ -1877,6 +1989,12 @@ bool PlayerController::start_primed_cd_stream(
 ) {
     stop_playback_stream();
 
+    if (item.sectors <= 0 || primed.prime_pcm.empty()) {
+        clear_current_track_state();
+        err_out = "CD track contains no playable audio sectors.";
+        return false;
+    }
+
     std::string dev_key_snap;
     bool excl_snap = false;
     bool cd_bypass_snap = true;
@@ -1889,6 +2007,8 @@ bool PlayerController::start_primed_cd_stream(
         vol_snap = volume_;
     }
 
+    join_pending_handback(dev_key_snap);
+
     zlaf_audio_stream_config_t cfg{};
     cfg.device_hw_id = dev_key_snap.empty() ? nullptr : dev_key_snap.c_str();
     cfg.sample_rate = 44100;
@@ -1900,6 +2020,7 @@ bool PlayerController::start_primed_cd_stream(
     zlaf_audio_stream_state_t st_info{};
     char aerr[512]{};
     if (zlaf_audio_stream_open(&cfg, &audio_stream_, &st_info, aerr, sizeof(aerr)) != ZLAF_OK || !audio_stream_) {
+        clear_current_track_state();
         err_out = aerr[0] ? std::string(aerr) : "Failed opening audio endpoint for CD playback.";
         return false;
     }
@@ -2213,7 +2334,7 @@ void PlayerController::stop() {
     playback_generation_.fetch_add(1);
     seek_generation_.fetch_add(1, std::memory_order_acq_rel);
     cancel_job("DecodeTrack");
-    stop_playback_stream(true);
+    stop_playback_stream(true, true);
     played_frames_.store(0);
     reset_audible_cursor(0);
     if (was_active) {
@@ -2513,7 +2634,7 @@ void PlayerController::set_output_routing(
             }
         }
         if (!handback_hw_id.empty()) {
-            zlaf_audio_handback_shared_device(handback_hw_id.c_str());
+            schedule_handback_async(std::move(handback_hw_id));
         }
         if (exclusive) {
             last_output_status_ = "Configured exclusive bit-perfect -> " + disp + " (opens on playback; no shared fallback)";
@@ -2524,7 +2645,7 @@ void PlayerController::set_output_routing(
     if (changed_route && audio_stream_ && has_current_ && current_index_ >= 0) {
         play_index(current_index_);
     } else if (changed_route && !exclusive && audio_stream_) {
-        stop_playback_stream(true);
+        stop_playback_stream(true, true);
         emit_changed();
     } else {
         emit_changed();
@@ -2914,6 +3035,7 @@ void PlayerController::poll_playback_tick() {
     }
     if (!fatal.empty()) {
         stop_playback_stream();
+        clear_current_track_state();
         emit_job_failed(fatal);
         emit_changed();
         return;
@@ -2922,12 +3044,41 @@ void PlayerController::poll_playback_tick() {
     poll_audible_track_changes();
 
     if (stream_eof_.load()) {
-        /* Drain ring + device pipeline so audible cursor can reach the final samples. */
+        if (paused_.load()) {
+            return;
+        }
+        /* Drain ring + device pipeline so audible cursor can reach the final samples.
+         * IMPORTANT: On real WASAPI hardware, GetCurrentPadding() stays near buffer_frames
+         * (plus GetStreamLatency()) forever because the render loop writes silent frames once
+         * the ring empties. Waiting purely for `ring_q + dev_q <= 64` hangs EOF forever!
+         * Once `ring_q == 0`, wait only the real-time drain duration of `dev_q` (bounded). */
         const uint64_t ring_q = audio_stream_ ? zlaf_audio_stream_get_queued_ring_frames(audio_stream_) : 0;
         const uint64_t dev_q = audio_stream_ ? zlaf_audio_stream_get_buffered_output_frames(audio_stream_) : 0;
-        if (ring_q + dev_q > 64) {
-            emit_changed();
-            return;
+        const uint64_t now_us = steady_micros();
+        if (ring_q > 0) {
+            eof_ring_empty_us_ = 0;
+            eof_initial_dev_q_ = 0;
+            if (last_render_progress_us_ == 0) {
+                last_render_progress_us_ = now_us;
+            }
+            if (now_us <= last_render_progress_us_ || (now_us - last_render_progress_us_) < 3000000ULL) {
+                emit_changed();
+                return;
+            }
+        } else if (dev_q > 64) {
+            if (eof_ring_empty_us_ == 0) {
+                eof_ring_empty_us_ = now_us;
+                eof_initial_dev_q_ = dev_q;
+            }
+            const uint32_t sr = current_meta_.sample_rate > 0 ? current_meta_.sample_rate : 44100u;
+            const uint64_t expected_drain_us = std::min<uint64_t>(
+                1500000ULL,
+                (eof_initial_dev_q_ * 1000000ULL) / static_cast<uint64_t>(sr)
+            );
+            if (now_us >= eof_ring_empty_us_ && (now_us - eof_ring_empty_us_) < expected_drain_us) {
+                emit_changed();
+                return;
+            }
         }
         /* Flush any final boundary event right at the last sample before closing stream */
         poll_audible_track_changes();
@@ -2972,7 +3123,7 @@ void PlayerController::poll_playback_tick() {
             }
         }
         const int next = choose_next_index(1, true);
-        stop_playback_stream(next < 0);
+        stop_playback_stream(next < 0, true);
         if (next >= 0) {
             play_index(next);
         } else {
@@ -3084,7 +3235,8 @@ bool PlayerController::shutdown() {
     stop_requested_.store(true);
     playback_generation_.fetch_add(1);
     lifetime_.invalidate();
-    stop_playback_stream(true);
+    stop_playback_stream(true, false);
+    join_pending_handback();
     cancel_jobs();
 
     std::vector<std::shared_ptr<JobHandle>> all_handles;

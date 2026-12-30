@@ -133,6 +133,11 @@ modules:
         commit: 4ff438ec456af147cd881dc2e168c7d555ef5b51
         dest: external/xz
       - type: git
+        url: https://github.com/xiph/opus.git
+        tag: v1.5.2
+        commit: 5ec2f3c915d0529b94a3a302969c673531654824
+        dest: external/opus
+      - type: git
         url: https://github.com/slint-ui/slint.git
         branch: release/1
         dest: external/slint
