@@ -108,7 +108,7 @@ jobs:
           if-no-files-found: error
 
   linux-packages:
-    name: Build Linux x86_64 AppImage & Flatpak (Slint)
+    name: Build Linux x86_64 Flatpak (Slint)
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -135,7 +135,7 @@ jobs:
         if: ${{ inputs.reuse_artifact_run_id == '' }}
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install native C11/C++23, Slint/X11, AppImage & Flatpak dependencies
+      - name: Install native C11/C++23, Slint/X11 & Flatpak dependencies
         if: ${{ inputs.reuse_artifact_run_id == '' }}
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
@@ -189,44 +189,10 @@ jobs:
         if: ${{ inputs.reuse_artifact_run_id == '' }}
         run: xvfb-run -a python3 scripts/build.py --ui slint --test
 
-      - name: Build & Audit Linux x86_64 AppImage
-        if: ${{ inputs.reuse_artifact_run_id == '' }}
-        run: |
-          set -euo pipefail
-          APPIMAGETOOL_BIN="$RUNNER_TEMP/appimagetool-x86_64.AppImage"
-          APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
-          curl -fsSL --retry 3 \
-            -o "$APPIMAGETOOL_BIN" \
-            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
-          echo "${APPIMAGETOOL_SHA256}  ${APPIMAGETOOL_BIN}" | sha256sum -c -
-          chmod +x "$APPIMAGETOOL_BIN"
-
-          REPRO_CHECK_APPIMAGE="$RUNNER_TEMP/repro-check-1.AppImage"
-          ZLAF_AUDIT_STAGE=0 ZLAF_APPIMAGE_OUTPUT="$REPRO_CHECK_APPIMAGE" APPIMAGETOOL="$APPIMAGETOOL_BIN" \
-            bash packaging/linux/build_linux_appimage.sh
-          sleep 2
-          ZLAF_AUDIT_STAGE=1 ZLAF_AUDIT_OUT_DIR="$RUNNER_TEMP/linux-audit" APPIMAGETOOL="$APPIMAGETOOL_BIN" \
-            bash packaging/linux/build_linux_appimage.sh
-
-          APPIMAGE_PATH="$(ls -1 packaging/linux/dist/*.AppImage | head -n 1)"
-          test -f "$APPIMAGE_PATH"
-          SHA_FIRST="$(sha256sum "$REPRO_CHECK_APPIMAGE" | awk '{print $1}')"
-          SHA_SECOND="$(sha256sum "$APPIMAGE_PATH" | awk '{print $1}')"
-          rm -f "$REPRO_CHECK_APPIMAGE"
-          echo "AppImage reproducibility check: build1=${SHA_FIRST} build2=${SHA_SECOND}"
-          if [[ "$SHA_FIRST" != "$SHA_SECOND" ]]; then
-            echo "ERROR: AppImage build is non-deterministic (${SHA_FIRST} != ${SHA_SECOND})" >&2
-            exit 1
-          fi
-          chmod +x "$APPIMAGE_PATH"
-          xvfb-run -a env APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE_PATH" --self-test
-          APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE_PATH" --uninstall --version
-
       # Slint release/1 needs Rust >= 1.95; the 24.08 rust-stable extension is frozen at 1.89.
       - name: Build Linux x86_64 Flatpak (org.freedesktop.Platform 25.08)
         if: ${{ inputs.reuse_artifact_run_id == '' }}
         id: flatpak
-        continue-on-error: true
         run: |
           set -euo pipefail
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
@@ -250,12 +216,14 @@ jobs:
         run: |
           set -euo pipefail
           cd packaging/linux/dist
-          # AppImage is required; Flatpak is preferred but may be absent if its step failed.
-          test -n "$(ls -1 *.AppImage 2>/dev/null | head -n 1)"
+          if compgen -G '*.AppImage' >/dev/null 2>&1; then
+            echo "ERROR: Unexpected AppImage artifact found in packaging/linux/dist" >&2
+            exit 1
+          fi
+          test -n "$(ls -1 *.flatpak 2>/dev/null | head -n 1)"
           test -f 7ZLAF-Studio-Uninstall.sh
           {
-            sha256sum *.AppImage
-            if ls -1 *.flatpak >/dev/null 2>&1; then sha256sum *.flatpak; fi
+            sha256sum *.flatpak
             sha256sum 7ZLAF-Studio-Uninstall.sh
           } > SHA256SUMS-linux.txt
           cat SHA256SUMS-linux.txt
@@ -265,7 +233,6 @@ jobs:
         with:
           name: linux-x86_64-packages
           path: |
-            packaging/linux/dist/*.AppImage
             packaging/linux/dist/*.flatpak
             packaging/linux/dist/7ZLAF-Studio-Uninstall.sh
             packaging/linux/dist/SHA256SUMS-linux.txt
@@ -407,7 +374,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   publish-release:
-    name: Publish GitHub Release (MSI, AppImage, Flatpak & APK)
+    name: Publish GitHub Release (MSI, Flatpak & APK)
     needs: [windows-msi, linux-packages, android-apk, virustotal-scan]
     # Android is optional: publish the desktop packages even if the APK job failed.
     if: >-
@@ -467,27 +434,24 @@ jobs:
           MSI_FILE="$(first_match '7ZLAF-Studio-*-x64.msi')"
           UNINSTALL_FILE="$(first_match '7ZLAF-Studio-Uninstall.ps1')"
           APPIMAGE_FILE="$(first_match '*.AppImage')"
+          if [[ -n "$APPIMAGE_FILE" ]]; then
+            echo "ERROR: Unexpected AppImage artifact found in release-dist: ${APPIMAGE_FILE}" >&2
+            exit 1
+          fi
           FLATPAK_FILE="$(first_match '*.flatpak')"
           LINUX_UNINSTALL_FILE="$(first_match '7ZLAF-Studio-Uninstall.sh')"
           APK_FILE="$(first_match '7ZLAF-Player-V*.apk')"
           test -n "$MSI_FILE"
           test -n "$UNINSTALL_FILE"
-          test -n "$APPIMAGE_FILE"
+          test -n "$FLATPAK_FILE"
           test -n "$LINUX_UNINSTALL_FILE"
 
-          ASSETS=("$MSI_FILE" "$UNINSTALL_FILE" "$APPIMAGE_FILE")
+          ASSETS=("$MSI_FILE" "$UNINSTALL_FILE" "$FLATPAK_FILE" "$LINUX_UNINSTALL_FILE")
           ROWS="| \`${MSI_FILE}\` | Windows 10/11 x64 (MSI only) | \`$(sha256sum "$MSI_FILE" | awk '{print $1}')\` |"
           ROWS+=$'\n'"| \`${UNINSTALL_FILE}\` | Windows 10/11 x64 cleanup utility (PowerShell script; not an installer) | \`$(sha256sum "$UNINSTALL_FILE" | awk '{print $1}')\` |"
-          ROWS+=$'\n'"| \`${APPIMAGE_FILE}\` | Linux x86_64 (AppImage, Slint) | \`$(sha256sum "$APPIMAGE_FILE" | awk '{print $1}')\` |"
+          ROWS+=$'\n'"| \`${FLATPAK_FILE}\` | Linux x86_64 (Flatpak \`org.freedesktop.Platform//25.08\`) | \`$(sha256sum "$FLATPAK_FILE" | awk '{print $1}')\` |"
+          ROWS+=$'\n'"| \`${LINUX_UNINSTALL_FILE}\` | Linux cleanup utility for the Flatpak (+ legacy AppImage cleanup; bash script; not an installer) | \`$(sha256sum "$LINUX_UNINSTALL_FILE" | awk '{print $1}')\` |"
           GAPS=""
-          if [[ -n "$FLATPAK_FILE" ]]; then
-            ASSETS+=("$FLATPAK_FILE")
-            ROWS+=$'\n'"| \`${FLATPAK_FILE}\` | Linux x86_64 (Flatpak \`org.freedesktop.Platform//25.08\`) | \`$(sha256sum "$FLATPAK_FILE" | awk '{print $1}')\` |"
-          else
-            GAPS+=$'\n'"- Flatpak bundle was not produced by this build; use the AppImage on Linux."
-          fi
-          ASSETS+=("$LINUX_UNINSTALL_FILE")
-          ROWS+=$'\n'"| \`${LINUX_UNINSTALL_FILE}\` | Linux cleanup utility for the AppImage & Flatpak (bash script; not an installer) | \`$(sha256sum "$LINUX_UNINSTALL_FILE" | awk '{print $1}')\` |"
           if [[ -n "$APK_FILE" ]]; then
             ASSETS+=("$APK_FILE")
             ROWS+=$'\n'"| \`${APK_FILE}\` | Android 8.0+ (\`minSdk 26\`) | \`$(sha256sum "$APK_FILE" | awk '{print $1}')\` |"
@@ -513,6 +477,7 @@ jobs:
             - \`7ZLAF v7\` chunk streaming, Enhanced CD TOC stability, and V7 Now Playing readout.
             - Compression profiles across all encoding surfaces, unified \`Settings > Conversion\` V7 selector, and 6-stage V7 verbosity telemetry.
             - Responsive \`860×620\` Settings layout at \`150%\` / \`200%\` HiDPI scaling.
+          - **Flatpak-only Linux releases:** starting in \`0.0.7.0-b1\`, Linux releases ship Flatpak-only (\`org.freedesktop.Platform//25.08\` bundle + \`7ZLAF-Studio-Uninstall.sh\`).
           - **Synchronised \`0.0.7.0-b1\` identity:** MSI \`ProductVersion\` \`0.7.0\`, Linux AppStream \`0.0.7.0~b1\`, companion Android Player \`0.0.0.8-a\` (\`versionCode 10\`, \`7ZLAF-Player-V0.0.0.8-a.apk\`).
 
           ### Highlights carried from \`0.0.6.2-b5\`
@@ -558,8 +523,8 @@ jobs:
           ### Install notes
           - **Windows:** install the MSI (per-user). Requires the Microsoft Visual C++ 2015–2022 Redistributable (x64).
           - **Windows downgrade / "A newer version of 7ZLAF Studio is already installed":** run \`powershell -NoProfile -ExecutionPolicy Bypass -File .\\7ZLAF-Studio-Uninstall.ps1\` first (prompts for elevation if needed). It removes every installed 7ZLAF Studio MSI and leftover Windows Installer registration so any version installs cleanly (log: \`%TEMP%\\7zlaf-uninstall.log\`).
-          - **Linux:** \`chmod +x\` the AppImage and run it, or \`flatpak install --user <bundle>.flatpak\`.
-          - **Linux uninstall / clean reinstall:** run \`bash 7ZLAF-Studio-Uninstall.sh\` (or \`./<AppImage> --uninstall\`). It uninstalls the 7ZLAF Studio Flatpak and removes its menu entries, file associations and icons; add \`--purge\` to also delete AppImage files and saved settings, or \`--dry-run\` to preview (log: \`/tmp/7zlaf-uninstall.log\`).
+          - **Linux:** \`flatpak install --user <bundle>.flatpak\` (Linux releases are Flatpak-only starting in \`0.0.7.0-b1\`).
+          - **Linux uninstall / clean reinstall:** run \`bash 7ZLAF-Studio-Uninstall.sh\`. It uninstalls the 7ZLAF Studio Flatpak and removes its menu entries, file associations and icons; add \`--purge\` to also delete legacy AppImage files and saved settings, or \`--dry-run\` to preview (log: \`/tmp/7zlaf-uninstall.log\`).
 
           ### Known gaps
           - Linux glass/translucency is not yet visually confirmed on real GPUs; GNOME (Mutter + \`xdg-desktop-portal-gnome\`) is untested.

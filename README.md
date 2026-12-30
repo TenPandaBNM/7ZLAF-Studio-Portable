@@ -158,7 +158,9 @@ Pre-built download links below point to **[v0.0.6.1](https://github.com/TenPanda
 3. Run the MSI to install for the current Windows user, then launch **7ZLAF Studio** from the Start menu (published `v0.0.6.1` uses MSI `ProductVersion` `0.6.18`, upgrading `0.6.x` installs; staged `0.0.7.0-b1` bumps this to `0.7.0`, after `0.6.23` in `0.0.6.2-b5`, `0.6.22` in `0.0.6.2-b4`, `0.6.21` in `0.0.6.2-b3`, `0.6.20` in `0.0.6.2-b2`, and `0.6.19` in `0.0.6.2-b1`).
 4. Uninstall via Windows Settings, or download `7ZLAF-Studio-Uninstall.ps1` from the release page and run `powershell -NoProfile -ExecutionPolicy Bypass -File .\7ZLAF-Studio-Uninstall.ps1` (opens an interactive DOS-style keyboard menu when run in a terminal without `-Yes` / `-DryRun` / `-NoUI`, or pass `-Purge` to remove leftover settings) to remove leftover installations cleanly; see [docs/INSTALLERS.md](docs/INSTALLERS.md).
 
-### Linux x86_64 Flatpak & AppImage (Wayland / X11)
+### Linux x86_64 Flatpak (Wayland / X11)
+
+> **Packaging note:** From `0.0.7.0-b1` onwards, Linux releases are **Flatpak-only** (`.flatpak` + `7ZLAF-Studio-Uninstall.sh`; no `.AppImage` release asset). The latest published release (**v0.0.6.1**) shipped both Flatpak and AppImage, so both commands remain below for that release.
 
 Install Flatpak for your distribution, download `7ZLAF-Studio-0.0.6.1-x86_64.flatpak` from the [v0.0.6.1 release page](https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.1), and run:
 
@@ -169,7 +171,7 @@ flatpak install --user ./7ZLAF-Studio-0.0.6.1-x86_64.flatpak
 flatpak run com.github.TenPandaBNM.ZLAFStudio
 ```
 
-Or download the portable AppImage (`chmod +x 7ZLAF-Studio-0.0.6.1-x86_64.AppImage && ./7ZLAF-Studio-0.0.6.1-x86_64.AppImage`, or pass `--appimage-extract-and-run` without FUSE). To remove Flatpak/AppImage installs and desktop associations in one step, run `bash 7ZLAF-Studio-Uninstall.sh` (opens an interactive DOS-style menu in a terminal; add `--purge` to delete settings or `--no-ui` for non-interactive use); see [docs/INSTALLERS.md](docs/INSTALLERS.md).
+For the published **v0.0.6.1** release only, you can also download the legacy portable AppImage (`chmod +x 7ZLAF-Studio-0.0.6.1-x86_64.AppImage && ./7ZLAF-Studio-0.0.6.1-x86_64.AppImage`, or pass `--appimage-extract-and-run` without FUSE). To remove Flatpak installs (and any legacy AppImage installs or desktop associations) in one step, run `bash 7ZLAF-Studio-Uninstall.sh` (opens an interactive DOS-style menu in a terminal; add `--purge` to delete settings or `--no-ui` for non-interactive use); see [docs/INSTALLERS.md](docs/INSTALLERS.md).
 
 ### macOS and other environments
 
@@ -232,7 +234,7 @@ Frozen golden fixtures live under `tests/parity/fixtures/legacy_v0/`.
 ├── android/              # Kotlin + Jetpack Compose Android player (gradle/libs.versions.toml)
 ├── packaging/
 │   ├── windows/          # WiX v5 x64 MSI installer (build_msi.ps1, build_msi.wxs, WINDOWS_BUILD.md)
-│   └── linux/            # Native Wayland/X11 Flatpak & AppImage packaging
+│   └── linux/            # Native Wayland/X11 Flatpak packaging (Flatpak-only from 0.0.7.0-b1; unshipped AppImage script retained)
 ├── scripts/              # build.py, sync_changelog.py, audit_artifacts.py, virustotal_gate.py, compare_flac.py
 ├── tests/
 │   ├── cpp/              # C++23 lib7zlaf CTest verification suite

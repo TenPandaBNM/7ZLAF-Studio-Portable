@@ -12,7 +12,7 @@ Release packaging
 - Windows: publish an MSI installer as the primary download.
 - If providing a second Windows download, build an NSIS .exe installer. Do not substitute a portable ZIP.
 - Do not upload ZIP release assets. Remove the previously uploaded Windows ZIPs, including beta4, as requested by the maintainer.
-- Linux: publish a matching .flatpak for every beta release. An AppImage may be offered in addition to the Flatpak, never instead of it.
+- Linux: publish a matching .flatpak (plus 7ZLAF-Studio-Uninstall.sh) for every beta release. Starting in v0.0.7.0-b1, Linux releases are Flatpak-only — do not build, gate, or upload an AppImage release asset (historical releases <= v0.0.6.2-b5 and v0.0.6.1 retain their historical notes).
 - These packaging requirements apply to beta4 as well as beta5 and future betas.
 - Build historical Flatpaks from that release's original source or verified frozen Linux payload. Never rename a newer build to make it look like an older beta. If an exact historical package cannot be produced, state that explicitly and link to a correctly versioned release instead.
 - Keep app version, About text, change history, installer identity, filenames and release notes consistent. Increment MSI's numeric ProductVersion for new betas so older beta installations can upgrade.

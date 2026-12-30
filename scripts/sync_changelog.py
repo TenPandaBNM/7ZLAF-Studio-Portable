@@ -64,6 +64,7 @@ PREVIEW_HISTORY = (
     ("0.0.7.0-b1", (
         "Slint V6 desktop UI overhaul: delivers 4 cohesive V6 themes, a wordmark-free app-emblem mark, 33 monochrome V6 SVG icons, the Right-Rail 4-theme Visualiser, refreshed Queue and Album library views, and Mini/Fullscreen V6 visual parity.",
         "Fixes & V7 workflow polish (#76-#86): adds Album Tools universal V7 pack and fast container probe, bit-perfect hardware volume handling, V7 chunk streaming and Enhanced CD TOC stability, Windows/Linux audio handback and seek watchdog improvements, V7 Now Playing readout, compression profiles across all encoding surfaces, a unified Settings > Conversion V7 selector, 6-stage V7 pipeline verbosity, and responsive 860x620 Settings layouts at 150%/200% scaling.",
+        "Flatpak-only Linux releases from 0.0.7.0-b1: Linux releases ship the org.freedesktop.Platform//25.08 .flatpak bundle and 7ZLAF-Studio-Uninstall.sh only (no .AppImage release asset; build_linux_appimage.sh remains in-tree as an unshipped script, and historical releases <= 0.0.6.2-b5 retain their original asset notes).",
         "Synchronised 0.0.7.0-b1 desktop identity: desktop application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version identity synchronise to 0.0.7.0-b1 (Windows MSI ProductVersion 0.7.0, Linux AppStream 0.0.7.0~b1, companion Android Player 0.0.0.8-a, versionCode 10, 7ZLAF-Player-V0.0.0.8-a.apk).",
     )),
     ("0.0.6.2-b5", (

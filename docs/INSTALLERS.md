@@ -6,10 +6,10 @@ Starting in `0.0.6.1-beta2-cpp` and finalized in `0.0.6.1` (see [ADR-001](adr/AD
 - `assets/` — Icons (`7zlaf-studio.ico`, `7zlaf-studio-icon.png`, `7zlaf-studio-icon-512.png`), `default-album-art.png`, and `full-changelog.html`
 - `third_party/` — Vendored `lfreist/hwinfo` and license notices (including `Slint-Royalty-Free-2.0.txt`)
 - `packaging/windows/` — WiX v5 x64 MSI pipeline (`build_msi.ps1`, `build_msi.wxs`, `installer_ui.wxs`, `test_msi.ps1`, `WINDOWS_BUILD.md`) and the `uninstall/` plain-text PowerShell cleanup script (`7ZLAF-Studio-Uninstall.ps1`)
-- `packaging/linux/` — Native-Wayland Flatpak & AppImage packaging (`build_linux_flatpak.sh`, `build_linux_appimage.sh`, `linux-flatpak.yaml`) and the `uninstall/` cleanup utility (`7ZLAF-Studio-Uninstall.sh`)
+- `packaging/linux/` — Native-Wayland Flatpak packaging (`build_linux_flatpak.sh`, `linux-flatpak.yaml`; Flatpak-only releases from `0.0.7.0-b1`, with `build_linux_appimage.sh` retained in-tree as unshipped) and the `uninstall/` cleanup utility (`7ZLAF-Studio-Uninstall.sh`)
 - `scripts/build.py` — Unified CMake + Ninja + `hwinfo` (`--ui auto|slint|qt|win32`) builder and CTest runner
 
-Since `0.0.6.1-beta5`, Windows MSI, Linux Flatpak, and Linux AppImage installers package **only** the Slint Studio interface (Royalty-Free Desktop 2.0; no Qt DLLs in the Slint MSI). The legacy Tk/X11 UI, the separate `Qt Preview` shortcut, and Ultimate++ are retired. On Linux, `Add audio files`, `Add folder` and every `Browse...` button use `zenity`, `kdialog`, `yad` or `qarma`; install one of them (most desktops ship one) or type paths into the fields.
+Since `0.0.6.1-beta5`, Windows MSI and Linux Flatpak (plus historical Linux AppImage releases through `0.0.6.2-b5`) package **only** the Slint Studio interface (Royalty-Free Desktop 2.0; no Qt DLLs in the Slint MSI). From `0.0.7.0-b1` onwards, Linux releases are **Flatpak-only** (no `.AppImage` release asset). The legacy Tk/X11 UI, the separate `Qt Preview` shortcut, and Ultimate++ are retired. On Linux, `Add audio files`, `Add folder` and every `Browse...` button use `zenity`, `kdialog`, `yad` or `qarma`; install one of them (most desktops ship one) or type paths into the fields.
 
 ---
 
@@ -67,7 +67,7 @@ Details are in [WINDOWS_BUILD.md](../packaging/windows/WINDOWS_BUILD.md#cleanup-
 
 ---
 
-## Linux Build, Flatpak & AppImage (`0.0.7.0-b1`)
+## Linux Build & Flatpak (`0.0.7.0-b1`)
 
 To compile the native C11/C++23 + Slint Linux binaries (`build/7zlaf-studio` and `build/7zlaf-cli`) on x86_64 Linux:
 1. Install CMake >= 3.22, Ninja, GCC 14/15 or Clang 18+, Rust (`rustup`) or an installed Slint CMake package, Slint/X11 deps (`libfontconfig1-dev`, `libfreetype-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev`, `libxcb-*-dev`, `libx11-dev`), ALSA headers (`libasound2-dev`), and `libcurl` (`libcurl4-openssl-dev`).
@@ -78,13 +78,13 @@ To compile the native C11/C++23 + Slint Linux binaries (`build/7zlaf-studio` and
 
 Slint Studio builds target Wayland/X11 via the Slint/winit stack. On a **fresh Linux install** (when `settings.json` has no prior keys and `setup/initial_setup_completed` is unset), first-run setup still configures the default rip/conversion output folder, color theme, V6 encoder mode, CD auto-load and online HTTPS TOC lookup, and optional user `~/.local/share` `.desktop` + `.7ZLAF` MIME integration. Existing installations with saved `QSettings` or `settings.json` keys migrate without overwriting preferences.
 
-The `packaging/linux/build_linux_flatpak.sh` (targeting `org.freedesktop.Platform` `25.08` with the Rust SDK extension, Rust >= 1.95 for Slint; release builds use pre-staged `xz` `v5.8.5` and Slint `release/1`) and `packaging/linux/build_linux_appimage.sh` scripts package the native C11/C++23 `build/7zlaf-studio` and `build/7zlaf-cli` binaries along with the project `LICENSE.txt` (MIT), `NOTICE.txt` caveats, and third-party licence notices (`Slint-Royalty-Free-2.0.txt`, `SVGRepo-Orchid-MIT.txt`, `liblzma-COPYING.0BSD.txt`, `lfreist-hwinfo-MIT.txt`, `PCI-IDS-LICENSE.txt`, and `pci.ids-source.txt`) into `packaging/linux/dist/7ZLAF-Studio-0.0.7.0-b1-x86_64.flatpak` and `packaging/linux/dist/7ZLAF-Studio-0.0.7.0-b1-x86_64.AppImage`. Retired `legacy/linux_portable/` and `legacy/archives/` binary trees have been removed from the branch; see [docs/licensing/LICENSE_REVIEW.md](licensing/LICENSE_REVIEW.md).
+From `0.0.7.0-b1` onwards, Linux releases are **Flatpak-only**: each release publishes `packaging/linux/dist/7ZLAF-Studio-0.0.7.0-b1-x86_64.flatpak` and `7ZLAF-Studio-Uninstall.sh` (no `.AppImage` release asset). The `packaging/linux/build_linux_flatpak.sh` script (targeting `org.freedesktop.Platform` `25.08` with the Rust SDK extension, Rust >= 1.95 for Slint; release builds use pre-staged `xz` `v5.8.5` and Slint `release/1`) packages the native C11/C++23 `build/7zlaf-studio` and `build/7zlaf-cli` binaries along with the project `LICENSE.txt` (MIT), `NOTICE.txt` caveats, and third-party licence notices (`Slint-Royalty-Free-2.0.txt`, `SVGRepo-Orchid-MIT.txt`, `liblzma-COPYING.0BSD.txt`, `lfreist-hwinfo-MIT.txt`, `PCI-IDS-LICENSE.txt`, and `pci.ids-source.txt`) into `packaging/linux/dist/7ZLAF-Studio-0.0.7.0-b1-x86_64.flatpak`. `packaging/linux/build_linux_appimage.sh` remains in-tree as an unshipped script. Retired `legacy/linux_portable/` and `legacy/archives/` binary trees have been removed from the branch; see [docs/licensing/LICENSE_REVIEW.md](licensing/LICENSE_REVIEW.md).
 
 ### Uninstalling or clearing leftovers (`7ZLAF-Studio-Uninstall.sh`)
 
 `7ZLAF-Studio-Uninstall.sh` is the Linux counterpart of `7ZLAF-Studio-Uninstall.ps1`. It removes 7ZLAF Studio from your account whether it came from the Flatpak, an AppImage, or both, and clears the menu entries and file associations that outlive a deleted AppImage.
 
-- Every Linux build ships it twice: as a release asset next to the AppImage and Flatpak (`7ZLAF-Studio-Uninstall.sh`), and inside the AppImage (`./7ZLAF-Studio-*.AppImage --uninstall [options]`). The Flatpak sandbox cannot uninstall itself, so Flatpak users run the release asset.
+- From `0.0.7.0-b1` onwards, Linux releases ship it as a standalone release asset next to the Flatpak (`7ZLAF-Studio-Uninstall.sh`). The Flatpak sandbox cannot uninstall itself, so Flatpak users run the release asset. Legacy AppImage cleanup (`--remove-appimages` / `--purge`) is retained for earlier installs (`<= 0.0.6.2-b5` and `v0.0.6.1`, where the script was also bundled inside the AppImage as `--uninstall`).
 - Run it as your normal user: `bash 7ZLAF-Studio-Uninstall.sh`. In a terminal (without `--yes`, `--dry-run`, or `--no-ui`), it automatically opens a built-in DOS-style keyboard menu rendered in pure Bash + ANSI (matching `7zlaf-cli shell` and `7ZLAF-Studio-Uninstall.ps1`: blue panels, double-line borders, yellow headings, cyan selection bar, grey status bar, with ASCII fallback and colour disabled when `NO_COLOR` is set or `TERM=dumb`) showing what was found with single-key shortcuts (`1`–`3` to toggle AppImages, saved settings, or dry-run test mode, `A` for all, `R` to reset, `L` to preview the exact file list, `U`/Enter to uninstall, `F1`/`?` help, `Q`/Esc/`F10` to cancel). Use `--ui`/`--tui` to force the menu, `--no-ui`/`--cli` (or `--yes` / `--dry-run`) for plain CLI/scripted use, `--remove-appimages` and/or `--remove-settings` to also delete those, and `--purge` for both.
 - Log: `${TMPDIR:-/tmp}/7zlaf-uninstall.log`. Exit code `0` = clean, `1` = failure, `2` = bad arguments or no terminal to confirm on (use `--yes`).
 

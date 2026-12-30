@@ -189,9 +189,9 @@ def _clean_verdict(suspicious: int = 0) -> tuple[dict, dict]:
 def _create_core_dist(dist_dir: Path, contents: dict[str, bytes] | None = None) -> dict[str, tuple[Path, str]]:
     dist_dir.mkdir(parents=True, exist_ok=True)
     defaults = {
-        "7ZLAF-Studio-0.0.6.1-x64.msi": b"msi-payload-0061",
+        "7ZLAF-Studio-0.0.7.0-b1-x64.msi": b"msi-payload-0070b1",
         "7ZLAF-Studio-Uninstall.ps1": b"# uninstall ps1 payload\n",
-        "7ZLAF-Studio-0.0.6.1-x86_64.AppImage": b"appimage-payload",
+        "7ZLAF-Studio-0.0.7.0-b1-x86_64.flatpak": b"flatpak-payload",
         "7ZLAF-Studio-Uninstall.sh": b"#!/bin/sh\necho uninstall\n",
     }
     if contents:
@@ -330,7 +330,7 @@ class VirusTotalGateTests(unittest.TestCase):
             assets = _create_core_dist(
                 dist,
                 {
-                    "7ZLAF-Studio-0.0.6.1-x64.msi": boundary_bytes,
+                    "7ZLAF-Studio-0.0.7.0-b1-x64.msi": boundary_bytes,
                 },
             )
             sha_to_name = {sha: name for name, (_p, sha) in assets.items()}
@@ -342,7 +342,7 @@ class VirusTotalGateTests(unittest.TestCase):
                 if rec.method == "GET" and rec.url.startswith("https://www.virustotal.com/api/v3/files/"):
                     self.assertEqual(rec.timeout, 60)
                     sha = rec.url.rsplit("/", 1)[-1]
-                    if sha_to_name[sha] == "7ZLAF-Studio-0.0.6.1-x64.msi":
+                    if sha_to_name[sha] == "7ZLAF-Studio-0.0.7.0-b1-x64.msi":
                         raise make_http_error(rec.url, 404, {"error": {"code": "NotFoundError", "message": "not found"}})
                     return FakeResponse(
                         200,
@@ -351,7 +351,7 @@ class VirusTotalGateTests(unittest.TestCase):
                 if rec.method == "POST" and rec.url == "https://www.virustotal.com/api/v3/files":
                     self.assertEqual(rec.timeout, 300)
                     filename, data = _extract_multipart_file(rec)
-                    self.assertEqual(filename, "7ZLAF-Studio-0.0.6.1-x64.msi")
+                    self.assertEqual(filename, "7ZLAF-Studio-0.0.7.0-b1-x64.msi")
                     self.assertEqual(len(data), MIB_32)
                     return FakeResponse(200, {"data": {"id": "msi-analysis:001="}})
                 if rec.method == "GET" and rec.url.startswith("https://www.virustotal.com/api/v3/analyses/"):
@@ -387,11 +387,10 @@ class VirusTotalGateTests(unittest.TestCase):
             assets = _create_core_dist(
                 dist,
                 {
-                    "7ZLAF-Studio-0.0.6.1-x64.msi": b"small-msi",
+                    "7ZLAF-Studio-0.0.7.0-b1-x64.msi": b"small-msi",
                     "7ZLAF-Studio-Uninstall.ps1": b"small-uninst",
-                    "7ZLAF-Studio-0.0.6.1-x86_64.AppImage": b"small-appimage",
+                    "7ZLAF-Studio-0.0.7.0-b1-x86_64.flatpak": big_bytes,
                     "7ZLAF-Studio-Uninstall.sh": b"small-sh",
-                    "7ZLAF-Studio-0.0.6.1-x86_64.flatpak": big_bytes,
                 },
             )
             sha_to_name = {sha: name for name, (_p, sha) in assets.items()}
@@ -407,7 +406,7 @@ class VirusTotalGateTests(unittest.TestCase):
                 if rec.method == "GET" and rec.url.startswith("https://www.virustotal.com/api/v3/files/"):
                     sha = rec.url.rsplit("/", 1)[-1]
                     name = sha_to_name[sha]
-                    if name in ("7ZLAF-Studio-0.0.6.1-x64.msi", "7ZLAF-Studio-0.0.6.1-x86_64.flatpak"):
+                    if name in ("7ZLAF-Studio-0.0.7.0-b1-x64.msi", "7ZLAF-Studio-0.0.7.0-b1-x86_64.flatpak"):
                         raise make_http_error(rec.url, 404, {"error": {"code": "NotFoundError"}})
                     return FakeResponse(
                         200,
@@ -416,12 +415,12 @@ class VirusTotalGateTests(unittest.TestCase):
                 if rec.method == "POST" and rec.url == "https://www.virustotal.com/api/v3/files":
                     self.assertEqual(rec.timeout, 300)
                     filename, _data = _extract_multipart_file(rec)
-                    self.assertEqual(filename, "7ZLAF-Studio-0.0.6.1-x64.msi")
+                    self.assertEqual(filename, "7ZLAF-Studio-0.0.7.0-b1-x64.msi")
                     return FakeResponse(200, {"data": {"id": "id-small"}})
                 if rec.method == "POST" and rec.url == upload_url:
                     self.assertEqual(rec.timeout, 300)
                     filename, data = _extract_multipart_file(rec)
-                    self.assertEqual(filename, "7ZLAF-Studio-0.0.6.1-x86_64.flatpak")
+                    self.assertEqual(filename, "7ZLAF-Studio-0.0.7.0-b1-x86_64.flatpak")
                     self.assertEqual(len(data), MIB_32 + 1)
                     return FakeResponse(200, {"data": {"id": "id-large"}})
                 if rec.method == "GET" and rec.url.startswith("https://www.virustotal.com/api/v3/analyses/"):
@@ -637,7 +636,7 @@ class VirusTotalGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp) / "dist"
             assets = _create_core_dist(dist)
-            msi_sha = assets["7ZLAF-Studio-0.0.6.1-x64.msi"][1]
+            msi_sha = assets["7ZLAF-Studio-0.0.7.0-b1-x64.msi"][1]
 
             # (a) Strict pass/fail combinations on Microsoft verdict and malicious count.
             cases = [
@@ -718,9 +717,9 @@ class VirusTotalGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp) / "dist"
             assets = _create_core_dist(dist)
-            msi_sha = assets["7ZLAF-Studio-0.0.6.1-x64.msi"][1]
+            msi_sha = assets["7ZLAF-Studio-0.0.7.0-b1-x64.msi"][1]
             ps1_sha = assets["7ZLAF-Studio-Uninstall.ps1"][1]
-            appimage_sha = assets["7ZLAF-Studio-0.0.6.1-x86_64.AppImage"][1]
+            flatpak_sha = assets["7ZLAF-Studio-0.0.7.0-b1-x86_64.flatpak"][1]
             summary = Path(tmp) / "GITHUB_STEP_SUMMARY.md"
             summary.write_text("# Prior Step\n\nExisting output.\n\n", encoding="utf-8")
             summary_out = Path(tmp) / "nested" / "artifacts" / "virustotal-summary.md"
@@ -753,7 +752,7 @@ class VirusTotalGateTests(unittest.TestCase):
                             }
                         },
                     )
-                if sha == appimage_sha:
+                if sha == flatpak_sha:
                     # Partial stats with only malicious=0 -> stats_sum=0, fallback to len(results)=2 -> 0/2
                     return FakeResponse(
                         200,
@@ -843,15 +842,14 @@ class VirusTotalGateTests(unittest.TestCase):
             )
 
         with tempfile.TemporaryDirectory() as tmp:
-            # (a) 4 core + 2 optional + SHA256SUMS-*.txt ignored -> scans 6 assets.
+            # (a) 4 core + 1 optional APK + SHA256SUMS-*.txt ignored -> scans 5 assets.
             dist_all = Path(tmp) / "dist-all"
             _create_core_dist(
                 dist_all,
                 {
-                    "7ZLAF-Studio-0.0.6.1-x86_64.flatpak": b"flatpak-payload",
                     "7ZLAF-Player-V0.0.0.5-a.apk": b"apk-payload",
-                    "SHA256SUMS-windows.txt": b"deadbeef  7ZLAF-Studio-0.0.6.1-x64.msi\n",
-                    "SHA256SUMS-linux.txt": b"deadbeef  7ZLAF-Studio-0.0.6.1-x86_64.AppImage\n",
+                    "SHA256SUMS-windows.txt": b"deadbeef  7ZLAF-Studio-0.0.7.0-b1-x64.msi\n",
+                    "SHA256SUMS-linux.txt": b"deadbeef  7ZLAF-Studio-0.0.7.0-b1-x86_64.flatpak\n",
                 },
             )
             clock = FakeClock()
@@ -864,7 +862,7 @@ class VirusTotalGateTests(unittest.TestCase):
                 clock=clock,
             )
             self.assertEqual(rc, 0, f"stdout={out}\nstderr={err}")
-            self.assertEqual(len(transport.requests), 6)
+            self.assertEqual(len(transport.requests), 5)
             summary_text = summary.read_text(encoding="utf-8")
             self.assertNotIn("SHA256SUMS", summary_text)
             self.assertIn("flatpak", summary_text)
@@ -872,9 +870,9 @@ class VirusTotalGateTests(unittest.TestCase):
 
             # (b) Missing any single core asset -> fails closed with 0 HTTP calls.
             core_names = [
-                "7ZLAF-Studio-0.0.6.1-x64.msi",
+                "7ZLAF-Studio-0.0.7.0-b1-x64.msi",
                 "7ZLAF-Studio-Uninstall.ps1",
-                "7ZLAF-Studio-0.0.6.1-x86_64.AppImage",
+                "7ZLAF-Studio-0.0.7.0-b1-x86_64.flatpak",
                 "7ZLAF-Studio-Uninstall.sh",
             ]
             for missing_name in core_names:
@@ -895,19 +893,15 @@ class VirusTotalGateTests(unittest.TestCase):
 
             # (c) Duplicate matches for required OR optional asset globs -> fails closed with 0 HTTP calls.
             dup_cases = [
-                ("dup_msi", "7ZLAF-Studio-0.0.6.2-x64.msi"),
-                ("dup_appimage", "7ZLAF-Studio-0.0.6.2-x86_64.AppImage"),
-                ("dup_flatpak", "7ZLAF-Studio-0.0.6.1-x86_64.flatpak"),
+                ("dup_msi", "7ZLAF-Studio-0.0.7.0-b2-x64.msi"),
+                ("dup_flatpak", "7ZLAF-Studio-0.0.7.0-b2-x86_64.flatpak"),
                 ("dup_apk", "7ZLAF-Player-V0.0.0.5-a.apk"),
             ]
             for label, extra_name in dup_cases:
                 with self.subTest(dup=label):
                     dist_dup = Path(tmp) / f"dist-{label}"
                     _create_core_dist(dist_dup)
-                    if label == "dup_flatpak":
-                        (dist_dup / "7ZLAF-Studio-0.0.6.0-x86_64.flatpak").write_bytes(b"fp1")
-                        (dist_dup / extra_name).write_bytes(b"fp2")
-                    elif label == "dup_apk":
+                    if label == "dup_apk":
                         (dist_dup / "7ZLAF-Player-V0.0.0.4-a.apk").write_bytes(b"apk1")
                         (dist_dup / extra_name).write_bytes(b"apk2")
                     else:
@@ -922,6 +916,24 @@ class VirusTotalGateTests(unittest.TestCase):
                     )
                     self.assertEqual(rc_d, 1)
                     self.assertEqual(t.requests, [])
+
+            # (d) Stray forbidden *.AppImage asset -> fails closed with 0 HTTP calls.
+            dist_forbidden = Path(tmp) / "dist-forbidden-appimage"
+            _create_core_dist(
+                dist_forbidden,
+                {"7ZLAF-Studio-0.0.7.0-b1-x86_64.AppImage": b"stray-appimage"},
+            )
+            c_f = FakeClock()
+            t_f = FakeVirusTotalTransport(clock=c_f, handler=ok_handler)
+            rc_f, _o_f, err_f = _run_gate(
+                ["--dist-dir", str(dist_forbidden)],
+                env={"VT_API_KEY": FAKE_API_KEY},
+                transport=t_f,
+                clock=c_f,
+            )
+            self.assertEqual(rc_f, 1)
+            self.assertIn("*.AppImage", err_f)
+            self.assertEqual(t_f.requests, [])
 
     def test_10_release_packages_workflow_invariants_and_codeql_hygiene(self):
         workflow_path = REPO_ROOT / ".github" / "workflows" / "release-packages.yml"
@@ -1028,12 +1040,24 @@ class VirusTotalGateTests(unittest.TestCase):
         linux_job = _extract_job_section(jobs_block, "linux-packages")
         self.assertIn("fetch-depth: 0", linux_job)
         self.assertIn("SOURCE_DATE_EPOCH", linux_job)
-        self.assertIn("SHA_FIRST", linux_job)
-        self.assertIn("SHA_SECOND", linux_job)
+        self.assertIn("build_linux_flatpak.sh", linux_job)
+        self.assertNotIn("continue-on-error: true", linux_job)
+        self.assertNotIn("appimagetool", linux_job)
+        self.assertNotIn("build_linux_appimage.sh", linux_job)
+        self.assertNotIn("SHA_FIRST", linux_job)
+        self.assertNotIn("SHA_SECOND", linux_job)
+        self.assertIn("compgen -G '*.AppImage'", linux_job)
+        linux_upload = linux_job[linux_job.index("Upload Linux packages as workflow artifacts"):]
+        self.assertIn("packaging/linux/dist/*.flatpak", linux_upload)
+        self.assertNotIn("*.AppImage", linux_upload)
 
         pub_job = _extract_job_section(jobs_block, "publish-release")
         self.assertIn("7ZLAF-Studio-Uninstall.ps1", pub_job)
         self.assertNotIn("7ZLAF-Studio-Uninstall.exe", pub_job)
+        self.assertIn("FLATPAK_FILE=\"$(first_match '*.flatpak')\"", pub_job)
+        self.assertIn("test -n \"$FLATPAK_FILE\"", pub_job)
+        self.assertIn("APPIMAGE_FILE=\"$(first_match '*.AppImage')\"", pub_job)
+        self.assertIn("Unexpected AppImage artifact found", pub_job)
         self.assertRegex(pub_job, r"needs:\s*\[.*virustotal-scan.*\]")
         self.assertIn("needs.virustotal-scan.result == 'success'", pub_job)
         self.assertIn("github.ref_type == 'tag' || inputs.release_tag != ''", pub_job)
@@ -1128,7 +1152,7 @@ class VirusTotalGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp) / "dist"
             assets = _create_core_dist(dist)
-            appimage_sha = assets["7ZLAF-Studio-0.0.6.1-x86_64.AppImage"][1]
+            flatpak_sha = assets["7ZLAF-Studio-0.0.7.0-b1-x86_64.flatpak"][1]
             summary = Path(tmp) / "GITHUB_STEP_SUMMARY.md"
             summary_out = Path(tmp) / "vt-summary.md"
 
@@ -1136,7 +1160,7 @@ class VirusTotalGateTests(unittest.TestCase):
                 if rec.method == "POST":
                     self.fail("Must evaluate existing HTTP 200 VT report without re-uploading")
                 sha = rec.url.rsplit("/", 1)[-1]
-                if sha == appimage_sha:
+                if sha == flatpak_sha:
                     return FakeResponse(
                         200,
                         {
@@ -1184,8 +1208,8 @@ class VirusTotalGateTests(unittest.TestCase):
             summary_text = summary.read_text(encoding="utf-8")
             summary_out_text = summary_out.read_text(encoding="utf-8")
             for text in (out, err, summary_text, summary_out_text):
-                self.assertIn(appimage_sha, text)
-                self.assertIn(f"https://www.virustotal.com/gui/file/{appimage_sha}", text)
+                self.assertIn(flatpak_sha, text)
+                self.assertIn(f"https://www.virustotal.com/gui/file/{flatpak_sha}", text)
                 self.assertIn("Microsoft", text)
                 self.assertIn("malicious", text)
                 self.assertIn("Trojan:Linux/DemoHeuristic!MTB", text)

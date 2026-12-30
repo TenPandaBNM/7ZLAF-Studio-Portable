@@ -3,7 +3,7 @@
 Fail-closed behavior:
 - Requires ``VT_API_KEY`` in the environment (never accepts an API key on the CLI).
 - Never logs, prints, or embeds ``VT_API_KEY`` or HTTP headers in output or errors.
-- Discovers required desktop assets (and optional Flatpak/APK when present).
+- Discovers required desktop assets (and optional APK when present); fails closed on forbidden assets.
 - Paces every VirusTotal API v3 request by ``>= 16.0s`` to respect public-tier limits.
 - Phase 1: looks up each asset's SHA-256 first; uploads unseen/incomplete files
   (direct POST ``<= 32 MiB`` or SSRF-validated ``upload_url`` ``> 32 MiB``).
@@ -54,13 +54,16 @@ TRANSIENT_HTTP_STATUSES = frozenset({500, 502, 503, 504})
 REQUIRED_ASSET_PATTERNS: tuple[str, ...] = (
     "7ZLAF-Studio-*-x64.msi",
     "7ZLAF-Studio-Uninstall.ps1",
-    "*.AppImage",
+    "*.flatpak",
     "7ZLAF-Studio-Uninstall.sh",
 )
 
 OPTIONAL_ASSET_PATTERNS: tuple[str, ...] = (
-    "*.flatpak",
     "7ZLAF-Player-V*.apk",
+)
+
+FORBIDDEN_ASSET_PATTERNS: tuple[str, ...] = (
+    "*.AppImage",
 )
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -186,6 +189,14 @@ def discover_assets(dist_dir: Path) -> list[Path]:
             if p.is_file() and not (p.name.startswith("SHA256SUMS-") and p.name.endswith(".txt"))
         ]
         return matches
+
+    for pattern in FORBIDDEN_ASSET_PATTERNS:
+        matches = _find_matches(pattern)
+        if matches:
+            names = ", ".join(p.name for p in matches)
+            raise VirusTotalGateError(
+                f"Forbidden asset pattern {pattern!r} matched {len(matches)} file(s) in {dist_dir}: {names}"
+            )
 
     for pattern in REQUIRED_ASSET_PATTERNS:
         matches = _find_matches(pattern)
