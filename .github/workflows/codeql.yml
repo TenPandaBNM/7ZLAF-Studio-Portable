@@ -102,6 +102,7 @@ jobs:
         env:
           CC: gcc-14
           CXX: g++-14
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
         run: python3 scripts/build.py --ui slint
 
       # Retry once: CodeQL java-kotlin intermittently fails while resolving AGP

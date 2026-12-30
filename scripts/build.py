@@ -349,7 +349,8 @@ def main() -> None:
         cfg_cmd.extend(["-G", "Ninja"])
 
     subprocess.run(cfg_cmd, env=env, check=True)
-    subprocess.run([cmake, "--build", str(build_dir), "--config", "Release", "--parallel", "8"], env=env, check=True)
+    build_jobs = env.get("CMAKE_BUILD_PARALLEL_LEVEL", "8").strip() or "8"
+    subprocess.run([cmake, "--build", str(build_dir), "--config", "Release", "--parallel", build_jobs], env=env, check=True)
 
     effective_ui = args.ui
     if effective_ui == "auto":

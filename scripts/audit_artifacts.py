@@ -899,7 +899,7 @@ def scan_linux_stage(stage_dir: Path | None = None, root_dir: Path | None = None
             status = "needs-review"
         elif is_lic and any(h in ("nonfree_flag", "fdk_aac_flag", "build_copyleft_flag") for h in hits):
             status = "needs-review"
-        elif low in ("7zlaf-studio", "7zlaf-cli") or low.startswith("lib7zlaf_core.so"):
+        elif low in ("7zlaf-studio", "7zlaf-cli", "apprun") or low.startswith("lib7zlaf_core.so"):
             if low == "7zlaf-studio" and has_slint_lic and not has_qt_libs and not any(d.lower().startswith("libqt6") for d in deps):
                 status = "verified-first-party-mit-slint-rf"
                 evidence.append(
