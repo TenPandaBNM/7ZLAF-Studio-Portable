@@ -2474,8 +2474,8 @@ void test_legacy_and_v7_fixtures_probe_and_decode() {
 
 int main() {
     std::printf("=== Running native lib7zlaf C++23 verification suite (%s) ===\n", zlaf_version_string());
-    if (std::strcmp(zlaf_version_string(), "0.0.7.0-b1") != 0) {
-        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.7.0-b1, got %s\n", zlaf_version_string());
+    if (std::strcmp(zlaf_version_string(), "0.0.7.0-b2") != 0) {
+        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.7.0-b2, got %s\n", zlaf_version_string());
         return 1;
     }
     if (std::strstr(zlaf_license_notice(), "AceHercules1196") == nullptr) {

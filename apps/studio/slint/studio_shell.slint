@@ -2654,7 +2654,7 @@ export component StudioShell inherits Window {
     background: Theme.glass-chrome ? transparent : Theme.window-bg;
     default-font-size: 13px * Theme.ui-scale;
 
-    in-out property <string> version-label: "0.0.7.0-b1";
+    in-out property <string> version-label: "0.0.7.0-b2";
     out property <string> appearance-blur-info-text: "Show current track artwork in soft focus behind workspace pages and full-screen view while keeping dynamic colour theming.";
     out property <string> sys-info-header-text: "Local hardware & audio inventory";
     out property <string> settings-info-active-key: SettingsInfo.key;
@@ -3691,7 +3691,7 @@ export component StudioShell inherits Window {
                             if root.queue-rows.length > 0 {
                                 root.request-save-playlist();
                             } else {
-                                root.status-text = "New playlist requires queued tracks (library database is concept-only in v0.0.7.0-b1).";
+                                root.status-text = "New playlist requires queued tracks (library database is concept-only in v0.0.7.0-b2).";
                             }
                         }
                     }
@@ -6872,7 +6872,7 @@ export component StudioShell inherits Window {
                     if root.queue-rows.length > 0 {
                         root.request-save-playlist();
                     } else {
-                        root.status-text = "New playlist requires queued tracks (library database is concept-only in v0.0.7.0-b1).";
+                        root.status-text = "New playlist requires queued tracks (library database is concept-only in v0.0.7.0-b2).";
                     }
                 }
             }

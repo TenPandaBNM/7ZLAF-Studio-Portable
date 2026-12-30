@@ -5518,7 +5518,7 @@ void drain_encoder_log_to_ui_basic(
 
 int self_test_b2(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &tmp_root) {
     auto fail = [](const char *msg) {
-        std::fprintf(stderr, "SELF-TEST FAILED (0.0.7.0-b1): %s\n", msg);
+        std::fprintf(stderr, "SELF-TEST FAILED (0.0.7.0-b2): %s\n", msg);
         return 1;
     };
     struct QueuedUiDispatcher final : zlaf::studio::UiDispatcher {
@@ -5635,7 +5635,7 @@ int self_test_b2(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &t
     const std::string v5_metrics = ss(ui.get_now_playing_metrics());
     if (v5_codec.empty() || v5_codec.find("7ZLAF") == std::string::npos ||
         v5_metrics.empty() || v5_metrics.find("Audio:") == std::string::npos) {
-        std::fprintf(stderr, "SELF-TEST FAILED (0.0.7.0-b1): v5 codec='%s' metrics='%s'\n",
+        std::fprintf(stderr, "SELF-TEST FAILED (0.0.7.0-b2): v5 codec='%s' metrics='%s'\n",
                      v5_codec.c_str(), v5_metrics.c_str());
         p.shutdown();
         return 1;
@@ -5654,7 +5654,7 @@ int self_test_b2(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &t
         v6_codec_1.find("Album ") == std::string::npos ||
         v6_metrics_1.find("Audio:") == std::string::npos ||
         v6_codec_1 == v5_codec) {
-        std::fprintf(stderr, "SELF-TEST FAILED (0.0.7.0-b1): v6 t1 codec='%s' metrics='%s'\n",
+        std::fprintf(stderr, "SELF-TEST FAILED (0.0.7.0-b2): v6 t1 codec='%s' metrics='%s'\n",
                      v6_codec_1.c_str(), v6_metrics_1.c_str());
         p.shutdown();
         return 1;
@@ -5668,7 +5668,7 @@ int self_test_b2(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &t
     push_now_playing(ui, p, np_art);
     const std::string v6_codec_2 = ss(ui.get_now_playing_codec());
     if (v6_codec_2 == v6_codec_1 || v6_codec_2.find("Album 2/") == std::string::npos) {
-        std::fprintf(stderr, "SELF-TEST FAILED (0.0.7.0-b1): v6 t2 did not update codec='%s' (was '%s')\n",
+        std::fprintf(stderr, "SELF-TEST FAILED (0.0.7.0-b2): v6 t2 did not update codec='%s' (was '%s')\n",
                      v6_codec_2.c_str(), v6_codec_1.c_str());
         p.shutdown();
         return 1;
@@ -5706,7 +5706,7 @@ int self_test_b2(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &t
         p.encoder_log().push_event(&ev);
         drain_encoder_log_to_ui_basic(ui, p, pipe_state);
         if (pipe_state.active_stage != step.expect_stage) {
-            std::fprintf(stderr, "SELF-TEST FAILED (0.0.7.0-b1): expected stage %d got %d for '%s'\n",
+            std::fprintf(stderr, "SELF-TEST FAILED (0.0.7.0-b2): expected stage %d got %d for '%s'\n",
                          step.expect_stage, pipe_state.active_stage, step.msg);
             return 1;
         }
@@ -5742,19 +5742,20 @@ int self_test_b2(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &t
 
 int self_test_b5(zlaf::slint_ui::StudioShell &ui, const std::filesystem::path &tmp_root) {
     auto fail = [](const char *msg) {
-        std::fprintf(stderr, "SELF-TEST FAILED (0.0.7.0-b1): %s\n", msg);
+        std::fprintf(stderr, "SELF-TEST FAILED (0.0.7.0-b2): %s\n", msg);
         return 1;
     };
 
     // 1. Version identity & #70 single-'&' verification
-    if (std::string_view(zlaf::studio::kStudioVersion) != "0.0.7.0-b1" ||
-        ss(ui.get_version_label()) != "0.0.7.0-b1") {
-        return fail("Studio version identity mismatch (expected 0.0.7.0-b1)");
+    if (std::string_view(zlaf::studio::kStudioVersion) != "0.0.7.0-b2" ||
+        ss(ui.get_version_label()) != "0.0.7.0-b2") {
+        return fail("Studio version identity mismatch (expected 0.0.7.0-b2)");
     }
     const std::string_view changes(zlaf::studio::kStudioPreviewChanges);
-    if (!changes.starts_with("0.0.7.0-b1:") ||
+    if (!changes.starts_with("0.0.7.0-b2:") ||
+        changes.find("0.0.7.0-b1:") == std::string_view::npos ||
         changes.find("0.0.6.2-b5:") == std::string_view::npos) {
-        return fail("kStudioPreviewChanges must start with 0.0.7.0-b1: and retain 0.0.6.2-b5:");
+        return fail("kStudioPreviewChanges must start with 0.0.7.0-b2: and retain 0.0.7.0-b1: and 0.0.6.2-b5:");
     }
     if (changes.find("Windows SPTD & Linux SG_IO") == std::string_view::npos ||
         changes.find("Windows SPTD && Linux SG_IO") != std::string_view::npos) {
@@ -11937,7 +11938,7 @@ int run_interactive(int argc, char **argv) {
         );
         ui->set_status_text(slint::SharedString(
             enabled
-                ? "Showing concept-only sample albums (library database is concept-only in v0.0.7.0-b1)."
+                ? "Showing concept-only sample albums (library database is concept-only in v0.0.7.0-b2)."
                 : "Concept preview hidden — showing your queued library only."
         ));
     });

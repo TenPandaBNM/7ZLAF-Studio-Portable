@@ -61,6 +61,12 @@ def commit_dates_equivalent(left, right):
 
 
 PREVIEW_HISTORY = (
+    ("0.0.7.0-b2", (
+        "Headphone lockup & UI-thread stall fixes (P0): moves WASAPI endpoint resolution and format negotiation off the UI/STA thread onto the MTA worker with a bounded 4 s timeout, guards uninitialised IAudioClient Stop()/Reset(), adds Shared-mode dur=0 retry and thread_local staging buffer, offloads device handback asynchronously, and moves hardware-volume probes, About loading, and startup system-info detection off the UI thread.",
+        "Native AIFF/AIFC, Ogg Vorbis & Ogg Opus decoding, EOF fix & M4A speed (P1): adds first-party MIT aiff_reader, vendored MIT/Unlicense stb_vorbis.c v1.25 (Unicode paths), and BSD-3-Clause xiph/opus v1.5.2 (zero GPL/LGPL/FFmpeg); fixes the Windows WASAPI dev_q EOF auto-advance stall and legacy/V7 0:00/0:00 hang; clears stale Now Playing state on playback errors; adds MP3/AIFF duration probing and streaming tag/M4A fast-probe optimizations.",
+        "Library views overhaul & live search (P2): implements distinct Music (grouped track list with left cover art), Album (crisp 5-col grid, box-downsampled thumbnails, wordmark-free app-emblem, single normalised Unknown Album), Artist (grid to albums drill-down), Genre (grid to albums drill-down), and Playlist pages with live search filtering.",
+        "Synchronised 0.0.7.0-b2 desktop identity: desktop application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version identity synchronise to 0.0.7.0-b2 (Windows MSI ProductVersion 0.7.1, Linux AppStream 0.0.7.0~b2, Flatpak-only Linux releases, companion Android Player 0.0.0.8-a, versionCode 10, 7ZLAF-Player-V0.0.0.8-a.apk).",
+    )),
     ("0.0.7.0-b1", (
         "Slint V6 desktop UI overhaul: delivers 4 cohesive V6 themes, a wordmark-free app-emblem mark, 33 monochrome V6 SVG icons, the Right-Rail 4-theme Visualiser, refreshed Queue and Album library views, and Mini/Fullscreen V6 visual parity.",
         "Fixes & V7 workflow polish (#76-#86): adds Album Tools universal V7 pack and fast container probe, bit-perfect hardware volume handling, V7 chunk streaming and Enhanced CD TOC stability, Windows/Linux audio handback and seek watchdog improvements, V7 Now Playing readout, compression profiles across all encoding surfaces, a unified Settings > Conversion V7 selector, 6-stage V7 pipeline verbosity, and responsive 860x620 Settings layouts at 150%/200% scaling.",
