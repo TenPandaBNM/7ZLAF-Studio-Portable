@@ -43,6 +43,7 @@ enum {
 #define ZLAF_BACKEND_V6_HIGH          "v6_high"
 #define ZLAF_BACKEND_V6_EXPERIMENTAL  "v6_experimental"
 #define ZLAF_BACKEND_CLASSIC          "classic"
+#define ZLAF_BACKEND_V7_CHUNKED       "v7_chunked"
 
 /* Mandatory exact V6 labels (per repository AI RULES) */
 #define ZLAF_LABEL_V6_STANDARD        "V6 - Standard (8 Threads mode)"
@@ -50,6 +51,7 @@ enum {
 #define ZLAF_LABEL_V6_HIGH            "V6 - High (1/2 CPU Mode)"
 #define ZLAF_LABEL_V6_EXPERIMENTAL    "V6 - Experimental (ALL THE THREADS)"
 #define ZLAF_LABEL_CLASSIC            "Standard v5 (multi-core)"
+#define ZLAF_LABEL_V7_CHUNKED         "V7 - Chunked (Cov-LPC-36, experimental)"
 
 typedef void (*zlaf_progress_cb)(const char *message, void *user_data);
 
@@ -568,6 +570,7 @@ typedef struct {
     uint64_t frames_rendered;
     uint64_t underrun_count;
     char     last_error[256];
+    int32_t  supports_hardware_volume; /* 1 ONLY when exclusive endpoint exposes real hardware volume */
 } zlaf_audio_stream_state_t;
 
 typedef struct zlaf_audio_stream_s zlaf_audio_stream_t;
@@ -636,6 +639,18 @@ ZLAF_API void zlaf_audio_stream_close(zlaf_audio_stream_t *stream);
  * Safe to pass NULL or an unknown/disconnected device ID (bounded, non-throwing).
  */
 ZLAF_API void zlaf_audio_handback_shared_device(const char *device_hw_id);
+
+/**
+ * Queries whether an explicit audio output endpoint exposes true hardware-domain volume
+ * attenuation (Windows WASAPI ENDPOINT_HARDWARE_SUPPORT_VOLUME or Linux ALSA hw:CARD=...
+ * playback mixer control) without modifying PCM samples. Safe for NULL/unknown IDs.
+ */
+ZLAF_API int zlaf_audio_device_supports_hardware_volume(
+    const char *device_hw_id,
+    int *out_supported,
+    char *detail_out,
+    size_t detail_cap
+);
 
 /* 4. Native Optical CD TOC, DiscID, Hardware C2 Error Pointers & Multi-Pass Ripper */
 enum {

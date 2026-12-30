@@ -361,6 +361,18 @@ bool test_first_run_setup() {
     REQUIRE_TRUE(msi_existing.contains("setup/default_output_dir"), "reset dropped setup/default_output_dir");
     REQUIRE_TRUE(!msi_existing.contains("appearance/theme"), "reset failed to clear appearance/theme");
 
+    /* 5. All four canonical appearance/theme IDs round-trip through SettingsStore */
+    for (const char *theme : {"dark", "light", "extra-dark", "extra-light"}) {
+        const auto theme_json = tmp.path / (std::string("theme_") + theme + ".json");
+        SettingsStore theme_store(theme_json, false);
+        theme_store.set_string("appearance/theme", theme);
+        REQUIRE_TRUE(theme_store.save(), "theme SettingsStore::save failed");
+
+        SettingsStore theme_reloaded(theme_json, false);
+        REQUIRE_TRUE(theme_reloaded.get_string("appearance/theme") == theme,
+                     "appearance/theme round-trip mismatch");
+    }
+
     return true;
 }
 
@@ -1917,15 +1929,32 @@ bool test_developer_mode_and_v7_wiring() {
                      "reset_preserving_setup_keys() must clear all 4 Developer Mode keys");
     }
 
-    /* 3. Preserve mandatory V6 - ... encoder backend labels */
+    /* 3. Preserve mandatory V6 - ... encoder backend labels & verify UI-facing V7 backend specs (#81, #82) */
     const auto &specs = encoder_backend_specs();
+    REQUIRE_TRUE(specs.size() == 5, "encoder_backend_specs() must remain exact 5 standard backends");
     bool saw_v6_std = false;
     bool saw_v6_potato = false;
     for (const auto &s : specs) {
         if (s.short_label == "V6 Standard (8T)") saw_v6_std = true;
         if (s.short_label == "V6 Potato (1T)") saw_v6_potato = true;
+        REQUIRE_TRUE(s.id != ZLAF_BACKEND_V7_CHUNKED,
+                     "encoder_backend_specs() must not include opt-in V7 backend");
     }
     REQUIRE_TRUE(saw_v6_std && saw_v6_potato, "Mandatory V6 encoder backend labels must stay intact");
+
+    const auto specs_no_v7 = encoder_backend_specs_for_ui(false);
+    const auto specs_with_v7 = encoder_backend_specs_for_ui(true);
+    REQUIRE_TRUE(specs_no_v7.size() == 5 && specs_with_v7.size() == 6,
+                 "encoder_backend_specs_for_ui must return 5 without V7 and 6 with V7");
+    REQUIRE_TRUE(specs_with_v7.back().id == ZLAF_BACKEND_V7_CHUNKED &&
+                     specs_with_v7.back().supports_profile_selection,
+                 "V7 UI backend spec must expose ZLAF_BACKEND_V7_CHUNKED with profile selection");
+    REQUIRE_TRUE(resolve_effective_encoder_profile(ZLAF_BACKEND_V7_CHUNKED, "Fast") == "Fast" &&
+                     resolve_effective_encoder_profile(ZLAF_BACKEND_V7_CHUNKED, "Aggressive") == "Aggressive" &&
+                     resolve_effective_encoder_profile(ZLAF_BACKEND_V7_CHUNKED, "Insane") == "Insane",
+                 "resolve_effective_encoder_profile must honour Fast/Aggressive/Insane for v7_chunked");
+    REQUIRE_TRUE(encoder_generation_ui_label(ZLAF_BACKEND_V7_CHUNKED) == "V7",
+                 "encoder_generation_ui_label(v7_chunked) must return V7");
 
     /* 4. V7 single-track & album container encode, readout, chunk accounting & markers */
     const auto w1 = tmp.path / "01_v7_a.wav";
@@ -2006,11 +2035,18 @@ bool test_developer_mode_and_v7_wiring() {
                  "load_container_handle failed on V7 album container");
     const TrackMetadataInfo tr0_meta = build_container_track_metadata(*handle, 0, true);
     REQUIRE_TRUE(tr0_meta.container_version == "v7" &&
+                     tr0_meta.container_version_num == 7 &&
                      tr0_meta.compressed_audio_bytes > 0 &&
                      tr0_meta.effective_kbps > 0.0 &&
                      tr0_meta.mode_label.find("ZCK v7 (Cov-LPC-36)") != std::string::npos &&
+                     tr0_meta.mode_label.find("Rice + LZMA2") != std::string::npos &&
+                     tr0_meta.mode_label.find(zlaf_v7_simd_isa()) != std::string::npos &&
                      tr0_meta.mode_label.find("Album 1/2") != std::string::npos,
                  "V7 album track 0 readout/chunk byte accounting mismatch");
+    const std::string album_codec_line = format_track_codec_line(tr0_meta, true);
+    REQUIRE_TRUE(album_codec_line.find("7ZLAF v7") != std::string::npos &&
+                     album_codec_line.find("ZCK v7") != std::string::npos,
+                 "V7 album format_track_codec_line mismatch");
     const auto markers = build_album_markers(handle);
     REQUIRE_TRUE(markers.size() == 2 && std::fabs(markers[0].end_norm - 0.5) < 1e-6 &&
                      std::fabs(markers[1].end_norm - 1.0) < 1e-6,
@@ -2034,6 +2070,154 @@ bool test_developer_mode_and_v7_wiring() {
     REQUIRE_TRUE(zlaf_v7_reader_read(vr, pcm_out.data(), 1024, &got) == ZLAF_OK && got == 1024,
                  "zlaf_v7_reader_read failed after seek");
     zlaf_v7_close(vr);
+
+    /* #76: FLAC / v5 / CUE -> V7 album pack, standalone probe & unpack */
+    {
+        /* (a) Synthetic RFC 9639 FLAC (192 frames, 1ch, 16-bit, 44.1 kHz) -> V7 album */
+        std::vector<uint8_t> flac = {'f', 'L', 'a', 'C'};
+        flac.insert(flac.end(), {0x00, 0x00, 0x00, 34, 0x00, 0xC0, 0x00, 0xC0, 0, 0, 0, 0, 0, 0});
+        const uint64_t pack = (uint64_t(44100) << 44) | (uint64_t(0) << 41) | (uint64_t(15) << 36) | 192ULL;
+        for (int b = 7; b >= 0; --b) flac.push_back(static_cast<uint8_t>((pack >> (b * 8)) & 0xFF));
+        flac.insert(flac.end(), 16, 0);
+        const std::string vendor = "zlaf";
+        const std::string tag = "TITLE=FlacV7";
+        const uint32_t vclen = 4 + static_cast<uint32_t>(vendor.size()) + 4 + 4 + static_cast<uint32_t>(tag.size());
+        flac.insert(flac.end(), {0x84,
+                                 static_cast<uint8_t>((vclen >> 16) & 0xFF),
+                                 static_cast<uint8_t>((vclen >> 8) & 0xFF),
+                                 static_cast<uint8_t>(vclen & 0xFF)});
+        auto push_le32 = [&](uint32_t x) {
+            flac.push_back(static_cast<uint8_t>(x & 0xFF));
+            flac.push_back(static_cast<uint8_t>((x >> 8) & 0xFF));
+            flac.push_back(static_cast<uint8_t>((x >> 16) & 0xFF));
+            flac.push_back(static_cast<uint8_t>((x >> 24) & 0xFF));
+        };
+        push_le32(static_cast<uint32_t>(vendor.size()));
+        flac.insert(flac.end(), vendor.begin(), vendor.end());
+        push_le32(1);
+        push_le32(static_cast<uint32_t>(tag.size()));
+        flac.insert(flac.end(), tag.begin(), tag.end());
+        const size_t fstart = flac.size();
+        flac.insert(flac.end(), {0xFF, 0xF8, 0x10, 0x00, 0x00});
+        uint8_t crc8 = 0;
+        for (size_t i = fstart; i < flac.size(); ++i) {
+            crc8 ^= flac[i];
+            for (int b = 0; b < 8; ++b) crc8 = (crc8 & 0x80) ? static_cast<uint8_t>((crc8 << 1) ^ 0x07) : static_cast<uint8_t>(crc8 << 1);
+        }
+        flac.push_back(crc8);
+        flac.insert(flac.end(), {0x00, 0x08, 0x00});
+        uint16_t crc16 = 0;
+        for (size_t i = fstart; i < flac.size(); ++i) {
+            crc16 ^= static_cast<uint16_t>(flac[i]) << 8;
+            for (int b = 0; b < 8; ++b) crc16 = (crc16 & 0x8000) ? static_cast<uint16_t>((crc16 << 1) ^ 0x8005) : static_cast<uint16_t>(crc16 << 1);
+        }
+        flac.push_back(static_cast<uint8_t>(crc16 >> 8));
+        flac.push_back(static_cast<uint8_t>(crc16 & 0xFF));
+        const auto flac_path = tmp.path / "src_v7.flac";
+        {
+            std::ofstream ff(flac_path, std::ios::binary);
+            ff.write(reinterpret_cast<const char *>(flac.data()), static_cast<std::streamsize>(flac.size()));
+        }
+        const auto flac_v7_out = tmp.path / "from_flac_v7.7zlaf";
+        AlbumPackOptions fopts;
+        fopts.use_v7 = true;
+        fopts.v7_chunk_ms = 2000;
+        fopts.worker_threads = 1;
+        fopts.overwrite = true;
+        std::string ferr;
+        REQUIRE_TRUE(pack_album_files_with_options({path_to_u8(flac_path)}, path_to_u8(flac_v7_out), nullptr, nullptr, fopts, &ferr),
+                     "FLAC -> V7 pack failed");
+        zlaf_v7_probe_t fprobe{};
+        REQUIRE_TRUE(zlaf_v7_probe_file(path_to_u8(flac_v7_out).c_str(), &fprobe, verr, sizeof(verr)) == ZLAF_OK &&
+                         fprobe.version == 7 && fprobe.track_count == 1,
+                     "FLAC -> V7 standalone probe failed");
+        zlaf_v7_free_probe(&fprobe);
+        uint32_t funpacked = 0;
+        REQUIRE_TRUE(zlaf_v7_unpack_fast(path_to_u8(flac_v7_out).c_str(), path_to_u8(tmp.path / "flac_v7_unp").c_str(),
+                                         nullptr, &funpacked, verr, sizeof(verr)) == ZLAF_OK && funpacked == 1,
+                     "FLAC -> V7 unpack failed");
+
+        /* (b) v5 .7ZLAF -> V7 album */
+        const auto v5_in = tmp.path / "src_v5.7zlaf";
+        {
+            zlaf_encode_options_t e5{};
+            e5.backend = ZLAF_BACKEND_V6_POTATO;
+            e5.tags_json = R"({"title":"V5 In"})";
+            uint8_t *ebuf = nullptr;
+            size_t elen = 0;
+            const auto pcm_v5 = make_sine_wav_bytes(44100, 4096, 523.25, 0.3);
+            REQUIRE_TRUE(zlaf_encode_pcm_to_v5_buffer(pcm_v5.data() + 44, pcm_v5.size() - 44, 2, 2, 44100, &e5, &ebuf, &elen, nullptr) == ZLAF_OK,
+                         "encode temp v5 source failed");
+            std::ofstream of5(v5_in, std::ios::binary);
+            of5.write(reinterpret_cast<const char *>(ebuf), static_cast<std::streamsize>(elen));
+            zlaf_free_buffer(ebuf);
+        }
+        const auto v5_v7_out = tmp.path / "from_v5_v7.7zlaf";
+        REQUIRE_TRUE(pack_album_files_with_options({path_to_u8(v5_in)}, path_to_u8(v5_v7_out), nullptr, nullptr, fopts, &ferr),
+                     "v5 -> V7 pack failed");
+        REQUIRE_TRUE(zlaf_v7_probe_file(path_to_u8(v5_v7_out).c_str(), &fprobe, verr, sizeof(verr)) == ZLAF_OK &&
+                         fprobe.version == 7 && fprobe.track_count == 1,
+                     "v5 -> V7 standalone probe failed");
+        zlaf_v7_free_probe(&fprobe);
+
+        /* (c) CUE + backing WAV -> V7 album */
+        const auto cue_wav = tmp.path / "disc_img.wav";
+        const auto cue_wav_bytes = make_sine_wav_bytes(44100, 44100, 440.0, 0.3);
+        {
+            std::ofstream wf(cue_wav, std::ios::binary);
+            wf.write(reinterpret_cast<const char *>(cue_wav_bytes.data()), static_cast<std::streamsize>(cue_wav_bytes.size()));
+        }
+        const auto cue_file = tmp.path / "disc_img.cue";
+        {
+            std::ofstream cf(cue_file, std::ios::binary);
+            cf << "PERFORMER \"Cue Artist\"\n"
+               << "TITLE \"Cue V7 Album\"\n"
+               << "FILE \"disc_img.wav\" WAVE\n"
+               << "  TRACK 01 AUDIO\n"
+               << "    TITLE \"Cue One\"\n"
+               << "    INDEX 01 00:00:00\n"
+               << "  TRACK 02 AUDIO\n"
+               << "    TITLE \"Cue Two\"\n"
+               << "    INDEX 01 00:00:37\n";
+        }
+        const auto cue_v7_out = tmp.path / "from_cue_v7.7zlaf";
+        REQUIRE_TRUE(pack_album_files_with_options({path_to_u8(cue_file)}, path_to_u8(cue_v7_out), nullptr, nullptr, fopts, &ferr),
+                     "CUE -> V7 pack failed");
+        REQUIRE_TRUE(zlaf_v7_probe_file(path_to_u8(cue_v7_out).c_str(), &fprobe, verr, sizeof(verr)) == ZLAF_OK &&
+                         fprobe.version == 7 && fprobe.track_count == 2,
+                     "CUE -> V7 standalone probe failed");
+        zlaf_v7_free_probe(&fprobe);
+    }
+
+    /* #85: V7 seek on null sink does not leave stuck 'Decoding album...' status */
+    {
+        MockUiDispatcher v7_disp;
+        PlayerController v7_pc(&v7_queue, &v7_disp);
+        std::string last_status;
+        bool loaded_flag = false;
+        v7_pc.set_callbacks({
+            .on_status = [&](const std::string &s) { last_status = s; },
+            .on_track_loaded = [&](const QueueItem &, const TrackMetadataInfo &) { loaded_flag = true; }
+        });
+        v7_pc.set_output_routing("__null__", "Headless Null Sink", false);
+        v7_pc.set_volume_percent(0);
+        v7_pc.play_index(0);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline && !loaded_flag) {
+            v7_disp.drain();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        v7_disp.drain();
+        REQUIRE_TRUE(loaded_flag, "V7 album failed to load on null sink for #85 seek test");
+        v7_pc.seek_album_normalized(0.5f);
+        for (int i = 0; i < 20; ++i) {
+            v7_disp.drain();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        REQUIRE_TRUE(last_status.find("Decoding ") == std::string::npos,
+                     "V7 seek must not leave stuck 'Decoding ...' status");
+        v7_pc.shutdown();
+    }
 
     /* CdRipJob V7 defaults + output planning compatibility */
     CdRipJob rip_job;
@@ -2072,6 +2256,16 @@ bool test_audio_handback_safety() {
     AudioQueue q;
     MockUiDispatcher disp;
     PlayerController pc(&q, &disp);
+    REQUIRE_TRUE(!pc.hardware_volume_available(),
+                 "hardware_volume_available() must default to false before an exclusive stream opens");
+    int hw_vol_supported = 1;
+    const int hw_rc_null = zlaf_audio_device_supports_hardware_volume(nullptr, &hw_vol_supported, nullptr, 0);
+    REQUIRE_TRUE(hw_rc_null == ZLAF_OK || hw_rc_null == ZLAF_ERR_IO || hw_rc_null == ZLAF_ERR_INVALID_ARG,
+                 "zlaf_audio_device_supports_hardware_volume(nullptr) returned unexpected code");
+    int hw_vol_missing = 1;
+    (void)zlaf_audio_device_supports_hardware_volume(
+        "__zlaf_nonexistent_test_endpoint__", &hw_vol_missing, nullptr, 0
+    );
     pc.set_output_routing("__zlaf_nonexistent_test_endpoint__", "Missing", true);
     pc.stop();
     REQUIRE_TRUE(pc.shutdown(), "PlayerController::shutdown() failed");

@@ -104,7 +104,11 @@ typedef struct {
     volatile int    *cancel_flag;
     zlaf_progress_cb progress_cb;
     void            *progress_user_data;
+    zlaf_encode_progress_event_cb event_cb;
+    void                         *event_user_data;
 } zlaf_v7_encode_options_t;
+
+ZLAF_API void zlaf_v7_default_encode_options(zlaf_v7_encode_options_t *out_opts);
 
 typedef struct {
     char     effective_profile[32];
@@ -238,6 +242,19 @@ ZLAF_API int zlaf_v7_encode_pcm_to_buffer(
     uint8_t **out_file_bytes, /* Freed via zlaf_free_buffer */
     size_t *out_file_len,
     zlaf_v7_encode_stats_t *out_stats
+);
+
+ZLAF_API int zlaf_v7_encode_pcm_to_file(
+    const uint8_t *pcm_data, /* 8-bit unsigned [0..255], 16/24/32 signed LE */
+    size_t pcm_len,
+    uint16_t channels,
+    uint16_t sample_width,
+    uint32_t sample_rate,
+    const zlaf_v7_encode_options_t *options,
+    const char *utf8_out_7zlaf_path,
+    zlaf_v7_encode_stats_t *out_stats,
+    char *err_out,
+    size_t err_cap
 );
 
 ZLAF_API int zlaf_v7_encode_wav_to_file(

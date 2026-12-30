@@ -13,6 +13,10 @@ export component SpectrumVisualiser inherits Rectangle {
     in property <bool> show-audible: false;
     in property <bool> stage: false;
     in property <bool> compact: false;
+    // main-card: Music-player right-rail card with 4-theme glass polarity (light glass in Light themes).
+    // false keeps the dark translucent overlay look used by Fullscreen (stage) and MiniPlayerWindow (compact).
+    in property <bool> main-card: false;
+    in property <length> custom-height: 0px;
     in property <color> bar-top: #91bde0;
     in property <color> bar-bottom: #6ea0c8;
     in property <color> rms-l-color: #6ec8a0;
@@ -20,20 +24,43 @@ export component SpectrumVisualiser inherits Rectangle {
     in property <color> well-border: Theme.spectrum-border;
     in property <color> meter-groove: #122433;
 
-    preferred-height: (root.compact ? 44px : (root.stage ? 76px : 108px)) * Theme.ui-scale;
-    min-height: (root.compact ? 40px : (root.stage ? 68px : 96px)) * Theme.ui-scale;
-    background: root.compact ? #071019a6 : (root.stage ? #071019b8 : Theme.visualizer-bg);
-    border-radius: (root.compact || root.stage) ? (8px * Theme.ui-scale) : 4px;
+    private property <color> groove: (root.main-card && !Theme.dark) ? #b4cadf : root.meter-groove;
+
+    preferred-height: root.custom-height > 0px
+        ? root.custom-height
+        : (root.main-card
+            ? ((root.compact ? 48px : 82px) * Theme.ui-scale)
+            : ((root.compact ? 44px : (root.stage ? 76px : 108px)) * Theme.ui-scale));
+    min-height: root.custom-height > 0px
+        ? root.custom-height
+        : (root.main-card
+            ? ((root.compact ? 44px : 68px) * Theme.ui-scale)
+            : ((root.compact ? 40px : (root.stage ? 68px : 96px)) * Theme.ui-scale));
+    background: root.main-card
+        ? (Theme.dark
+            ? Theme.visualizer-bg.with-alpha(0.80)
+            : (Theme.scheme-id == "extra-light" ? #e6eff9d8 : #dcecf8d8))
+        : (root.compact ? #071019a6 : (root.stage ? #071019b8 : Theme.visualizer-bg));
+    border-radius: (root.compact || root.stage || root.main-card) ? (8px * Theme.ui-scale) : 4px;
     border-width: 1px;
     border-color: root.well-border;
     clip: true;
+
+    // 1px top specular highlight (main card only; inset so rounded corners stay clean)
+    if root.main-card: Rectangle {
+        x: 8px * Theme.ui-scale;
+        y: 0px;
+        width: max(0px, parent.width - 16px * Theme.ui-scale);
+        height: 1px;
+        background: Theme.dark ? #ffffff1a : #ffffffb0;
+    }
 
     VerticalBox {
         padding: (root.compact ? 4px : (root.stage ? 6px : 8px)) * Theme.ui-scale;
         spacing: (root.compact ? 3px : (root.stage ? 4px : 6px)) * Theme.ui-scale;
         if root.show-audible && !root.compact: Text {
             text: root.audible-label;
-            color: root.stage ? #d5e4ee : Theme.text-muted;
+            color: root.stage ? #d5e4ee : (root.main-card && !Theme.dark ? Theme.text-primary : Theme.text-muted);
             font-size: (root.stage ? 10px : 11px) * Theme.ui-scale;
             overflow: elide;
             vertical-stretch: 0;
@@ -64,7 +91,7 @@ export component SpectrumVisualiser inherits Rectangle {
             vertical-stretch: 0;
             Rectangle {
                 horizontal-stretch: 1;
-                background: root.meter-groove;
+                background: root.groove;
                 border-radius: 2px;
                 clip: true;
                 Rectangle {
@@ -78,7 +105,7 @@ export component SpectrumVisualiser inherits Rectangle {
             }
             Rectangle {
                 horizontal-stretch: 1;
-                background: root.meter-groove;
+                background: root.groove;
                 border-radius: 2px;
                 clip: true;
                 Rectangle {

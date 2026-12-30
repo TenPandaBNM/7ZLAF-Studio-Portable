@@ -131,7 +131,7 @@ void detect_os_memory(uint64_t &avail_out, uint64_t &total_out) {
 extern "C" {
 
 ZLAF_API const char *zlaf_version_string(void) {
-    return "0.0.6.2-b5";
+    return "0.0.7.0-b1";
 }
 
 ZLAF_API const char *zlaf_lzma_version_string(void) {
@@ -206,6 +206,9 @@ ZLAF_API int zlaf_normalize_backend(
     } else if (key == ZLAF_BACKEND_CLASSIC || key == ZLAF_LABEL_CLASSIC) {
         id = ZLAF_BACKEND_CLASSIC;
         lbl = ZLAF_LABEL_CLASSIC;
+    } else if (key == ZLAF_BACKEND_V7_CHUNKED || key == ZLAF_LABEL_V7_CHUNKED) {
+        id = ZLAF_BACKEND_V7_CHUNKED;
+        lbl = ZLAF_LABEL_V7_CHUNKED;
     } else {
         return ZLAF_ERR_INVALID_ARG;
     }

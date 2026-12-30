@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(zlaf_c_major VERSION 0.0.6.2 LANGUAGES C CXX)
+project(zlaf_c_major VERSION 0.0.7.0 LANGUAGES C CXX)
 
 option(ZLAF_BUILD_CLI "Build standalone 7zlaf-cli native executable" ON)
 option(ZLAF_BUILD_GUI "Build standalone C++23 7ZLAF-Studio desktop GUI" ON)

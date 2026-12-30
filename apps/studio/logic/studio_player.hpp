@@ -179,6 +179,7 @@ public:
     double volume() const;
     int volume_percent() const;
     bool exclusive_enabled() const;
+    bool hardware_volume_available() const noexcept { return active_supports_hw_volume_.load(std::memory_order_acquire); }
     bool eq_enabled() const;
     std::array<int, 10> eq_gains_db() const;
     std::string replaygain_mode() const;
@@ -263,6 +264,10 @@ private:
     mutable std::atomic<uint64_t> audible_interp_base_{0};
     mutable std::atomic<uint64_t> audible_interp_stamp_us_{0};
     mutable std::atomic<uint64_t> audible_interp_seek_gen_{0};
+    std::atomic<bool> active_supports_hw_volume_{false};
+    uint64_t last_rendered_frames_ = 0;
+    uint64_t last_render_progress_us_ = 0;
+    bool sink_stall_warned_ = false;
 
     mutable std::mutex pcm_mutex_;
     std::vector<uint8_t> active_pcm_;

@@ -14,6 +14,8 @@ const std::vector<std::string> &supported_audio_extensions();
 bool is_supported_audio_extension(std::string_view path);
 
 const std::vector<EncoderBackendSpec> &encoder_backend_specs();
+EncoderBackendSpec v7_encoder_backend_spec();
+std::vector<EncoderBackendSpec> encoder_backend_specs_for_ui(bool include_v7);
 EncoderBackendSpec get_encoder_backend_spec(std::string_view id_or_alias);
 std::string normalize_encoder_backend_id(
     std::string_view raw,

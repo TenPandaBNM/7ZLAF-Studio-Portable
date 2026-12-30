@@ -1,5 +1,6 @@
 #include "zlaf/zlaf_album.h"
 #include "zlaf/zlaf_core.h"
+#include "zlaf/zlaf_v7.h"
 
 #include "sha256.hpp"
 #include "wav_io.hpp"
@@ -990,6 +991,163 @@ void test_heterogeneous_compilation(const std::filesystem::path &tmp) {
           "post-rg-tag verify hetero passes");
 }
 
+void test_v7_pcm_roundtrip_and_events(const std::filesystem::path &tmp) {
+    /* 1. zlaf_v7_default_encode_options zeroes event_cb / event_user_data (#83) */
+    zlaf_v7_encode_options_t def{};
+    def.event_cb = [](const zlaf_encode_progress_event_t *, void *) {};
+    def.event_user_data = reinterpret_cast<void *>(0x1);
+    zlaf_v7_default_encode_options(&def);
+    CHECK(def.event_cb == nullptr && def.event_user_data == nullptr,
+          "zlaf_v7_default_encode_options must clear event_cb & event_user_data");
+
+    /* 2. zlaf_v7_encode_pcm_to_file bit-exact 16-bit signed LE + 6-stage event_cb (#78, #83) */
+    const uint32_t sr = 44100;
+    const uint32_t frames_16 = sr * 2 + 22050; /* 2.5 s -> 2 chunks at 2000 ms */
+    auto pcm16 = make_sine_pcm(sr, 2, 16, frames_16, 440.0, 0.5);
+    const auto out_pcm16 = tmp / "v7_direct_16.7zlaf";
+    struct V7EventSink {
+        std::vector<zlaf_encode_phase_t> phases;
+        std::vector<float> progress;
+        bool mono = true;
+        bool struct_ok = true;
+    } sink;
+    zlaf_v7_encode_options_t opts{};
+    zlaf_v7_default_encode_options(&opts);
+    opts.chunk_duration_ms = 2000;
+    opts.worker_threads = 2;
+    opts.profile_id = ZLAF_V7_PROFILE_FAST;
+    opts.profile_name = "Fast";
+    opts.compute_replaygain = 1;
+    opts.verify_after_encode = 1;
+    opts.overwrite = 1;
+    opts.event_cb = [](const zlaf_encode_progress_event_t *ev, void *ud) {
+        auto *s = static_cast<V7EventSink *>(ud);
+        if (!ev || !s) return;
+        if (ev->struct_size != sizeof(zlaf_encode_progress_event_t)) s->struct_ok = false;
+        if (!s->progress.empty() && ev->progress_01 < s->progress.back()) s->mono = false;
+        s->phases.push_back(ev->phase);
+        s->progress.push_back(ev->progress_01);
+    };
+    opts.event_user_data = &sink;
+
+    zlaf_v7_encode_stats_t st16{};
+    char err[512]{};
+    CHECK(zlaf_v7_encode_pcm_to_file(
+              pcm16.data(), pcm16.size(), 2, 2, sr, &opts, out_pcm16.string().c_str(), &st16, err, sizeof(err)
+          ) == ZLAF_OK,
+          std::string("zlaf_v7_encode_pcm_to_file 16-bit: ") + err);
+    CHECK(st16.lossless_verified == 1 && st16.chunk_count >= 2, "V7 direct 16-bit verified >= 2 chunks");
+    CHECK(sink.struct_ok && sink.mono && !sink.progress.empty() && sink.progress.back() >= 1.0f,
+          "V7 event_cb struct_size/monotonic/end progress");
+    auto has_phase = [&](zlaf_encode_phase_t p) {
+        return std::find(sink.phases.begin(), sink.phases.end(), p) != sink.phases.end();
+    };
+    CHECK(has_phase(ZLAF_PHASE_PROBE) && has_phase(ZLAF_PHASE_METADATA_ART) &&
+              has_phase(ZLAF_PHASE_CONFIG) && has_phase(ZLAF_PHASE_STREAM) &&
+              has_phase(ZLAF_PHASE_VERIFY) && has_phase(ZLAF_PHASE_PUBLISH),
+          "V7 event_cb emitted all 6 ZLAF_PHASE_* stages");
+
+    zlaf_v7_reader_t *r16 = nullptr;
+    CHECK(zlaf_v7_open_file(out_pcm16.string().c_str(), 2, &r16, err, sizeof(err)) == ZLAF_OK && r16 != nullptr,
+          "open direct V7 16-bit");
+    std::vector<uint8_t> dec16(pcm16.size());
+    uint32_t got = 0;
+    size_t off_bytes = 0;
+    while (off_bytes < dec16.size()) {
+        uint32_t nreq = static_cast<uint32_t>(std::min<size_t>((dec16.size() - off_bytes) / 4u, 16384u));
+        CHECK(zlaf_v7_reader_read(r16, dec16.data() + off_bytes, nreq, &got) == ZLAF_OK && got > 0,
+              "read direct V7 16-bit");
+        off_bytes += static_cast<size_t>(got) * 4u;
+    }
+    zlaf_v7_close(r16);
+    CHECK(std::memcmp(dec16.data(), pcm16.data(), pcm16.size()) == 0,
+          "zlaf_v7_encode_pcm_to_file 16-bit bit-exact PCM round-trip");
+
+    /* 3. 8-bit unsigned PCM [0..255] round-trip via zlaf_v7_encode_pcm_to_file (#78) */
+    const uint32_t frames_8 = 8192;
+    std::vector<uint8_t> pcm8(static_cast<size_t>(frames_8) * 2u);
+    for (uint32_t i = 0; i < frames_8; ++i) {
+        const double s = std::sin(2.0 * kPi * 330.0 * static_cast<double>(i) / sr);
+        const int v = std::clamp(static_cast<int>(std::llround(s * 100.0)) + 128, 0, 255);
+        pcm8[static_cast<size_t>(i) * 2u + 0u] = static_cast<uint8_t>(v);
+        pcm8[static_cast<size_t>(i) * 2u + 1u] = static_cast<uint8_t>(255 - v);
+    }
+    const auto out_pcm8 = tmp / "v7_direct_8.7zlaf";
+    zlaf_v7_encode_options_t o8{};
+    zlaf_v7_default_encode_options(&o8);
+    o8.chunk_duration_ms = 2000;
+    o8.worker_threads = 1;
+    o8.verify_after_encode = 1;
+    o8.overwrite = 1;
+    CHECK(zlaf_v7_encode_pcm_to_file(
+              pcm8.data(), pcm8.size(), 2, 1, sr, &o8, out_pcm8.string().c_str(), nullptr, err, sizeof(err)
+          ) == ZLAF_OK,
+          std::string("zlaf_v7_encode_pcm_to_file 8-bit: ") + err);
+    zlaf_v7_reader_t *r8 = nullptr;
+    CHECK(zlaf_v7_open_file(out_pcm8.string().c_str(), 1, &r8, err, sizeof(err)) == ZLAF_OK && r8 != nullptr,
+          "open direct V7 8-bit");
+    std::vector<uint8_t> dec8(pcm8.size());
+    CHECK(zlaf_v7_reader_read(r8, dec8.data(), frames_8, &got) == ZLAF_OK && got == frames_8,
+          "read direct V7 8-bit");
+    zlaf_v7_close(r8);
+    CHECK(std::memcmp(dec8.data(), pcm8.data(), pcm8.size()) == 0,
+          "zlaf_v7_encode_pcm_to_file 8-bit unsigned bit-exact PCM round-trip");
+
+    /* 4. Multi-chunk multi-worker V7 album pack + standalone probe + unpack progress (#76, #78, #83) */
+    auto p1 = make_sine_pcm(sr, 2, 16, sr * 3, 440.0, 0.45);
+    auto p2 = make_sine_pcm(sr, 2, 16, sr * 3, 554.37, 0.40);
+    auto w1 = tmp / "v7_mc_1.wav";
+    auto w2 = tmp / "v7_mc_2.wav";
+    zlaf::write_riff_wav_pcm(w1, 2, 2, sr, p1.data(), p1.size());
+    zlaf::write_riff_wav_pcm(w2, 2, 2, sr, p2.data(), p2.size());
+    const std::string s1 = w1.string(), s2 = w2.string();
+    const char *ins[2] = {s1.c_str(), s2.c_str()};
+    const auto album_v7 = tmp / "v7_multichunk_album.7zlaf";
+    zlaf_v7_encode_options_t aopts{};
+    zlaf_v7_default_encode_options(&aopts);
+    aopts.chunk_duration_ms = 2000;
+    aopts.worker_threads = 4;
+    aopts.is_album = 1;
+    aopts.compute_replaygain = 1;
+    aopts.verify_after_encode = 1;
+    aopts.overwrite = 1;
+    zlaf_v7_encode_stats_t astats{};
+    CHECK(zlaf_v7_pack_wav_files(ins, 2, album_v7.string().c_str(), nullptr, nullptr, &aopts, &astats, err, sizeof(err)) == ZLAF_OK,
+          std::string("multi-chunk multi-worker V7 pack: ") + err);
+    CHECK(astats.chunk_count >= 4 && astats.lossless_verified == 1,
+          "multi-chunk V7 album has >= 4 chunks and SHA-256 verified");
+
+    zlaf_v7_probe_t vp{};
+    CHECK(zlaf_v7_probe_file(album_v7.string().c_str(), &vp, err, sizeof(err)) == ZLAF_OK, "zlaf_v7_probe_file");
+    CHECK(vp.version == 7 && vp.track_count == 2 && vp.chunk_count >= 4, "V7 probe fields");
+    zlaf_v7_free_probe(&vp);
+
+    zlaf_album_verify_report_t vr{};
+    CHECK(zlaf_v7_verify_file(album_v7.string().c_str(), 0, nullptr, &vr) == ZLAF_OK && vr.ok == 1,
+          "multi-chunk V7 verify passes");
+
+    auto unpack_dir = tmp / "v7_unpacked_mc";
+    std::vector<std::string> unpack_msgs;
+    zlaf_album_unpack_options_t uopts{};
+    uopts.overwrite = 1;
+    uopts.verify_crc = 1;
+    uopts.progress_cb = [](const char *msg, void *ud) {
+        if (msg) static_cast<std::vector<std::string> *>(ud)->emplace_back(msg);
+    };
+    uopts.progress_user_data = &unpack_msgs;
+    uint32_t wcnt = 0;
+    CHECK(zlaf_v7_unpack_fast(album_v7.string().c_str(), unpack_dir.string().c_str(), &uopts, &wcnt, err, sizeof(err)) == ZLAF_OK && wcnt == 2,
+          std::string("zlaf_v7_unpack_fast: ") + err);
+    bool saw_track_prog = false;
+    for (const auto &m : unpack_msgs) {
+        if (m.find("Unpacking V7 track") != std::string::npos) {
+            saw_track_prog = true;
+            break;
+        }
+    }
+    CHECK(saw_track_prog, "zlaf_v7_unpack_fast emitted per-track progress line");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1011,6 +1169,7 @@ int main(int argc, char **argv) {
     test_get_chunks_and_pack_events(tmp);
     test_replaygain_and_limiter();
     test_rfc9639_flac_synthetic(tmp);
+    test_v7_pcm_roundtrip_and_events(tmp);
 
     std::filesystem::remove_all(tmp, ec);
     if (g_failures > 0) {

@@ -1033,9 +1033,23 @@ ZLAF_API int zlaf_cd_build_toc_ids(zlaf_cd_toc_t *toc) {
         }
         if (tr.is_data != 0) {
             ctdb += "-" + std::to_string(tr.start_lba);
-            if (last_audio_idx >= 0 && eff_leadout == toc->raw_leadout_lba) {
+            bool has_later_audio = false;
+            for (int32_t j = i + 1; j < toc->track_count; ++j) {
+                if (toc->tracks[j].is_data == 0) {
+                    has_later_audio = true;
+                    break;
+                }
+            }
+            if (!has_later_audio && last_audio_idx >= 0 && eff_leadout == toc->raw_leadout_lba) {
                 zlaf_cd_track_t& prev_aud = toc->tracks[last_audio_idx];
-                eff_leadout = std::max(tr.start_lba - 11400, prev_aud.start_lba + 1);
+                // Blue Book CD-Extra / Enhanced CD multisession gap is 11400 sectors (02:32:00).
+                // For single-session mixed-mode discs with shorter gaps, end at the data track start
+                // so we never collapse the last audio track to 1 sector.
+                const int32_t aud_end = (tr.start_lba - prev_aud.start_lba > 11400)
+                    ? (tr.start_lba - 11400)
+                    : std::max(prev_aud.start_lba + 1, tr.start_lba);
+                eff_leadout = std::min(toc->raw_leadout_lba, aud_end);
+                eff_leadout = std::max(eff_leadout, prev_aud.start_lba + 1);
                 prev_aud.end_lba = eff_leadout;
                 prev_aud.sectors = std::max<int32_t>(1, prev_aud.end_lba - prev_aud.start_lba);
                 prev_aud.duration_sec = static_cast<double>(prev_aud.sectors) / 75.0;
@@ -1054,9 +1068,13 @@ ZLAF_API int zlaf_cd_build_toc_ids(zlaf_cd_toc_t *toc) {
         int32_t end_lba = toc->raw_leadout_lba;
         if (i + 1 < toc->track_count) {
             const zlaf_cd_track_t& nxt = toc->tracks[i + 1];
-            end_lba = (nxt.is_data != 0)
-                ? std::max(tr.start_lba + 1, nxt.start_lba - 11400)
-                : std::max(tr.start_lba + 1, nxt.start_lba);
+            if (nxt.is_data != 0) {
+                end_lba = (nxt.start_lba - tr.start_lba > 11400)
+                    ? (nxt.start_lba - 11400)
+                    : std::max(tr.start_lba + 1, nxt.start_lba);
+            } else {
+                end_lba = std::max(tr.start_lba + 1, nxt.start_lba);
+            }
         } else {
             end_lba = std::max(tr.start_lba + 1, toc->raw_leadout_lba);
         }
@@ -1142,7 +1160,11 @@ ZLAF_API int zlaf_cd_read_toc(
         return ZLAF_ERR_IO;
     }
 
-    const size_t n_entries = (br - 4) / 8;
+    const size_t toc_data_len = std::min<size_t>(
+        br,
+        2u + ((static_cast<size_t>(raw[0]) << 8) | static_cast<size_t>(raw[1]))
+    );
+    const size_t n_entries = (toc_data_len > 4u) ? ((toc_data_len - 4u) / 8u) : 0u;
     int32_t count = 0;
     int32_t leadout = 0;
     for (size_t i = 0; i < n_entries; ++i) {

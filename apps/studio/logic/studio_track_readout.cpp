@@ -1,6 +1,7 @@
 #include "logic/studio_track_readout.hpp"
 #include "logic/studio_album.hpp"
 #include "logic/studio_json.hpp"
+#include "zlaf/zlaf_v7.h"
 
 #include <algorithm>
 #include <cctype>
@@ -766,14 +767,21 @@ std::string normalize_encoder_backend_id(std::string_view raw, bool *was_invalid
 }
 
 bool is_v6_encoder_backend(std::string_view backend_id) {
-    return normalize_encoder_backend_id(backend_id) != ZLAF_BACKEND_CLASSIC;
+    const std::string id = normalize_encoder_backend_id(backend_id);
+    return id != ZLAF_BACKEND_CLASSIC && id != ZLAF_BACKEND_V7_CHUNKED;
 }
 
 std::string encoder_generation_ui_label(std::string_view backend_id) {
-    return is_v6_encoder_backend(backend_id) ? "V6" : "V5";
+    const std::string id = normalize_encoder_backend_id(backend_id);
+    if (id == ZLAF_BACKEND_V7_CHUNKED) return "V7";
+    if (id == ZLAF_BACKEND_CLASSIC) return "V5";
+    return "V6";
 }
 
-std::string encoder_container_ui_label(std::string_view /*backend_id*/) {
+std::string encoder_container_ui_label(std::string_view backend_id) {
+    if (!backend_id.empty() && normalize_encoder_backend_id(backend_id) == ZLAF_BACKEND_V7_CHUNKED) {
+        return ".7ZLAF v7";
+    }
     return ".7ZLAF v5";
 }
 
@@ -829,8 +837,31 @@ const std::vector<EncoderBackendSpec> &encoder_backend_specs() {
     return kSpecs;
 }
 
+EncoderBackendSpec v7_encoder_backend_spec() {
+    return {
+        ZLAF_BACKEND_V7_CHUNKED,
+        ZLAF_LABEL_V7_CHUNKED,
+        "V7 Chunked (Cov-LPC)",
+        "Experimental chunked .7ZLAF v7 encoder using Cov-LPC-36/48/64 predictors, Cross-FIR, "
+        "LMS refinement, Rice + LZMA2 entropy coding, and an O(1) seek table. Supports "
+        "Fast, Aggressive, and Insane compression profiles (gated by Settings > Developer).",
+        true
+    };
+}
+
+std::vector<EncoderBackendSpec> encoder_backend_specs_for_ui(bool include_v7) {
+    auto out = encoder_backend_specs();
+    if (include_v7) {
+        out.push_back(v7_encoder_backend_spec());
+    }
+    return out;
+}
+
 EncoderBackendSpec get_encoder_backend_spec(std::string_view id_or_alias) {
     const std::string id = normalize_encoder_backend_id(id_or_alias);
+    if (id == ZLAF_BACKEND_V7_CHUNKED) {
+        return v7_encoder_backend_spec();
+    }
     for (const auto &spec : encoder_backend_specs()) {
         if (spec.id == id) return spec;
     }
@@ -850,6 +881,20 @@ std::string resolve_effective_encoder_profile(std::string_view backend_id, std::
 
 std::string format_encoder_budget_notice(std::string_view backend_id) {
     const auto spec = get_encoder_backend_spec(backend_id);
+    if (spec.id == ZLAF_BACKEND_V7_CHUNKED) {
+        const char *simd_isa = zlaf_v7_simd_isa();
+        char v7buf[1024]{};
+        std::snprintf(
+            v7buf, sizeof(v7buf),
+            "Uses %s (ZCK v7 chunked Cov-LPC-36/48/64 + Cross-FIR + LMS + Rice + LZMA2, "
+            "SIMD ISA: %s, O(1) seek table, SHA-256 decode verification; supports Fast, Aggressive, "
+            "and Insane compression profiles). Chunk duration and worker threads are configured below "
+            "in Settings > Conversion.",
+            spec.label.c_str(),
+            (simd_isa && simd_isa[0]) ? simd_isa : "scalar"
+        );
+        return std::string(v7buf);
+    }
     zlaf_worker_budget_t b{};
     const int32_t hwi = zlaf_detect_hwi_logical_cpus();
     zlaf_resolve_worker_budget(spec.id.c_str(), hwi, 0, 0, 0, 0, &b);

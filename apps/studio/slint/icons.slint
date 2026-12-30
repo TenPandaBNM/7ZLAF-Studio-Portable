@@ -8,30 +8,32 @@
 export global BrandAssets {
     // Original 7ZLAF Studio mark (headphones + glass "7" sphere). Prefer 512 for embed size.
     out property <image> app-logo: @image-url("../../../assets/7zlaf-studio-icon-512.png");
+    // Tight orb + headphones emblem (wordmark removed) for V6 header / titlebar chrome.
+    out property <image> app-emblem: @image-url("../../../assets/7zlaf-studio-emblem-256.png");
     // Credit marks shown in About / Full change log; transparent outside the mark.
     out property <image> tenpandabnm-logo: @image-url("../../../assets/brand/tenpandabnm-logo.svg");
     out property <image> acehercules-logo: @image-url("../../../assets/brand/acehercules-logo.svg");
 }
 
 export global OrchidIcons {
-    out property <image> prev: @image-url("../../../assets/icons/svgrepo/prev.svg");
-    out property <image> next: @image-url("../../../assets/icons/svgrepo/next.svg");
-    out property <image> play: @image-url("../../../assets/icons/svgrepo/play.svg");
-    out property <image> pause: @image-url("../../../assets/icons/svgrepo/pause.svg");
+    out property <image> prev: @image-url("../../../assets/icons/v6/prev.svg");
+    out property <image> next: @image-url("../../../assets/icons/v6/next.svg");
+    out property <image> play: @image-url("../../../assets/icons/v6/play.svg");
+    out property <image> pause: @image-url("../../../assets/icons/v6/pause.svg");
     out property <image> stop: @image-url("../../../assets/icons/stop_square.svg");
     out property <image> shuffle: @image-url("../../../assets/icons/svgrepo/shuffle.svg");
-    out property <image> loop: @image-url("../../../assets/icons/svgrepo/loop.svg");
+    out property <image> loop: @image-url("../../../assets/icons/v6/loop.svg");
     out property <image> plus: @image-url("../../../assets/icons/svgrepo/plus.svg");
     out property <image> folder: @image-url("../../../assets/icons/svgrepo/folder.svg");
     out property <image> metadata: @image-url("../../../assets/icons/svgrepo/metadata.svg");
     out property <image> settings: @image-url("../../../assets/icons/svgrepo/settings.svg");
     out property <image> mini-player: @image-url("../../../assets/icons/svgrepo/mini_player.svg");
     out property <image> fullscreen: @image-url("../../../assets/icons/svgrepo/fullscreen.svg");
-    out property <image> refresh: @image-url("../../../assets/icons/svgrepo/refresh.svg");
-    out property <image> eject: @image-url("../../../assets/icons/svgrepo/eject.svg");
+    out property <image> refresh: @image-url("../../../assets/icons/v6/refresh.svg");
+    out property <image> eject: @image-url("../../../assets/icons/v6/eject.svg");
     out property <image> disc: @image-url("../../../assets/icons/svgrepo/cd_ripper.svg");
     out property <image> equalizer: @image-url("../../../assets/icons/svgrepo/equalizer.svg");
-    out property <image> trash: @image-url("../../../assets/icons/svgrepo/trash.svg");
+    out property <image> trash: @image-url("../../../assets/icons/v6/trash.svg");
     out property <image> music-player: @image-url("../../../assets/icons/svgrepo/music_player.svg");
     out property <image> play-queue: @image-url("../../../assets/icons/svgrepo/play_queue.svg");
     out property <image> single-track: @image-url("../../../assets/icons/svgrepo/single_track.svg");
@@ -40,7 +42,33 @@ export global OrchidIcons {
     out property <image> info: @image-url("../../../assets/icons/svgrepo/info.svg");
     out property <image> close: @image-url("../../../assets/icons/svgrepo/close.svg");
     out property <image> search: @image-url("../../../assets/icons/svgrepo/search.svg");
-    out property <image> save: @image-url("../../../assets/icons/svgrepo/save.svg");
+    out property <image> save: @image-url("../../../assets/icons/v6/save.svg");
     out property <image> globe: @image-url("../../../assets/icons/svgrepo/globe.svg");
     out property <image> benchmark: @image-url("../../../assets/icons/svgrepo/benchmark.svg");
+    // V6 crisp monochrome icon set (assets/icons/v6/*.svg)
+    out property <image> library-books: @image-url("../../../assets/icons/v6/library_books.svg");
+    out property <image> artist: @image-url("../../../assets/icons/v6/artist.svg");
+    out property <image> playlist: @image-url("../../../assets/icons/v6/playlist.svg");
+    out property <image> organise: @image-url("../../../assets/icons/v6/organise.svg");
+    out property <image> new-playlist: @image-url("../../../assets/icons/v6/new_playlist.svg");
+    out property <image> add-to-queue: @image-url("../../../assets/icons/v6/add_to_queue.svg");
+    out property <image> artwork-frame: @image-url("../../../assets/icons/v6/artwork_frame.svg");
+    out property <image> album-disc: @image-url("../../../assets/icons/v6/album_disc.svg");
+    // Round 5 V6 crisp monochrome icons (assets/icons/v6/*.svg)
+    out property <image> visualizer: @image-url("../../../assets/icons/v6/visualizer.svg");
+    out property <image> arrow-up: @image-url("../../../assets/icons/v6/up_arrow.svg");
+    out property <image> arrow-down: @image-url("../../../assets/icons/v6/down_arrow.svg");
+    out property <image> clear-list: @image-url("../../../assets/icons/v6/clear_list.svg");
+    out property <image> folder-open: @image-url("../../../assets/icons/v6/folder_open.svg");
+    out property <image> box-pack: @image-url("../../../assets/icons/v6/box_pack.svg");
+    out property <image> unpack-split: @image-url("../../../assets/icons/v6/unpack_split.svg");
+    out property <image> convert-bolt: @image-url("../../../assets/icons/v6/convert_bolt.svg");
+    out property <image> cancel-x: @image-url("../../../assets/icons/v6/cancel_x.svg");
+    out property <image> check-shield: @image-url("../../../assets/icons/v6/check_shield.svg");
+    out property <image> copy: @image-url("../../../assets/icons/v6/copy.svg");
+    out property <image> reset: @image-url("../../../assets/icons/v6/reset.svg");
+    out property <image> info-about: @image-url("../../../assets/icons/v6/info_about.svg");
+    out property <image> changelog: @image-url("../../../assets/icons/v6/changelog.svg");
+    out property <image> license-doc: @image-url("../../../assets/icons/v6/license_doc.svg");
+    out property <image> relink: @image-url("../../../assets/icons/v6/relink.svg");
 }

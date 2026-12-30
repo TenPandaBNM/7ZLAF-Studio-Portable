@@ -1,0 +1,551 @@
+// 7ZLAF UI V6 components — matches button-style-sheet-v6.png across all 4 themes.
+// Faces derive from Theme.* so buttons stay dark in Dark / Extra Dark and light silver
+// in Light / Extra Light. Album-art tint (Theme.art-tinted / Theme.art-tint /
+// Theme.art-tint-secondary) recolors active, selected, and PlayOrb rim accents.
+
+import { OrchidIcons } from "icons.slint";
+import { Theme } from "theme.slint";
+
+// Signature circular glossy Play/Pause orb with art-tint rim glow, double-layer jewel fill,
+// top specular crescent, bottom depth arc, and vector OrchidIcons glyph.
+export component PlayOrb inherits Rectangle {
+    in property <length> side: 56px * Theme.ui-scale;
+    in property <bool> playing: false;
+    in property <bool> enabled: true;
+    in property <string> accessible-name: "";
+    out property <bool> has-hover <=> ta.has-hover;
+    callback clicked();
+
+    private property <color> active-tint: Theme.art-tinted ? Theme.art-tint : Theme.accent;
+    private property <color> active-tint-2: Theme.art-tinted ? Theme.art-tint-secondary : (Theme.dark ? #1a7ec4 : #2e9bff);
+    private property <bool> hot: root.enabled && ta.has-hover;
+    private property <bool> down: root.enabled && ta.pressed;
+
+    // Luminous glass jewel core: bright and tinted in Light themes, rich and glossy (never near-black)
+    // in Dark themes, so the outer art-tint rim glows while the solid white glyph stays high-contrast.
+    private property <color> core-base: Theme.art-tinted ? root.active-tint.mix(#2a7fd4, 0.22) : (Theme.dark ? #2a86d8 : #3c9aea);
+    private property <color> core-base-2: Theme.art-tinted ? root.active-tint-2.mix(#1a60b0, 0.22) : (Theme.dark ? #1565bf : #2a82d8);
+    private property <color> core-hi: Theme.dark
+        ? root.core-base.mix(#ffffff, 0.22)
+        : root.core-base.mix(#ffffff, 0.50);
+    private property <color> core-mid: Theme.dark
+        ? root.core-base.darker(0.10)
+        : root.core-base.mix(#ffffff, 0.08);
+    private property <color> core-edge: Theme.dark
+        ? root.core-base-2.darker(0.42)
+        : root.core-base-2.darker(0.10);
+    width: root.side;
+    height: root.side;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: root.side / 2;
+    background: Theme.dark ? #060f1d : #eef5fc;
+    border-width: 2px * Theme.ui-scale;
+    border-color: root.down
+        ? root.active-tint.darker(0.18)
+        : (root.hot ? root.active-tint.brighter(0.24) : root.active-tint);
+    drop-shadow-blur: (root.hot ? 18px : 12px) * Theme.ui-scale;
+    drop-shadow-color: root.active-tint.with-alpha(root.hot ? 0.78 : 0.54);
+    opacity: root.enabled ? 1.0 : 0.45;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.accessible-name != "" ? root.accessible-name : (root.playing ? "Pause" : "Play");
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+
+    // Metallic inner bezel ring separating outer art-tint glow from deep jewel glass
+    Rectangle {
+        x: 2.5px * Theme.ui-scale;
+        y: 2.5px * Theme.ui-scale;
+        width: parent.width - 5px * Theme.ui-scale;
+        height: parent.height - 5px * Theme.ui-scale;
+        border-radius: self.width / 2;
+        border-width: 1.5px * Theme.ui-scale;
+        border-color: Theme.dark
+            ? root.active-tint.mix(#d8e8f8, 0.30).with-alpha(0.72)
+            : #ffffff;
+        background: Theme.dark ? root.active-tint.mix(#06101e, 0.78) : #e6f0fa;
+    }
+
+    // Deep glossy glass jewel core
+    jewel := Rectangle {
+        x: 4.5px * Theme.ui-scale;
+        y: 4.5px * Theme.ui-scale;
+        width: parent.width - 9px * Theme.ui-scale;
+        height: parent.height - 9px * Theme.ui-scale;
+        border-radius: self.width / 2;
+        border-width: 1px;
+        border-color: Theme.dark ? #ffffff2a : #ffffffcc;
+        clip: true;
+        background: root.down
+            ? @radial-gradient(circle,
+                root.core-hi.darker(0.14) 0%,
+                root.core-mid.darker(0.14) 50%,
+                root.core-edge.darker(0.16) 100%)
+            : root.hot
+                ? @radial-gradient(circle,
+                    root.core-hi.brighter(0.10) 0%,
+                    root.core-mid.brighter(0.10) 48%,
+                    root.core-edge.brighter(0.10) 100%)
+                : @radial-gradient(circle,
+                    root.core-hi 0%,
+                    root.core-mid 48%,
+                    root.core-edge 100%);
+
+        // Top crescent specular gloss
+        Rectangle {
+            x: parent.width * 0.14;
+            y: parent.height * 0.04;
+            width: parent.width * 0.72;
+            height: parent.height * 0.42;
+            border-radius: self.height / 2;
+            background: @linear-gradient(180deg, #ffffff94 0%, #ffffff00 100%);
+        }
+
+        // Bottom depth shadow for rounded jewel thickness
+        Rectangle {
+            x: 0px;
+            y: parent.height * 0.56;
+            width: parent.width;
+            height: parent.height * 0.44;
+            background: @linear-gradient(180deg, #00000000 0%, Theme.dark ? #020a1455 : #0a2a5a30 100%);
+        }
+
+        // Subtle lower inner rim bounce tinted by art-tint
+        Rectangle {
+            x: parent.width * 0.22;
+            y: parent.height * 0.74;
+            width: parent.width * 0.56;
+            height: parent.height * 0.22;
+            border-radius: self.height / 2;
+            background: @linear-gradient(180deg, #ffffff00 0%, root.active-tint.with-alpha(0.32) 100%);
+        }
+    }
+
+    // 1px pressed inset: dark rim just inside the bezel
+    if root.down: Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: self.width / 2;
+        border-width: 1px;
+        border-color: #00000066;
+        background: transparent;
+    }
+
+    // Subtle etched shadow beneath white play/pause glyph
+    Image {
+        source: root.playing ? OrchidIcons.pause : OrchidIcons.play;
+        width: root.side * 0.35;
+        height: self.width;
+        x: (parent.width - self.width) / 2 + (root.playing ? 0px : 1.5px * Theme.ui-scale);
+        y: (parent.height - self.height) / 2 + (root.down ? 2px : 1px);
+        colorize: Theme.dark ? #00000070 : #ffffffa0;
+    }
+
+    // Crisp solid glyph: white on dark glass, deep navy-tinted on the bright light-theme core (>= 7:1)
+    Image {
+        source: root.playing ? OrchidIcons.pause : OrchidIcons.play;
+        width: root.side * 0.35;
+        height: self.width;
+        x: (parent.width - self.width) / 2 + (root.playing ? 0px : 1.5px * Theme.ui-scale);
+        y: (parent.height - self.height) / 2 + (root.down ? 1px : 0px);
+        colorize: Theme.dark ? #ffffff : root.active-tint-2.mix(#0d233d, 0.18);
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Small glass icon toggle (Shuffle / Loop / Stop / Previous / Next / Mute).
+// Inactive icons stay clean & borderless inside TransportPill (matching button-style-sheet-v6.png);
+// hover, pressed, and active (on) states reveal the glowing tinted glass tile.
+export component IconToggle inherits Rectangle {
+    in property <length> side: 34px * Theme.ui-scale;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <string> glyph: "";
+    in property <bool> on: false;
+    in property <bool> borderless-idle: true;
+    // Fullscreen overlay: always render light ink / dark-glass chrome regardless of active theme.
+    in property <bool> dark-overlay: false;
+    in property <string> badge: "";
+    in property <bool> slashed: false;
+    in property <bool> enabled: true;
+    in property <string> accessible-name: "";
+    out property <bool> has-hover <=> ta.has-hover;
+    callback clicked();
+
+    private property <color> active-tint: Theme.art-tinted ? Theme.art-tint : Theme.accent;
+    private property <color> active-tint-2: Theme.art-tinted ? Theme.art-tint-secondary : Theme.accent-button-face;
+    private property <bool> hot: root.enabled && ta.has-hover;
+    private property <bool> down: root.enabled && ta.pressed;
+    private property <bool> dk: Theme.dark || root.dark-overlay;
+    private property <bool> show-chrome: root.on || root.hot || root.down || !root.borderless-idle;
+    private property <color> ink: root.on
+        ? (root.dk ? #ffffff : root.active-tint.mix(#0d2540, 0.30).darker(0.45))
+        : (root.dark-overlay ? (root.hot ? #ffffff : #e6f0fb) : (root.hot ? Theme.button-fg-hover : Theme.button-fg));
+
+    width: root.side;
+    height: root.side;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: 8px * Theme.ui-scale;
+    clip: true;
+    border-width: root.on ? 1.2px * Theme.ui-scale : (root.show-chrome ? 1px : 0px);
+    border-color: root.on
+        ? (root.hot ? root.active-tint.brighter(0.20) : root.active-tint)
+        : (root.hot ? root.active-tint.with-alpha(0.68) : Theme.panel-border.with-alpha(0.55));
+    background: root.on
+        ? (root.down
+            ? (root.dk
+                ? @linear-gradient(180deg, root.active-tint-2.mix(#061224, 0.28).darker(0.32) 0%, root.active-tint.mix(#0a1e38, 0.34).darker(0.24) 100%)
+                : @linear-gradient(180deg, root.active-tint.mix(#c8ddf2, 0.36) 0%, root.active-tint.mix(#e6f1fc, 0.26) 100%))
+            : root.hot
+                ? (root.dk
+                    ? @linear-gradient(180deg, root.active-tint.mix(#122c50, 0.38).darker(0.10) 0%, root.active-tint-2.mix(#091830, 0.30).darker(0.28) 100%)
+                    : @linear-gradient(180deg, root.active-tint.mix(#ffffff, 0.28) 0%, root.active-tint.mix(#d6e9fa, 0.34) 100%))
+                : (root.dk
+                    ? @linear-gradient(180deg, root.active-tint.mix(#0e2444, 0.30).darker(0.18) 0%, root.active-tint-2.mix(#061429, 0.22).darker(0.38) 100%)
+                    : @linear-gradient(180deg, root.active-tint.mix(#f4faff, 0.22) 0%, root.active-tint.mix(#d8ebfb, 0.30) 100%)))
+        : (root.down
+            ? (root.borderless-idle ? (root.dk ? #0000003c : #16345824) : Theme.button-gloss-pressed)
+            : root.hot
+                ? (root.borderless-idle ? (root.dk ? #ffffff18 : #16345814) : Theme.button-gloss-hover)
+                : (root.borderless-idle ? transparent : Theme.button-gloss));
+    drop-shadow-blur: root.on ? 7px * Theme.ui-scale : (root.hot ? 5px * Theme.ui-scale : 0px);
+    drop-shadow-color: root.active-tint.with-alpha(root.on ? 0.42 : 0.22);
+    opacity: root.enabled ? 1.0 : 0.45;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.accessible-name != "" ? root.accessible-name : root.glyph;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+
+    // Top 12% white glass highlight strip (shown only when glass tile chrome is active)
+    if root.show-chrome: Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height * 0.42;
+        border-radius: 7px * Theme.ui-scale;
+        background: @linear-gradient(180deg, #ffffff22 0%, #ffffff00 100%);
+    }
+
+    if root.has-icon: Image {
+        source: root.icon;
+        width: root.side * 0.46;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2 + (root.down ? 1px : 0px);
+        colorize: root.ink;
+    }
+
+    if !root.has-icon && root.glyph != "": Text {
+        text: root.glyph;
+        font-size: 14px * Theme.ui-scale;
+        font-weight: 600;
+        color: root.ink;
+        x: 0px;
+        y: root.down ? 1px : 0px;
+        width: parent.width;
+        height: parent.height;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    if root.slashed: Path {
+        x: root.side * 0.22;
+        y: root.side * 0.22;
+        width: root.side * 0.56;
+        height: root.side * 0.56;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M 1 1 L 9 9";
+        stroke: #e24b4b;
+        stroke-width: 1.8px;
+    }
+
+    if root.badge != "": Rectangle {
+        x: parent.width - self.width - 2px * Theme.ui-scale;
+        y: parent.height - self.height - 2px * Theme.ui-scale;
+        width: 12px * Theme.ui-scale;
+        height: 12px * Theme.ui-scale;
+        border-radius: self.width / 2;
+        background: root.on
+            ? (root.dk ? #00000066 : root.active-tint.mix(#0d2540, 0.40).darker(0.30))
+            : root.active-tint;
+        Text {
+            text: root.badge;
+            color: #ffffff;
+            font-size: 8.5px * Theme.ui-scale;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Segmented toggle pill (Track | Album, Shuffle Off | On, Loop Off | On).
+export component TogglePill inherits Rectangle {
+    in property <string> left-label;
+    in property <string> right-label;
+    in property <bool> right-selected: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    private property <color> active-tint: Theme.art-tinted ? Theme.art-tint : Theme.accent-button-face;
+    private property <color> active-tint-2: Theme.art-tinted ? Theme.art-tint-secondary : Theme.accent-button-face-hover;
+
+    height: 30px * Theme.ui-scale;
+    min-width: 112px * Theme.ui-scale;
+    border-radius: 15px * Theme.ui-scale;
+    background: Theme.dark ? Theme.content-bg.darker(0.18) : Theme.sidebar-bg;
+    border-width: 1px;
+    border-color: Theme.panel-border.with-alpha(0.65);
+    opacity: root.enabled ? 1.0 : 0.45;
+    clip: true;
+
+    // Top 12% glass highlight
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height * 0.45;
+        border-radius: 14px * Theme.ui-scale;
+        background: @linear-gradient(180deg, #ffffff1c 0%, #ffffff00 100%);
+    }
+
+    HorizontalLayout {
+        padding: 2px * Theme.ui-scale;
+        spacing: 2px * Theme.ui-scale;
+
+        Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 13px * Theme.ui-scale;
+            border-width: !root.right-selected ? 1px : 0px;
+            border-color: root.active-tint.brighter(0.16);
+            background: !root.right-selected
+                ? (Theme.art-tinted
+                    ? @linear-gradient(90deg, Theme.art-tint 0%, Theme.art-tint-secondary 100%)
+                    : @linear-gradient(90deg, Theme.accent-button-face 0%, Theme.accent-button-face-hover 100%))
+                : (left-ta.has-hover && root.enabled ? Theme.nav-hover.with-alpha(0.6) : transparent);
+            accessible-role: button;
+            accessible-enabled: root.enabled;
+            accessible-label: root.left-label;
+            accessible-action-default => { if (root.enabled) { root.toggled(false); } }
+
+            Text {
+                x: 4px * Theme.ui-scale;
+                width: parent.width - 8px * Theme.ui-scale;
+                height: parent.height;
+                text: root.left-label;
+                font-size: 12px * Theme.ui-scale;
+                font-weight: !root.right-selected ? 700 : 600;
+                color: !root.right-selected ? #ffffff : Theme.text-muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            left-ta := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
+                clicked => { root.toggled(false); }
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 13px * Theme.ui-scale;
+            border-width: root.right-selected ? 1px : 0px;
+            border-color: root.active-tint.brighter(0.16);
+            background: root.right-selected
+                ? (Theme.art-tinted
+                    ? @linear-gradient(90deg, Theme.art-tint 0%, Theme.art-tint-secondary 100%)
+                    : @linear-gradient(90deg, Theme.accent-button-face 0%, Theme.accent-button-face-hover 100%))
+                : (right-ta.has-hover && root.enabled ? Theme.nav-hover.with-alpha(0.6) : transparent);
+            accessible-role: button;
+            accessible-enabled: root.enabled;
+            accessible-label: root.right-label;
+            accessible-action-default => { if (root.enabled) { root.toggled(true); } }
+
+            Text {
+                x: 4px * Theme.ui-scale;
+                width: parent.width - 8px * Theme.ui-scale;
+                height: parent.height;
+                text: root.right-label;
+                font-size: 12px * Theme.ui-scale;
+                font-weight: root.right-selected ? 700 : 600;
+                color: root.right-selected ? #ffffff : Theme.text-muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            right-ta := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
+                clicked => { root.toggled(true); }
+            }
+        }
+    }
+}
+
+// WMP10/11 split-horizon glass button for navigation, toolbar, and action rows.
+export component GlassButton inherits Rectangle {
+    in property <string> label: "";
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <bool> show-label: true;
+    in property <bool> selected: false;
+    in property <bool> accent: false;
+    in property <bool> enabled: true;
+    // compact-pad: tighter 8px padding + 24px floor for 24-28px inline buttons (Browse..., Load, Reset...).
+    in property <bool> compact-pad: false;
+    // min-w: explicit minimum width override (0 keeps the default floor).
+    in property <length> min-w: 0px;
+    in property <string> accessible-name: "";
+    out property <bool> has-hover <=> ta.has-hover;
+    callback clicked();
+
+    private property <color> active-tint: Theme.art-tinted ? Theme.art-tint : Theme.accent;
+    private property <color> active-tint-2: Theme.art-tinted ? Theme.art-tint-secondary : Theme.accent-button-face;
+    private property <bool> hot: root.enabled && ta.has-hover;
+    private property <bool> down: root.enabled && ta.pressed;
+    private property <bool> lit: root.selected || root.accent;
+    private property <color> ink: root.lit
+        ? #ffffff
+        : (root.down ? Theme.button-fg-pressed : (root.hot ? Theme.button-fg-hover : Theme.button-fg));
+
+    height: 32px * Theme.ui-scale;
+    min-width: root.min-w > 0px ? root.min-w : (root.compact-pad ? 24px * Theme.ui-scale : (root.show-label ? 44px : 32px) * Theme.ui-scale);
+    border-radius: 6px * Theme.ui-scale;
+    clip: true;
+    border-width: 1px;
+    border-color: root.lit
+        ? (root.hot ? root.active-tint.brighter(0.18) : root.active-tint)
+        : (root.hot ? root.active-tint.with-alpha(0.75) : Theme.panel-border.with-alpha(0.65));
+    background: root.lit
+        ? (root.down
+            ? @linear-gradient(90deg, root.active-tint-2.darker(0.22) 0%, root.active-tint.darker(0.18) 100%)
+            : root.hot
+                ? @linear-gradient(90deg, root.active-tint.brighter(0.14) 0%, root.active-tint-2.brighter(0.10) 100%)
+                : Theme.art-tinted
+                    ? @linear-gradient(90deg, Theme.art-tint 0%, Theme.art-tint-secondary 100%)
+                    : @linear-gradient(90deg, Theme.accent-button-face 0%, Theme.accent-button-face-hover 100%))
+        : (root.down
+            ? Theme.button-gloss-pressed
+            : root.hot
+                ? Theme.button-gloss-hover
+                : Theme.button-gloss);
+    drop-shadow-blur: root.hot ? 12px * Theme.ui-scale : (root.lit ? 6px * Theme.ui-scale : 0px);
+    drop-shadow-color: root.active-tint.with-alpha(root.hot ? 0.55 : (root.lit ? 0.30 : 0.18));
+    opacity: root.enabled ? 1.0 : 0.45;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.accessible-name != "" ? root.accessible-name : root.label;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+
+    // Top 12% white glass highlight strip
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height * 0.45;
+        border-radius: 5px * Theme.ui-scale;
+        background: @linear-gradient(180deg, #ffffff1f 0%, #ffffff00 100%);
+    }
+
+    // 1px pressed inset
+    if root.down: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        border-radius: 6px * Theme.ui-scale;
+        border-width: 1px;
+        border-color: #00000055;
+        background: #00000014;
+    }
+
+    HorizontalLayout {
+        padding-left: (root.compact-pad ? 8px : (root.show-label ? 11px : 7px)) * Theme.ui-scale;
+        padding-right: (root.compact-pad ? 8px : (root.show-label ? 11px : 7px)) * Theme.ui-scale;
+        padding-top: root.down ? 1px : 0px;
+        spacing: (root.has-icon && root.show-label ? 6px : 0px) * Theme.ui-scale;
+        alignment: center;
+
+        if root.has-icon: VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 15px * Theme.ui-scale;
+                height: 15px * Theme.ui-scale;
+                colorize: root.ink;
+            }
+        }
+
+        if root.show-label: Text {
+            text: root.label;
+            font-size: (root.compact-pad ? 12px : 13px) * Theme.ui-scale;
+            font-weight: root.lit ? 700 : 600;
+            color: root.ink;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Rounded glass transport pill container with @children slot so StudioShell controls
+// (transport-stop, transport-previous, transport-play-pause, transport-next, shuffle,
+// loop, volume) stay directly inside StudioShell's scope. Not clipped so a 56px PlayOrb
+// can proud-mount slightly past the 48px pill rim.
+export component TransportPill inherits Rectangle {
+    // compact: MiniPlayerWindow variant (40px tall, tighter padding/spacing).
+    in property <bool> compact: false;
+    // dark-overlay: crisp dark translucent glass for the Fullscreen overlay even in Light theme.
+    in property <bool> dark-overlay: false;
+
+    height: (root.compact ? 40px : 48px) * Theme.ui-scale;
+    border-radius: (root.compact ? 20px : 24px) * Theme.ui-scale;
+    border-width: 1px;
+    border-color: root.dark-overlay ? #ffffff38 : Theme.panel-border.with-alpha(Theme.dark ? 0.20 : 0.78);
+    background: root.dark-overlay
+        ? @linear-gradient(180deg, #1a3050d8 0%, #0d1c30d8 55%, #07111fd8 100%)
+        : Theme.dark
+            ? @linear-gradient(180deg, Theme.panel-bg.brighter(0.20) 0%, Theme.panel-bg 48%, Theme.content-bg.darker(0.18) 100%)
+            : @linear-gradient(180deg, #ffffff 0%, Theme.button-face 50%, Theme.header-bg 100%);
+    drop-shadow-blur: 10px * Theme.ui-scale;
+    drop-shadow-color: (root.dark-overlay || Theme.dark) ? #00000066 : #1c3a5c24;
+
+    // Soft inner glass specular highlight (12% white top band, inset so unclipped pill edges stay crisp)
+    Rectangle {
+        x: 12px * Theme.ui-scale;
+        y: 1px;
+        width: max(0px, parent.width - 24px * Theme.ui-scale);
+        height: parent.height * 0.42;
+        border-radius: self.height / 2;
+        background: @linear-gradient(180deg, #ffffff1f 0%, #ffffff00 100%);
+    }
+
+    HorizontalLayout {
+        padding-left: (root.compact ? 6px : 10px) * Theme.ui-scale;
+        padding-right: (root.compact ? 6px : 10px) * Theme.ui-scale;
+        spacing: (root.compact ? 4px : 6px) * Theme.ui-scale;
+        alignment: center;
+        @children
+    }
+}

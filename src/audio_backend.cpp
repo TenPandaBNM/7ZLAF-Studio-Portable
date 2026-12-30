@@ -26,6 +26,7 @@
   #include <ksmedia.h>
   #include <mmdeviceapi.h>
   #include <audioclient.h>
+  #include <endpointvolume.h>
   #include <avrt.h>
 #elif defined(__linux__) && !defined(__ANDROID__)
   #include <dlfcn.h>
@@ -377,6 +378,47 @@ std::string format_wasapi_hresult(HRESULT hr) {
     return std::string("WASAPI error ") + hex;
 }
 
+bool probe_wasapi_hardware_volume(
+    IMMDevice *dev,
+    IAudioEndpointVolume **out_epv,
+    DWORD *out_mask,
+    std::string *detail_out = nullptr
+) noexcept {
+    if (out_epv) *out_epv = nullptr;
+    if (out_mask) *out_mask = 0;
+    if (!dev) return false;
+    IAudioEndpointVolume *epv = nullptr;
+    const HRESULT hr = dev->Activate(
+        __uuidof(IAudioEndpointVolume),
+        CLSCTX_ALL,
+        nullptr,
+        reinterpret_cast<void **>(&epv)
+    );
+    if (FAILED(hr) || !epv) {
+        if (detail_out) *detail_out = "WASAPI endpoint does not expose IAudioEndpointVolume.";
+        return false;
+    }
+    DWORD mask = 0;
+    const HRESULT qhr = epv->QueryHardwareSupport(&mask);
+    if (FAILED(qhr) || (mask & ENDPOINT_HARDWARE_SUPPORT_VOLUME) == 0) {
+        epv->Release();
+        if (detail_out) *detail_out = "WASAPI endpoint lacks hardware volume support (no software volume fallback in bit-perfect mode).";
+        return false;
+    }
+    if (out_mask) *out_mask = mask;
+    if (out_epv) {
+        *out_epv = epv;
+    } else {
+        epv->Release();
+    }
+    if (detail_out) {
+        *detail_out = (mask & ENDPOINT_HARDWARE_SUPPORT_MUTE)
+            ? "Hardware DAC volume and mute supported (1:1 bit-perfect PCM preserved)."
+            : "Hardware DAC volume supported (1:1 bit-perfect PCM preserved).";
+    }
+    return true;
+}
+
 #elif defined(__linux__) && !defined(__ANDROID__)
 
 // Dynamic ALSA (libasound.so.2) & PulseAudio (libpulse-simple.so.0) symbols for zero build-time header dependency
@@ -421,6 +463,23 @@ struct AlsaApi {
     int (*hw_get_channels)(const void *, unsigned int *){nullptr};
     int (*hw_get_format)(const void *, int *){nullptr};
 
+    // Optional ALSA hardware mixer symbols for #77 hardware-only bit-perfect volume
+    int (*mixer_open)(void **, int){nullptr};
+    int (*mixer_close)(void *){nullptr};
+    int (*mixer_attach)(void *, const char *){nullptr};
+    int (*mixer_selem_register)(void *, void *, void **){nullptr};
+    int (*mixer_load)(void *){nullptr};
+    void *(*mixer_first_elem)(void *){nullptr};
+    void *(*mixer_elem_next)(void *){nullptr};
+    int (*mixer_selem_is_active)(void *){nullptr};
+    int (*mixer_selem_has_playback_volume)(void *){nullptr};
+    int (*mixer_selem_get_playback_volume_range)(void *, long *, long *){nullptr};
+    int (*mixer_selem_set_playback_volume_all)(void *, long){nullptr};
+    int (*mixer_selem_has_playback_switch)(void *){nullptr};
+    int (*mixer_selem_set_playback_switch_all)(void *, int){nullptr};
+    const char *(*mixer_selem_get_name)(void *){nullptr};
+    bool mixer_loaded{false};
+
     std::once_flag load_once;
     bool loaded{false};
 
@@ -461,6 +520,26 @@ struct AlsaApi {
             hw_get_rate = reinterpret_cast<decltype(hw_get_rate)>(sym("snd_pcm_hw_params_get_rate"));
             hw_get_channels = reinterpret_cast<decltype(hw_get_channels)>(sym("snd_pcm_hw_params_get_channels"));
             hw_get_format = reinterpret_cast<decltype(hw_get_format)>(sym("snd_pcm_hw_params_get_format"));
+
+            mixer_open = reinterpret_cast<decltype(mixer_open)>(sym("snd_mixer_open"));
+            mixer_close = reinterpret_cast<decltype(mixer_close)>(sym("snd_mixer_close"));
+            mixer_attach = reinterpret_cast<decltype(mixer_attach)>(sym("snd_mixer_attach"));
+            mixer_selem_register = reinterpret_cast<decltype(mixer_selem_register)>(sym("snd_mixer_selem_register"));
+            mixer_load = reinterpret_cast<decltype(mixer_load)>(sym("snd_mixer_load"));
+            mixer_first_elem = reinterpret_cast<decltype(mixer_first_elem)>(sym("snd_mixer_first_elem"));
+            mixer_elem_next = reinterpret_cast<decltype(mixer_elem_next)>(sym("snd_mixer_elem_next"));
+            mixer_selem_is_active = reinterpret_cast<decltype(mixer_selem_is_active)>(sym("snd_mixer_selem_is_active"));
+            mixer_selem_has_playback_volume = reinterpret_cast<decltype(mixer_selem_has_playback_volume)>(sym("snd_mixer_selem_has_playback_volume"));
+            mixer_selem_get_playback_volume_range = reinterpret_cast<decltype(mixer_selem_get_playback_volume_range)>(sym("snd_mixer_selem_get_playback_volume_range"));
+            mixer_selem_set_playback_volume_all = reinterpret_cast<decltype(mixer_selem_set_playback_volume_all)>(sym("snd_mixer_selem_set_playback_volume_all"));
+            mixer_selem_has_playback_switch = reinterpret_cast<decltype(mixer_selem_has_playback_switch)>(sym("snd_mixer_selem_has_playback_switch"));
+            mixer_selem_set_playback_switch_all = reinterpret_cast<decltype(mixer_selem_set_playback_switch_all)>(sym("snd_mixer_selem_set_playback_switch_all"));
+            mixer_selem_get_name = reinterpret_cast<decltype(mixer_selem_get_name)>(sym("snd_mixer_selem_get_name"));
+            mixer_loaded = mixer_open && mixer_close && mixer_attach && mixer_selem_register &&
+                           mixer_load && mixer_first_elem && mixer_elem_next &&
+                           mixer_selem_is_active && mixer_selem_has_playback_volume &&
+                           mixer_selem_get_playback_volume_range && mixer_selem_set_playback_volume_all &&
+                           mixer_selem_get_name;
 
             loaded = pcm_open && pcm_close && pcm_prepare && pcm_writei && hw_malloc && hw_free &&
                      hw_any && hw_set_rate_resample && hw_set_access && hw_set_format &&
@@ -635,6 +714,12 @@ void mark_alsa_fds_cloexec(AlsaApi &alsa, void *pcm) noexcept {
     }
 }
 
+struct PulseSinkInfoPrefix {
+    const char *name;
+    uint32_t index;
+    const char *description;
+};
+
 struct PulseCtlApi {
     void *handle{nullptr};
     void *(*mainloop_new)(void){nullptr};
@@ -646,7 +731,9 @@ struct PulseCtlApi {
     void (*context_disconnect)(void *){nullptr};
     void (*context_unref)(void *){nullptr};
     int (*context_get_state)(void *){nullptr};
+    void *(*context_get_sink_info_list)(void *, void (*)(void *, const void *, int, void *), void *){nullptr};
     void *(*context_suspend_sink_by_id)(void *, uint32_t, int, void *, void *){nullptr};
+    void *(*context_suspend_sink_by_name)(void *, const char *, int, void *, void *){nullptr};
     int (*operation_get_state)(void *){nullptr};
     void (*operation_unref)(void *){nullptr};
 
@@ -670,7 +757,9 @@ struct PulseCtlApi {
             context_disconnect = reinterpret_cast<decltype(context_disconnect)>(sym("pa_context_disconnect"));
             context_unref = reinterpret_cast<decltype(context_unref)>(sym("pa_context_unref"));
             context_get_state = reinterpret_cast<decltype(context_get_state)>(sym("pa_context_get_state"));
+            context_get_sink_info_list = reinterpret_cast<decltype(context_get_sink_info_list)>(sym("pa_context_get_sink_info_list"));
             context_suspend_sink_by_id = reinterpret_cast<decltype(context_suspend_sink_by_id)>(sym("pa_context_suspend_sink_by_id"));
+            context_suspend_sink_by_name = reinterpret_cast<decltype(context_suspend_sink_by_name)>(sym("pa_context_suspend_sink_by_name"));
             operation_get_state = reinterpret_cast<decltype(operation_get_state)>(sym("pa_operation_get_state"));
             operation_unref = reinterpret_cast<decltype(operation_unref)>(sym("pa_operation_unref"));
             loaded = mainloop_new && mainloop_free && mainloop_get_api && mainloop_iterate &&
@@ -699,6 +788,7 @@ struct PulseApi {
     void *(*simple_new)(const char *, const char *, int, const char *, const char *, const PulseSampleSpec *, const void *, const void *, int *){nullptr};
     void (*simple_free)(void *){nullptr};
     int (*simple_write)(void *, const void *, size_t, int *){nullptr};
+    int (*simple_drain)(void *, int *){nullptr};
     int (*simple_flush)(void *, int *){nullptr};
     /* Returns latency in microseconds (pa_usec_t); optional on older Pulse. */
     uint64_t (*simple_get_latency)(void *, int *){nullptr};
@@ -718,6 +808,7 @@ struct PulseApi {
             simple_new = reinterpret_cast<decltype(simple_new)>(dlsym(handle_simple, "pa_simple_new"));
             simple_free = reinterpret_cast<decltype(simple_free)>(dlsym(handle_simple, "pa_simple_free"));
             simple_write = reinterpret_cast<decltype(simple_write)>(dlsym(handle_simple, "pa_simple_write"));
+            simple_drain = reinterpret_cast<decltype(simple_drain)>(dlsym(handle_simple, "pa_simple_drain"));
             simple_flush = reinterpret_cast<decltype(simple_flush)>(dlsym(handle_simple, "pa_simple_flush"));
             simple_get_latency = reinterpret_cast<decltype(simple_get_latency)>(dlsym(handle_simple, "pa_simple_get_latency"));
             strerror_fn = reinterpret_cast<decltype(strerror_fn)>(dlsym(handle_simple, "pa_strerror"));
@@ -740,6 +831,98 @@ bool is_direct_alsa_hw_id(const std::string& id) {
         return false;
     }
     return id.size() > 3;
+}
+
+std::string alsa_card_id_from_hw_id(const std::string &hw_id) {
+    if (!is_direct_alsa_hw_id(hw_id)) return {};
+    const size_t card_pos = hw_id.find("CARD=");
+    if (card_pos != std::string::npos) {
+        const size_t start = card_pos + 5;
+        const size_t comma = hw_id.find(',', start);
+        return hw_id.substr(start, comma == std::string::npos ? std::string::npos : (comma - start));
+    }
+    const size_t start = 3;
+    const size_t comma = hw_id.find(',', start);
+    return hw_id.substr(start, comma == std::string::npos ? std::string::npos : (comma - start));
+}
+
+std::string alsa_card_ctl_name_from_hw_id(const std::string &hw_id) {
+    if (!is_direct_alsa_hw_id(hw_id)) return {};
+    const size_t card_pos = hw_id.find("CARD=");
+    if (card_pos != std::string::npos) {
+        const std::string cid = alsa_card_id_from_hw_id(hw_id);
+        return cid.empty() ? std::string{} : ("hw:CARD=" + cid);
+    }
+    const std::string cid = alsa_card_id_from_hw_id(hw_id);
+    return cid.empty() ? std::string{} : ("hw:" + cid);
+}
+
+bool alsa_hw_volume_probe_or_set(
+    const std::string &hw_id,
+    bool apply,
+    float scalar_0_1,
+    std::string *elem_name_out = nullptr
+) noexcept {
+    if (!is_direct_alsa_hw_id(hw_id)) return false;
+    auto &alsa = alsa_api();
+    if (!alsa.load() || !alsa.mixer_loaded) return false;
+    const std::string ctl = alsa_card_ctl_name_from_hw_id(hw_id);
+    if (ctl.empty()) return false;
+
+    void *mixer = nullptr;
+    if (alsa.mixer_open(&mixer, 0) < 0 || !mixer) return false;
+    if (alsa.mixer_attach(mixer, ctl.c_str()) < 0 ||
+        alsa.mixer_selem_register(mixer, nullptr, nullptr) < 0 ||
+        alsa.mixer_load(mixer) < 0) {
+        alsa.mixer_close(mixer);
+        return false;
+    }
+
+    static const char *const kPreferred[] = {"PCM", "Master", "DAC", "Digital", "Headphone", "Speaker"};
+    void *chosen = nullptr;
+    int chosen_rank = 100;
+    long chosen_min = 0, chosen_max = 0;
+    std::string chosen_name;
+
+    for (void *elem = alsa.mixer_first_elem(mixer); elem != nullptr; elem = alsa.mixer_elem_next(elem)) {
+        if (!alsa.mixer_selem_is_active(elem)) continue;
+        if (!alsa.mixer_selem_has_playback_volume(elem)) continue;
+        long vmin = 0, vmax = 0;
+        if (alsa.mixer_selem_get_playback_volume_range(elem, &vmin, &vmax) < 0 || vmax <= vmin) continue;
+        const char *nm = alsa.mixer_selem_get_name(elem);
+        std::string sname = nm ? nm : "";
+        int rank = 50;
+        for (int r = 0; r < 6; ++r) {
+            if (sname == kPreferred[r]) { rank = r; break; }
+        }
+        if (rank < chosen_rank) {
+            chosen = elem;
+            chosen_rank = rank;
+            chosen_min = vmin;
+            chosen_max = vmax;
+            chosen_name = std::move(sname);
+            if (rank == 0) break;
+        }
+    }
+
+    bool ok = false;
+    if (chosen != nullptr) {
+        ok = true;
+        if (elem_name_out) *elem_name_out = chosen_name;
+        if (apply) {
+            const float v = std::clamp(scalar_0_1, 0.0f, 1.0f);
+            const double mapped = static_cast<double>(chosen_min) +
+                                  static_cast<double>(chosen_max - chosen_min) * static_cast<double>(v);
+            const long raw_val = std::clamp<long>(std::llround(mapped), chosen_min, chosen_max);
+            ok = (alsa.mixer_selem_set_playback_volume_all(chosen, raw_val) >= 0);
+            if (alsa.mixer_selem_has_playback_switch && alsa.mixer_selem_set_playback_switch_all &&
+                alsa.mixer_selem_has_playback_switch(chosen)) {
+                (void)alsa.mixer_selem_set_playback_switch_all(chosen, v <= 0.0005f ? 0 : 1);
+            }
+        }
+    }
+    alsa.mixer_close(mixer);
+    return ok;
 }
 
 struct LinuxAlsaCard {
@@ -875,7 +1058,9 @@ struct zlaf_audio_stream_s {
     bool exclusive{false};
     bool bitperfect{false};
     bool lsb_aligned_24in32{false};
-
+    std::atomic<bool> supports_hw_volume{false};
+    std::atomic<bool> hw_volume_dirty{false};
+    std::atomic<float> hw_volume_scalar{1.0f};
     std::atomic<bool> stop_requested{false};
     std::atomic<bool> paused{false};
     std::atomic<bool> worker_running{false};
@@ -954,6 +1139,7 @@ struct zlaf_audio_stream_s {
     void *alsa_pcm{nullptr};
     void *pulse_simple{nullptr};
     int alsa_format{0};
+    std::mutex hw_vol_mtx;
 #endif
 
     explicit zlaf_audio_stream_s(size_t ring_cap) : ring(ring_cap) {}
@@ -1414,6 +1600,8 @@ ZLAF_API int zlaf_audio_stream_open(
         IMMDevice *endpoint = nullptr;
         IAudioClient *client = nullptr;
         IAudioRenderClient *render = nullptr;
+        IAudioEndpointVolume *ep_volume = nullptr;
+        DWORD ep_volume_mask = 0;
         HANDLE event_handle = nullptr;
 
         auto fail_init = [&](const std::string& msg) {
@@ -1423,6 +1611,7 @@ ZLAF_API int zlaf_audio_stream_open(
                 client->Stop();
                 client->Reset();
             }
+            if (ep_volume) { ep_volume->Release(); ep_volume = nullptr; }
             if (render) { render->Release(); render = nullptr; }
             if (client) { client->Release(); client = nullptr; }
             if (endpoint) { endpoint->Release(); endpoint = nullptr; }
@@ -1604,6 +1793,13 @@ ZLAF_API int zlaf_audio_stream_open(
         }
 
         stream->worker_running.store(true, std::memory_order_release);
+        if (stream->exclusive) {
+            if (probe_wasapi_hardware_volume(endpoint, &ep_volume, &ep_volume_mask)) {
+                stream->supports_hw_volume.store(true, std::memory_order_release);
+            } else {
+                stream->supports_hw_volume.store(false, std::memory_order_release);
+            }
+        }
         init_state.store(1, std::memory_order_release);
 
         const size_t frame_bytes = static_cast<size_t>(stream->stream_channels) * static_cast<size_t>(stream->stream_container_bytes);
@@ -1618,7 +1814,19 @@ ZLAF_API int zlaf_audio_stream_open(
             }
         };
 
+        auto apply_pending_hw_volume = [&]() noexcept {
+            if (!ep_volume || !stream->hw_volume_dirty.exchange(false, std::memory_order_acq_rel)) {
+                return;
+            }
+            const float vol = std::clamp(stream->hw_volume_scalar.load(std::memory_order_relaxed), 0.0f, 1.0f);
+            (void)ep_volume->SetMasterVolumeLevelScalar(vol, nullptr);
+            if ((ep_volume_mask & ENDPOINT_HARDWARE_SUPPORT_MUTE) != 0) {
+                (void)ep_volume->SetMute(vol <= 0.0005f ? TRUE : FALSE, nullptr);
+            }
+        };
+
         while (!stream->stop_requested.load(std::memory_order_acquire)) {
+            apply_pending_hw_volume();
             stream->service_pending_flush([&]() {
                 if (!running_hw) {
                     client->Reset();
@@ -1735,6 +1943,7 @@ ZLAF_API int zlaf_audio_stream_open(
             client->Stop();
             client->Reset();
         }
+        if (ep_volume) { ep_volume->Release(); ep_volume = nullptr; }
         if (render) { render->Release(); render = nullptr; }
         if (client) { client->Release(); client = nullptr; }
         if (endpoint) { endpoint->Release(); endpoint = nullptr; }
@@ -1847,6 +2056,7 @@ ZLAF_API int zlaf_audio_stream_open(
         stream->lsb_aligned_24in32 = (chosen_fmt == ZLAF_SND_PCM_FORMAT_S24_LE);
         stream->fixed_latency_device_frames = 0;
         stream->clear_buffered_output();
+        stream->supports_hw_volume.store(alsa_hw_volume_probe_or_set(req_hw, false, 1.0f), std::memory_order_release);
         stream->worker_running.store(true, std::memory_order_release);
 
         stream->worker = std::jthread([stream]() {
@@ -1949,6 +2159,7 @@ ZLAF_API int zlaf_audio_stream_open(
         stream->pulse_simple = pa;
         stream->fixed_latency_device_frames = 0;
         stream->clear_buffered_output();
+        stream->supports_hw_volume.store(alsa_hw_volume_probe_or_set(req_hw, false, 1.0f), std::memory_order_release);
         stream->worker_running.store(true, std::memory_order_release);
 
         stream->worker = std::jthread([stream]() {
@@ -1964,13 +2175,15 @@ ZLAF_API int zlaf_audio_stream_open(
                 if (pe != 0) {
                     return;
                 }
+                // #84: Clamp implausible server latency spikes (e.g. WSLg PulseAudioRDP) so audible clock never stalls.
+                const uint64_t clamped_usec = std::min<uint64_t>(usec, 2000000ULL);
                 const uint32_t rate = stream->device_rate ? stream->device_rate : stream->stream_rate;
                 if (rate == 0) {
                     stream->publish_buffered_device_frames(0);
                     return;
                 }
                 const uint64_t device_frames =
-                    (usec * static_cast<uint64_t>(rate) + 500000ull) / 1000000ull;
+                    (clamped_usec * static_cast<uint64_t>(rate) + 500000ull) / 1000000ull;
                 stream->publish_buffered_device_frames(device_frames);
             };
             while (!stream->stop_requested.load(std::memory_order_acquire)) {
@@ -2146,6 +2359,30 @@ ZLAF_API int zlaf_audio_stream_set_volume(zlaf_audio_stream_t *stream, float lin
     if (!std::isfinite(linear_gain)) {
         return ZLAF_ERR_INVALID_ARG;
     }
+    if (stream->bitperfect) {
+        // #77: Never touch PCM samples in bit-perfect mode; route ONLY to true hardware volume registers.
+        if (!stream->supports_hw_volume.load(std::memory_order_acquire)) {
+            stream->linear_gain.store(1.0f, std::memory_order_relaxed);
+            return ZLAF_OK;
+        }
+        const float hw_scalar = std::clamp(linear_gain, 0.0f, 1.0f);
+        stream->hw_volume_scalar.store(hw_scalar, std::memory_order_relaxed);
+        stream->hw_volume_dirty.store(true, std::memory_order_release);
+#ifdef _WIN32
+        {
+            std::lock_guard<std::mutex> lk(stream->flush_mtx);
+            if (stream->win_wake_event != nullptr) {
+                SetEvent(static_cast<HANDLE>(stream->win_wake_event));
+            }
+        }
+#elif defined(__linux__) && !defined(__ANDROID__)
+        {
+            std::lock_guard<std::mutex> lk(stream->hw_vol_mtx);
+            (void)alsa_hw_volume_probe_or_set(stream->active_hw_id, true, hw_scalar);
+        }
+#endif
+        return ZLAF_OK;
+    }
     stream->linear_gain.store(std::clamp(linear_gain, 0.0f, 2.0f), std::memory_order_relaxed);
     return ZLAF_OK;
 }
@@ -2195,6 +2432,7 @@ ZLAF_API int zlaf_audio_stream_get_state(const zlaf_audio_stream_t *stream, zlaf
     out_state->paused = stream->paused.load(std::memory_order_acquire) ? 1 : 0;
     out_state->frames_rendered = stream->frames_rendered.load(std::memory_order_relaxed);
     out_state->underrun_count = stream->underrun_count.load(std::memory_order_relaxed);
+    out_state->supports_hardware_volume = stream->supports_hw_volume.load(std::memory_order_acquire) ? 1 : 0;
     return ZLAF_OK;
 }
 
@@ -2257,6 +2495,8 @@ ZLAF_API void zlaf_audio_handback_shared_device(const char *device_hw_id) {
                         render->ReleaseBuffer(buf_frames, AUDCLNT_BUFFERFLAGS_SILENT);
                     }
                     client->Start();
+                    // #79: Give audiodg.exe ~3 mixer quanta to switch DAC clocks back to Shared mix format.
+                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
                     client->Stop();
                     client->Reset();
                     render->Release();
@@ -2278,8 +2518,31 @@ ZLAF_API void zlaf_audio_handback_shared_device(const char *device_hw_id) {
     }
     dev->Release();
 #elif defined(__linux__) && !defined(__ANDROID__)
-    (void)device_hw_id;
-    // Step A: Optional bounded libpulse.so.0 unsuspend so PipeWire/PulseAudio clears any ERROR/SUSPENDED sink.
+    const std::string hw_id = (device_hw_id != nullptr) ? device_hw_id : "";
+    const std::string target_card_id = alsa_card_id_from_hw_id(hw_id);
+    std::string target_card_desc;
+    if (!target_card_id.empty()) {
+        for (const auto &c : parse_proc_asound_cards()) {
+            if (c.short_id == target_card_id || std::to_string(c.index) == target_card_id) {
+                target_card_desc = c.long_name;
+                break;
+            }
+        }
+    }
+
+    struct SinkEntry {
+        uint32_t index = 0;
+        std::string name;
+        std::string desc;
+    };
+    struct SinkListState {
+        std::vector<SinkEntry> sinks;
+        bool done = false;
+    } sink_state;
+    std::vector<std::string> matched_sinks;
+
+    // Step A: Enumerate real sinks via libpulse.so.0 and unsuspend each real sink index
+    // (PipeWire's pipewire-pulse ignores/rejects PA_INVALID_INDEX = 0xFFFFFFFFu).
     auto& ctl = pulse_ctl_api();
     if (ctl.load()) {
         void *ml = ctl.mainloop_new();
@@ -2304,22 +2567,52 @@ ZLAF_API void zlaf_audio_handback_shared_device(const char *device_hw_id) {
                         }
                         std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     }
-                    if (ready) {
-                        // PA_INVALID_INDEX = 0xFFFFFFFFu (all sinks), suspend = 0 (unsuspend)
-                        void *op = ctl.context_suspend_sink_by_id(ctx, 0xFFFFFFFFu, 0, nullptr, nullptr);
-                        if (op) {
-                            const auto op_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(80);
-                            while (std::chrono::steady_clock::now() < op_deadline) {
-                                int ret = 0;
-                                ctl.mainloop_iterate(ml, 0, &ret);
-                                const int ost = ctl.operation_get_state(op);
-                                if (ost != 0 /* PA_OPERATION_RUNNING */) {
-                                    break;
-                                }
-                                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    auto wait_op = [&](void *op, int timeout_ms) {
+                        if (!op) return;
+                        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+                        while (std::chrono::steady_clock::now() < deadline) {
+                            int ret = 0;
+                            ctl.mainloop_iterate(ml, 0, &ret);
+                            if (ctl.operation_get_state(op) != 0 /* PA_OPERATION_RUNNING */) {
+                                break;
                             }
-                            ctl.operation_unref(op);
+                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
                         }
+                        ctl.operation_unref(op);
+                    };
+                    if (ready && ctl.context_get_sink_info_list) {
+                        auto sink_cb = [](void *, const void *raw_info, int eol, void *ud) {
+                            auto *st = static_cast<SinkListState *>(ud);
+                            if (!st) return;
+                            if (eol > 0) {
+                                st->done = true;
+                                return;
+                            }
+                            if (!raw_info) return;
+                            const auto *si = static_cast<const PulseSinkInfoPrefix *>(raw_info);
+                            SinkEntry e;
+                            e.index = si->index;
+                            if (si->name) e.name = si->name;
+                            if (si->description) e.desc = si->description;
+                            st->sinks.push_back(std::move(e));
+                        };
+                        void *list_op = ctl.context_get_sink_info_list(ctx, sink_cb, &sink_state);
+                        wait_op(list_op, 120);
+                        for (const auto &s : sink_state.sinks) {
+                            wait_op(ctl.context_suspend_sink_by_id(ctx, s.index, 0, nullptr, nullptr), 60);
+                            if (ctl.context_suspend_sink_by_name && !s.name.empty()) {
+                                wait_op(ctl.context_suspend_sink_by_name(ctx, s.name.c_str(), 0, nullptr, nullptr), 60);
+                            }
+                            const bool match_card = !target_card_id.empty() &&
+                                (s.name.find(target_card_id) != std::string::npos ||
+                                 s.desc.find(target_card_id) != std::string::npos ||
+                                 (!target_card_desc.empty() && s.desc.find(target_card_desc) != std::string::npos));
+                            if (match_card && !s.name.empty()) {
+                                matched_sinks.push_back(s.name);
+                            }
+                        }
+                    } else if (ready) {
+                        wait_op(ctl.context_suspend_sink_by_id(ctx, 0xFFFFFFFFu, 0, nullptr, nullptr), 80);
                     }
                     ctl.context_disconnect(ctx);
                 }
@@ -2329,28 +2622,95 @@ ZLAF_API void zlaf_audio_handback_shared_device(const char *device_hw_id) {
         }
     }
 
-    // Step B: 1-frame silent libpulse-simple.so.0 wake so WirePlumber/PipeWire immediately re-opens hw:CARD=...
+    // Step B: Write 20 ms of silence (960 stereo float frames @ 48 kHz) and drain so WirePlumber/PipeWire
+    // immediately re-opens hw:CARD=... on the released ALSA card.
     auto& pulse = pulse_api();
     if (pulse.load()) {
         const PulseSampleSpec ss{5 /* PA_SAMPLE_FLOAT32LE */, 48000u, 2u};
-        for (int attempt = 0; attempt < 4; ++attempt) {
-            int pa_err = 0;
-            void *pa = pulse.simple_new(
-                nullptr, "7ZLAF Studio", 1 /* PA_STREAM_PLAYBACK */, nullptr,
-                "Device Handback", &ss, nullptr, nullptr, &pa_err
-            );
-            if (pa) {
-                const float silence[2] = {0.0f, 0.0f};
-                int wr_err = 0;
-                pulse.simple_write(pa, silence, sizeof(silence), &wr_err);
-                pulse.simple_free(pa);
-                break;
+        static constexpr size_t kWakeFrames = 960; // 20 ms @ 48 kHz
+        std::vector<float> silence(kWakeFrames * 2u, 0.0f);
+        auto wake_sink = [&](const char *sink_name) {
+            for (int attempt = 0; attempt < 4; ++attempt) {
+                int pa_err = 0;
+                void *pa = pulse.simple_new(
+                    nullptr, "7ZLAF Studio", 1 /* PA_STREAM_PLAYBACK */, sink_name,
+                    "Device Handback", &ss, nullptr, nullptr, &pa_err
+                );
+                if (pa) {
+                    int wr_err = 0;
+                    pulse.simple_write(pa, silence.data(), silence.size() * sizeof(float), &wr_err);
+                    if (pulse.simple_drain) {
+                        int dr_err = 0;
+                        pulse.simple_drain(pa, &dr_err);
+                    }
+                    pulse.simple_free(pa);
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        };
+        for (const auto &sn : matched_sinks) {
+            wake_sink(sn.c_str());
         }
+        wake_sink(nullptr);
     }
 #else
     (void)device_hw_id;
+#endif
+}
+
+ZLAF_API int zlaf_audio_device_supports_hardware_volume(
+    const char *device_hw_id,
+    int *out_supported,
+    char *detail_out,
+    size_t detail_cap
+) {
+    if (out_supported == nullptr) {
+        set_err(detail_out, detail_cap, "Invalid out_supported pointer.");
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    *out_supported = 0;
+    if (device_hw_id != nullptr && std::strcmp(device_hw_id, "__null__") == 0) {
+        set_err(detail_out, detail_cap, "Headless null sink does not expose hardware volume control.");
+        return ZLAF_OK;
+    }
+#ifdef _WIN32
+    ComInitGuard com;
+    if (FAILED(com.hr)) {
+        set_err(detail_out, detail_cap, "COM initialization failed.");
+        return ZLAF_ERR_IO;
+    }
+    IMMDevice *dev = nullptr;
+    std::string err;
+    if (FAILED(resolve_wasapi_endpoint(device_hw_id, &dev, err)) || !dev) {
+        set_err(detail_out, detail_cap, err);
+        return ZLAF_ERR_IO;
+    }
+    std::string detail;
+    const bool ok = probe_wasapi_hardware_volume(dev, nullptr, nullptr, &detail);
+    dev->Release();
+    *out_supported = ok ? 1 : 0;
+    set_err(detail_out, detail_cap, detail);
+    return ZLAF_OK;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    const std::string hw = (device_hw_id != nullptr) ? device_hw_id : "";
+    if (!is_direct_alsa_hw_id(hw)) {
+        set_err(detail_out, detail_cap, "Shared PipeWire/PulseAudio output uses OS mixer volume.");
+        return ZLAF_OK;
+    }
+    std::string elem_name;
+    const bool ok = alsa_hw_volume_probe_or_set(hw, false, 1.0f, &elem_name);
+    *out_supported = ok ? 1 : 0;
+    set_err(
+        detail_out, detail_cap,
+        ok ? ("ALSA hardware playback volume element '" + elem_name + "' available (1:1 bit-perfect PCM preserved).")
+           : "ALSA hardware endpoint lacks an active playback volume control (fixed 1:1 PCM)."
+    );
+    return ZLAF_OK;
+#else
+    (void)device_hw_id;
+    set_err(detail_out, detail_cap, "Hardware volume probing is unavailable on this platform.");
+    return ZLAF_OK;
 #endif
 }
 

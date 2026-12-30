@@ -61,6 +61,11 @@ def commit_dates_equivalent(left, right):
 
 
 PREVIEW_HISTORY = (
+    ("0.0.7.0-b1", (
+        "Slint V6 desktop UI overhaul: delivers 4 cohesive V6 themes, a wordmark-free app-emblem mark, 33 monochrome V6 SVG icons, the Right-Rail 4-theme Visualiser, refreshed Queue and Album library views, and Mini/Fullscreen V6 visual parity.",
+        "Fixes & V7 workflow polish (#76-#86): adds Album Tools universal V7 pack and fast container probe, bit-perfect hardware volume handling, V7 chunk streaming and Enhanced CD TOC stability, Windows/Linux audio handback and seek watchdog improvements, V7 Now Playing readout, compression profiles across all encoding surfaces, a unified Settings > Conversion V7 selector, 6-stage V7 pipeline verbosity, and responsive 860x620 Settings layouts at 150%/200% scaling.",
+        "Synchronised 0.0.7.0-b1 desktop identity: desktop application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version identity synchronise to 0.0.7.0-b1 (Windows MSI ProductVersion 0.7.0, Linux AppStream 0.0.7.0~b1, companion Android Player 0.0.0.8-a, versionCode 10, 7ZLAF-Player-V0.0.0.8-a.apk).",
+    )),
     ("0.0.6.2-b5", (
         "Unified chunked 7ZLAF v7 (Cov-LPC-36) codec & CLI: adds the 7ZLAF\\x07 container and ZCK\\x07 chunk engine with 64-byte CRC-32 header, 32-byte O(1) seek table, Cov-LPC-36/48/64 + cross-FIR + Sign-LMS predictors, chunk-bounded LZMA2, runtime AVX2/SSE4.1/scalar dispatch, mmap/POSIX FD random-access reader, parallel chunk encode/decode, and CLI --v7 / --chunk-ms / benchmark-v7 support.",
         "Studio universal V7 playback & opt-in Developer Mode V7 encoders: enables 7ZLAF\\x07 single-track and Album playback, gapless transitions, O(1) seeking, and ZCK v7 (Cov-LPC-36) chunk/bitrate readout unconditionally for all users (honouring developer/v7_decode_workers), while gating experimental V7 encoders behind quad-tap Developer options (developer/enabled, developer/enable_v7_encoders, developer/v7_chunk_ms, developer/v7_decode_workers) in Single-track, Batch, CD ripper, and Album Tools.",

@@ -19,12 +19,25 @@ component ModeSegmentBtn inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
     in property <bool> enabled: true;
+    in property <bool> on-dark-overlay: false;
+    in property <color> active-tint;
+    in property <color> active-tint-2;
     callback clicked();
 
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.label;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+
+    // V6 capsule half: active half = tinted gradient + bright rim, inactive half = clean muted ink.
     height: 20px * Theme.ui-scale;
     min-width: 52px * Theme.ui-scale;
-    border-radius: 3px;
-    background: root.active ? Theme.accent-button-face : transparent;
+    border-radius: 10px * Theme.ui-scale;
+    border-width: root.active ? 1px : 0px;
+    border-color: root.active-tint.brighter(0.20);
+    background: root.active
+        ? @linear-gradient(90deg, root.active-tint, root.active-tint-2)
+        : transparent;
 
     HorizontalBox {
         padding-left: 8px * Theme.ui-scale;
@@ -34,7 +47,7 @@ component ModeSegmentBtn inherits Rectangle {
         alignment: center;
         Text {
             text: root.label;
-            color: root.active ? Theme.accent-button-fg : Theme.button-fg;
+            color: root.active ? #ffffff : (root.on-dark-overlay ? #c9d8ea : Theme.text-muted);
             font-size: 11px * Theme.ui-scale;
             font-weight: root.active ? 700 : 500;
             vertical-alignment: center;
@@ -49,7 +62,7 @@ component ModeSegmentBtn inherits Rectangle {
 
     states [
         hover when ta.has-hover && root.enabled && !root.active: {
-            background: Theme.nav-hover;
+            background: root.on-dark-overlay ? #ffffff1f : Theme.nav-hover;
         }
     ]
 }
@@ -59,6 +72,8 @@ export component AlbumTrackScrubber inherits VerticalLayout {
     in property <float> minimum: 0.0;
     in property <float> maximum: 1000.0;
     in property <bool> enabled: true;
+    // Fullscreen: crisp light labels / dark glass groove regardless of active Light/Dark theme.
+    in property <bool> on-dark-overlay: false;
 
     in property <bool> is-album-container: false;
     in-out property <bool> album-mode: false;
@@ -92,6 +107,10 @@ export component AlbumTrackScrubber inherits VerticalLayout {
     padding: 0px;
     horizontal-stretch: 1;
 
+    // Album-art tint (falls back to theme accent) drives progress, range, thumb and tooltip accents.
+    private property <color> active-tint: Theme.art-tinted ? Theme.art-tint : Theme.accent;
+    private property <color> active-tint-2: Theme.art-tinted ? Theme.art-tint-secondary : Theme.accent-button-face;
+    private property <color> label-ink: root.on-dark-overlay ? #c9d8ea : (Theme.dark ? Theme.text-muted : Theme.text-primary);
     private property <float> span: max(0.0001, root.maximum - root.minimum);
     private property <float> ratio: max(0.0, min(1.0, (root.value - root.minimum) / root.span));
 
@@ -113,26 +132,31 @@ export component AlbumTrackScrubber inherits VerticalLayout {
     }
 
     if root.is-album-container: HorizontalLayout {
-        height: 22px * Theme.ui-scale;
+        height: 24px * Theme.ui-scale;
         spacing: 8px * Theme.ui-scale;
         alignment: stretch;
 
-        // Compact Track | Album segmented toggle
+        // V6 rounded capsule Track | Album toggle pill
         Rectangle {
-            height: 22px * Theme.ui-scale;
-            border-radius: 4px;
+            height: 24px * Theme.ui-scale;
+            border-radius: 12px * Theme.ui-scale;
             border-width: 1px;
-            border-color: Theme.refraction-border;
-            background: Theme.input-bg;
+            border-color: root.on-dark-overlay ? #ffffff38 : Theme.panel-border.with-alpha(0.65);
+            background: root.on-dark-overlay
+                ? #0d1c30d8
+                : (Theme.dark ? Theme.content-bg.darker(0.18) : Theme.sidebar-bg);
             horizontal-stretch: 0;
 
             HorizontalLayout {
-                padding: 1px;
-                spacing: 2px;
+                padding: 1px * Theme.ui-scale;
+                spacing: 2px * Theme.ui-scale;
                 ModeSegmentBtn {
                     label: "Track";
                     active: !root.album-mode;
                     enabled: root.enabled;
+                    on-dark-overlay: root.on-dark-overlay;
+                    active-tint: root.active-tint;
+                    active-tint-2: root.active-tint-2;
                     clicked => {
                         if root.album-mode {
                             root.album-mode = false;
@@ -145,6 +169,9 @@ export component AlbumTrackScrubber inherits VerticalLayout {
                     label: "Album";
                     active: root.album-mode;
                     enabled: root.enabled;
+                    on-dark-overlay: root.on-dark-overlay;
+                    active-tint: root.active-tint;
+                    active-tint-2: root.active-tint-2;
                     clicked => {
                         if !root.album-mode {
                             root.album-mode = true;
@@ -157,11 +184,11 @@ export component AlbumTrackScrubber inherits VerticalLayout {
 
         // Track N / M badge
         Rectangle {
-            height: 20px * Theme.ui-scale;
-            border-radius: 3px;
+            height: 22px * Theme.ui-scale;
+            border-radius: 11px * Theme.ui-scale;
             border-width: 1px;
-            border-color: Theme.panel-border;
-            background: Theme.panel-bg;
+            border-color: root.on-dark-overlay ? #ffffff38 : Theme.panel-border;
+            background: root.on-dark-overlay ? #0d1c30d8 : Theme.panel-bg;
             horizontal-stretch: 0;
 
             HorizontalLayout {
@@ -170,7 +197,7 @@ export component AlbumTrackScrubber inherits VerticalLayout {
                 alignment: center;
                 Text {
                     text: "Track " + root.active-track-number + " / " + max(1, root.total-tracks);
-                    color: Theme.accent;
+                    color: root.on-dark-overlay ? #ffffff : root.active-tint;
                     font-size: 11px * Theme.ui-scale;
                     font-weight: 600;
                     vertical-alignment: center;
@@ -185,7 +212,9 @@ export component AlbumTrackScrubber inherits VerticalLayout {
                 : (root.active-track-summary != ""
                     ? root.active-track-summary
                     : (root.album-mode ? "Whole-album gapless timeline (click marker to jump)" : "Single virtual track timeline"));
-            color: (root.album-mode && root.effective-hover-index >= 0) ? Theme.accent : Theme.text-muted;
+            color: (root.album-mode && root.effective-hover-index >= 0)
+                ? (root.on-dark-overlay ? #ffffff : root.active-tint)
+                : root.label-ink;
             font-size: 11px * Theme.ui-scale;
             vertical-alignment: center;
             overflow: elide;
@@ -211,9 +240,9 @@ export component AlbumTrackScrubber inherits VerticalLayout {
             width: rail.track-w;
             height: rail.groove-h;
             border-radius: rail.groove-h / 2;
-            background: Theme.input-bg;
+            background: root.on-dark-overlay ? #050d18c8 : Theme.input-bg;
             border-width: 1px;
-            border-color: Theme.panel-border;
+            border-color: root.on-dark-overlay ? #ffffff30 : Theme.panel-border;
         }
 
         // Active track range highlight in Album mode
@@ -227,7 +256,7 @@ export component AlbumTrackScrubber inherits VerticalLayout {
                 y: (rail.height - rail.groove-h) / 2;
                 width: max(2px, rail.track-w * max(0.0, min(1.0, marker.end-norm) - max(0.0, min(1.0, marker.start-norm))));
                 height: rail.groove-h;
-                background: Theme.accent.with-alpha(0.24);
+                background: root.active-tint.with-alpha(0.28);
                 border-radius: rail.groove-h / 2;
             }
         }
@@ -239,7 +268,9 @@ export component AlbumTrackScrubber inherits VerticalLayout {
             width: rail.track-w * root.ratio;
             height: rail.groove-h;
             border-radius: rail.groove-h / 2;
-            background: root.enabled ? Theme.accent : Theme.panel-border;
+            background: root.enabled
+                ? @linear-gradient(90deg, root.active-tint, root.active-tint-2)
+                : @linear-gradient(90deg, Theme.panel-border, Theme.panel-border);
         }
 
         // Track boundary ticks in Album mode
@@ -258,7 +289,9 @@ export component AlbumTrackScrubber inherits VerticalLayout {
                 border-radius: 1.5px;
                 background: marker.active
                     ? Theme.eq-amber
-                    : (self.is-hovered ? Theme.accent : Theme.text-primary.with-alpha(0.82));
+                    : (self.is-hovered
+                        ? (root.on-dark-overlay ? #ffffff : root.active-tint)
+                        : (root.on-dark-overlay ? #ffffffd0 : Theme.text-primary.with-alpha(0.82)));
             }
         }
 
@@ -267,9 +300,9 @@ export component AlbumTrackScrubber inherits VerticalLayout {
             width: rail.thumb-d;
             height: rail.thumb-d;
             border-radius: rail.thumb-d / 2;
-            background: root.enabled ? Theme.transport-thumb : Theme.panel-border;
+            background: root.enabled ? (root.on-dark-overlay ? #ffffff : Theme.transport-thumb) : Theme.panel-border;
             border-width: 1.4px;
-            border-color: root.enabled ? Theme.accent : Theme.panel-border;
+            border-color: root.enabled ? root.active-tint : Theme.panel-border;
             x: rail.pad + rail.track-w * root.ratio - self.width / 2;
             y: (parent.height - self.height) / 2;
         }
@@ -399,8 +432,8 @@ export component AlbumTrackScrubber inherits VerticalLayout {
             y: -self.height - 2px * Theme.ui-scale;
             border-radius: 4px;
             border-width: 1px;
-            border-color: Theme.accent;
-            background: Theme.dialog-bg;
+            border-color: root.active-tint;
+            background: root.on-dark-overlay ? #0d1c30f0 : Theme.dialog-bg;
             clip: true;
 
             tip-label := Text {
@@ -408,7 +441,7 @@ export component AlbumTrackScrubber inherits VerticalLayout {
                 width: parent.width - 16px * Theme.ui-scale;
                 height: parent.height;
                 text: tooltip-box.hm.tooltip-label;
-                color: Theme.text-title;
+                color: root.on-dark-overlay ? #ffffff : Theme.text-title;
                 font-size: 11px * Theme.ui-scale;
                 font-weight: 600;
                 vertical-alignment: center;
@@ -446,8 +479,8 @@ export component AlbumTrackScrubber inherits VerticalLayout {
                     y: -self.height - 2px * Theme.ui-scale;
                     border-radius: 4px;
                     border-width: 1px;
-                    border-color: Theme.accent;
-                    background: Theme.dialog-bg;
+                    border-color: root.active-tint;
+                    background: root.on-dark-overlay ? #0d1c30f0 : Theme.dialog-bg;
                     clip: true;
 
                     scrub-label := Text {
@@ -455,7 +488,7 @@ export component AlbumTrackScrubber inherits VerticalLayout {
                         width: parent.width - 16px * Theme.ui-scale;
                         height: parent.height;
                         text: marker.tooltip-label;
-                        color: Theme.text-title;
+                        color: root.on-dark-overlay ? #ffffff : Theme.text-title;
                         font-size: 11px * Theme.ui-scale;
                         font-weight: 600;
                         vertical-alignment: center;

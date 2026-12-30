@@ -5,8 +5,12 @@
 // light→dark ink).
 
 export global Theme {
-    // scheme: true = rc1 dark (default ship look), false = rc1 light
+    // scheme: true = dark family (Dark / Extra Dark), false = light family (Light / Extra Light)
     in-out property <bool> dark: true;
+    // active scheme identifier: "dark" | "light" | "extra-dark" | "extra-light"
+    in-out property <string> scheme-id: "dark";
+    // true for V6 Aero themes ("extra-dark" navy / "extra-light" pale)
+    in-out property <bool> extra-theme: false;
 
     in-out property <color> window-bg: #243f51;
     in-out property <color> content-bg: #203847;
@@ -118,10 +122,21 @@ export global Theme {
 
     // True while album art is recoloring chrome. Transport dock colors stay put.
     in-out property <bool> art-tinted: false;
+    // Dominant / secondary colors sampled from album art (fallback matches active theme accent).
+    in-out property <color> art-tint: #8ed7ff;
+    in-out property <color> art-tint-secondary: #2e9bff;
     in-out property <color> art-scrim: #061018c0;
     in-out property <bool> art-backdrop-visible: false;
-    out property <color> backdrop-scrim-top: Theme.content-bg.with-alpha(Theme.dark ? 0.38 : 0.55);
-    out property <color> backdrop-scrim-bottom: Theme.content-bg.with-alpha(Theme.dark ? 0.50 : 0.68);
+    out property <color> backdrop-scrim-top: Theme.content-bg.with-alpha(
+        Theme.scheme-id == "extra-dark" ? 0.38
+        : (Theme.scheme-id == "dark" ? 0.36
+        : (Theme.scheme-id == "light" ? 0.46 : 0.50))
+    );
+    out property <color> backdrop-scrim-bottom: Theme.content-bg.with-alpha(
+        Theme.scheme-id == "extra-dark" ? 0.52
+        : (Theme.scheme-id == "dark" ? 0.48
+        : (Theme.scheme-id == "light" ? 0.60 : 0.64))
+    );
 
     // Extra logical UI scale on top of Slint/OS scale-factor (1.0 = 100% / Auto).
     in-out property <float> ui-scale: 1.0;
@@ -140,6 +155,10 @@ export global Theme {
     public function apply-dark() {
         Theme.art-tinted = false;
         Theme.dark = true;
+        Theme.scheme-id = "dark";
+        Theme.extra-theme = false;
+        Theme.art-tint = #8ed7ff;
+        Theme.art-tint-secondary = #2e9bff;
         Theme.window-bg = #243f51;
         Theme.content-bg = #203847;
         Theme.sidebar-bg = #223b4b;
@@ -233,6 +252,10 @@ export global Theme {
     public function apply-light() {
         Theme.art-tinted = false;
         Theme.dark = false;
+        Theme.scheme-id = "light";
+        Theme.extra-theme = false;
+        Theme.art-tint = #0067a3;
+        Theme.art-tint-secondary = #0c74c2;
         Theme.window-bg = #8eb6ce;
         Theme.content-bg = #dceefa;
         Theme.sidebar-bg = #d4e8f3;
@@ -322,5 +345,201 @@ export global Theme {
         Theme.notice-border = #3d9bce;
         Theme.link = #0067a3;
         Theme.overlay-scrim = #00000099;
+    }
+
+    // V6 Extra Dark — deep navy Aero glass (v6-tokens.json extra-dark-navy)
+    public function apply-extra-dark() {
+        Theme.art-tinted = false;
+        Theme.dark = true;
+        Theme.scheme-id = "extra-dark";
+        Theme.extra-theme = true;
+        Theme.art-tint = #2e9bff;
+        Theme.art-tint-secondary = #1a7ec4;
+        Theme.window-bg = #0b1b33;
+        Theme.content-bg = #0e2242;
+        Theme.sidebar-bg = #0a1930;
+        Theme.panel-bg = #12294d;
+        Theme.panel-border = #3a6ea8;
+        Theme.header-bg = #10264a;
+        Theme.text-primary = #eaf4ff;
+        Theme.text-muted = #9ab0d9;
+        Theme.text-title = #f4f9ff;
+        Theme.accent = #2e9bff;
+        Theme.nav-selected = #183a68;
+        Theme.nav-selected-border = #4ea8ff;
+        Theme.nav-hover = #15325a;
+
+        Theme.button-face = #13294a;
+        Theme.button-face-hover = #1d3c6a;
+        Theme.button-face-pressed = #0b1a32;
+        Theme.button-face-disabled = #10203a;
+        Theme.button-border = #3a6ea8;
+        Theme.button-border-focus = #2e9bff;
+        Theme.button-fg = #eaf4ff;
+        Theme.button-fg-hover = #ffffff;
+        Theme.button-fg-pressed = #ffffff;
+        Theme.button-fg-disabled = #6f89b0;
+
+        Theme.accent-button-face = #0c62b8;
+        Theme.accent-button-face-hover = #1676d6;
+        Theme.accent-button-face-pressed = #084b8f;
+        Theme.accent-button-fg = #f5fcff;
+
+        Theme.list-bg = #0d1f3b;
+        Theme.list-alt-bg = #12284a;
+        Theme.list-border = #2f5b8e;
+        Theme.list-selected = #1a4275;
+        Theme.list-selected-fg = #ffffff;
+        Theme.list-hover = #15345e;
+
+        Theme.scrollbar-track = #09162b;
+        Theme.scrollbar-thumb = #2f5b8e;
+        Theme.scrollbar-thumb-hover = #467bb8;
+
+        Theme.input-bg = #071326;
+        Theme.input-fg = #eaf4ff;
+        Theme.input-border = #2f5b8e;
+        Theme.input-placeholder = #7893bc;
+        Theme.focus-ring = #2e9bff;
+        Theme.table-bg = #09172c;
+        Theme.table-header-bg = #12294d;
+        Theme.visualizer-bg = #050d1a;
+        Theme.steel-border = #2b5280;
+        Theme.refraction-border = #3a6ea8;
+        Theme.eq-amber = #e2aa58;
+        Theme.button-gloss = @linear-gradient(180deg, #1b3a66 0%, #13294a 49%, #0e2242 50%, #0b1b33 100%);
+        Theme.button-gloss-hover = @linear-gradient(180deg, #244b82 0%, #1d3c6a 49%, #14305a 50%, #102546 100%);
+        Theme.button-gloss-pressed = @linear-gradient(180deg, #0b1a32 0%, #0e2242 49%, #13294a 50%, #1b3a66 100%);
+        Theme.button-gloss-active = @linear-gradient(180deg, #21518d 0%, #183e70 49%, #12305a 50%, #0e2444 100%);
+        Theme.orb-gloss-primary = @radial-gradient(circle, #b7e6ff 0%, #2e9bff 44%, #083d78 100%);
+        Theme.orb-gloss-secondary = @radial-gradient(circle, #4f78ad 0%, #18365e 52%, #0b1b33 100%);
+        Theme.transport-dock = @linear-gradient(180deg, #f6fbfee0 0%, #d7e8f3d4 48%, #c5dcecd0 100%);
+        Theme.transport-edge = #8eacbf;
+        Theme.transport-highlight = #ffffffd4;
+        Theme.transport-label = #163044;
+        Theme.transport-ink = #1a3346;
+        Theme.chrome-rim = @linear-gradient(180deg, #d8ecff 0%, #8eb8e5 24%, #3a6ea8 50%, #1b3a66 64%, #5eb4ff 92%, #eaf4ff 100%);
+        Theme.chrome-face = @radial-gradient(circle, #ffffff 0%, #e6f0f6 42%, #c3d3e0 100%);
+        Theme.chrome-face-hover = @radial-gradient(circle, #ffffff 0%, #f4f9fc 40%, #d4e3ee 100%);
+        Theme.chrome-face-pressed = @radial-gradient(circle, #d4e0e8 0%, #c0d0dc 58%, #a8bac8 100%);
+        Theme.chrome-face-dark = @radial-gradient(circle, #4a6b96 0%, #152e52 52%, #081529 100%);
+        Theme.chrome-face-dark-hover = @radial-gradient(circle, #5e84b5 0%, #1f4070 52%, #0d203c 100%);
+        Theme.chrome-face-dark-pressed = @radial-gradient(circle, #081529 0%, #13294a 55%, #2d558a 100%);
+        Theme.play-orb = @radial-gradient(circle, #f5fcff 0%, #7cc4ff 18%, #2e9bff 46%, #0c62b8 78%, #063868 100%);
+        Theme.play-orb-hover = @radial-gradient(circle, #ffffff 0%, #9ad2ff 20%, #3aa6ff 48%, #1676d6 80%, #084274 100%);
+        Theme.play-orb-pressed = @radial-gradient(circle, #b7daf4 0%, #0c62b8 40%, #06365f 100%);
+        Theme.transport-groove = #1a3358;
+        Theme.transport-fill = #2e9bff;
+        Theme.transport-thumb = #eaf4ff;
+
+        Theme.spectrum-bg = #050d1a;
+        Theme.spectrum-border = #284f80;
+        Theme.spectrum-bar = #5eb4ff;
+
+        Theme.dialog-bg = #102445;
+        Theme.toolbar-bg = #0f2344;
+        Theme.toolbar-border = #2d588a;
+        Theme.notice-bg = #0d203c;
+        Theme.notice-border = #3a6ea8;
+        Theme.link = #5eb4ff;
+        Theme.overlay-scrim = #000000cc;
+    }
+
+    // V6 Extra Light — pale silver-white glass (v6-tokens.json extra-light-pale)
+    public function apply-extra-light() {
+        Theme.art-tinted = false;
+        Theme.dark = false;
+        Theme.scheme-id = "extra-light";
+        Theme.extra-theme = true;
+        Theme.art-tint = #2e9bff;
+        Theme.art-tint-secondary = #68b5ff;
+        Theme.window-bg = #f2f6fb;
+        Theme.content-bg = #eaf1f9;
+        Theme.sidebar-bg = #e6eef7;
+        Theme.panel-bg = #ffffff;
+        Theme.panel-border = #b9cfe6;
+        Theme.header-bg = #dce9f6;
+        Theme.text-primary = #16304d;
+        Theme.text-muted = #5a7594;
+        Theme.text-title = #0f253e;
+        Theme.accent = #2e9bff;
+        Theme.nav-selected = #cde2f7;
+        Theme.nav-selected-border = #7ab3ea;
+        Theme.nav-hover = #ddeaf8;
+
+        Theme.button-face = #f2f6fb;
+        Theme.button-face-hover = #e3eef9;
+        Theme.button-face-pressed = #cfdff0;
+        Theme.button-face-disabled = #eef3f8;
+        Theme.button-border = #9cb9d6;
+        Theme.button-border-focus = #2e9bff;
+        Theme.button-fg = #16304d;
+        Theme.button-fg-hover = #0d2138;
+        Theme.button-fg-pressed = #081829;
+        Theme.button-fg-disabled = #738ba6;
+
+        Theme.accent-button-face = #126fd0;
+        Theme.accent-button-face-hover = #1d7fe3;
+        Theme.accent-button-face-pressed = #0c58a8;
+        Theme.accent-button-fg = #ffffff;
+
+        Theme.list-bg = #ffffff;
+        Theme.list-alt-bg = #f4f8fd;
+        Theme.list-border = #b6cde4;
+        Theme.list-selected = #cfe4f9;
+        Theme.list-selected-fg = #102842;
+        Theme.list-hover = #e4effa;
+
+        Theme.scrollbar-track = #eef4fa;
+        Theme.scrollbar-thumb = #9dbad8;
+        Theme.scrollbar-thumb-hover = #7ca1c7;
+
+        Theme.input-bg = #ffffff;
+        Theme.input-fg = #16304d;
+        Theme.input-border = #a5c0dc;
+        Theme.input-placeholder = #6a84a1;
+        Theme.focus-ring = #2e9bff;
+        Theme.table-bg = #ffffff;
+        Theme.table-header-bg = #e3edf8;
+        Theme.visualizer-bg = #071019;
+        Theme.steel-border = #aac3de;
+        Theme.refraction-border = #8eb2d6;
+        Theme.eq-amber = #c47a18;
+        Theme.button-gloss = @linear-gradient(180deg, #ffffff 0%, #f2f6fb 49%, #e6eef7 50%, #dce9f6 100%);
+        Theme.button-gloss-hover = @linear-gradient(180deg, #ffffff 0%, #f5f9ff 49%, #e3eef9 50%, #d4e6f7 100%);
+        Theme.button-gloss-pressed = @linear-gradient(180deg, #cfdff0 0%, #dce9f6 49%, #e6eef7 50%, #f2f6fb 100%);
+        Theme.button-gloss-active = @linear-gradient(180deg, #e5f1fd 0%, #cde2f7 49%, #bad6f2 50%, #a8c9ec 100%);
+        Theme.orb-gloss-primary = @radial-gradient(circle, #ffffff 0%, #7fc4f5 46%, #2e9bff 100%);
+        Theme.orb-gloss-secondary = @radial-gradient(circle, #ffffff 0%, #e6eef7 55%, #c3d6ea 100%);
+        Theme.transport-dock = @linear-gradient(180deg, #ffffffef 0%, #edf4fbe8 50%, #dce9f6e2 100%);
+        Theme.transport-edge = #b2cae3;
+        Theme.transport-highlight = #ffffff;
+        Theme.transport-label = #16304d;
+        Theme.transport-ink = #16304d;
+        Theme.chrome-rim = @linear-gradient(180deg, #ffffff 0%, #edf4fb 20%, #bfd4e8 46%, #88a7c7 52%, #e0ebf6 80%, #ffffff 100%);
+        Theme.chrome-face = @radial-gradient(circle, #ffffff 0%, #eef5fc 42%, #d3e2f0 100%);
+        Theme.chrome-face-hover = @radial-gradient(circle, #ffffff 0%, #f7fbff 38%, #e2edf8 100%);
+        Theme.chrome-face-pressed = @radial-gradient(circle, #d6e4f2 0%, #c6d7e9 58%, #b3c8de 100%);
+        Theme.chrome-face-dark = @radial-gradient(circle, #708090 0%, #2a3642 50%, #10161c 100%);
+        Theme.chrome-face-dark-hover = @radial-gradient(circle, #8b9bab 0%, #3a4854 50%, #1a222a 100%);
+        Theme.chrome-face-dark-pressed = @radial-gradient(circle, #1a222a 0%, #24303a 55%, #4c5c6a 100%);
+        Theme.play-orb = @radial-gradient(circle, #ffffff 0%, #a8d8ff 20%, #4ba7ff 48%, #1676d6 80%, #0b5aa8 100%);
+        Theme.play-orb-hover = @radial-gradient(circle, #ffffff 0%, #bce2ff 20%, #5cb2ff 48%, #1e84ea 80%, #0e66bc 100%);
+        Theme.play-orb-pressed = @radial-gradient(circle, #d0e8ff 0%, #1978d4 44%, #0b5299 100%);
+        Theme.transport-groove = #c9dcef;
+        Theme.transport-fill = #2e9bff;
+        Theme.transport-thumb = #ffffff;
+
+        Theme.spectrum-bg = #071019;
+        Theme.spectrum-border = #2d526b;
+        Theme.spectrum-bar = #91bde0;
+
+        Theme.dialog-bg = #f8fbff;
+        Theme.toolbar-bg = #e2ecf8;
+        Theme.toolbar-border = #b2cae3;
+        Theme.notice-bg = #e8f0fa;
+        Theme.notice-border = #8eb8e5;
+        Theme.link = #0b6bcb;
+        Theme.overlay-scrim = #00000088;
     }
 }

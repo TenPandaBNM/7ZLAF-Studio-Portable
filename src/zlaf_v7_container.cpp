@@ -869,9 +869,21 @@ int32_t resolve_v7_workers(int32_t requested) noexcept {
     return std::max<int32_t>(1, std::min<int32_t>(requested, 64));
 }
 
-int assemble_v7_container(
-    const zlaf_v7_track_pcm_input_t *tracks,
-    size_t track_count,
+struct V7TrackSource {
+    const uint8_t *pcm_data = nullptr;
+    size_t         pcm_len = 0;
+    std::filesystem::path wav_path;
+    uint32_t       sample_rate = 0;
+    uint16_t       channels = 0;
+    uint16_t       bit_depth = 0;
+    const uint8_t *artwork_data = nullptr;
+    size_t         artwork_len = 0;
+    const char    *artwork_mime = nullptr;
+    zlaf_album_track_info_t meta{};
+};
+
+int assemble_v7_container_impl(
+    const std::vector<V7TrackSource> &track_sources,
     const zlaf_album_metadata_t *in_album_meta,
     const zlaf_v7_encode_options_t *opts,
     std::vector<uint8_t> *out_bytes,
@@ -880,11 +892,17 @@ int assemble_v7_container(
     char *err_out,
     size_t err_cap
 ) {
-    if (!tracks || track_count == 0) {
+    const size_t track_count = track_sources.size();
+    if (track_count == 0) {
         copy_cstr(err_out, err_cap, "No input tracks provided");
         return ZLAF_ERR_INVALID_ARG;
     }
     const auto t0 = std::chrono::steady_clock::now();
+    auto elapsed_ms_now = [&]() -> uint64_t {
+        return static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()
+        );
+    };
     volatile int *cancel_flag = opts ? opts->cancel_flag : nullptr;
     if (cancel_flag && *cancel_flag) return ZLAF_ERR_CANCELLED;
 
@@ -896,8 +914,21 @@ int assemble_v7_container(
     const bool compute_rg = opts && (opts->compute_replaygain != 0);
     const bool overwrite = !opts || (opts->overwrite != 0);
     const bool verify_after = !opts || (opts->verify_after_encode != 0);
+    const zlaf_progress_cb prog_cb = opts ? opts->progress_cb : nullptr;
+    void *prog_ud = opts ? opts->progress_user_data : nullptr;
+    const zlaf_encode_progress_event_cb ev_cb = opts ? opts->event_cb : nullptr;
+    void *ev_ud = opts ? opts->event_user_data : nullptr;
 
-    // Validate all tracks and plan chunk slices (every track starts on a fresh ZCK\x07 boundary)
+    auto emit_v7 = [&](zlaf_encode_progress_event_t &ev) {
+        ev.struct_size = static_cast<uint32_t>(sizeof(zlaf_encode_progress_event_t));
+        ev.cumulative_elapsed_ms = elapsed_ms_now();
+        copy_cstr(ev.container_version, sizeof(ev.container_version), "V7");
+        if (ev_cb) ev_cb(&ev, ev_ud);
+        if (prog_cb && ev.message[0]) prog_cb(ev.message, prog_ud);
+    };
+
+    // Validate all tracks and plan chunk slices (every track starts on a fresh ZCK\x07 boundary).
+    // WAV-backed tracks only probe their header here so peak RAM stays bounded to one track at a time.
     struct ChunkJob {
         size_t track_idx = 0;
         uint64_t track_frame_off = 0;
@@ -905,75 +936,92 @@ int assemble_v7_container(
         uint32_t sample_rate = 0;
         uint16_t channels = 0;
         uint16_t sample_width = 0;
-        const uint8_t *pcm_ptr = nullptr;
         size_t pcm_bytes = 0;
         uint64_t start_sample = 0;
     };
 
-    const uint32_t base_sr = tracks[0].sample_rate;
-    const uint16_t base_ch = tracks[0].channels;
-    const uint16_t base_bd = tracks[0].bit_depth;
-    if (!is_valid_audio_fmt(base_sr, base_ch, base_bd)) {
-        copy_cstr(err_out, err_cap, "Invalid audio format in track 0");
-        return ZLAF_ERR_INVALID_ARG;
-    }
+    struct ResolvedTrackMeta {
+        uint32_t sample_rate = 0;
+        uint16_t channels = 0;
+        uint16_t bit_depth = 0;
+        uint64_t n_frames = 0;
+        size_t first_job = 0;
+        size_t end_job = 0;
+    };
 
     bool heterogeneous = false;
+    uint32_t base_sr = 0;
+    uint16_t base_ch = 0;
+    uint16_t base_bd = 0;
     uint64_t total_samples = 0;
     uint64_t total_pcm_bytes = 0;
+    double total_audio_sec = 0.0;
     std::vector<ChunkJob> jobs;
+    std::vector<ResolvedTrackMeta> track_meta(track_count);
     std::vector<zlaf_album_track_info_t> track_infos(track_count);
-    V7ArtworkDedup art_dedup;
-
-    // Optional single-track fallback artwork from opts
-    std::string default_art_id;
-    if (opts && opts->artwork_data && opts->artwork_len > 0) {
-        default_art_id = art_dedup.add_or_reuse(opts->artwork_data, opts->artwork_len, {}, "front_cover", "art_0", true, prof.art_max_dict);
-    }
 
     for (size_t ti = 0; ti < track_count; ++ti) {
-        const auto &in_t = tracks[ti];
-        if (!in_t.pcm_data || in_t.pcm_len == 0 || !is_valid_audio_fmt(in_t.sample_rate, in_t.channels, in_t.bit_depth)) {
-            copy_cstr(err_out, err_cap, "Invalid PCM or format in input track");
-            return ZLAF_ERR_INVALID_ARG;
+        if (cancel_flag && *cancel_flag) return ZLAF_ERR_CANCELLED;
+        const auto &ts = track_sources[ti];
+        uint32_t t_sr = ts.sample_rate;
+        uint16_t t_ch = ts.channels;
+        uint16_t t_bd = ts.bit_depth;
+        uint64_t n_frames = 0;
+        uint64_t t_pcm_bytes = 0;
+
+        if (!ts.wav_path.empty()) {
+            zlaf::WavPcmData probed;
+            int prc = zlaf::probe_riff_wav_pcm(ts.wav_path, probed);
+            if (prc != ZLAF_OK) {
+                copy_cstr(err_out, err_cap, std::string("Failed probing WAV: ") + zlaf::path_to_utf8(ts.wav_path));
+                return prc;
+            }
+            t_sr = probed.sample_rate;
+            t_ch = probed.channels;
+            t_bd = static_cast<uint16_t>(probed.sample_width * 8u);
+            if (!is_valid_audio_fmt(t_sr, t_ch, t_bd) || probed.num_frames == 0) {
+                copy_cstr(err_out, err_cap, "Invalid audio format or empty WAV track");
+                return ZLAF_ERR_INVALID_ARG;
+            }
+            n_frames = probed.num_frames;
+            t_pcm_bytes = n_frames * static_cast<uint64_t>(t_ch) * static_cast<uint64_t>(t_bd / 8u);
+        } else {
+            if (!ts.pcm_data || ts.pcm_len == 0 || !is_valid_audio_fmt(t_sr, t_ch, t_bd)) {
+                copy_cstr(err_out, err_cap, "Invalid PCM or format in input track");
+                return ZLAF_ERR_INVALID_ARG;
+            }
+            const size_t fb = static_cast<size_t>(t_ch) * (t_bd / 8u);
+            if (ts.pcm_len % fb != 0) {
+                copy_cstr(err_out, err_cap, "Track PCM byte length not aligned to frame size");
+                return ZLAF_ERR_INVALID_ARG;
+            }
+            n_frames = ts.pcm_len / fb;
+            t_pcm_bytes = ts.pcm_len;
         }
-        const uint16_t sw = static_cast<uint16_t>(in_t.bit_depth / 8u);
-        const size_t fb = static_cast<size_t>(in_t.channels) * sw;
-        if (in_t.pcm_len % fb != 0) {
-            copy_cstr(err_out, err_cap, "Track PCM byte length not aligned to frame size");
-            return ZLAF_ERR_INVALID_ARG;
-        }
-        const uint64_t n_frames = in_t.pcm_len / fb;
-        if (in_t.sample_rate != base_sr || in_t.channels != base_ch || in_t.bit_depth != base_bd) {
+
+        if (ti == 0) {
+            base_sr = t_sr;
+            base_ch = t_ch;
+            base_bd = t_bd;
+        } else if (t_sr != base_sr || t_ch != base_ch || t_bd != base_bd) {
             heterogeneous = true;
         }
 
-        zlaf_album_track_info_t info = in_t.meta;
+        const uint16_t sw = static_cast<uint16_t>(t_bd / 8u);
+        const size_t fb = static_cast<size_t>(t_ch) * sw;
+        const size_t first_job = jobs.size();
+
+        zlaf_album_track_info_t info = ts.meta;
         if (info.index == 0) info.index = static_cast<uint32_t>(ti + 1);
         info.start_sample = total_samples;
         info.end_sample = total_samples + n_frames;
-        info.first_chunk_index = static_cast<uint32_t>(jobs.size());
+        info.first_chunk_index = static_cast<uint32_t>(first_job);
         info.chunk_sample_offset = 0;
-        info.sample_rate = in_t.sample_rate;
-        info.channels = in_t.channels;
-        info.bit_depth = in_t.bit_depth;
+        info.sample_rate = t_sr;
+        info.channels = t_ch;
+        info.bit_depth = t_bd;
 
-        if (in_t.artwork_data && in_t.artwork_len > 0) {
-            const std::string aid = art_dedup.add_or_reuse(
-                in_t.artwork_data,
-                in_t.artwork_len,
-                in_t.artwork_mime ? std::string_view(in_t.artwork_mime) : std::string_view{},
-                "front_cover",
-                {},
-                true,
-                prof.art_max_dict
-            );
-            copy_cstr(info.art_id, sizeof(info.art_id), aid);
-        } else if (!default_art_id.empty() && info.art_id[0] == '\0') {
-            copy_cstr(info.art_id, sizeof(info.art_id), default_art_id);
-        }
-
-        const uint32_t cframes = zlaf::v7::chunk_frames_for_ms(in_t.sample_rate, chunk_ms);
+        const uint32_t cframes = zlaf::v7::chunk_frames_for_ms(t_sr, chunk_ms);
         uint64_t off = 0;
         while (off < n_frames) {
             const uint32_t take = static_cast<uint32_t>(std::min<uint64_t>(cframes, n_frames - off));
@@ -981,143 +1029,72 @@ int assemble_v7_container(
             job.track_idx = ti;
             job.track_frame_off = off;
             job.frame_count = take;
-            job.sample_rate = in_t.sample_rate;
-            job.channels = in_t.channels;
+            job.sample_rate = t_sr;
+            job.channels = t_ch;
             job.sample_width = sw;
-            job.pcm_ptr = in_t.pcm_data + static_cast<size_t>(off) * fb;
             job.pcm_bytes = static_cast<size_t>(take) * fb;
             job.start_sample = total_samples + off;
             jobs.push_back(job);
             off += take;
         }
+
+        track_meta[ti].sample_rate = t_sr;
+        track_meta[ti].channels = t_ch;
+        track_meta[ti].bit_depth = t_bd;
+        track_meta[ti].n_frames = n_frames;
+        track_meta[ti].first_job = first_job;
+        track_meta[ti].end_job = jobs.size();
+
         total_samples += n_frames;
-        total_pcm_bytes += in_t.pcm_len;
+        total_pcm_bytes += t_pcm_bytes;
+        total_audio_sec += static_cast<double>(n_frames) / static_cast<double>(t_sr);
         track_infos[ti] = info;
+
+        if (ev_cb || prog_cb) {
+            zlaf_encode_progress_event_t ev{};
+            ev.phase = ZLAF_PHASE_PROBE;
+            ev.progress_01 = 0.16f * (static_cast<float>(ti + 1) / static_cast<float>(track_count));
+            ev.sample_rate = t_sr;
+            ev.bits_per_sample = t_bd;
+            ev.channels = t_ch;
+            ev.total_pcm_frames = n_frames;
+            if (!ts.wav_path.empty()) {
+                copy_cstr(ev.source_path, sizeof(ev.source_path), zlaf::path_to_utf8(ts.wav_path));
+            }
+            char msg[256];
+            std::snprintf(msg, sizeof(msg), "Stage 1/6 Probing PCM track %zu/%zu (%u Hz, %u-bit, %u ch)...",
+                          ti + 1, track_count, t_sr, t_bd, t_ch);
+            copy_cstr(ev.message, sizeof(ev.message), msg);
+            emit_v7(ev);
+        }
     }
 
-    // Optional ReplayGain 2.0 analysis
+    // Stage 2: Art & Metadata deduplication
+    V7ArtworkDedup art_dedup;
+    std::string default_art_id;
+    if (opts && opts->artwork_data && opts->artwork_len > 0) {
+        default_art_id = art_dedup.add_or_reuse(opts->artwork_data, opts->artwork_len, {}, "front_cover", "art_0", true, prof.art_max_dict);
+    }
+    for (size_t ti = 0; ti < track_count; ++ti) {
+        const auto &ts = track_sources[ti];
+        if (ts.artwork_data && ts.artwork_len > 0) {
+            const std::string aid = art_dedup.add_or_reuse(
+                ts.artwork_data,
+                ts.artwork_len,
+                ts.artwork_mime ? std::string_view(ts.artwork_mime) : std::string_view{},
+                "front_cover",
+                {},
+                true,
+                prof.art_max_dict
+            );
+            copy_cstr(track_infos[ti].art_id, sizeof(track_infos[ti].art_id), aid);
+        } else if (!default_art_id.empty() && track_infos[ti].art_id[0] == '\0') {
+            copy_cstr(track_infos[ti].art_id, sizeof(track_infos[ti].art_id), default_art_id);
+        }
+    }
+
     zlaf_album_metadata_t am{};
     if (in_album_meta) am = *in_album_meta;
-    if (compute_rg) {
-        zlaf::r128::Meter album_meter;
-        const bool can_album_rg = !heterogeneous && album_meter.init(base_sr, base_ch);
-        for (size_t ti = 0; ti < track_count; ++ti) {
-            const auto &in_t = tracks[ti];
-            zlaf::r128::LoudnessResult lr{};
-            if (zlaf::r128::analyze_pcm(in_t.pcm_data, in_t.pcm_len, in_t.sample_rate, in_t.channels, in_t.bit_depth, lr) == ZLAF_OK) {
-                track_infos[ti].has_replaygain_track_db = 1;
-                track_infos[ti].replaygain_track_db = lr.gain_db;
-                track_infos[ti].has_replaygain_track_peak = 1;
-                track_infos[ti].replaygain_track_peak = lr.true_peak_linear;
-            }
-            if (can_album_rg) {
-                const size_t n_frames = in_t.pcm_len / (static_cast<size_t>(in_t.channels) * (in_t.bit_depth / 8u));
-                album_meter.feed_pcm(in_t.pcm_data, n_frames, in_t.bit_depth);
-            }
-        }
-        if (can_album_rg) {
-            const auto alr = album_meter.finalize();
-            am.has_replaygain_album_db = 1;
-            am.replaygain_album_db = alr.gain_db;
-            am.has_replaygain_album_peak = 1;
-            am.replaygain_album_peak = alr.true_peak_linear;
-        }
-    }
-
-    // Encode ZCK\x07 chunks in parallel (each chunk completely independent!)
-    std::vector<std::vector<uint8_t>> encoded_chunks(jobs.size());
-    std::vector<zlaf::v7::ChunkEncodeStats> chunk_stats(jobs.size());
-    std::atomic<int> enc_err{ZLAF_OK};
-    const int32_t outer_workers = std::min<int32_t>(workers, static_cast<int32_t>(std::max<size_t>(1, jobs.size())));
-    const int32_t inner_workers = (jobs.size() == 1) ? workers : std::max<int32_t>(1, workers / outer_workers);
-
-    zlaf::parallel_for_items(jobs.size(), outer_workers, [&](size_t ci) {
-        if (enc_err.load(std::memory_order_relaxed) != ZLAF_OK) return;
-        if (cancel_flag && *cancel_flag) {
-            enc_err.store(ZLAF_ERR_CANCELLED, std::memory_order_relaxed);
-            return;
-        }
-        const auto &j = jobs[ci];
-        int rc = zlaf::v7::encode_chunk(
-            j.pcm_ptr,
-            j.pcm_bytes,
-            j.sample_rate,
-            j.channels,
-            j.sample_width,
-            profile_id,
-            inner_workers,
-            encoded_chunks[ci],
-            &chunk_stats[ci],
-            cancel_flag
-        );
-        if (rc != ZLAF_OK) {
-            enc_err.store(rc, std::memory_order_relaxed);
-        }
-    });
-    if (enc_err.load() != ZLAF_OK) {
-        copy_cstr(err_out, err_cap, zlaf_status_message(enc_err.load()));
-        return enc_err.load();
-    }
-
-    // Optional per-chunk SHA-256 verification before committing container
-    std::string full_sha;
-    if (verify_after) {
-        zlaf::Sha256 orig_sha;
-        for (size_t ti = 0; ti < track_count; ++ti) {
-            orig_sha.update(tracks[ti].pcm_data, tracks[ti].pcm_len);
-        }
-        full_sha = orig_sha.finalize_hex();
-
-        std::atomic<int> ver_err{ZLAF_OK};
-        zlaf::parallel_for_items(jobs.size(), outer_workers, [&](size_t ci) {
-            if (ver_err.load(std::memory_order_relaxed) != ZLAF_OK) return;
-            zlaf::v7::DecodedChunk dc;
-            int rc = zlaf::v7::decode_chunk(encoded_chunks[ci].data(), encoded_chunks[ci].size(), dc, cancel_flag);
-            if (rc != ZLAF_OK) {
-                ver_err.store(rc, std::memory_order_relaxed);
-                return;
-            }
-            if (dc.pcm.size() != jobs[ci].pcm_bytes ||
-                std::memcmp(dc.pcm.data(), jobs[ci].pcm_ptr, jobs[ci].pcm_bytes) != 0) {
-                ver_err.store(ZLAF_ERR_VERIFY_FAILED, std::memory_order_relaxed);
-            }
-        });
-        if (ver_err.load() != ZLAF_OK) {
-            copy_cstr(err_out, err_cap, "Lossless chunk verification failed");
-            return ver_err.load();
-        }
-    }
-
-    // Build seek table and stats
-    std::vector<zlaf_v7_seek_entry_t> seek_table(jobs.size());
-    uint64_t cur_off = ZLAF_V7_HEADER_SIZE;
-    double order_sum = 0.0;
-    size_t num_orders = 0, cross_cnt = 0, lms_cnt = 0, num_blocks = 0;
-    for (size_t ci = 0; ci < jobs.size(); ++ci) {
-        const auto &cbytes = encoded_chunks[ci];
-        auto &se = seek_table[ci];
-        se.start_sample = jobs[ci].start_sample;
-        se.file_offset = cur_off;
-        se.compressed_bytes = static_cast<uint32_t>(cbytes.size());
-        se.frame_count = jobs[ci].frame_count;
-        se.chunk_crc32 = zlaf::v7::crc32(cbytes.data(), cbytes.size());
-        se.track_index = static_cast<uint32_t>(jobs[ci].track_idx);
-        cur_off += cbytes.size();
-
-        order_sum += chunk_stats[ci].order_sum;
-        num_orders += chunk_stats[ci].num_orders;
-        cross_cnt += chunk_stats[ci].cross_cnt;
-        lms_cnt += chunk_stats[ci].lms_cnt;
-        num_blocks += chunk_stats[ci].num_blocks;
-    }
-
-    const uint64_t seek_table_off = cur_off;
-    const uint64_t seek_table_bytes = static_cast<uint64_t>(seek_table.size()) * ZLAF_V7_SEEK_ENTRY_SIZE;
-    const uint64_t artwork_off = seek_table_off + seek_table_bytes;
-    const uint64_t artwork_bytes = art_dedup.total_stored_bytes();
-    const uint64_t manifest_off = artwork_off + artwork_bytes;
-
-    // Pull album metadata from single-track tags_json if supplied
     if (track_count == 1 && opts && opts->tags_json && opts->tags_json[0]) {
         zlaf::TagMap tm;
         if (zlaf::parse_flat_json_object(opts->tags_json, tm)) {
@@ -1130,6 +1107,316 @@ int assemble_v7_container(
             if (!am.genre[0] && tm.count("genre")) copy_cstr(am.genre, sizeof(am.genre), tm["genre"]);
         }
     }
+
+    if (ev_cb || prog_cb) {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_METADATA_ART;
+        ev.progress_01 = 0.22f;
+        ev.art_encoded_bytes = art_dedup.total_stored_bytes();
+        ev.tag_count = static_cast<int32_t>(track_count);
+        copy_cstr(ev.artwork_mode, sizeof(ev.artwork_mode),
+                  art_dedup.blobs().empty() ? "none" : "deduplicated_v7");
+        char msg[256];
+        std::snprintf(msg, sizeof(msg), "Stage 2/6 Art & Metadata (%zu track(s), %zu art blob(s), %llu B stored)...",
+                      track_count, art_dedup.blobs().size(),
+                      static_cast<unsigned long long>(art_dedup.total_stored_bytes()));
+        copy_cstr(ev.message, sizeof(ev.message), msg);
+        emit_v7(ev);
+    }
+
+    // Prepare output sink (.tmp file on disk or memory buffer), reserving the 64-byte header slot.
+    std::filesystem::path out_p;
+    std::filesystem::path tmp_p;
+    std::ofstream out_file;
+    const bool to_file = (out_bytes == nullptr && out_file_path != nullptr);
+    if (to_file) {
+        out_p = zlaf::path_from_utf8(out_file_path);
+        std::error_code ec;
+        if (!overwrite && std::filesystem::exists(out_p, ec)) {
+            copy_cstr(err_out, err_cap, "Destination file already exists");
+            return ZLAF_ERR_FILE_EXISTS;
+        }
+        tmp_p = out_p;
+        tmp_p += ".tmp";
+        out_file.open(tmp_p, std::ios::binary | std::ios::trunc);
+        if (!out_file) {
+            copy_cstr(err_out, err_cap, "Failed opening temporary output file");
+            return ZLAF_ERR_IO;
+        }
+        uint8_t zero_hdr[ZLAF_V7_HEADER_SIZE]{};
+        out_file.write(reinterpret_cast<const char *>(zero_hdr), ZLAF_V7_HEADER_SIZE);
+        if (!out_file.good()) {
+            out_file.close();
+            std::filesystem::remove(tmp_p, ec);
+            copy_cstr(err_out, err_cap, "Failed reserving V7 container header");
+            return ZLAF_ERR_IO;
+        }
+    } else if (out_bytes) {
+        out_bytes->assign(ZLAF_V7_HEADER_SIZE, 0);
+    }
+
+    auto cleanup_tmp = [&]() {
+        if (to_file) {
+            if (out_file.is_open()) out_file.close();
+            std::error_code ec;
+            std::filesystem::remove(tmp_p, ec);
+        }
+    };
+
+    // Never multiply outer chunk workers by encode_pcm_core's 6 PilotCand threads.
+    const int32_t outer_workers = std::min<int32_t>(workers, static_cast<int32_t>(std::max<size_t>(1, jobs.size())));
+    const int32_t inner_workers = (jobs.size() == 1) ? workers : 1;
+    const size_t batch_size = std::max<size_t>(1, std::min<size_t>(static_cast<size_t>(outer_workers) * 2, 16));
+
+    // Stage 3 config notice
+    if (ev_cb || prog_cb) {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_CONFIG;
+        ev.progress_01 = 0.26f;
+        ev.worker_threads = outer_workers;
+        ev.chunk_bytes = static_cast<uint32_t>(
+            zlaf::v7::chunk_frames_for_ms(base_sr, chunk_ms) * static_cast<uint64_t>(base_ch) * (base_bd / 8u)
+        );
+        copy_cstr(ev.profile_generation, sizeof(ev.profile_generation), prof.name);
+        char msg[256];
+        std::snprintf(msg, sizeof(msg),
+                      "Stage 3/6 V7 Cov-LPC-%d + Rice/LZMA2 (%s, %u ms, %zu chunk(s), %d worker(s), batch %zu)",
+                      prof.max_order, prof.name, chunk_ms, jobs.size(), outer_workers, batch_size);
+        copy_cstr(ev.message, sizeof(ev.message), msg);
+        emit_v7(ev);
+    }
+
+    // Batch-stream encoded chunks directly to .tmp (or buffer), verifying inline before freeing each batch.
+    std::vector<zlaf_v7_seek_entry_t> seek_table(jobs.size());
+    zlaf::Sha256 orig_sha;
+    zlaf::r128::Meter album_meter;
+    const bool can_album_rg = compute_rg && !heterogeneous && album_meter.init(base_sr, base_ch);
+
+    uint64_t cur_off = ZLAF_V7_HEADER_SIZE;
+    double order_sum = 0.0;
+    size_t num_orders = 0, cross_cnt = 0, lms_cnt = 0, num_blocks = 0;
+    size_t chunks_done = 0;
+    uint64_t pcm_bytes_done = 0;
+    uint64_t comp_bytes_done = 0;
+    uint64_t frames_done = 0;
+    float last_progress_01 = 0.28f;
+    auto last_stream_emit = std::chrono::steady_clock::now() - std::chrono::milliseconds(200);
+
+    for (size_t ti = 0; ti < track_count; ++ti) {
+        if (cancel_flag && *cancel_flag) {
+            cleanup_tmp();
+            return ZLAF_ERR_CANCELLED;
+        }
+        const auto &ts = track_sources[ti];
+        const auto &tm = track_meta[ti];
+
+        zlaf::WavPcmData active_wav;
+        const uint8_t *track_pcm_ptr = ts.pcm_data;
+        if (!ts.wav_path.empty()) {
+            int rrc = zlaf::read_riff_wav_pcm(ts.wav_path, active_wav);
+            if (rrc != ZLAF_OK) {
+                cleanup_tmp();
+                copy_cstr(err_out, err_cap, std::string("Failed reading WAV: ") + zlaf::path_to_utf8(ts.wav_path));
+                return rrc;
+            }
+            const uint16_t aw_bd = static_cast<uint16_t>(active_wav.sample_width * 8u);
+            const size_t expected_bytes = static_cast<size_t>(tm.n_frames) * static_cast<size_t>(tm.channels) * static_cast<size_t>(tm.bit_depth / 8u);
+            if (active_wav.sample_rate != tm.sample_rate || active_wav.channels != tm.channels ||
+                aw_bd != tm.bit_depth || active_wav.pcm.size() != expected_bytes) {
+                cleanup_tmp();
+                copy_cstr(err_out, err_cap, "WAV PCM size or format changed during streaming read");
+                return ZLAF_ERR_CORRUPT;
+            }
+            track_pcm_ptr = active_wav.pcm.data();
+        }
+
+        // Compute ReplayGain 2.0 while this single track's PCM is resident
+        if (compute_rg) {
+            zlaf::r128::Meter tr_meter;
+            if (tr_meter.init(tm.sample_rate, tm.channels)) {
+                tr_meter.feed_pcm(track_pcm_ptr, static_cast<size_t>(tm.n_frames), tm.bit_depth);
+                const auto lr = tr_meter.finalize();
+                track_infos[ti].has_replaygain_track_db = 1;
+                track_infos[ti].replaygain_track_db = lr.gain_db;
+                track_infos[ti].has_replaygain_track_peak = 1;
+                track_infos[ti].replaygain_track_peak = lr.true_peak_linear;
+                if (can_album_rg) {
+                    album_meter.merge_from(tr_meter);
+                }
+            }
+        }
+
+        const size_t fb = static_cast<size_t>(tm.channels) * static_cast<size_t>(tm.bit_depth / 8u);
+        for (size_t b_start = tm.first_job; b_start < tm.end_job; b_start += batch_size) {
+            if (cancel_flag && *cancel_flag) {
+                cleanup_tmp();
+                return ZLAF_ERR_CANCELLED;
+            }
+            const size_t b_end = std::min(tm.end_job, b_start + batch_size);
+            const size_t b_count = b_end - b_start;
+
+            std::vector<std::vector<uint8_t>> batch_chunks(b_count);
+            std::vector<zlaf::v7::ChunkEncodeStats> batch_stats(b_count);
+            std::atomic<int> enc_err{ZLAF_OK};
+            const int32_t batch_workers = std::min<int32_t>(outer_workers, static_cast<int32_t>(b_count));
+
+            zlaf::parallel_for_items(b_count, batch_workers, [&](size_t bi) {
+                if (enc_err.load(std::memory_order_relaxed) != ZLAF_OK) return;
+                if (cancel_flag && *cancel_flag) {
+                    enc_err.store(ZLAF_ERR_CANCELLED, std::memory_order_relaxed);
+                    return;
+                }
+                const auto &j = jobs[b_start + bi];
+                const uint8_t *pcm_ptr = track_pcm_ptr + static_cast<size_t>(j.track_frame_off) * fb;
+                int rc = zlaf::v7::encode_chunk(
+                    pcm_ptr,
+                    j.pcm_bytes,
+                    j.sample_rate,
+                    j.channels,
+                    j.sample_width,
+                    profile_id,
+                    inner_workers,
+                    batch_chunks[bi],
+                    &batch_stats[bi],
+                    cancel_flag
+                );
+                if (rc != ZLAF_OK) {
+                    enc_err.store(rc, std::memory_order_relaxed);
+                }
+            });
+            if (enc_err.load() != ZLAF_OK) {
+                cleanup_tmp();
+                copy_cstr(err_out, err_cap, zlaf_status_message(enc_err.load()));
+                return enc_err.load();
+            }
+
+            if (verify_after) {
+                std::atomic<int> ver_err{ZLAF_OK};
+                zlaf::parallel_for_items(b_count, batch_workers, [&](size_t bi) {
+                    if (ver_err.load(std::memory_order_relaxed) != ZLAF_OK) return;
+                    const auto &j = jobs[b_start + bi];
+                    const uint8_t *pcm_ptr = track_pcm_ptr + static_cast<size_t>(j.track_frame_off) * fb;
+                    zlaf::v7::DecodedChunk dc;
+                    int rc = zlaf::v7::decode_chunk(batch_chunks[bi].data(), batch_chunks[bi].size(), dc, cancel_flag);
+                    if (rc != ZLAF_OK) {
+                        ver_err.store(rc, std::memory_order_relaxed);
+                        return;
+                    }
+                    if (dc.pcm.size() != j.pcm_bytes ||
+                        std::memcmp(dc.pcm.data(), pcm_ptr, j.pcm_bytes) != 0) {
+                        ver_err.store(ZLAF_ERR_VERIFY_FAILED, std::memory_order_relaxed);
+                    }
+                });
+                if (ver_err.load() != ZLAF_OK) {
+                    cleanup_tmp();
+                    copy_cstr(err_out, err_cap, "Lossless chunk verification failed");
+                    return ver_err.load();
+                }
+                for (size_t bi = 0; bi < b_count; ++bi) {
+                    const auto &j = jobs[b_start + bi];
+                    orig_sha.update(track_pcm_ptr + static_cast<size_t>(j.track_frame_off) * fb, j.pcm_bytes);
+                }
+            }
+
+            // Stream batch chunks sequentially to disk/buffer, record seek entries, and free immediately.
+            for (size_t bi = 0; bi < b_count; ++bi) {
+                const size_t ci = b_start + bi;
+                const auto &j = jobs[ci];
+                auto &cbytes = batch_chunks[bi];
+                if (cbytes.empty()) {
+                    cleanup_tmp();
+                    copy_cstr(err_out, err_cap, "Internal error: zero-length encoded V7 chunk");
+                    return ZLAF_ERR_CORRUPT;
+                }
+                auto &se = seek_table[ci];
+                se.start_sample = j.start_sample;
+                se.file_offset = cur_off;
+                se.compressed_bytes = static_cast<uint32_t>(cbytes.size());
+                se.frame_count = j.frame_count;
+                se.chunk_crc32 = zlaf::v7::crc32(cbytes.data(), cbytes.size());
+                se.track_index = static_cast<uint32_t>(j.track_idx);
+
+                if (to_file) {
+                    out_file.write(reinterpret_cast<const char *>(cbytes.data()), static_cast<std::streamsize>(cbytes.size()));
+                    if (!out_file.good()) {
+                        cleanup_tmp();
+                        copy_cstr(err_out, err_cap, "I/O error writing V7 chunk stream");
+                        return ZLAF_ERR_IO;
+                    }
+                } else if (out_bytes) {
+                    out_bytes->insert(out_bytes->end(), cbytes.begin(), cbytes.end());
+                }
+
+                cur_off += cbytes.size();
+                order_sum += batch_stats[bi].order_sum;
+                num_orders += batch_stats[bi].num_orders;
+                cross_cnt += batch_stats[bi].cross_cnt;
+                lms_cnt += batch_stats[bi].lms_cnt;
+                num_blocks += batch_stats[bi].num_blocks;
+                ++chunks_done;
+                pcm_bytes_done += j.pcm_bytes;
+                comp_bytes_done += cbytes.size();
+                frames_done += j.frame_count;
+
+                std::vector<uint8_t>().swap(cbytes); // Free compressed chunk immediately
+            }
+
+            if (ev_cb || prog_cb) {
+                const auto now = std::chrono::steady_clock::now();
+                const bool is_final = (chunks_done == jobs.size());
+                if (is_final || now - last_stream_emit >= std::chrono::milliseconds(75)) {
+                    last_stream_emit = now;
+                    const float frac = jobs.empty() ? 1.0f : (static_cast<float>(chunks_done) / static_cast<float>(jobs.size()));
+                    float p01 = std::min(0.86f, 0.28f + 0.58f * frac);
+                    if (p01 < last_progress_01) p01 = last_progress_01;
+                    else last_progress_01 = p01;
+
+                    const double secs = std::max(1e-6, std::chrono::duration<double>(now - t0).count());
+                    const double mib_s = (static_cast<double>(pcm_bytes_done) / (1024.0 * 1024.0)) / secs;
+                    const double ratio = (pcm_bytes_done > 0)
+                        ? (static_cast<double>(comp_bytes_done) / static_cast<double>(pcm_bytes_done))
+                        : 0.0;
+                    const double audio_done_sec = (total_samples > 0)
+                        ? (total_audio_sec * (static_cast<double>(frames_done) / static_cast<double>(total_samples)))
+                        : 0.0;
+
+                    zlaf_encode_progress_event_t ev{};
+                    ev.phase = ZLAF_PHASE_STREAM;
+                    ev.progress_01 = p01;
+                    ev.worker_threads = outer_workers;
+                    ev.pcm_frames_done = frames_done;
+                    ev.pcm_bytes_read = pcm_bytes_done;
+                    ev.compressed_bytes_written = comp_bytes_done;
+                    ev.compression_ratio = ratio;
+                    ev.throughput_mb_s = mib_s;
+                    ev.realtime_x = audio_done_sec > 0.0 ? (audio_done_sec / secs) : 0.0;
+                    ev.bitrate_kbps = audio_done_sec > 0.0 ? (static_cast<double>(comp_bytes_done) * 8.0 / 1000.0) / audio_done_sec : 0.0;
+                    char msg[256];
+                    std::snprintf(msg, sizeof(msg),
+                                  "Stage 3/6 V7 Cov-LPC-%d + Rice/LZMA2 · chunk %zu/%zu · ratio %.3f · %.1f MiB/s · %d worker(s)",
+                                  prof.max_order, chunks_done, jobs.size(), ratio, mib_s, outer_workers);
+                    copy_cstr(ev.message, sizeof(ev.message), msg);
+                    emit_v7(ev);
+                }
+            }
+        }
+        // active_wav goes out of scope here, releasing this track's PCM before loading the next track.
+    }
+
+    if (can_album_rg) {
+        const auto alr = album_meter.finalize();
+        am.has_replaygain_album_db = 1;
+        am.replaygain_album_db = alr.gain_db;
+        am.has_replaygain_album_peak = 1;
+        am.replaygain_album_peak = alr.true_peak_linear;
+    }
+
+    // Stage 4: Chunk Table & Seek Index + manifest build
+    const uint64_t seek_table_off = cur_off;
+    const uint64_t seek_table_bytes = static_cast<uint64_t>(seek_table.size()) * ZLAF_V7_SEEK_ENTRY_SIZE;
+    const uint64_t artwork_off = seek_table_off + seek_table_bytes;
+    const uint64_t artwork_bytes = art_dedup.total_stored_bytes();
+    const uint64_t manifest_off = artwork_off + artwork_bytes;
 
     const std::string profile_label = std::string("V7-CovLPC-") + std::to_string(prof.max_order) +
                                       "-" + prof.name + "/" + std::to_string(chunk_ms) + "ms";
@@ -1144,6 +1431,24 @@ int assemble_v7_container(
         art_dedup.blobs(),
         track_infos
     );
+
+    if (ev_cb || prog_cb) {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_METADATA_ART;
+        ev.progress_01 = 0.89f;
+        ev.pcm_frames_done = total_samples;
+        ev.pcm_bytes_read = total_pcm_bytes;
+        ev.compressed_bytes_written = comp_bytes_done;
+        ev.header_bytes = ZLAF_V7_HEADER_SIZE + seek_table_bytes;
+        ev.metadata_bytes = manifest_str.size();
+        ev.art_offset = artwork_off;
+        ev.art_encoded_bytes = artwork_bytes;
+        char msg[256];
+        std::snprintf(msg, sizeof(msg), "Stage 4/6 Chunk Table & Seek Index (%zu entries, %llu B manifest)...",
+                      seek_table.size(), static_cast<unsigned long long>(manifest_str.size()));
+        copy_cstr(ev.message, sizeof(ev.message), msg);
+        emit_v7(ev);
+    }
 
     uint16_t flags = ZLAF_V7_FLAG_CHUNK_ALIGNED_TRACKS;
     if (is_album) flags |= ZLAF_V7_FLAG_ALBUM_CONTAINER;
@@ -1165,14 +1470,31 @@ int assemble_v7_container(
     uint8_t hbuf[ZLAF_V7_HEADER_SIZE];
     encode_v7_header(hdr, hbuf);
 
+    // Stage 5: Integrity SHA-256 & Decode Verify summary
+    const std::string full_sha = verify_after ? orig_sha.finalize_hex() : std::string{};
+    if (ev_cb || prog_cb) {
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_VERIFY;
+        ev.progress_01 = 0.94f;
+        ev.pcm_frames_done = total_samples;
+        ev.pcm_bytes_read = total_pcm_bytes;
+        ev.compressed_bytes_written = comp_bytes_done;
+        ev.compression_ratio = total_pcm_bytes > 0
+            ? (static_cast<double>(comp_bytes_done) / static_cast<double>(total_pcm_bytes)) : 0.0;
+        copy_cstr(ev.payload_sha256_hex, sizeof(ev.payload_sha256_hex), full_sha);
+        char msg[256];
+        std::snprintf(msg, sizeof(msg),
+                      verify_after
+                          ? "Stage 5/6 Integrity SHA-256 & Decode Verify passed (%zu chunks)"
+                          : "Stage 5/6 Seek table CRC-32 finalized (%zu chunks, decode verify skipped)",
+                      seek_table.size());
+        copy_cstr(ev.message, sizeof(ev.message), msg);
+        emit_v7(ev);
+    }
+
     const uint64_t final_size = manifest_off + manifest_str.size();
     if (out_bytes) {
-        out_bytes->clear();
-        out_bytes->reserve(static_cast<size_t>(final_size));
-        out_bytes->insert(out_bytes->end(), hbuf, hbuf + ZLAF_V7_HEADER_SIZE);
-        for (const auto &c : encoded_chunks) {
-            out_bytes->insert(out_bytes->end(), c.begin(), c.end());
-        }
+        std::memcpy(out_bytes->data(), hbuf, ZLAF_V7_HEADER_SIZE);
         uint8_t sb[ZLAF_V7_SEEK_ENTRY_SIZE];
         for (const auto &se : seek_table) {
             encode_seek_entry(se, sb);
@@ -1182,52 +1504,64 @@ int assemble_v7_container(
             out_bytes->insert(out_bytes->end(), a.stored_bytes.begin(), a.stored_bytes.end());
         }
         out_bytes->insert(out_bytes->end(), manifest_str.begin(), manifest_str.end());
-    } else if (out_file_path) {
-        const auto out_p = zlaf::path_from_utf8(out_file_path);
-        std::error_code ec;
-        if (!overwrite && std::filesystem::exists(out_p, ec)) {
-            copy_cstr(err_out, err_cap, "Destination file already exists");
-            return ZLAF_ERR_FILE_EXISTS;
-        }
-        std::filesystem::path tmp = out_p;
-        tmp += ".tmp";
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) {
-            copy_cstr(err_out, err_cap, "Failed opening temporary output file");
-            return ZLAF_ERR_IO;
-        }
-        f.write(reinterpret_cast<const char *>(hbuf), ZLAF_V7_HEADER_SIZE);
-        for (const auto &c : encoded_chunks) {
-            if (!c.empty()) f.write(reinterpret_cast<const char *>(c.data()), static_cast<std::streamsize>(c.size()));
-        }
+    } else if (to_file) {
         uint8_t sb[ZLAF_V7_SEEK_ENTRY_SIZE];
         for (const auto &se : seek_table) {
             encode_seek_entry(se, sb);
-            f.write(reinterpret_cast<const char *>(sb), ZLAF_V7_SEEK_ENTRY_SIZE);
+            out_file.write(reinterpret_cast<const char *>(sb), ZLAF_V7_SEEK_ENTRY_SIZE);
         }
         for (const auto &a : art_dedup.blobs()) {
             if (!a.stored_bytes.empty()) {
-                f.write(reinterpret_cast<const char *>(a.stored_bytes.data()), static_cast<std::streamsize>(a.stored_bytes.size()));
+                out_file.write(reinterpret_cast<const char *>(a.stored_bytes.data()), static_cast<std::streamsize>(a.stored_bytes.size()));
             }
         }
-        f.write(manifest_str.data(), static_cast<std::streamsize>(manifest_str.size()));
-        f.flush();
-        const bool ok_io = f.good();
-        f.close();
+        out_file.write(manifest_str.data(), static_cast<std::streamsize>(manifest_str.size()));
+
+        // Seek back to offset 0 and write finalized header with CRC-32
+        out_file.seekp(0, std::ios::beg);
+        out_file.write(reinterpret_cast<const char *>(hbuf), ZLAF_V7_HEADER_SIZE);
+        out_file.flush();
+        const bool ok_io = out_file.good();
+        out_file.close();
+        std::error_code ec;
         if (!ok_io) {
-            std::filesystem::remove(tmp, ec);
+            std::filesystem::remove(tmp_p, ec);
             copy_cstr(err_out, err_cap, "I/O error writing V7 container");
             return ZLAF_ERR_IO;
         }
         if (overwrite && std::filesystem::exists(out_p, ec)) {
             std::filesystem::remove(out_p, ec);
         }
-        std::filesystem::rename(tmp, out_p, ec);
+        std::filesystem::rename(tmp_p, out_p, ec);
         if (ec) {
-            std::filesystem::remove(tmp, ec);
+            std::filesystem::remove(tmp_p, ec);
             copy_cstr(err_out, err_cap, "Failed committing V7 container");
             return ZLAF_ERR_IO;
         }
+    }
+
+    const double total_elapsed_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+
+    // Stage 6: Atomic Finalise
+    if (ev_cb || prog_cb) {
+        const double secs = std::max(1e-6, total_elapsed_sec);
+        zlaf_encode_progress_event_t ev{};
+        ev.phase = ZLAF_PHASE_PUBLISH;
+        ev.progress_01 = 1.00f;
+        ev.temp_flush_ok = 1;
+        ev.atomic_rename_ok = 1;
+        ev.worker_threads = outer_workers;
+        ev.pcm_frames_done = total_samples;
+        ev.pcm_bytes_read = total_pcm_bytes;
+        ev.compressed_bytes_written = comp_bytes_done;
+        ev.compression_ratio = total_pcm_bytes > 0
+            ? (static_cast<double>(comp_bytes_done) / static_cast<double>(total_pcm_bytes)) : 0.0;
+        ev.throughput_mb_s = (static_cast<double>(total_pcm_bytes) / (1024.0 * 1024.0)) / secs;
+        ev.realtime_x = total_audio_sec > 0.0 ? (total_audio_sec / secs) : 0.0;
+        ev.bitrate_kbps = total_audio_sec > 0.0 ? (static_cast<double>(comp_bytes_done) * 8.0 / 1000.0) / total_audio_sec : 0.0;
+        copy_cstr(ev.payload_sha256_hex, sizeof(ev.payload_sha256_hex), full_sha);
+        copy_cstr(ev.message, sizeof(ev.message), "Stage 6/6 Atomic Finalise complete — published 7ZLAF v7 container");
+        emit_v7(ev);
     }
 
     if (out_stats) {
@@ -1250,11 +1584,41 @@ int assemble_v7_container(
             ? (static_cast<double>(cross_cnt) * 100.0 / static_cast<double>(num_blocks))
             : 0.0;
         out_stats->lms_pct = (num_orders == 0) ? 0.0 : (static_cast<double>(lms_cnt) * 100.0 / static_cast<double>(num_orders));
-        out_stats->elapsed_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        out_stats->elapsed_sec = total_elapsed_sec;
         out_stats->lossless_verified = verify_after ? 1 : 0;
         copy_cstr(out_stats->pcm_sha256, sizeof(out_stats->pcm_sha256), full_sha);
     }
     return ZLAF_OK;
+}
+
+int assemble_v7_container(
+    const zlaf_v7_track_pcm_input_t *tracks,
+    size_t track_count,
+    const zlaf_album_metadata_t *in_album_meta,
+    const zlaf_v7_encode_options_t *opts,
+    std::vector<uint8_t> *out_bytes,
+    const char *out_file_path,
+    zlaf_v7_encode_stats_t *out_stats,
+    char *err_out,
+    size_t err_cap
+) {
+    if (!tracks || track_count == 0) {
+        copy_cstr(err_out, err_cap, "No input tracks provided");
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    std::vector<V7TrackSource> sources(track_count);
+    for (size_t i = 0; i < track_count; ++i) {
+        sources[i].pcm_data = tracks[i].pcm_data;
+        sources[i].pcm_len = tracks[i].pcm_len;
+        sources[i].sample_rate = tracks[i].sample_rate;
+        sources[i].channels = tracks[i].channels;
+        sources[i].bit_depth = tracks[i].bit_depth;
+        sources[i].artwork_data = tracks[i].artwork_data;
+        sources[i].artwork_len = tracks[i].artwork_len;
+        sources[i].artwork_mime = tracks[i].artwork_mime;
+        sources[i].meta = tracks[i].meta;
+    }
+    return assemble_v7_container_impl(sources, in_album_meta, opts, out_bytes, out_file_path, out_stats, err_out, err_cap);
 }
 
 } // namespace
@@ -1596,6 +1960,20 @@ ZLAF_API int zlaf_v7_verify_file(
     return ZLAF_OK;
 }
 
+ZLAF_API void zlaf_v7_default_encode_options(zlaf_v7_encode_options_t *out_opts) {
+    if (!out_opts) return;
+    std::memset(out_opts, 0, sizeof(*out_opts));
+    out_opts->chunk_duration_ms = ZLAF_V7_DEFAULT_CHUNK_MS;
+    out_opts->worker_threads = 0;
+    out_opts->profile_id = ZLAF_V7_PROFILE_FAST;
+    out_opts->is_album = 0;
+    out_opts->compute_replaygain = 0;
+    out_opts->overwrite = 1;
+    out_opts->verify_after_encode = 1;
+    out_opts->event_cb = nullptr;
+    out_opts->event_user_data = nullptr;
+}
+
 ZLAF_API int zlaf_v7_encode_pcm_to_buffer(
     const uint8_t *pcm_data,
     size_t pcm_len,
@@ -1621,7 +1999,7 @@ ZLAF_API int zlaf_v7_encode_pcm_to_buffer(
 
     zlaf_v7_encode_options_t eff_opts{};
     if (options) eff_opts = *options;
-    else { eff_opts.verify_after_encode = 1; eff_opts.overwrite = 1; }
+    else zlaf_v7_default_encode_options(&eff_opts);
     eff_opts.is_album = options ? options->is_album : 0;
 
     try {
@@ -1639,6 +2017,48 @@ ZLAF_API int zlaf_v7_encode_pcm_to_buffer(
     }
 }
 
+ZLAF_API int zlaf_v7_encode_pcm_to_file(
+    const uint8_t *pcm_data,
+    size_t pcm_len,
+    uint16_t channels,
+    uint16_t sample_width,
+    uint32_t sample_rate,
+    const zlaf_v7_encode_options_t *options,
+    const char *utf8_out_7zlaf_path,
+    zlaf_v7_encode_stats_t *out_stats,
+    char *err_out,
+    size_t err_cap
+) {
+    if (!pcm_data || pcm_len == 0 || !utf8_out_7zlaf_path || !utf8_out_7zlaf_path[0]) {
+        copy_cstr(err_out, err_cap, "Invalid PCM or output path");
+        return ZLAF_ERR_INVALID_ARG;
+    }
+    if (sample_width != 1u && sample_width != 2u && sample_width != 3u && sample_width != 4u) {
+        copy_cstr(err_out, err_cap, "Unsupported sample width");
+        return ZLAF_ERR_INVALID_ARG;
+    }
+
+    zlaf_v7_track_pcm_input_t trk{};
+    trk.pcm_data = pcm_data;
+    trk.pcm_len = pcm_len;
+    trk.sample_rate = sample_rate;
+    trk.channels = channels;
+    trk.bit_depth = static_cast<uint16_t>(sample_width * 8u);
+    trk.meta.index = 1;
+
+    zlaf_v7_encode_options_t eff_opts{};
+    if (options) eff_opts = *options;
+    else zlaf_v7_default_encode_options(&eff_opts);
+    eff_opts.is_album = options ? options->is_album : 0;
+
+    try {
+        return assemble_v7_container(&trk, 1, nullptr, &eff_opts, nullptr, utf8_out_7zlaf_path, out_stats, err_out, err_cap);
+    } catch (const std::bad_alloc &) {
+        copy_cstr(err_out, err_cap, "Out of memory during V7 encode");
+        return ZLAF_ERR_OOM;
+    }
+}
+
 ZLAF_API int zlaf_v7_encode_wav_to_file(
     const char *utf8_in_wav_path,
     const char *utf8_out_7zlaf_path,
@@ -1649,20 +2069,10 @@ ZLAF_API int zlaf_v7_encode_wav_to_file(
 ) {
     if (!utf8_in_wav_path || !utf8_out_7zlaf_path) return ZLAF_ERR_INVALID_ARG;
     try {
-        zlaf::WavPcmData wav;
-        int rc = zlaf::read_riff_wav_pcm(zlaf::path_from_utf8(utf8_in_wav_path), wav);
-        if (rc != ZLAF_OK) {
-            copy_cstr(err_out, err_cap, zlaf_status_message(rc));
-            return rc;
-        }
-        zlaf_v7_track_pcm_input_t trk{};
-        trk.pcm_data = wav.pcm.data();
-        trk.pcm_len = wav.pcm.size();
-        trk.sample_rate = wav.sample_rate;
-        trk.channels = wav.channels;
-        trk.bit_depth = static_cast<uint16_t>(wav.sample_width * 8u);
-        trk.meta.index = 1;
-        return assemble_v7_container(&trk, 1, nullptr, options, nullptr, utf8_out_7zlaf_path, out_stats, err_out, err_cap);
+        std::vector<V7TrackSource> sources(1);
+        sources[0].wav_path = zlaf::path_from_utf8(utf8_in_wav_path);
+        sources[0].meta.index = 1;
+        return assemble_v7_container_impl(sources, nullptr, options, nullptr, utf8_out_7zlaf_path, out_stats, err_out, err_cap);
     } catch (const std::bad_alloc &) {
         return ZLAF_ERR_OOM;
     }
@@ -1681,7 +2091,7 @@ ZLAF_API int zlaf_v7_pack_pcm_tracks_to_file(
     if (!tracks || track_count == 0 || !utf8_out_path) return ZLAF_ERR_INVALID_ARG;
     zlaf_v7_encode_options_t eff_opts{};
     if (options) eff_opts = *options;
-    else { eff_opts.verify_after_encode = 1; eff_opts.overwrite = 1; }
+    else zlaf_v7_default_encode_options(&eff_opts);
     eff_opts.is_album = 1;
     try {
         return assemble_v7_container(tracks, track_count, album_meta, &eff_opts, nullptr, utf8_out_path, out_stats, err_out, err_cap);
@@ -1702,30 +2112,25 @@ ZLAF_API int zlaf_v7_pack_wav_files(
     size_t err_cap
 ) {
     if (!input_paths || input_count == 0 || !utf8_out_path) return ZLAF_ERR_INVALID_ARG;
+    zlaf_v7_encode_options_t eff_opts{};
+    if (options) eff_opts = *options;
+    else zlaf_v7_default_encode_options(&eff_opts);
+    eff_opts.is_album = 1;
     try {
-        std::vector<zlaf::WavPcmData> wavs(input_count);
-        std::vector<zlaf_v7_track_pcm_input_t> inputs(input_count);
+        std::vector<V7TrackSource> sources(input_count);
         for (size_t i = 0; i < input_count; ++i) {
-            if (!input_paths[i]) return ZLAF_ERR_INVALID_ARG;
-            int rc = zlaf::read_riff_wav_pcm(zlaf::path_from_utf8(input_paths[i]), wavs[i]);
-            if (rc != ZLAF_OK) {
-                copy_cstr(err_out, err_cap, std::string("Failed reading WAV: ") + input_paths[i]);
-                return rc;
-            }
-            inputs[i].pcm_data = wavs[i].pcm.data();
-            inputs[i].pcm_len = wavs[i].pcm.size();
-            inputs[i].sample_rate = wavs[i].sample_rate;
-            inputs[i].channels = wavs[i].channels;
-            inputs[i].bit_depth = static_cast<uint16_t>(wavs[i].sample_width * 8u);
+            if (!input_paths[i] || !input_paths[i][0]) return ZLAF_ERR_INVALID_ARG;
+            sources[i].wav_path = zlaf::path_from_utf8(input_paths[i]);
             if (track_overrides) {
-                inputs[i].meta = track_overrides[i];
+                sources[i].meta = track_overrides[i];
             } else {
-                inputs[i].meta.index = static_cast<uint32_t>(i + 1);
-                const auto stem = zlaf::path_from_utf8(input_paths[i]).stem();
-                copy_cstr(inputs[i].meta.title, sizeof(inputs[i].meta.title), zlaf::path_to_utf8(stem));
+                sources[i].meta.index = static_cast<uint32_t>(i + 1);
+                const auto stem = sources[i].wav_path.stem();
+                copy_cstr(sources[i].meta.title, sizeof(sources[i].meta.title), zlaf::path_to_utf8(stem));
             }
         }
-        return zlaf_v7_pack_pcm_tracks_to_file(inputs.data(), input_count, utf8_out_path, album_meta, options, out_stats, err_out, err_cap);
+        // Streams one WAV file at a time (probe headers up front, decode+encode+release per track)
+        return assemble_v7_container_impl(sources, album_meta, &eff_opts, nullptr, utf8_out_path, out_stats, err_out, err_cap);
     } catch (const std::bad_alloc &) {
         return ZLAF_ERR_OOM;
     }
@@ -2319,6 +2724,13 @@ ZLAF_API int zlaf_v7_unpack_fast(
             std::snprintf(fname, sizeof(fname), "%02u - %s.7zlaf", t.index, safe_title);
         } else {
             std::snprintf(fname, sizeof(fname), "%02u.7zlaf", t.index);
+        }
+        if (opts.progress_cb) {
+            char pmsg[384];
+            const char *tlabel = t.title[0] ? t.title : fname;
+            std::snprintf(pmsg, sizeof(pmsg), "Unpacking V7 track %zu/%zu: %s (%zu chunks)",
+                          ti + 1, r->tracks.size(), tlabel, end_c - first_c);
+            opts.progress_cb(pmsg, opts.progress_user_data);
         }
         const auto out_p = out_dir / zlaf::path_from_utf8(fname);
         if (!opts.overwrite && std::filesystem::exists(out_p, ec)) {

@@ -163,6 +163,29 @@ bool remove_file(const std::filesystem::path &path) {
     return !ec;
 }
 
+void resolve_raw_art_bytes(
+    const std::vector<uint8_t> &artwork,
+    std::vector<uint8_t> &decoded_scratch,
+    const uint8_t *&out_ptr,
+    size_t &out_len
+) {
+    out_ptr = artwork.data();
+    out_len = artwork.size();
+    if (out_len >= 6 && std::memcmp(out_ptr, "7ZART", 5) == 0) {
+        uint8_t *dec_pix = nullptr;
+        size_t dec_len = 0;
+        if (zlaf_decode_7zart_buffer(out_ptr, out_len, &dec_pix, &dec_len, nullptr, 0, nullptr, nullptr) == ZLAF_OK &&
+            dec_pix && dec_len > 0) {
+            decoded_scratch.assign(dec_pix, dec_pix + dec_len);
+            out_ptr = decoded_scratch.data();
+            out_len = decoded_scratch.size();
+        }
+        if (dec_pix) {
+            zlaf_free_buffer(dec_pix);
+        }
+    }
+}
+
 enum class Step { Ok, Failed, Cancelled };
 
 Step publish_staged_track(
@@ -204,8 +227,14 @@ Step publish_staged_track(
         char v7_err[512]{};
         if (job.use_v7) {
             zlaf_v7_encode_options_t v7opts{};
+            zlaf_v7_default_encode_options(&v7opts);
             v7opts.chunk_duration_ms = static_cast<uint32_t>(normalize_v7_chunk_ms(job.v7_chunk_ms));
+            zlaf_worker_budget_t budget{};
+            zlaf_resolve_worker_budget(backend.c_str(), zlaf_detect_hwi_logical_cpus(), 0, 0, 0, 0, &budget);
             v7opts.worker_threads = normalize_v7_decode_workers(job.v7_worker_threads);
+            if (v7opts.worker_threads <= 0) {
+                v7opts.worker_threads = std::max<int32_t>(1, budget.effective_workers);
+            }
             v7opts.is_album = 0;
             v7opts.compute_replaygain = 1;
             v7opts.overwrite = 1;
@@ -213,9 +242,14 @@ Step publish_staged_track(
             v7opts.backend = backend.c_str();
             v7opts.profile_name = profile.c_str();
             v7opts.tags_json = tags_json.empty() ? nullptr : tags_json.c_str();
-            if (have_art && (job.embed_art || job.sidecar_art)) {
-                v7opts.artwork_data = job.artwork.data();
-                v7opts.artwork_len = job.artwork.size();
+            std::vector<uint8_t> raw_art;
+            const bool sidecar_written = !sidecar_base.empty();
+            if (have_art && job.embed_art && !sidecar_written) {
+                const uint8_t *art_ptr = nullptr;
+                size_t art_len = 0;
+                resolve_raw_art_bytes(job.artwork, raw_art, art_ptr, art_len);
+                v7opts.artwork_data = art_ptr;
+                v7opts.artwork_len = art_len;
             }
             v7opts.cancel_flag = &cancel.c_flag;
 
@@ -392,6 +426,7 @@ Step publish_single_file_album_tracks(
     int rc = ZLAF_OK;
     if (job.use_v7) {
         zlaf_v7_encode_options_t v7opts{};
+        zlaf_v7_default_encode_options(&v7opts);
         v7opts.chunk_duration_ms = static_cast<uint32_t>(normalize_v7_chunk_ms(job.v7_chunk_ms));
         v7opts.worker_threads = normalize_v7_decode_workers(job.v7_worker_threads);
         if (v7opts.worker_threads <= 0) {
@@ -403,6 +438,14 @@ Step publish_single_file_album_tracks(
         v7opts.verify_after_encode = 1;
         v7opts.backend = backend.c_str();
         v7opts.profile_name = profile.c_str();
+        std::vector<uint8_t> raw_art;
+        if (job.embed_art && !job.sidecar_art && have_art) {
+            const uint8_t *art_ptr = nullptr;
+            size_t art_len = 0;
+            resolve_raw_art_bytes(job.artwork, raw_art, art_ptr, art_len);
+            v7opts.artwork_data = art_ptr;
+            v7opts.artwork_len = art_len;
+        }
         v7opts.cancel_flag = &cancel.c_flag;
         v7opts.progress_cb = [](const char *msg, void *ud) {
             auto *ctx = static_cast<PackProgCtx *>(ud);
@@ -472,21 +515,11 @@ Step publish_single_file_album_tracks(
         return Step::Failed;
     }
 
-    if (job.embed_art && !job.sidecar_art && have_art) {
+    if (!job.use_v7 && job.embed_art && !job.sidecar_art && have_art) {
         std::vector<uint8_t> raw_art;
-        const uint8_t *art_ptr = job.artwork.data();
-        size_t art_len = job.artwork.size();
-        if (art_len >= 6 && std::memcmp(art_ptr, "7ZART", 5) == 0) {
-            uint8_t *dec_pix = nullptr;
-            size_t dec_len = 0;
-            if (zlaf_decode_7zart_buffer(art_ptr, art_len, &dec_pix, &dec_len, nullptr, 0, nullptr, nullptr) == ZLAF_OK &&
-                dec_pix && dec_len > 0) {
-                raw_art.assign(dec_pix, dec_pix + dec_len);
-                art_ptr = raw_art.data();
-                art_len = raw_art.size();
-            }
-            if (dec_pix) zlaf_free_buffer(dec_pix);
-        }
+        const uint8_t *art_ptr = nullptr;
+        size_t art_len = 0;
+        resolve_raw_art_bytes(job.artwork, raw_art, art_ptr, art_len);
 
         zlaf_album_edit_options_t e1{};
         e1.track_index = -1;
@@ -527,8 +560,7 @@ Step publish_single_file_album_tracks(
         if (rc != ZLAF_OK) {
             remove_file(album_dst);
             cleanup_all_staged();
-            error_out = std::string("Failed embedding deduplicated cover art into ") +
-                        (job.use_v7 ? "7ZLAF v7" : "7ZLAF v6") + " Album container: " +
+            error_out = std::string("Failed embedding deduplicated cover art into 7ZLAF v6 Album container: ") +
                         (perr[0] ? std::string(perr) : std::string(zlaf_status_message(rc)));
             return Step::Failed;
         }

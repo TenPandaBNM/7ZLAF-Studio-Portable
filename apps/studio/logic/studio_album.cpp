@@ -5,6 +5,7 @@
 #include "logic/studio_track_readout.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -200,6 +201,17 @@ bool verify_standalone_file_not_corrupt(const std::filesystem::path &p, std::str
             zlaf_album_free_probe(&pr);
             if (rc != ZLAF_OK) {
                 err_out = perr[0] ? perr : "Corrupt 7ZLAF v6 container";
+                return false;
+            }
+            return true;
+        }
+        if (magic[5] == 0x07) {
+            zlaf_v7_probe_t pr{};
+            char perr[256]{};
+            const int rc = zlaf_v7_probe_file(u8.c_str(), &pr, perr, sizeof(perr));
+            zlaf_v7_free_probe(&pr);
+            if (rc != ZLAF_OK) {
+                err_out = perr[0] ? perr : "Corrupt 7ZLAF v7 container";
                 return false;
             }
             return true;
@@ -515,6 +527,25 @@ std::shared_ptr<const ContainerHandle> load_container_handle(
         zlaf_free_buffer(raw_chunks);
     }
 
+    if (handle->probe.version == 7) {
+        zlaf_v7_seek_entry_t *raw_v7_entries = nullptr;
+        uint32_t v7_count = 0;
+        char v7_err[256]{};
+        const int v7_rc = zlaf_v7_get_seek_table_file(
+            norm_u8.c_str(),
+            &raw_v7_entries,
+            &v7_count,
+            v7_err,
+            sizeof(v7_err)
+        );
+        if (v7_rc == ZLAF_OK && raw_v7_entries && v7_count > 0) {
+            handle->v7_seek_entries.assign(raw_v7_entries, raw_v7_entries + v7_count);
+        }
+        if (raw_v7_entries) {
+            zlaf_free_buffer(raw_v7_entries);
+        }
+    }
+
     return handle;
 }
 
@@ -827,7 +858,18 @@ TrackMetadataInfo build_container_track_metadata(
     bool has_byte_planes = false;
     bool has_constant = false;
 
-    if (!handle.chunks.empty()) {
+    size_t v7_track_chunks = 0;
+    if (is_v7 && !handle.v7_seek_entries.empty()) {
+        uint64_t exact_audio_bytes = 0;
+        for (const auto &se : handle.v7_seek_entries) {
+            if (se.track_index == track_vec_index) {
+                exact_audio_bytes += static_cast<uint64_t>(se.compressed_bytes);
+                ++v7_track_chunks;
+            }
+        }
+        meta.compressed_audio_bytes = exact_audio_bytes;
+        ov_chunks = v7_track_chunks;
+    } else if (!handle.chunks.empty()) {
         uint64_t exact_audio_bytes = 0;
         const uint64_t tr_start = tr.start_sample;
         const uint64_t tr_end = tr.end_sample;
@@ -876,6 +918,9 @@ TrackMetadataInfo build_container_track_metadata(
             }
         }
         meta.compressed_audio_bytes = exact_audio_bytes;
+        if (is_v7) {
+            v7_track_chunks = ov_chunks;
+        }
     } else if (handle.probe.total_samples > 0 && total_container_audio > 0) {
         /* Fallback proportional track audio bytes estimate when chunk table is unavailable */
         meta.compressed_audio_bytes = static_cast<uint64_t>(std::llround(
@@ -896,6 +941,15 @@ TrackMetadataInfo build_container_track_metadata(
         codec_token = std::string("ZCK v7 (") + cov_label + ")";
         if (!enc_profile.empty()) {
             codec_token += " [" + enc_profile + "]";
+        }
+        if (v7_track_chunks > 0) {
+            codec_token += " \xC2\xB7 " + std::to_string(v7_track_chunks) +
+                           (v7_track_chunks == 1 ? " chunk" : " chunks");
+        }
+        codec_token += " \xC2\xB7 Rice + LZMA2";
+        const char *simd_isa = zlaf_v7_simd_isa();
+        if (simd_isa && simd_isa[0]) {
+            codec_token += std::string(" \xC2\xB7 ") + simd_isa;
         }
     } else {
         codec_token = "ZCK v6";
@@ -1899,26 +1953,446 @@ bool pack_album_files_with_options(
 
     char err_buf[512]{};
     if (options.use_v7) {
+        struct DecodedV7Track {
+            std::vector<uint8_t> pcm;
+            std::vector<uint8_t> artwork;
+            std::string artwork_mime;
+            uint32_t sample_rate = 0;
+            uint16_t channels = 0;
+            uint16_t bit_depth = 0;
+            zlaf_album_track_info_t meta{};
+        };
+
+        auto copy_cstr_buf = [](char *dst, size_t cap, std::string_view src) {
+            if (!dst || cap == 0) return;
+            const size_t n = std::min(cap - 1, src.size());
+            if (n > 0) std::memcpy(dst, src.data(), n);
+            dst[n] = '\0';
+        };
+
+        auto apply_tags_json_to_v7_meta = [&](const char *tags_json, size_t tags_len, zlaf_album_track_info_t &tmeta, zlaf_album_metadata_t &am) {
+            if (!tags_json || tags_len == 0) return;
+            JsonValue doc;
+            if (!parse_json(std::string_view(tags_json, tags_len), doc) || !doc.is_object()) return;
+            auto get_ci = [&](std::string_view key) -> std::string {
+                for (const auto &[k, v] : doc.as_object()) {
+                    if (ascii_iequals(k, key)) return trim_ascii(v.as_string());
+                }
+                return {};
+            };
+            if (!tmeta.title[0]) {
+                const std::string s = get_ci("title");
+                if (!s.empty()) copy_cstr_buf(tmeta.title, sizeof(tmeta.title), s);
+            }
+            if (!tmeta.artist[0]) {
+                const std::string s = get_ci("artist");
+                if (!s.empty()) copy_cstr_buf(tmeta.artist, sizeof(tmeta.artist), s);
+            }
+            if (!tmeta.isrc[0]) {
+                const std::string s = get_ci("isrc");
+                if (!s.empty()) copy_cstr_buf(tmeta.isrc, sizeof(tmeta.isrc), s);
+            }
+            if (tmeta.index == 0) {
+                const std::string trk_s = get_ci("tracknumber");
+                if (!trk_s.empty()) {
+                    const long tv = std::strtol(trk_s.c_str(), nullptr, 10);
+                    if (tv > 0) tmeta.index = static_cast<uint32_t>(tv);
+                }
+            }
+            if (!tmeta.has_replaygain_track_db) {
+                if (const auto rg = parse_rg_db_string(get_ci("replaygain_track_gain"))) {
+                    tmeta.has_replaygain_track_db = 1;
+                    tmeta.replaygain_track_db = *rg;
+                }
+            }
+            if (!tmeta.has_replaygain_track_peak) {
+                if (const auto pk = parse_rg_peak_string(get_ci("replaygain_track_peak"))) {
+                    tmeta.has_replaygain_track_peak = 1;
+                    tmeta.replaygain_track_peak = *pk;
+                }
+            }
+            if (!am.album[0]) {
+                const std::string s = get_ci("album");
+                if (!s.empty()) copy_cstr_buf(am.album, sizeof(am.album), s);
+            }
+            if (!am.album_artist[0]) {
+                std::string s = get_ci("album_artist");
+                if (s.empty()) s = get_ci("albumartist");
+                if (!s.empty()) copy_cstr_buf(am.album_artist, sizeof(am.album_artist), s);
+            }
+            if (!am.release_date[0]) {
+                std::string s = get_ci("date");
+                if (s.empty()) s = get_ci("year");
+                if (!s.empty()) copy_cstr_buf(am.release_date, sizeof(am.release_date), s);
+            }
+            if (!am.genre[0]) {
+                const std::string s = get_ci("genre");
+                if (!s.empty()) copy_cstr_buf(am.genre, sizeof(am.genre), s);
+            }
+            if (!am.has_replaygain_album_db) {
+                if (const auto rg = parse_rg_db_string(get_ci("replaygain_album_gain"))) {
+                    am.has_replaygain_album_db = 1;
+                    am.replaygain_album_db = *rg;
+                }
+            }
+            if (!am.has_replaygain_album_peak) {
+                if (const auto pk = parse_rg_peak_string(get_ci("replaygain_album_peak"))) {
+                    am.has_replaygain_album_peak = 1;
+                    am.replaygain_album_peak = *pk;
+                }
+            }
+        };
+
+        const auto t0 = std::chrono::steady_clock::now();
+        auto elapsed_ms_now = [&]() -> uint64_t {
+            return static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - t0
+                ).count()
+            );
+        };
+        float last_p = 0.0f;
+        auto emit_v7 = [&](zlaf_encode_progress_event_t &ev) {
+            if (ev.progress_01 < last_p) ev.progress_01 = last_p;
+            else last_p = ev.progress_01;
+            ev.struct_size = static_cast<uint32_t>(sizeof(zlaf_encode_progress_event_t));
+            if (ev.cumulative_elapsed_ms == 0) ev.cumulative_elapsed_ms = elapsed_ms_now();
+            if (options.progress_cb && ev.message[0]) {
+                options.progress_cb(ev.message, options.progress_user_data);
+            }
+            if (options.event_cb) {
+                options.event_cb(&ev, options.event_user_data);
+            }
+        };
+
+        zlaf_album_metadata_t am{};
+        if (album_meta) am = *album_meta;
+        std::vector<DecodedV7Track> decoded_tracks;
+        uint32_t uniform_sr = 0;
+        uint16_t uniform_ch = 0;
+        uint16_t uniform_bd = 0;
+        uint64_t total_frames = 0;
+        uint64_t total_pcm_bytes = 0;
+        size_t art_track_count = 0;
+
+        auto ensure_uniform_format = [&](size_t ti_1based, uint32_t sr, uint16_t ch, uint16_t bd) -> bool {
+            if (sr == 0 || ch == 0 || (bd != 8u && bd != 16u && bd != 24u && bd != 32u)) {
+                if (error_out) {
+                    *error_out = "Unsupported audio format in track " + std::to_string(ti_1based) +
+                                 " (" + std::to_string(sr) + " Hz, " + std::to_string(bd) +
+                                 "-bit, " + std::to_string(ch) + " ch).";
+                }
+                return false;
+            }
+            if (uniform_sr == 0) {
+                uniform_sr = sr;
+                uniform_ch = ch;
+                uniform_bd = bd;
+                return true;
+            }
+            if (sr != uniform_sr || ch != uniform_ch || bd != uniform_bd) {
+                if (error_out) {
+                    *error_out = "V7 album pack requires uniform audio format across tracks: track " +
+                                 std::to_string(ti_1based) + " is " + std::to_string(sr) + " Hz / " +
+                                 std::to_string(bd) + "-bit / " + std::to_string(ch) +
+                                 " ch, expected " + std::to_string(uniform_sr) + " Hz / " +
+                                 std::to_string(uniform_bd) + "-bit / " + std::to_string(uniform_ch) + " ch.";
+                }
+                return false;
+            }
+            return true;
+        };
+
+        auto convert_signed_i8_to_u8 = [](uint8_t *pcm, size_t len, uint16_t sw) {
+            if (sw == 1u && pcm) {
+                for (size_t k = 0; k < len; ++k) pcm[k] ^= 0x80u;
+            }
+        };
+
+        const std::string first_ext = ascii_to_lower(path_to_u8(u8_to_path(input_paths[0]).extension()));
+        if (input_paths.size() == 1 && first_ext == ".cue") {
+            if (options.cancel_flag && *options.cancel_flag) {
+                if (error_out) *error_out = "Operation cancelled.";
+                return false;
+            }
+            zlaf_cue_sheet_t cue{};
+            const int crc = zlaf_cue_parse_file(input_paths[0].c_str(), 0, &cue, err_buf, sizeof(err_buf));
+            if (crc != ZLAF_OK) {
+                if (error_out) *error_out = err_buf[0] ? std::string(err_buf) : ("Failed parsing CUE sheet: " + std::string(zlaf_status_message(crc)));
+                return false;
+            }
+            if (!am.album[0] && cue.album[0]) copy_cstr_buf(am.album, sizeof(am.album), cue.album);
+            if (!am.album_artist[0] && cue.performer[0]) copy_cstr_buf(am.album_artist, sizeof(am.album_artist), cue.performer);
+            if (!am.release_date[0] && cue.date[0]) copy_cstr_buf(am.release_date, sizeof(am.release_date), cue.date);
+            if (!am.genre[0] && cue.genre[0]) copy_cstr_buf(am.genre, sizeof(am.genre), cue.genre);
+            if (!am.has_disc_number && cue.disc_number > 0) { am.has_disc_number = 1; am.disc_number = cue.disc_number; }
+            if (!am.has_disc_total && cue.disc_total > 0) { am.has_disc_total = 1; am.disc_total = cue.disc_total; }
+
+            if (cue.track_count == 0 || !cue.tracks || !cue.audio_file_utf8[0]) {
+                zlaf_album_free_cue(&cue);
+                if (error_out) *error_out = "CUE sheet contains no audio tracks or backing file.";
+                return false;
+            }
+
+            {
+                zlaf_encode_progress_event_t ev{};
+                ev.phase = ZLAF_PHASE_PROBE;
+                ev.progress_01 = 0.05f;
+                copy_cstr_buf(ev.source_path, sizeof(ev.source_path), cue.audio_file_utf8);
+                copy_cstr_buf(ev.container_version, sizeof(ev.container_version), "V7");
+                copy_cstr_buf(ev.message, sizeof(ev.message),
+                              "Stage 1/6 Decoding CUE backing audio (" + std::to_string(cue.track_count) + " tracks)...");
+                emit_v7(ev);
+            }
+
+            zlaf_decoded_audio_t dec{};
+            const int drc = zlaf_decode_any_audio_file(
+                cue.audio_file_utf8, 0, options.cancel_flag, &dec, err_buf, sizeof(err_buf)
+            );
+            if (drc != ZLAF_OK) {
+                zlaf_album_free_cue(&cue);
+                if (error_out) *error_out = err_buf[0] ? std::string(err_buf) : ("Failed decoding CUE backing audio: " + std::string(zlaf_status_message(drc)));
+                return false;
+            }
+            const uint16_t sw = dec.info.sample_width;
+            const uint16_t bd = static_cast<uint16_t>(sw * 8u);
+            if (!ensure_uniform_format(1, dec.info.sample_rate, dec.info.channels, bd)) {
+                zlaf_free_decoded_audio(&dec);
+                zlaf_album_free_cue(&cue);
+                return false;
+            }
+            convert_signed_i8_to_u8(dec.pcm_data, dec.pcm_len, sw);
+            const size_t fb = static_cast<size_t>(dec.info.channels) * sw;
+            const uint64_t avail_frames = (fb > 0) ? (dec.pcm_len / fb) : 0;
+
+            zlaf_album_track_info_t dummy_meta{};
+            apply_tags_json_to_v7_meta(dec.info.tags_json, dec.info.tags_json_len, dummy_meta, am);
+            std::vector<uint8_t> shared_art;
+            std::string shared_art_mime = dec.info.artwork_mime;
+            if (dec.info.artwork_data && dec.info.artwork_len > 0) {
+                shared_art.assign(dec.info.artwork_data, dec.info.artwork_data + dec.info.artwork_len);
+            }
+
+            decoded_tracks.reserve(cue.track_count);
+            for (uint32_t i = 0; i < cue.track_count; ++i) {
+                if (options.cancel_flag && *options.cancel_flag) {
+                    zlaf_free_decoded_audio(&dec);
+                    zlaf_album_free_cue(&cue);
+                    if (error_out) *error_out = "Operation cancelled.";
+                    return false;
+                }
+                const uint64_t s0 = std::min<uint64_t>(cue.tracks[i].start_sample, avail_frames);
+                const uint64_t s1 = (cue.tracks[i].end_sample > cue.tracks[i].start_sample)
+                                        ? std::min<uint64_t>(cue.tracks[i].end_sample, avail_frames)
+                                        : avail_frames;
+                if (s1 <= s0) continue;
+                DecodedV7Track dt;
+                dt.sample_rate = uniform_sr;
+                dt.channels = uniform_ch;
+                dt.bit_depth = uniform_bd;
+                dt.meta = cue.tracks[i];
+                if (dt.meta.index == 0) dt.meta.index = i + 1u;
+                dt.pcm.assign(dec.pcm_data + static_cast<size_t>(s0) * fb,
+                              dec.pcm_data + static_cast<size_t>(s1) * fb);
+                if (!shared_art.empty()) {
+                    dt.artwork = shared_art;
+                    dt.artwork_mime = shared_art_mime;
+                    ++art_track_count;
+                }
+                total_frames += (s1 - s0);
+                total_pcm_bytes += dt.pcm.size();
+                decoded_tracks.push_back(std::move(dt));
+
+                zlaf_encode_progress_event_t ev{};
+                ev.phase = ZLAF_PHASE_PROBE;
+                ev.progress_01 = 0.05f + 0.13f * (static_cast<float>(i + 1u) / static_cast<float>(cue.track_count));
+                ev.sample_rate = uniform_sr;
+                ev.bits_per_sample = uniform_bd;
+                ev.channels = uniform_ch;
+                ev.total_pcm_frames = s1 - s0;
+                copy_cstr_buf(ev.source_path, sizeof(ev.source_path), cue.audio_file_utf8);
+                copy_cstr_buf(ev.container_version, sizeof(ev.container_version), "V7");
+                copy_cstr_buf(ev.message, sizeof(ev.message),
+                              "Stage 1/6 Slicing CUE track " + std::to_string(i + 1u) + "/" +
+                              std::to_string(cue.track_count) + "...");
+                emit_v7(ev);
+            }
+            zlaf_free_decoded_audio(&dec);
+            zlaf_album_free_cue(&cue);
+        } else {
+            decoded_tracks.reserve(input_paths.size());
+            for (size_t i = 0; i < input_paths.size(); ++i) {
+                if (options.cancel_flag && *options.cancel_flag) {
+                    if (error_out) *error_out = "Operation cancelled.";
+                    return false;
+                }
+                zlaf_decoded_audio_t dec{};
+                err_buf[0] = '\0';
+                const int drc = zlaf_decode_any_audio_file(
+                    input_paths[i].c_str(), 0, options.cancel_flag, &dec, err_buf, sizeof(err_buf)
+                );
+                if (drc != ZLAF_OK) {
+                    if (error_out) {
+                        *error_out = err_buf[0]
+                                         ? std::string(err_buf)
+                                         : ("Failed decoding track " + std::to_string(i + 1) +
+                                            " (" + input_paths[i] + "): " + zlaf_status_message(drc));
+                    }
+                    return false;
+                }
+                const uint16_t sw = dec.info.sample_width;
+                const uint16_t bd = static_cast<uint16_t>(sw * 8u);
+                if (!ensure_uniform_format(i + 1, dec.info.sample_rate, dec.info.channels, bd)) {
+                    zlaf_free_decoded_audio(&dec);
+                    return false;
+                }
+                convert_signed_i8_to_u8(dec.pcm_data, dec.pcm_len, sw);
+
+                DecodedV7Track dt;
+                dt.sample_rate = dec.info.sample_rate;
+                dt.channels = dec.info.channels;
+                dt.bit_depth = bd;
+                if (ovr_ptr) {
+                    dt.meta = ovr_ptr[i];
+                }
+                apply_tags_json_to_v7_meta(dec.info.tags_json, dec.info.tags_json_len, dt.meta, am);
+                if (dt.meta.index == 0) {
+                    dt.meta.index = static_cast<uint32_t>(i + 1);
+                }
+                if (!dt.meta.title[0]) {
+                    copy_cstr_buf(dt.meta.title, sizeof(dt.meta.title), path_to_u8(u8_to_path(input_paths[i]).stem()));
+                }
+                dt.pcm.assign(dec.pcm_data, dec.pcm_data + dec.pcm_len);
+                if (dec.info.artwork_data && dec.info.artwork_len > 0) {
+                    dt.artwork.assign(dec.info.artwork_data, dec.info.artwork_data + dec.info.artwork_len);
+                    dt.artwork_mime = dec.info.artwork_mime;
+                    ++art_track_count;
+                }
+                const size_t fb = static_cast<size_t>(dec.info.channels) * sw;
+                const uint64_t tframes = (fb > 0) ? (dec.pcm_len / fb) : 0;
+                zlaf_free_decoded_audio(&dec);
+
+                if (tframes == 0) continue;
+                total_frames += tframes;
+                total_pcm_bytes += dt.pcm.size();
+                decoded_tracks.push_back(std::move(dt));
+
+                zlaf_encode_progress_event_t ev{};
+                ev.phase = ZLAF_PHASE_PROBE;
+                ev.progress_01 = 0.18f * (static_cast<float>(i + 1) / static_cast<float>(input_paths.size()));
+                ev.sample_rate = uniform_sr;
+                ev.bits_per_sample = uniform_bd;
+                ev.channels = uniform_ch;
+                ev.total_pcm_frames = tframes;
+                copy_cstr_buf(ev.source_path, sizeof(ev.source_path), input_paths[i]);
+                copy_cstr_buf(ev.container_version, sizeof(ev.container_version), "V7");
+                copy_cstr_buf(ev.message, sizeof(ev.message),
+                              "Stage 1/6 Probing & decoding track " + std::to_string(i + 1) + "/" +
+                              std::to_string(input_paths.size()) + "...");
+                emit_v7(ev);
+            }
+        }
+
+        if (decoded_tracks.empty()) {
+            if (error_out) *error_out = "No non-empty audio tracks to pack into 7ZLAF v7.";
+            return false;
+        }
+
+        const uint32_t eff_chunk_ms = static_cast<uint32_t>(normalize_v7_chunk_ms(static_cast<int>(options.v7_chunk_ms)));
+        const int32_t eff_workers = normalize_v7_decode_workers(static_cast<int>(options.worker_threads));
+        const std::string eff_profile = resolve_effective_encoder_profile(ZLAF_BACKEND_V7_CHUNKED, options.profile_name);
+        int32_t eff_profile_id = ZLAF_V7_PROFILE_FAST;
+        if (ascii_iequals(eff_profile, "Insane")) {
+            eff_profile_id = ZLAF_V7_PROFILE_INSANE;
+        } else if (ascii_iequals(eff_profile, "Aggressive")) {
+            eff_profile_id = ZLAF_V7_PROFILE_AGGRESSIVE;
+        }
+        const char *simd_isa = zlaf_v7_simd_isa();
+
+        {
+            zlaf_encode_progress_event_t ev{};
+            ev.phase = ZLAF_PHASE_CONFIG;
+            ev.progress_01 = 0.24f;
+            ev.sample_rate = uniform_sr;
+            ev.bits_per_sample = uniform_bd;
+            ev.channels = uniform_ch;
+            ev.total_pcm_frames = total_frames;
+            ev.worker_threads = eff_workers;
+            copy_cstr_buf(ev.container_version, sizeof(ev.container_version), "V7");
+            copy_cstr_buf(ev.profile_generation, sizeof(ev.profile_generation), eff_profile);
+            copy_cstr_buf(ev.provenance_mode, sizeof(ev.provenance_mode),
+                          std::string("V7 Chunked (") + eff_profile + ", " +
+                          (simd_isa && simd_isa[0] ? simd_isa : "scalar") + ")");
+            copy_cstr_buf(ev.message, sizeof(ev.message),
+                          "Stage 2/6 Configuring V7 (" + eff_profile + ", " +
+                          std::to_string(eff_chunk_ms) + " ms chunks, " +
+                          std::to_string(eff_workers) + " workers)...");
+            emit_v7(ev);
+        }
+
+        {
+            zlaf_encode_progress_event_t ev{};
+            ev.phase = ZLAF_PHASE_METADATA_ART;
+            ev.progress_01 = 0.32f;
+            ev.tag_count = static_cast<int32_t>(decoded_tracks.size());
+            copy_cstr_buf(ev.container_version, sizeof(ev.container_version), "V7");
+            copy_cstr_buf(ev.artwork_mode, sizeof(ev.artwork_mode),
+                          art_track_count > 0 ? "embedded_v7" : "none");
+            copy_cstr_buf(ev.message, sizeof(ev.message),
+                          "Stage 3/6 Preparing manifest, ReplayGain & deduplicated cover art (" +
+                          std::to_string(decoded_tracks.size()) + " tracks)...");
+            emit_v7(ev);
+        }
+
+        {
+            zlaf_encode_progress_event_t ev{};
+            ev.phase = ZLAF_PHASE_STREAM;
+            ev.progress_01 = 0.40f;
+            ev.total_pcm_frames = total_frames;
+            copy_cstr_buf(ev.container_version, sizeof(ev.container_version), "V7");
+            copy_cstr_buf(ev.message, sizeof(ev.message),
+                          "Stage 4/6 Encoding V7 Cov-LPC chunks (Rice + LZMA2)...");
+            emit_v7(ev);
+        }
+
+        std::vector<zlaf_v7_track_pcm_input_t> pcm_inputs(decoded_tracks.size());
+        for (size_t i = 0; i < decoded_tracks.size(); ++i) {
+            auto &dt = decoded_tracks[i];
+            auto &pi = pcm_inputs[i];
+            pi.pcm_data = dt.pcm.data();
+            pi.pcm_len = dt.pcm.size();
+            pi.sample_rate = dt.sample_rate;
+            pi.channels = dt.channels;
+            pi.bit_depth = dt.bit_depth;
+            pi.artwork_data = dt.artwork.empty() ? nullptr : dt.artwork.data();
+            pi.artwork_len = dt.artwork.size();
+            pi.artwork_mime = dt.artwork_mime.empty() ? nullptr : dt.artwork_mime.c_str();
+            pi.meta = dt.meta;
+        }
+
         zlaf_v7_encode_options_t v7opts{};
-        v7opts.chunk_duration_ms = static_cast<uint32_t>(normalize_v7_chunk_ms(static_cast<int>(options.v7_chunk_ms)));
-        v7opts.worker_threads = normalize_v7_decode_workers(static_cast<int>(options.worker_threads));
+        v7opts.chunk_duration_ms = eff_chunk_ms;
+        v7opts.worker_threads = eff_workers;
+        v7opts.profile_id = eff_profile_id;
         v7opts.is_album = 1;
         v7opts.compute_replaygain = options.compute_replaygain ? 1 : 0;
         v7opts.overwrite = options.overwrite ? 1 : 0;
         v7opts.verify_after_encode = options.verify_after_encode ? 1 : 0;
-        v7opts.profile_name = options.profile_name.empty() ? "Fast" : options.profile_name.c_str();
+        v7opts.backend = ZLAF_BACKEND_V7_CHUNKED;
+        v7opts.profile_name = eff_profile.c_str();
         v7opts.cancel_flag = options.cancel_flag;
         v7opts.progress_cb = options.progress_cb;
         v7opts.progress_user_data = options.progress_user_data;
 
-        const int rc = zlaf_v7_pack_wav_files(
-            ptrs.data(),
-            ptrs.size(),
+        zlaf_v7_encode_stats_t local_stats{};
+        err_buf[0] = '\0';
+        const int rc = zlaf_v7_pack_pcm_tracks_to_file(
+            pcm_inputs.data(),
+            pcm_inputs.size(),
             out_u8.c_str(),
-            album_meta,
-            ovr_ptr,
+            &am,
             &v7opts,
-            v7_stats_out,
+            &local_stats,
             err_buf,
             sizeof(err_buf)
         );
@@ -1928,6 +2402,56 @@ bool pack_album_files_with_options(
                                         : ("7ZLAF v7 album pack failed (" + std::string(zlaf_status_message(rc)) + ").");
             }
             return false;
+        }
+        if (v7_stats_out) {
+            *v7_stats_out = local_stats;
+        }
+
+        {
+            zlaf_encode_progress_event_t ev{};
+            ev.phase = ZLAF_PHASE_STREAM;
+            ev.progress_01 = 0.82f;
+            ev.pcm_frames_done = total_frames;
+            ev.total_pcm_frames = total_frames;
+            ev.pcm_bytes_read = total_pcm_bytes;
+            ev.compressed_bytes_written = local_stats.audio_only_bytes;
+            ev.compression_ratio = (total_pcm_bytes > 0)
+                                       ? (static_cast<double>(local_stats.audio_only_bytes) /
+                                          static_cast<double>(total_pcm_bytes))
+                                       : 0.0;
+            copy_cstr_buf(ev.container_version, sizeof(ev.container_version), "V7");
+            copy_cstr_buf(ev.message, sizeof(ev.message),
+                          "Stage 4/6 Encoded " + std::to_string(local_stats.chunk_count) + " V7 chunks.");
+            emit_v7(ev);
+        }
+
+        {
+            zlaf_encode_progress_event_t ev{};
+            ev.phase = ZLAF_PHASE_VERIFY;
+            ev.progress_01 = 0.93f;
+            ev.compressed_bytes_written = local_stats.output_bytes;
+            copy_cstr_buf(ev.container_version, sizeof(ev.container_version), "V7");
+            copy_cstr_buf(ev.payload_sha256_hex, sizeof(ev.payload_sha256_hex), local_stats.pcm_sha256);
+            copy_cstr_buf(ev.message, sizeof(ev.message),
+                          local_stats.lossless_verified
+                              ? "Stage 5/6 SHA-256 lossless verification passed."
+                              : "Stage 5/6 Verification skipped.");
+            emit_v7(ev);
+        }
+
+        {
+            zlaf_encode_progress_event_t ev{};
+            ev.phase = ZLAF_PHASE_PUBLISH;
+            ev.progress_01 = 1.0f;
+            ev.pcm_frames_done = total_frames;
+            ev.total_pcm_frames = total_frames;
+            ev.compressed_bytes_written = local_stats.output_bytes;
+            ev.temp_flush_ok = 1;
+            ev.atomic_rename_ok = 1;
+            copy_cstr_buf(ev.container_version, sizeof(ev.container_version), "V7");
+            copy_cstr_buf(ev.payload_sha256_hex, sizeof(ev.payload_sha256_hex), local_stats.pcm_sha256);
+            copy_cstr_buf(ev.message, sizeof(ev.message), "Stage 6/6 Published 7ZLAF v7 album container.");
+            emit_v7(ev);
         }
         return true;
     }

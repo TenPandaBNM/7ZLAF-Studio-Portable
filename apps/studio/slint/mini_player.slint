@@ -3,10 +3,10 @@
 // Cover bytes come from the shell (embedded art + sidecar .7ZART). This window
 // only mirrors now-playing-artwork.
 
-import { HorizontalBox, Palette, VerticalBox } from "std-widgets.slint";
+import { Palette } from "std-widgets.slint";
 import { BrandAssets, OrchidIcons } from "icons.slint";
 import { DragSlider } from "touch_controls.slint";
-import { TransportOrb } from "transport_chrome.slint";
+import { PlayOrb, IconToggle, TransportPill } from "v6_components.slint";
 import { SpectrumVisualiser } from "visualizer.slint";
 import { Theme } from "theme.slint";
 
@@ -63,11 +63,15 @@ export component MiniPlayerWindow inherits Window {
 
     in-out property <string> color-theme: "dark";
     in-out property <int> ui-scale-percent: 0;
+    out property <bool> dynamic-palette-on: Theme.art-tinted;
+    out property <color> active-art-tint: Theme.art-tint;
 
     in-out property <string> now-playing-title: "No track loaded";
     in-out property <string> now-playing-artist: "";
     in-out property <image> now-playing-artwork;
     in-out property <bool> now-playing-has-artwork: false;
+    in-out property <bool> is-album-container: false;
+    in-out property <string> album-track-badge: "";
 
     in-out property <string> transport-time-label: "0:00 / 0:00";
     in-out property <float> seek-position: 0.0;
@@ -76,6 +80,7 @@ export component MiniPlayerWindow inherits Window {
     in-out property <bool> shuffle-enabled: false;
     in-out property <string> loop-mode-label: "Loop: Off";
     in-out property <float> volume-percent: 70.0;
+    in-out property <bool> volume-control-enabled: true;
     out property <bool> volume-dragging: false;
     private property <float> volume-recall: 70.0;
 
@@ -98,7 +103,17 @@ export component MiniPlayerWindow inherits Window {
     private property <float> title-fill-ratio: (max(title-probe.preferred-width, artist-probe.preferred-width) / root.text-col-w).clamp(0.0, 1.0);
     private property <length> feather-extra: (42px + 12px * root.title-fill-ratio) * Theme.ui-scale;
     out property <length> dynamic-vignette-height: max(90px * Theme.ui-scale, min(root.effective-h * 0.64, 10px * Theme.ui-scale + title-block.preferred-height + root.feather-extra));
-    private property <bool> pointer-inside: stage-ta.has-hover || back-btn.has-hover || seek-slider.has-hover || stop-orb.has-hover || prev-orb.has-hover || play-orb.has-hover || next-orb.has-hover || mute-orb.has-hover || vol-slider.has-hover;
+    private property <bool> pointer-inside: stage-ta.has-hover
+        || back-btn.has-hover
+        || seek-slider.has-hover
+        || shuffle-orb.has-hover
+        || loop-orb.has-hover
+        || stop-orb.has-hover
+        || prev-orb.has-hover
+        || play-orb.has-hover
+        || next-orb.has-hover
+        || mute-orb.has-hover
+        || vol-slider.has-hover;
     out property <bool> controls-visible: !root.auto-hide-controls || root.pointer-inside || root.touch-reveal-active || root.seek-dragging || root.volume-dragging;
 
     changed auto-hide-controls => {
@@ -119,6 +134,9 @@ export component MiniPlayerWindow inherits Window {
     callback request-close();
 
     function toggle-speaker() {
+        if !root.volume-control-enabled {
+            return;
+        }
         if root.volume-percent <= 0.5 {
             root.volume-percent = root.volume-recall < 1.0 ? 70.0 : root.volume-recall;
             root.request-volume(root.volume-percent);
@@ -145,15 +163,34 @@ export component MiniPlayerWindow inherits Window {
     }
 
     public function apply-color-theme(name: string) {
-        if name == "light" {
+        if name == "extra-light" {
+            Theme.apply-extra-light();
+            Palette.color-scheme = ColorScheme.light;
+            root.color-theme = "extra-light";
+        } else if name == "light" {
             Theme.apply-light();
             Palette.color-scheme = ColorScheme.light;
             root.color-theme = "light";
+        } else if name == "extra-dark" {
+            Theme.apply-extra-dark();
+            Palette.color-scheme = ColorScheme.dark;
+            root.color-theme = "extra-dark";
         } else {
             Theme.apply-dark();
             Palette.color-scheme = ColorScheme.dark;
             root.color-theme = "dark";
         }
+    }
+
+    public function apply-art-tint(active: bool, primary: color, secondary: color, accent-override: color) {
+        if !active {
+            root.apply-color-theme(root.color-theme);
+            return;
+        }
+        Theme.art-tinted = true;
+        Theme.art-tint = primary;
+        Theme.art-tint-secondary = secondary;
+        Theme.accent = accent-override;
     }
 
     reveal-timer := Timer {
@@ -187,7 +224,7 @@ export component MiniPlayerWindow inherits Window {
             image-fit: cover;
         }
         if !root.now-playing-has-artwork: Image {
-            source: BrandAssets.app-logo;
+            source: BrandAssets.app-emblem;
             width: min(stage.width, stage.height) * 0.42;
             height: self.width;
             x: (stage.width - self.width) / 2;
@@ -241,6 +278,34 @@ export component MiniPlayerWindow inherits Window {
                 overflow: elide;
                 vertical-stretch: 0;
             }
+            if root.is-album-container && root.album-track-badge != "": HorizontalLayout {
+                alignment: start;
+                padding-top: 2px * Theme.ui-scale;
+                Rectangle {
+                    property <color> badge-tint: Theme.art-tinted ? Theme.art-tint : Theme.accent;
+                    height: 20px * Theme.ui-scale;
+                    border-radius: 10px * Theme.ui-scale;
+                    background: #0b1626c0;
+                    border-width: 1px;
+                    border-color: self.badge-tint;
+                    drop-shadow-blur: 6px * Theme.ui-scale;
+                    drop-shadow-color: self.badge-tint.with-alpha(0.45);
+                    HorizontalLayout {
+                        padding-left: 8px * Theme.ui-scale;
+                        padding-right: 8px * Theme.ui-scale;
+                        alignment: center;
+                        Text {
+                            text: root.album-track-badge;
+                            color: #ffffff;
+                            font-size: 10.5px * Theme.ui-scale;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            max-width: root.text-col-w - 16px * Theme.ui-scale;
+                        }
+                    }
+                }
+            }
         }
         back-btn := SwitchBackButton {
             x: stage.width - self.width - 10px * Theme.ui-scale;
@@ -277,20 +342,20 @@ export component MiniPlayerWindow inherits Window {
             background: @linear-gradient(180deg, #00000000 0%, #000000aa 36%, #000000e0 100%);
             animate opacity { duration: 160ms; easing: ease-in-out; }
             animate y { duration: 160ms; easing: ease-in-out; }
-            VerticalBox {
+            VerticalLayout {
                 padding-left: 8px * Theme.ui-scale;
                 padding-right: 8px * Theme.ui-scale;
                 padding-bottom: 8px * Theme.ui-scale;
-                spacing: 2px;
+                spacing: 6px * Theme.ui-scale;
                 alignment: end;
                 seek-slider := DragSlider {
                     minimum: 0;
                     maximum: 1000;
                     value <=> root.seek-position;
                     enabled: root.controls-visible;
-                    fill: #3cb0f0;
-                    groove: #ffffff33;
-                    border: #ffffff18;
+                    fill: Theme.art-tinted ? Theme.art-tint : Theme.accent;
+                    groove: #ffffff38;
+                    border: #ffffff20;
                     thumb: #f7fbff;
                     groove-thickness: 3px * Theme.ui-scale;
                     thumb-diameter: 9px * Theme.ui-scale;
@@ -304,76 +369,136 @@ export component MiniPlayerWindow inherits Window {
                         root.request-seek(v);
                     }
                 }
-                HorizontalBox {
+                HorizontalLayout {
                     alignment: center;
-                    spacing: 5px * Theme.ui-scale;
-                    stop-orb := TransportOrb {
-                        icon: OrchidIcons.stop;
-                        side: 24px * Theme.ui-scale;
-                        square: true;
-                        accent: true;
-                        enabled: root.controls-visible;
-                        accessible-name: "Stop";
-                        clicked => { root.request-stop(); }
-                    }
-                    prev-orb := TransportOrb {
-                        icon: OrchidIcons.prev;
-                        side: 28px * Theme.ui-scale;
-                        on-dark: true;
-                        enabled: root.controls-visible;
-                        accessible-name: "Previous track";
-                        clicked => { root.request-prev-track(); }
-                    }
-                    play-orb := TransportOrb {
-                        icon: root.transport-playing ? OrchidIcons.pause : OrchidIcons.play;
-                        side: 44px * Theme.ui-scale;
-                        accent: true;
-                        enabled: root.controls-visible;
-                        optical-x: root.transport-playing ? 0px : 1px * Theme.ui-scale;
-                        accessible-name: root.transport-playing ? "Pause" : "Play";
-                        clicked => { root.request-play-pause(); }
-                    }
-                    next-orb := TransportOrb {
-                        icon: OrchidIcons.next;
-                        side: 28px * Theme.ui-scale;
-                        on-dark: true;
-                        enabled: root.controls-visible;
-                        accessible-name: "Next track";
-                        clicked => { root.request-next-track(); }
-                    }
-                    mute-orb := TransportOrb {
-                        icon: OrchidIcons.volume;
-                        side: 24px * Theme.ui-scale;
-                        on-dark: true;
-                        enabled: root.controls-visible;
-                        slashed: root.volume-percent <= 0.5;
-                        accessible-name: root.volume-percent <= 0.5 ? "Unmute" : "Mute";
-                        clicked => { root.toggle-speaker(); }
-                    }
-                    vol-slider := DragSlider {
-                        minimum: 0;
-                        maximum: 100;
-                        value <=> root.volume-percent;
-                        enabled: root.controls-visible;
-                        fill: #3cb0f0;
-                        groove: #ffffff33;
-                        border: #ffffff22;
-                        thumb: #f7fbff;
-                        groove-thickness: 3px * Theme.ui-scale;
-                        thumb-diameter: 9px * Theme.ui-scale;
-                        preferred-width: 64px * Theme.ui-scale;
-                        min-width: 56px * Theme.ui-scale;
-                        preferred-height: 20px * Theme.ui-scale;
-                        horizontal-stretch: 0;
-                        changed(v) => {
-                            root.volume-dragging = true;
-                            if v > 0.5 { root.volume-recall = v; }
-                            root.request-volume(v);
+                    property <bool> tight: root.effective-w < 304px * Theme.ui-scale;
+                    property <length> sec-side: (self.tight ? 22px : 24px) * Theme.ui-scale;
+                    TransportPill {
+                        compact: true;
+                        dark-overlay: Theme.dark;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            shuffle-orb := IconToggle {
+                                icon: OrchidIcons.shuffle;
+                                has-icon: true;
+                                side: sec-side;
+                                on: root.shuffle-enabled;
+                                dark-overlay: Theme.dark;
+                                enabled: root.controls-visible;
+                                accessible-name: root.shuffle-enabled ? "Shuffle on" : "Shuffle off";
+                                clicked => { root.request-shuffle(); }
+                            }
                         }
-                        released(v) => {
-                            root.volume-dragging = false;
-                            if v > 0.5 { root.volume-recall = v; }
-                            root.request-volume(v);
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            loop-orb := IconToggle {
+                                icon: OrchidIcons.loop;
+                                has-icon: true;
+                                side: sec-side;
+                                on: root.loop-mode-label != "Loop: Off";
+                                badge: root.loop-mode-label == "Loop: One" ? "1" : "";
+                                dark-overlay: Theme.dark;
+                                enabled: root.controls-visible;
+                                accessible-name: root.loop-mode-label;
+                                clicked => { root.request-loop(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            stop-orb := IconToggle {
+                                icon: OrchidIcons.stop;
+                                has-icon: true;
+                                side: sec-side;
+                                dark-overlay: Theme.dark;
+                                enabled: root.controls-visible;
+                                accessible-name: "Stop";
+                                clicked => { root.request-stop(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            prev-orb := IconToggle {
+                                icon: OrchidIcons.prev;
+                                has-icon: true;
+                                side: 26px * Theme.ui-scale;
+                                dark-overlay: Theme.dark;
+                                enabled: root.controls-visible;
+                                accessible-name: "Previous track";
+                                clicked => { root.request-prev-track(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            play-orb := PlayOrb {
+                                side: 44px * Theme.ui-scale;
+                                playing: root.transport-playing;
+                                enabled: root.controls-visible;
+                                accessible-name: root.transport-playing ? "Pause" : "Play";
+                                clicked => { root.request-play-pause(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            next-orb := IconToggle {
+                                icon: OrchidIcons.next;
+                                has-icon: true;
+                                side: 26px * Theme.ui-scale;
+                                dark-overlay: Theme.dark;
+                                enabled: root.controls-visible;
+                                accessible-name: "Next track";
+                                clicked => { root.request-next-track(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            mute-orb := IconToggle {
+                                icon: OrchidIcons.volume;
+                                has-icon: true;
+                                side: sec-side;
+                                slashed: root.volume-percent <= 0.5;
+                                dark-overlay: Theme.dark;
+                                enabled: root.controls-visible && root.volume-control-enabled;
+                                accessible-name: root.volume-percent <= 0.5 ? "Unmute" : "Mute";
+                                clicked => { root.toggle-speaker(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            vol-slider := DragSlider {
+                                minimum: 0;
+                                maximum: 100;
+                                value <=> root.volume-percent;
+                                enabled: root.controls-visible && root.volume-control-enabled;
+                                opacity: root.volume-control-enabled ? 1.0 : 0.5;
+                                fill: Theme.art-tinted ? Theme.art-tint : Theme.accent;
+                                groove: Theme.dark ? #ffffff33 : Theme.transport-groove;
+                                border: Theme.dark ? #ffffff22 : Theme.steel-border;
+                                thumb: Theme.dark ? #f7fbff : Theme.transport-thumb;
+                                groove-thickness: 3px * Theme.ui-scale;
+                                thumb-diameter: 9px * Theme.ui-scale;
+                                preferred-width: (tight ? 36px : 48px) * Theme.ui-scale;
+                                min-width: 36px * Theme.ui-scale;
+                                preferred-height: 20px * Theme.ui-scale;
+                                horizontal-stretch: 0;
+                                changed(v) => {
+                                    root.volume-dragging = true;
+                                    if v > 0.5 { root.volume-recall = v; }
+                                    root.request-volume(v);
+                                }
+                                released(v) => {
+                                    root.volume-dragging = false;
+                                    if v > 0.5 { root.volume-recall = v; }
+                                    root.request-volume(v);
+                                }
+                            }
                         }
                     }
                 }

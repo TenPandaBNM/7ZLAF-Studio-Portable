@@ -138,6 +138,13 @@ int normalize_ui_scale_percent(int percent) {
     return best;
 }
 
+std::string_view normalize_color_theme(std::string_view theme) {
+    if (theme == "light" || theme == "extra-dark" || theme == "extra-light") {
+        return theme;
+    }
+    return "dark";
+}
+
 std::filesystem::path current_process_executable_hint() {
 #if defined(__linux__) && !defined(__ANDROID__)
     std::error_code ec;
@@ -184,15 +191,11 @@ void ShellModel::set_ui_scale_percent(int percent) {
 }
 
 std::string ShellModel::color_theme() const {
-    const auto raw = store.get_string("appearance/theme", "dark");
-    if (raw == "light") {
-        return "light";
-    }
-    return "dark";
+    return std::string(normalize_color_theme(store.get_string("appearance/theme", "dark")));
 }
 
 void ShellModel::set_color_theme(std::string_view theme) {
-    store.set_string("appearance/theme", theme == "light" ? "light" : "dark");
+    store.set_string("appearance/theme", std::string(normalize_color_theme(theme)));
     store.save();
 }
 

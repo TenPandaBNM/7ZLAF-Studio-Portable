@@ -71,6 +71,26 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.7.0~b1" date="2026-12-30" type="development">
+      <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.7.0-b1</url>
+      <description>
+        <p>
+          0.0.7.0-b1 Slint V6 desktop UI overhaul, #76–#86 fixes, and
+          synchronised desktop packaging identity (Windows MSI ProductVersion
+          0.7.0, Linux AppStream 0.0.7.0~b1, companion Android Player
+          0.0.0.8-a, versionCode 10, 7ZLAF-Player-V0.0.0.8-a.apk): delivers
+          4 V6 themes, wordmark-free app emblem, 33 monochrome V6 SVGs,
+          Right-Rail 4-theme Visualiser, Queue/Album library views, and
+          Mini/Fullscreen V6 parity; fixes Album Tools universal V7 pack and
+          fast probe, bit-perfect hardware volume, V7 chunk streaming and
+          Enhanced CD TOC stability, Windows/Linux audio handback and seek
+          watchdog, V7 Now Playing readout, compression profiles across all
+          encoding surfaces, unified Settings &gt; Conversion V7 selector,
+          6-stage V7 verbosity, and responsive 860x620 Settings at
+          150%/200% scaling.
+        </p>
+      </description>
+    </release>
     <release version="0.0.6.2~b5" date="2026-12-23" type="development">
       <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.6.2-b5</url>
       <description>

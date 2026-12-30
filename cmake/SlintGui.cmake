@@ -57,6 +57,8 @@ set(ZLAF_SLINT_SOURCES
     apps/studio/slint/zlaf_slint_bridge.hpp
     apps/studio/slint/zlaf_slint_cd_rip.cpp
     apps/studio/slint/zlaf_slint_cd_rip.hpp
+    apps/studio/slint/zlaf_slint_v6_library.cpp
+    apps/studio/slint/zlaf_slint_v6_library.hpp
 )
 
 if(WIN32)

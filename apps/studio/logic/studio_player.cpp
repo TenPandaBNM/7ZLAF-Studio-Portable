@@ -586,6 +586,10 @@ void PlayerController::stop_playback_stream(bool handback_to_os) {
         release_optical_drive(claimed_cd_device_, "direct CD playback");
         claimed_cd_device_.clear();
     }
+    active_supports_hw_volume_.store(false, std::memory_order_release);
+    last_rendered_frames_ = 0;
+    last_render_progress_us_ = 0;
+    sink_stall_warned_ = false;
     is_v6_stream_ = false;
     active_v6_container_.reset();
     set_active_track_audible_state(false, 0, 0, 0, 0, 0.0, 0.0, 0.0);
@@ -1023,15 +1027,21 @@ bool PlayerController::start_pcm_stream(
         std::lock_guard<std::mutex> lk(dsp_mutex_);
         last_exclusive_hw_id_ = st_info.active_device_hw_id[0] ? st_info.active_device_hw_id : dev_key_snap;
     }
+    active_supports_hw_volume_.store(st_info.supports_hardware_volume != 0, std::memory_order_release);
+    last_rendered_frames_ = 0;
+    last_render_progress_us_ = steady_micros();
+    sink_stall_warned_ = false;
+    const bool bypass_dsp = excl_snap || (item.is_cd_track && cd_bypass_snap);
+    const bool hw_vol_ok = st_info.active_bitperfect != 0 && st_info.supports_hardware_volume != 0;
     if (st_info.active_bitperfect) {
         last_output_status_ = "Exclusive (bit-perfect): " + std::to_string(st_info.stream_sample_rate) + " Hz / " +
-                              std::to_string(st_info.stream_valid_bits) + "-bit -> " + active_dev + " (" + st_info.backend_label + ")";
+                              std::to_string(st_info.stream_valid_bits) + "-bit -> " + active_dev + " (" + st_info.backend_label +
+                              (hw_vol_ok ? "; hardware DAC volume active" : "; fixed 1:1 PCM, no hardware volume") + ")";
     } else {
         last_output_status_ = "Shared: " + std::to_string(st_info.stream_sample_rate) + " Hz -> " + active_dev +
                               " (" + st_info.backend_label + "; OS mixer active; not bit-perfect)";
     }
-    const bool bypass_dsp = excl_snap || (item.is_cd_track && cd_bypass_snap);
-    zlaf_audio_stream_set_volume(audio_stream_, bypass_dsp ? 1.0f : static_cast<float>(vol_snap));
+    zlaf_audio_stream_set_volume(audio_stream_, (bypass_dsp && !hw_vol_ok) ? 1.0f : static_cast<float>(vol_snap));
 
     {
         std::lock_guard<std::mutex> lk(pcm_mutex_);
@@ -1421,15 +1431,33 @@ bool PlayerController::start_v6_container_stream(
         std::lock_guard<std::mutex> lk(dsp_mutex_);
         last_exclusive_hw_id_ = st_info.active_device_hw_id[0] ? st_info.active_device_hw_id : dev_key_snap;
     }
+    active_supports_hw_volume_.store(st_info.supports_hardware_volume != 0, std::memory_order_release);
+    last_rendered_frames_ = 0;
+    last_render_progress_us_ = steady_micros();
+    sink_stall_warned_ = false;
+    const bool bypass_dsp = should_bypass_all_dsp(excl_snap, false, false);
+    const bool hw_vol_ok = st_info.active_bitperfect != 0 && st_info.supports_hardware_volume != 0;
     if (st_info.active_bitperfect) {
         last_output_status_ = "Exclusive (bit-perfect): " + std::to_string(st_info.stream_sample_rate) + " Hz / " +
-                              std::to_string(st_info.stream_valid_bits) + "-bit -> " + active_dev + " (" + st_info.backend_label + ")";
+                              std::to_string(st_info.stream_valid_bits) + "-bit -> " + active_dev + " (" + st_info.backend_label +
+                              (hw_vol_ok ? "; hardware DAC volume active" : "; fixed 1:1 PCM, no hardware volume") + ")";
     } else {
         last_output_status_ = "Shared: " + std::to_string(st_info.stream_sample_rate) + " Hz -> " + active_dev +
                               " (" + st_info.backend_label + "; OS mixer active; not bit-perfect)";
     }
-    const bool bypass_dsp = should_bypass_all_dsp(excl_snap, false, false);
-    zlaf_audio_stream_set_volume(audio_stream_, bypass_dsp ? 1.0f : static_cast<float>(vol_snap));
+    zlaf_audio_stream_set_volume(audio_stream_, (bypass_dsp && !hw_vol_ok) ? 1.0f : static_cast<float>(vol_snap));
+    if (is_v7) {
+        const int32_t v7_workers = settings_store_ ? static_cast<int32_t>(settings_store_->get_v7_decode_workers()) : 0;
+        const std::string prof_str = meta.encoder_mode.empty() ? std::string("Cov-LPC") : meta.encoder_mode;
+        emit_status(
+            "[V7 DECODER] Opened " + container->file_path + ": 7ZLAF v7 (" +
+            std::to_string(container->tracks.size()) + " track(s), " +
+            std::to_string(container->probe.chunk_count) + " ZCK v7 chunks, " +
+            prof_str + ", SIMD " + zlaf_v7_simd_isa() + ", workers=" +
+            (v7_workers <= 0 ? std::string("auto") : std::to_string(v7_workers)) +
+            ", header CRC-32 OK)"
+        );
+    }
 
     const uint64_t clamped_init = std::clamp(
         initial_container_sample,
@@ -1542,10 +1570,21 @@ bool PlayerController::start_v6_container_stream(
                 stream_cursor = (container_cursor > feeder_item.start_sample)
                                     ? (container_cursor - feeder_item.start_sample)
                                     : 0ULL;
+                // #84: Flush on the feeder thread after exiting the previous chunk write loop
+                // so zero stale pre-seek frames can sneak into the SPSC ring.
+                if (audio_stream_) {
+                    zlaf_audio_stream_flush(audio_stream_);
+                }
                 reader.ptr->seek(container_cursor);
                 played_frames_.store(stream_cursor, std::memory_order_relaxed);
                 for (auto &f : filters) f.reset_state();
                 microfade_cursor = 0u;
+                if (reader.ptr->is_v7) {
+                    emit_status(
+                        "[V7 DECODER] Seek -> track " + std::to_string(feeder_item.track_number) +
+                        " sample " + std::to_string(container_cursor) + " (O(log N) seek table + CRC-32 verified)"
+                    );
+                }
             }
             const uint64_t chunk_seek_gen = seek_generation_.load(std::memory_order_acquire);
 
@@ -1850,13 +1889,19 @@ bool PlayerController::start_primed_cd_stream(
         std::lock_guard<std::mutex> lk(dsp_mutex_);
         last_exclusive_hw_id_ = st_info.active_device_hw_id[0] ? st_info.active_device_hw_id : dev_key_snap;
     }
+    active_supports_hw_volume_.store(st_info.supports_hardware_volume != 0, std::memory_order_release);
+    last_rendered_frames_ = 0;
+    last_render_progress_us_ = steady_micros();
+    sink_stall_warned_ = false;
+    const bool bypass_dsp = excl_snap || cd_bypass_snap;
+    const bool hw_vol_ok = st_info.active_bitperfect != 0 && st_info.supports_hardware_volume != 0;
     if (st_info.active_bitperfect) {
-        last_output_status_ = "Exclusive (bit-perfect): 44100 Hz / 16-bit -> " + active_dev + " (" + st_info.backend_label + ")";
+        last_output_status_ = "Exclusive (bit-perfect): 44100 Hz / 16-bit -> " + active_dev + " (" + st_info.backend_label +
+                              (hw_vol_ok ? "; hardware DAC volume active" : "; fixed 1:1 PCM, no hardware volume") + ")";
     } else {
         last_output_status_ = "Shared: 44100 Hz -> " + active_dev + " (" + st_info.backend_label + "; OS mixer active; not bit-perfect)";
     }
-    const bool bypass_dsp = excl_snap || cd_bypass_snap;
-    zlaf_audio_stream_set_volume(audio_stream_, bypass_dsp ? 1.0f : static_cast<float>(vol_snap));
+    zlaf_audio_stream_set_volume(audio_stream_, (bypass_dsp && !hw_vol_ok) ? 1.0f : static_cast<float>(vol_snap));
 
     const bool use_c2 = primed.use_c2;
     meta_out.sample_rate = 44100;
@@ -2121,6 +2166,8 @@ void PlayerController::toggle_play_pause() {
         /* Resume interpolation from the frozen audible cursor. */
         audible_interp_base_.store(last_audible_frame_.load(std::memory_order_relaxed), std::memory_order_relaxed);
         audible_interp_stamp_us_.store(steady_micros(), std::memory_order_relaxed);
+        last_render_progress_us_ = steady_micros();
+        sink_stall_warned_ = false;
         zlaf_audio_stream_set_paused(audio_stream_, 0);
         emit_status("Resumed " + current_item_.display_name());
     } else {
@@ -2297,6 +2344,8 @@ void PlayerController::seek_album_normalized(float norm_01) {
         active_v6_container_->canonical_path == container->canonical_path &&
         meta_audio_format(target_meta) == meta_audio_format(current_meta_)) {
         perform_in_stream_v6_seek(target_q_idx, target_item, target_meta, hit->target_container_sample, true);
+        // #85: Keep Activity status line aligned with the new virtual track after album scrub.
+        emit_status((paused_.load() ? "Paused " : "Playing ") + current_item_.display_name());
         emit_changed();
         return;
     }
@@ -2357,7 +2406,7 @@ void PlayerController::jump_to_album_track(uint32_t track_vec_idx) {
             playing_.store(true);
             zlaf_audio_stream_set_paused(audio_stream_, 0);
         }
-        emit_status("Playing " + current_item_.display_name());
+        emit_status((paused_.load() ? "Paused " : "Playing ") + current_item_.display_name());
         emit_changed();
         return;
     }
@@ -2384,7 +2433,8 @@ void PlayerController::set_volume_percent(int pct) {
         bypass = exclusive_ || (current_item_.is_cd_track && cd_dsp_bypass_);
     }
     if (audio_stream_) {
-        zlaf_audio_stream_set_volume(audio_stream_, bypass ? 1.0f : static_cast<float>(vol_snap));
+        const bool hw_vol_ok = active_supports_hw_volume_.load(std::memory_order_acquire);
+        zlaf_audio_stream_set_volume(audio_stream_, (bypass && !hw_vol_ok) ? 1.0f : static_cast<float>(vol_snap));
     }
     emit_changed();
 }
@@ -2817,8 +2867,26 @@ void PlayerController::poll_playback_tick() {
     }
     if (fatal.empty() && audio_stream_ != nullptr) {
         zlaf_audio_stream_state_t st{};
-        if (zlaf_audio_stream_get_state(audio_stream_, &st) == ZLAF_OK && st.last_error[0] != '\0') {
-            fatal = std::string(st.last_error) + " Playback stopped without silent device fallback.";
+        if (zlaf_audio_stream_get_state(audio_stream_, &st) == ZLAF_OK) {
+            if (st.last_error[0] != '\0') {
+                fatal = std::string(st.last_error) + " Playback stopped without silent device fallback.";
+            } else if (playing_.load() && !paused_.load() && !stream_eof_.load()) {
+                const uint64_t now_us = steady_micros();
+                if (st.frames_rendered != last_rendered_frames_) {
+                    last_rendered_frames_ = st.frames_rendered;
+                    last_render_progress_us_ = now_us;
+                    sink_stall_warned_ = false;
+                } else if (last_render_progress_us_ == 0) {
+                    last_render_progress_us_ = now_us;
+                } else if (now_us > last_render_progress_us_ &&
+                           (now_us - last_render_progress_us_) >= 3000000ULL &&
+                           zlaf_audio_stream_get_queued_ring_frames(audio_stream_) > 0 &&
+                           !sink_stall_warned_) {
+                    // #84: Surface OS audio server stalls honestly instead of silently showing Playing with a frozen clock.
+                    sink_stall_warned_ = true;
+                    emit_status("Audio output sink stalled (OS audio server is not consuming frames — check system audio output).");
+                }
+            }
         }
     }
     if (!fatal.empty()) {

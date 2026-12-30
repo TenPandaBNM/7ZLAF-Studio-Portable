@@ -29,6 +29,7 @@ struct ContainerHandle {
     std::vector<zlaf_album_track_info_t> tracks;
     std::vector<zlaf_album_artwork_info_t> artworks;
     std::vector<zlaf_album_chunk_info_t> chunks;
+    std::vector<zlaf_v7_seek_entry_t> v7_seek_entries;
 
     int find_track_vec_index_by_number(uint32_t track_number) const noexcept;
     const zlaf_album_artwork_info_t *find_artwork_info(std::string_view art_id) const noexcept;
