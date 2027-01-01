@@ -3087,7 +3087,12 @@ SRes LzmaEnc_WriteProperties(CLzmaEncHandle p, Byte *props, SizeT *size)
       while (v < dictSize);
     }
 
-    SetUi32(props + 1, v)
+    /* Local patch (PandaCo / 7ZLAF vendored SDK): SetUi32() expands to a
+       direct UInt32 store when MY_CPU_LE_UNALIGN is set (CpuArch.h), and
+       props + 1 is inherently unaligned — undefined behaviour that trips
+       UBSan's alignment check (CI runs halt_on_error=1). memcpy writes
+       the identical little-endian bytes and is unaligned-safe. */
+    memcpy(props + 1, &v, sizeof(v));
     return SZ_OK;
   }
 }

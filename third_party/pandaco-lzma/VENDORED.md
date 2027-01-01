@@ -22,7 +22,9 @@ blocker-B1 fix — see "Re-vendor delta" below).
   `F:\Strata-Phase2\revendor-b1\hash-verify.csv`; VENDORED.md is the only
   local-only file). Original seed: **179/179 MATCH** pre-prune (lane-A
   evidence `hash-verify.csv`). Pruning/copying modified no file content
-  beyond the source files themselves.
+  beyond the source files themselves. The 2027-01-01 SDK patch re-verification
+  (**85/85 MATCH** after the copy:
+  `F:\Strata-Phase2\lzmaenc-ub-fix\hash-verify.csv`) is the current state.
 
 ## Re-vendor delta (2026-12-31 → 2027-01-01)
 
@@ -44,6 +46,32 @@ snapshot showed **exactly one** changed file:
 No other library, header, doc or SDK file changed (evidence:
 `hash-verify-pre.csv` in the same directory — 84 MATCH / 1 DIFFER before
 the copy; 85/85 MATCH after).
+
+## Local SDK patch (2027-01-01 — UBSan alignment, `vendor/lzma-sdk-26.07/C/LzmaEnc.c`)
+
+The b3 Container CI failure (7ZLAF run 53139729489, ASan+UBSan job,
+`halt_on_error=1`): every test binary aborted on a UBSan misaligned
+`UInt32` store at `LzmaEnc.c:3090` (`LzmaEnc_WriteProperties`, reached
+via `pandaco_encode`). `SetUi32(props + 1, v)` expands to a direct store
+under `MY_CPU_LE_UNALIGN` and `props + 1` is unaligned by construction —
+benign on x86-64, genuine UB, sanitizer-flagged.
+
+**The patch (applied in `F:\PandaCo-LZMA` first, then re-vendored here —
+the two files are byte-identical, hash-verified 85/85):** the single
+`SetUi32(props + 1, v)` replaced by `memcpy(props + 1, &v, sizeof(v));`
+with an explanatory comment (identical little-endian bytes, unaligned-safe;
+`string.h` already included). This is the **only** SDK edit in the
+snapshot — no other SDK file, no suppressions, no workflow changes.
+
+- Pre-patch SHA-256: `DB9C2D44B7B4C773B6954D5DC7FE0C67C3E4E472E8381A4536FFD3FD486291DA`
+- Post-patch SHA-256: `9BEB4E6D3BE9E339D0DDE6017F6CED9D17DAD449212C71D55E7E3FC998580B91`
+- Byte-identity proof (PandaCo tree): pre- and post-patch `pandaco -z`
+  encodes of the fixed 262,144 B input produce the **same output SHA-256**
+  (`71e1e0fd…32ba7`, 262,206 B); suite 214/214; fuzz 40,420 decodes / 0
+  fails / unchanged histogram; clean rebuild 64/64, 0 warnings.
+  PandaCo handover: `docs/handoffs/2027-01-01-lzmaenc-ub-fix-strata.md`
+  (that repo). 7ZLAF side:
+  `docs/handoffs/2027-01-01-lzmaenc-ub-fix-7zlaf.md`.
 
 ## What was copied (pre-prune: 179 files)
 
