@@ -22,7 +22,8 @@ if [[ ! -f "$ICON_PNG" || ! -f "$CHANGELOG_HTML" || ! -f "$DEFAULT_ART_PNG" ]]; 
   exit 1
 fi
 
-THIRD_PARTY_LIC_DIR="$REPO_ROOT/third_party/licenses"
+THIRD_PARTY_LIC_DIR=$REPO_ROOT/third_party/licenses
+PANDACO_LIC=$THIRD_PARTY_LIC_DIR/libbamboozmr-MIT.txt
 for req in \
   "$ROOT/flatpak/zlaf-studio-launcher" \
   "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.desktop" \
@@ -30,7 +31,8 @@ for req in \
   "$ROOT/flatpak/com.github.TenPandaBNM.ZLAFStudio.xml" \
   "$REPO_ROOT/LICENSE" \
   "$REPO_ROOT/NOTICE" \
-  "$THIRD_PARTY_LIC_DIR/liblzma-COPYING.0BSD.txt" \
+  $PANDACO_LIC \
+  "$THIRD_PARTY_LIC_DIR/lzma-sdk-26.07-PUBLIC-DOMAIN.txt" \
   "$THIRD_PARTY_LIC_DIR/Slint-Royalty-Free-2.0.txt" \
   "$THIRD_PARTY_LIC_DIR/SVGRepo-Orchid-MIT.txt" \
   "$THIRD_PARTY_LIC_DIR/lfreist-hwinfo-MIT.txt" \
@@ -58,7 +60,7 @@ if [[ "${ZLAF_FLATPAK_DISABLE_ROFILES:-0}" == "1" ]] || ! command -v rofiles-fus
 fi
 flatpak-builder "${FB_ARGS[@]}" "$FLATPAK_BUILD" "$ROOT/linux-flatpak.yaml"
 
-OUTPUT="${ZLAF_FLATPAK_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.7.0-b2-x86_64.flatpak}"
+OUTPUT="${ZLAF_FLATPAK_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.7.0-b3-x86_64.flatpak}"
 mkdir -p "$(dirname "$OUTPUT")"
 flatpak build-bundle "$REPO" "$OUTPUT" "$APP_ID" "$BRANCH"
 flatpak build-update-repo "$REPO"

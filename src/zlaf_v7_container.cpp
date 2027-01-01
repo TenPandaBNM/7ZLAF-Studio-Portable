@@ -580,12 +580,18 @@ std::string build_v7_manifest(
     uint64_t total_samples,
     const zlaf_album_metadata_t &am,
     const std::vector<ArtBlobRec> &arts,
-    const std::vector<zlaf_album_track_info_t> &tracks
+    const std::vector<zlaf_album_track_info_t> &tracks,
+    std::string_view pcm_sha256 = {}
 ) {
     using namespace zlaf::json;
     Value root = Value::make_object();
     root.object_val["schema_version"] = Value::make_uint(1);
     root.object_val["container_mode"] = Value::make_string(is_album ? "album" : "single");
+    /* Optional v8 manifest key (SHA-256 of concatenated track PCM); the v7
+     * encode path always provides it, readers tolerate absence. */
+    if (!pcm_sha256.empty()) {
+        root.object_val["pcm_sha256"] = Value::make_string(std::string(pcm_sha256));
+    }
 
     Value enc = Value::make_object();
     enc.object_val["name"] = Value::make_string("7ZLAF-V7");
@@ -1317,6 +1323,14 @@ int assemble_v7_container_impl(
                     orig_sha.update(track_pcm_ptr + static_cast<size_t>(j.track_frame_off) * fb, j.pcm_bytes);
                 }
             }
+            /* Feed the PCM SHA-256 unconditionally (not only under
+             * verify_after): the v8-era manifest carries pcm_sha256. */
+            if (!verify_after) {
+                for (size_t bi = 0; bi < b_count; ++bi) {
+                    const auto &j = jobs[b_start + bi];
+                    orig_sha.update(track_pcm_ptr + static_cast<size_t>(j.track_frame_off) * fb, j.pcm_bytes);
+                }
+            }
 
             // Stream batch chunks sequentially to disk/buffer, record seek entries, and free immediately.
             for (size_t bi = 0; bi < b_count; ++bi) {
@@ -1420,6 +1434,9 @@ int assemble_v7_container_impl(
 
     const std::string profile_label = std::string("V7-CovLPC-") + std::to_string(prof.max_order) +
                                       "-" + prof.name + "/" + std::to_string(chunk_ms) + "ms";
+    /* Finalize the PCM SHA-256 before the manifest build so the v8 manifest
+     * can carry pcm_sha256 (was: verify_after-only, computed after Stage 4). */
+    const std::string full_sha = orig_sha.finalize_hex();
     const std::string manifest_str = build_v7_manifest(
         is_album,
         profile_label,
@@ -1429,7 +1446,8 @@ int assemble_v7_container_impl(
         total_samples,
         am,
         art_dedup.blobs(),
-        track_infos
+        track_infos,
+        full_sha
     );
 
     if (ev_cb || prog_cb) {
@@ -1471,7 +1489,7 @@ int assemble_v7_container_impl(
     encode_v7_header(hdr, hbuf);
 
     // Stage 5: Integrity SHA-256 & Decode Verify summary
-    const std::string full_sha = verify_after ? orig_sha.finalize_hex() : std::string{};
+    // (full_sha already finalized above, before the manifest build)
     if (ev_cb || prog_cb) {
         zlaf_encode_progress_event_t ev{};
         ev.phase = ZLAF_PHASE_VERIFY;
@@ -2703,6 +2721,20 @@ ZLAF_API int zlaf_v7_unpack_fast(
     std::error_code ec;
     std::filesystem::create_directories(out_dir, ec);
 
+    /* Carry the optional pcm_sha256 manifest key through the zero-reencode
+     * unpack (present in v8-era containers; absent in legacy ones). */
+    std::string pcm_sha_carry;
+    {
+        zlaf::json::Value mroot;
+        std::string jerr;
+        if (!r->manifest_str.empty() &&
+            zlaf::json::parse(std::string_view(r->manifest_str), mroot, jerr)) {
+            if (const auto *vps = mroot.find("pcm_sha256"); vps && vps->is_string()) {
+                pcm_sha_carry = vps->string_val;
+            }
+        }
+    }
+
     uint32_t written = 0;
     for (size_t ti = 0; ti < r->tracks.size(); ++ti) {
         if (opts.cancel_flag && *opts.cancel_flag) { zlaf_v7_close(r); return ZLAF_ERR_CANCELLED; }
@@ -2807,7 +2839,8 @@ ZLAF_API int zlaf_v7_unpack_fast(
             rel_sample,
             r->probe.album_meta,
             trk_arts,
-            {st_trk}
+            {st_trk},
+            pcm_sha_carry
         );
 
         V7Header oh;
@@ -2868,6 +2901,9 @@ ZLAF_API int zlaf_v7_edit_inplace(
     uint32_t sr = 0; uint16_t ch = 0, bd = 0; uint64_t ts = 0;
     std::string profile_str;
     bool is_album = false;
+    /* Carry the optional pcm_sha256 manifest key through the in-place edit
+     * (present in v8-era containers; absent in legacy ones). */
+    std::string pcm_sha_carry;
 
     {
         zlaf_v7_reader_t *r = nullptr;
@@ -2882,6 +2918,15 @@ ZLAF_API int zlaf_v7_edit_inplace(
         ts = r->probe.total_samples;
         profile_str = r->probe.encoder_profile;
         is_album = r->probe.is_album != 0;
+        if (!r->manifest_str.empty()) {
+            zlaf::json::Value mroot;
+            std::string jerr;
+            if (zlaf::json::parse(std::string_view(r->manifest_str), mroot, jerr)) {
+                if (const auto *vps = mroot.find("pcm_sha256"); vps && vps->is_string()) {
+                    pcm_sha_carry = vps->string_val;
+                }
+            }
+        }
         for (const auto &a : r->artworks) {
             ArtBlobRec rec;
             rec.id = a.id; rec.mime = a.mime; rec.role = a.role;
@@ -2953,7 +2998,7 @@ ZLAF_API int zlaf_v7_edit_inplace(
 
     const std::string man_str = options->manifest_json_patch
         ? std::string(options->manifest_json_patch)
-        : build_v7_manifest(is_album, profile_str, sr, ch, bd, ts, am, art_recs, tracks);
+        : build_v7_manifest(is_album, profile_str, sr, ch, bd, ts, am, art_recs, tracks, pcm_sha_carry);
 
     uint64_t final_size = 0;
     const auto fpath = zlaf::path_from_utf8(utf8_path);

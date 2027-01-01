@@ -206,6 +206,7 @@ bool verify_standalone_file_not_corrupt(const std::filesystem::path &p, std::str
             return true;
         }
         if (magic[5] == 0x07) {
+            /* v7 chunked container. */
             zlaf_v7_probe_t pr{};
             char perr[256]{};
             const int rc = zlaf_v7_probe_file(u8.c_str(), &pr, perr, sizeof(perr));
@@ -215,6 +216,36 @@ bool verify_standalone_file_not_corrupt(const std::filesystem::path &p, std::str
                 return false;
             }
             return true;
+        }
+        if (magic[5] == 0x08) {
+            /* Phase 2 v8: TWO layouts share the 7ZLAF\x08 magic. The album
+             * layout (v6-identical 64-byte header: audio_offset == 64 at
+             * offset 8, chunk_table_offset > 64 at offset 16) verifies via
+             * the ALBUM probe; a single-track frame (v5-identical 40-byte
+             * header) falls through to the single-track probe below.
+             * Lead Phase 2 fix: routing every 0x08 to the v7 probe failed
+             * verification for v8 singles, which came back unresolved from
+             * the playlist reload in the v6-library self-test. */
+            uint8_t head[24]{};
+            std::ifstream ifs2(p, std::ios::binary);
+            ifs2.read(reinterpret_cast<char *>(head), sizeof(head));
+            if (ifs2.gcount() == static_cast<std::streamsize>(sizeof(head))) {
+                uint64_t off8 = 0, off16 = 0;
+                for (int i = 7; i >= 0; --i) off8 = (off8 << 8) | head[8 + i];
+                for (int i = 7; i >= 0; --i) off16 = (off16 << 8) | head[16 + i];
+                if (off8 == 64ull && off16 > 64ull) {
+                    zlaf_album_probe_t pr{};
+                    char perr[256]{};
+                    const int rc = zlaf_album_probe_file(u8.c_str(), &pr, perr, sizeof(perr));
+                    zlaf_album_free_probe(&pr);
+                    if (rc != ZLAF_OK) {
+                        err_out = perr[0] ? perr : "Corrupt 7ZLAF v8 container";
+                        return false;
+                    }
+                    return true;
+                }
+            }
+            /* v8 single-track frame: fall through to the single probe. */
         }
         zlaf_probe_info_t pi{};
         const int rc = zlaf_probe_file(u8.c_str(), 0, &pi);

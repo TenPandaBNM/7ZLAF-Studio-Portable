@@ -67,18 +67,17 @@ android {
 
 }
 
-val symphoniaCrateDir = rootProject.layout.projectDirectory.dir("rust/zlaf_symphonia_jni")
-val symphoniaJniOutDir = layout.buildDirectory.dir("generated/symphoniaJniLibs")
-val skipSymphoniaBuild = providers.gradleProperty("skipSymphoniaBuild")
-    .map { it.equals("true", ignoreCase = true) }
-    .orElse(false)
-val sdkDirProvider = androidComponents.sdkComponents.sdkDirectory
-val configuredNdkVersion = android.ndkVersion
-
 val buildSymphoniaJniLibs = tasks.register<org.gradle.api.tasks.Exec>("buildSymphoniaJniLibs") {
     group = "build"
     description = "Builds and API-26 ELF-verifies isolated MPL-2.0 libzlaf_symphonia_jni.so across 4 ABIs."
-    onlyIf { !skipSymphoniaBuild.get() }
+
+    val symphoniaCrateDir = rootProject.layout.projectDirectory.dir("rust/zlaf_symphonia_jni")
+    val symphoniaJniOutDir = layout.buildDirectory.dir("generated/symphoniaJniLibs")
+    val skipSymphoniaBuild = providers.gradleProperty("skipSymphoniaBuild")
+        .map { it.equals("true", ignoreCase = true) }
+        .orElse(false)
+        .get()
+    enabled = !skipSymphoniaBuild
 
     inputs.file(symphoniaCrateDir.file("Cargo.toml"))
     inputs.file(symphoniaCrateDir.file("Cargo.lock"))
@@ -98,18 +97,24 @@ val buildSymphoniaJniLibs = tasks.register<org.gradle.api.tasks.Exec>("buildSymp
         environment("CARGO_TARGET_DIR", "F:\\zlaf-sym-tgt")
     }
 
-    val scriptPath = symphoniaCrateDir.file("build_android.py").asFile.absolutePath
-    val outDirPath = symphoniaJniOutDir.get().asFile.absolutePath
-    commandLine(pythonExe, scriptPath, "--out-dir", outDirPath, "--verify-elf")
-
-    doFirst {
-        if (System.getenv("ANDROID_NDK_ROOT").isNullOrBlank()) {
-            val sdkNdk = sdkDirProvider.orNull?.asFile?.resolve("ndk/$configuredNdkVersion")
+    if (!skipSymphoniaBuild) {
+        val envNdkRoot = providers.environmentVariable("ANDROID_NDK_ROOT").orNull
+        if (!envNdkRoot.isNullOrBlank()) {
+            environment("ANDROID_NDK_ROOT", envNdkRoot)
+        } else {
+            val sdkNdk = runCatching { androidComponents.sdkComponents.sdkDirectory.orNull }
+                .getOrNull()
+                ?.asFile
+                ?.resolve("ndk/${android.ndkVersion}")
             if (sdkNdk != null && sdkNdk.isDirectory) {
                 environment("ANDROID_NDK_ROOT", sdkNdk.absolutePath)
             }
         }
     }
+
+    val scriptPath = symphoniaCrateDir.file("build_android.py").asFile.absolutePath
+    val outDirPath = symphoniaJniOutDir.get().asFile.absolutePath
+    commandLine(pythonExe, scriptPath, "--out-dir", outDirPath, "--verify-elf")
 }
 
 tasks.named("preBuild") {

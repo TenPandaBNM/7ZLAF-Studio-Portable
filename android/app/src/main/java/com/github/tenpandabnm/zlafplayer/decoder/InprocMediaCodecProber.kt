@@ -9,6 +9,13 @@ import java.util.Locale
 
 /**
  * Pure JVM-testable snapshot of a [MediaCodecInfo] entry without retaining framework objects.
+ *
+ * @property name Component name reported by `MediaCodecInfo.getName()` (e.g., `"c2.android.inproc.flac.decoder"`).
+ * @property supportedTypes MIME types advertised by this codec component.
+ * @property isEncoder `true` for encoders, `false` for decoders.
+ * @property isHardwareAccelerated `true` if `MediaCodecInfo.isHardwareAccelerated()` reports hardware backing (API 29+).
+ * @property securityModel One of [InprocMediaCodecProber.SECURITY_MODEL_UNKNOWN],
+ *   [InprocMediaCodecProber.SECURITY_MODEL_SANDBOXED], or [InprocMediaCodecProber.SECURITY_MODEL_MEMORY_SAFE].
  */
 data class CodecDescriptor(
     val name: String,
@@ -17,9 +24,11 @@ data class CodecDescriptor(
     val isHardwareAccelerated: Boolean = false,
     val securityModel: Int = InprocMediaCodecProber.SECURITY_MODEL_UNKNOWN,
 ) {
+    /** Returns `true` if [supportedTypes] contains [mime] (case-insensitive). */
     fun supportsMime(mime: String): Boolean =
         supportedTypes.any { it.equals(mime, ignoreCase = true) }
 
+    /** `true` when [securityModel] equals [InprocMediaCodecProber.SECURITY_MODEL_MEMORY_SAFE]. */
     val isMemorySafe: Boolean
         get() = securityModel == InprocMediaCodecProber.SECURITY_MODEL_MEMORY_SAFE
 }
@@ -51,9 +60,16 @@ object InprocMediaCodecProber {
     /** Mirrors `AudioFormat.ENCODING_PCM_FLOAT` (API 21) for JVM unit tests. */
     const val ENCODING_PCM_FLOAT = 4
 
+    /** Normalized MIME type for AAC audio (`"audio/mp4a-latm"`). */
     const val MIME_AAC = "audio/mp4a-latm"
+
+    /** Normalized MIME type for Opus audio (`"audio/opus"`). */
     const val MIME_OPUS = "audio/opus"
+
+    /** Normalized MIME type for FLAC audio (`"audio/flac"`). */
     const val MIME_FLAC = "audio/flac"
+
+    /** Normalized MIME type for MP3 audio (`"audio/mpeg"`). */
     const val MIME_MP3 = "audio/mpeg"
 
     /**
@@ -219,6 +235,10 @@ object InprocMediaCodecProber {
         securityModel = readSecurityModel(info),
     )
 
+    /**
+     * Reflectively reads `MediaCodecInfo.isHardwareAccelerated()` on API 29+, returning `false`
+     * on older platforms or if reflection fails.
+     */
     internal fun readIsHardwareAccelerated(info: MediaCodecInfo): Boolean {
         if (Build.VERSION.SDK_INT < API_LEVEL_ANDROID_Q) return false
         val method = isHardwareAcceleratedMethod ?: return false
@@ -229,6 +249,10 @@ object InprocMediaCodecProber {
         }
     }
 
+    /**
+     * Reflectively reads `MediaCodecInfo.getSecurityModel()` on API 37+ and normalizes the result
+     * to [SECURITY_MODEL_MEMORY_SAFE], [SECURITY_MODEL_SANDBOXED], or [SECURITY_MODEL_UNKNOWN].
+     */
     internal fun readSecurityModel(info: MediaCodecInfo): Int {
         if (Build.VERSION.SDK_INT < API_LEVEL_ANDROID_17) return SECURITY_MODEL_UNKNOWN
         val method = securityModelMethod ?: return SECURITY_MODEL_UNKNOWN
@@ -244,6 +268,7 @@ object InprocMediaCodecProber {
         }
     }
 
+    /** Queries [MediaCodecList] for all device codecs, isolating per-entry and platform errors. */
     private fun probeSystemCodecs(): List<CodecDescriptor> {
         return try {
             val infos = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos ?: return emptyList()

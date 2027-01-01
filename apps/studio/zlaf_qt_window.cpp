@@ -1718,13 +1718,14 @@ AppearanceDialog *PreviewWindow::create_changelog_dialog_instance(QWidget *paren
 
 AppearanceDialog *PreviewWindow::create_licenses_dialog_instance(QWidget *parent_widget) {
     struct LicenseDoc { const char *label; const char *resource; };
-    static const std::array<LicenseDoc, 9> kDocs = {{
+    static const std::array<LicenseDoc, 10> kDocs = {{
         {"7ZLAF Studio - MIT License (LICENSE)", ":/licenses/LICENSE.txt"},
         {"Project caveats and third-party notices (NOTICE)", ":/licenses/NOTICE.txt"},
         {"Qt 6 LGPL notice and relinking", ":/licenses/Qt6-LGPL-NOTICE.txt"},
         {"GNU LGPL v3.0 (Qt 6)", ":/licenses/LGPL-3.0.txt"},
         {"GNU GPL v3.0 (referenced by LGPL v3.0)", ":/licenses/GPL-3.0.txt"},
-        {"liblzma - 0BSD", ":/licenses/liblzma-COPYING.0BSD.txt"},
+        {"libbamboozmr (PandaCo) - MIT", ":/licenses/libbamboozmr-MIT.txt"},
+        {"LZMA SDK 26.07 (libbamboozmr core) - Public Domain", ":/licenses/lzma-sdk-26.07-PUBLIC-DOMAIN.txt"},
         {"lfreist/hwinfo - MIT", ":/licenses/lfreist-hwinfo-MIT.txt"},
         {"PCI ID database - BSD-3-Clause", ":/licenses/PCI-IDS-LICENSE.txt"},
         {"Icons from SVG Repo (Orchid Line Interface Icons) - MIT", ":/licenses/SVGRepo-Orchid-MIT.txt"},
@@ -2448,7 +2449,7 @@ void PreviewWindow::emit_diagnostics_environment_banner() {
     }
     const char *lzma = zlaf_lzma_version_string();
     const QString banner = QStringLiteral(
-        "Environment | Studio %1 | OS %2 | Qt %3 (build %4) | liblzma %5 | encoder %6 | platform %7")
+        "Environment | Studio %1 | OS %2 | Qt %3 (build %4) | libbamboozmr %5 | encoder %6 | platform %7")
         .arg(QString::fromLatin1(kPreviewVersion),
              QSysInfo::prettyProductName(),
              QString::fromLatin1(qVersion()),

@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
 BUILD_DIR_NATIVE="${ZLAF_BUILD_DIR:-$REPO_ROOT/build}"
-OUTPUT="${ZLAF_APPIMAGE_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.7.0-b2-x86_64.AppImage}"
+OUTPUT="${ZLAF_APPIMAGE_OUTPUT:-$ROOT/dist/7ZLAF-Studio-0.0.7.0-b3-x86_64.AppImage}"
 APPIMAGETOOL="${APPIMAGETOOL:-appimagetool}"
 
 if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
@@ -59,7 +59,8 @@ for file in \
   "$ROOT/uninstall/7ZLAF-Studio-Uninstall.sh" \
   "$REPO_ROOT/LICENSE" \
   "$REPO_ROOT/NOTICE" \
-  "$THIRD_PARTY_LIC_DIR/liblzma-COPYING.0BSD.txt" \
+  $THIRD_PARTY_LIC_DIR/libbamboozmr-MIT.txt \
+  $THIRD_PARTY_LIC_DIR/lzma-sdk-26.07-PUBLIC-DOMAIN.txt \
   "$THIRD_PARTY_LIC_DIR/Slint-Royalty-Free-2.0.txt" \
   "$THIRD_PARTY_LIC_DIR/SVGRepo-Orchid-MIT.txt" \
   "$HWINFO_MIT_LIC" \
@@ -117,7 +118,9 @@ install -Dm644 "$REPO_ROOT/assets/7zlaf-studio-icon-512.png" "$APPDIR/usr/share/
 
 install -Dm644 "$REPO_ROOT/LICENSE" "$APPDIR/usr/share/licenses/7zlaf-studio/LICENSE.txt"
 install -Dm644 "$REPO_ROOT/NOTICE" "$APPDIR/usr/share/licenses/7zlaf-studio/NOTICE.txt"
-for lic in liblzma-COPYING.0BSD.txt Slint-Royalty-Free-2.0.txt SVGRepo-Orchid-MIT.txt; do
+install -Dm644 "$THIRD_PARTY_LIC_DIR/libbamboozmr-MIT.txt" "$APPDIR/usr/share/licenses/7zlaf-studio/libbamboozmr-MIT.txt"
+install -Dm644 "$THIRD_PARTY_LIC_DIR/lzma-sdk-26.07-PUBLIC-DOMAIN.txt" "$APPDIR/usr/share/licenses/7zlaf-studio/lzma-sdk-26.07-PUBLIC-DOMAIN.txt"
+for lic in Slint-Royalty-Free-2.0.txt SVGRepo-Orchid-MIT.txt; do
   install -Dm644 "$THIRD_PARTY_LIC_DIR/$lic" "$APPDIR/usr/share/licenses/7zlaf-studio/$lic"
 done
 install -Dm644 "$HWINFO_MIT_LIC" "$APPDIR/usr/share/licenses/7zlaf-studio/lfreist-hwinfo-MIT.txt"

@@ -619,7 +619,7 @@ def scan_apk_entries(apk_path: Path, rel_prefix: str) -> list[dict[str, str]]:
                 status = "verified-permissive-notice"
             elif is_so and base_name == "lib7zlaf_v7_jni.so":
                 status = "verified-first-party-mit-0bsd-static"
-                evidence.append("First-party C++23 7ZLAF v7 JNI decoder (MIT + static 0BSD liblzma 5.8.5)")
+                evidence.append("First-party C++23 7ZLAF v7/v8 JNI decoder (MIT + vendored libbamboozmr, BZMR + XZ decode-only)")
             elif is_so and base_name == "libzlaf_symphonia_jni.so":
                 if has_mpl_2_0_notice:
                     status = "verified-mpl-2.0-file-level-isolated"
@@ -814,18 +814,18 @@ def scan_windows_msi_stage(stage_dir: Path | None = None, root_dir: Path | None 
             if low == "7zlaf-studio.exe" and (has_slint_dep or (stage_dir / "licenses" / "Slint-Royalty-Free-2.0.txt").is_file()):
                 status = "verified-first-party-mit-slint-rf"
                 evidence.append(
-                    "First-party C11/C++23 binary; Slint Royalty-Free Desktop 2.0 runtime + 0BSD liblzma + MIT lfreist/hwinfo "
+                    "First-party C11/C++23 binary; Slint Royalty-Free Desktop 2.0 runtime + MIT libbamboozmr + MIT lfreist/hwinfo "
                     "(AboutSlint + licenses/Slint-Royalty-Free-2.0.txt)"
                 )
             elif low == "7zlaf-studio.exe" and has_qt_dep:
                 status = "verified-first-party-0bsd-mit-static"
                 evidence.append(
-                    "First-party C11/C++23 binary; Qt 6 dual-track + 0BSD liblzma + MIT lfreist/hwinfo (notices in licenses/)"
+                    "First-party C11/C++23 binary; Qt 6 dual-track + MIT libbamboozmr + MIT lfreist/hwinfo (notices in licenses/)"
                 )
             else:
                 status = "verified-first-party-0bsd-mit-static"
                 evidence.append(
-                    "First-party C11/C++23 binary; static 0BSD liblzma + MIT lfreist/hwinfo (notices in licenses/)"
+                    "First-party C11/C++23 binary; static vendored libbamboozmr (MIT) + MIT lfreist/hwinfo (notices in licenses/)"
                 )
         elif is_pe and stem.startswith(QT_LGPL_DLL_PREFIXES):
             status = "verified-lgpl-3.0-dynamic-qt6"
@@ -903,11 +903,11 @@ def scan_linux_stage(stage_dir: Path | None = None, root_dir: Path | None = None
             if low == "7zlaf-studio" and has_slint_lic and not has_qt_libs and not any(d.lower().startswith("libqt6") for d in deps):
                 status = "verified-first-party-mit-slint-rf"
                 evidence.append(
-                    "First-party C11/C++23 Linux binary; Slint Royalty-Free Desktop 2.0 + 0BSD liblzma + MIT lfreist/hwinfo"
+                    "First-party C11/C++23 Linux binary; Slint Royalty-Free Desktop 2.0 + MIT libbamboozmr + MIT lfreist/hwinfo"
                 )
             else:
                 status = "verified-first-party-0bsd-mit-static"
-                evidence.append("First-party C11/C++23 Linux binary; static 0BSD liblzma + MIT lfreist/hwinfo")
+                evidence.append("First-party C11/C++23 Linux binary; static vendored libbamboozmr (MIT) + MIT lfreist/hwinfo")
         elif is_bin and low.startswith(QT_LGPL_ELF_PREFIXES):
             status = "verified-lgpl-3.0-dynamic-qt6"
             evidence.append("Qt 6 Wayland dynamic shared library/plugin under LGPL-3.0")

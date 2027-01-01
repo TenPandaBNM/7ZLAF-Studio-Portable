@@ -2,6 +2,10 @@ package com.github.tenpandabnm.zlafplayer.queue
 
 import java.util.Locale
 
+/**
+ * Validates artwork basenames against cross-platform filesystem constraints and allowed image
+ * extensions before referencing or writing companion artwork files.
+ */
 object ArtFileValidator {
     private val ALLOWED_EXTENSIONS = listOf(".7zart", ".jpg", ".jpeg", ".png", ".webp")
     private val WINDOWS_RESERVED_STEMS = setOf(
@@ -12,6 +16,17 @@ object ArtFileValidator {
         "LPT\u00B9", "LPT\u00B2", "LPT\u00B3",
     )
 
+    /**
+     * Checks whether [basename] is a safe, single-component artwork filename.
+     *
+     * Rejects empty names, names exceeding 128 UTF-8 bytes, leading/trailing spaces or trailing
+     * dots, path traversal (`..`), control or forbidden path characters, Windows reserved device
+     * stems (including superscript digits), and extensions outside `.7zart`, `.jpg`, `.jpeg`,
+     * `.png`, and `.webp`.
+     *
+     * @param basename Unqualified filename to validate (must not include directory segments).
+     * @return `true` if [basename] satisfies all safety and extension rules; `false` otherwise.
+     */
     fun isValidBasename(basename: String): Boolean {
         if (basename.isEmpty()) return false
         if (basename.toByteArray(Charsets.UTF_8).size > 128) return false

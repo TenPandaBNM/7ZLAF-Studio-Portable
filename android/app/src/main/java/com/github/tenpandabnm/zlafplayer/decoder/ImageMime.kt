@@ -1,6 +1,15 @@
 package com.github.tenpandabnm.zlafplayer.decoder
 
+/**
+ * Magic-byte image MIME type detector used for artwork inspection and tag-writer validation.
+ */
 object ImageMime {
+    /**
+     * Sniffs the MIME type of [data] from its leading magic bytes.
+     *
+     * Recognizes PNG, JPEG, WebP (`RIFF....WEBP`), GIF (`GIF87a`/`GIF89a`), and BMP (`BM`);
+     * returns `"application/octet-stream"` for shorter or unrecognized payloads.
+     */
     fun detect(data: ByteArray): String {
         if (data.size < 4) return "application/octet-stream"
         if (data.size >= 8 && data.copyOfRange(0, 8).contentEquals(
@@ -26,6 +35,9 @@ object ImageMime {
         return "application/octet-stream"
     }
 
+    /**
+     * Returns `true` if [data] is a PNG or JPEG image accepted as embedded `.7ZLAF` cover art.
+     */
     fun isSupportedCover(data: ByteArray): Boolean {
         val mime = detect(data)
         return mime == "image/png" || mime == "image/jpeg"

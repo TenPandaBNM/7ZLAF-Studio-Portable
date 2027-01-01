@@ -160,9 +160,9 @@ Style style_for(FILE *stream) {
     style.utf8 = locale_is_utf8();
 #endif
     if (style.utf8) {
-        style.check = "√";   /* CP437 square-root tick, as DOS apps drew it */
-        style.bullet = "■";
-        style.pointer = "►";
+        style.check = "âˆš";   /* CP437 square-root tick, as DOS apps drew it */
+        style.bullet = "â– ";
+        style.pointer = "â–º";
     }
     const char *no_color = std::getenv("NO_COLOR");
     const char *term = std::getenv("TERM");
@@ -204,12 +204,12 @@ Style style_for(FILE *stream) {
 void print_box_header(FILE *out, const std::string &title, const std::string &right) {
     const Style style = style_for(out);
     if (!style.tty) return;
-    const char *tl = style.utf8 ? "╔" : "+";
-    const char *tr = style.utf8 ? "╗" : "+";
-    const char *bl = style.utf8 ? "╚" : "+";
-    const char *br = style.utf8 ? "╝" : "+";
-    const char *h = style.utf8 ? "═" : "=";
-    const char *v = style.utf8 ? "║" : "|";
+    const char *tl = style.utf8 ? "â•”" : "+";
+    const char *tr = style.utf8 ? "â•—" : "+";
+    const char *bl = style.utf8 ? "â•š" : "+";
+    const char *br = style.utf8 ? "â•" : "+";
+    const char *h = style.utf8 ? "â•" : "=";
+    const char *v = style.utf8 ? "â•‘" : "|";
     std::string upper = title;
     std::transform(upper.begin(), upper.end(), upper.begin(),
                    [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
@@ -239,7 +239,7 @@ void print_exit_codes_footer(FILE *out) {
     }
 }
 
-/* "√ " in bold green on a TTY, nothing when piped (structure unchanged). */
+/* "âˆš " in bold green on a TTY, nothing when piped (structure unchanged). */
 std::string success_mark() {
     const Style style = style_for(stdout);
     if (!style.tty) return "";
@@ -258,7 +258,7 @@ void print_warning(const std::string &message) {
     else std::fprintf(stderr, "Warning: %s\n", message.c_str());
 }
 
-/* Independent bit-exact round-trip check: source PCM -> .7ZLAF v5/V6 -> PCM, compared byte-for-byte and by SHA-256.
+/* Independent bit-exact round-trip check: source PCM -> .7ZLAF v8 -> PCM, compared byte-for-byte and by SHA-256.
  * Optional tamper trials flip single bits inside the encoded stream and confirm the check notices. */
 void copy_cstr_cli(char *dst, size_t cap, std::string_view src) {
     if (!dst || cap == 0) return;
@@ -414,7 +414,8 @@ int verify_v6_container(const std::string &path_utf8, bool quick, bool tamper, b
     const uint32_t sample_rate = probe.sample_rate;
     const uint64_t pcm_bytes = exact_pcm_bytes;
     const double duration = exact_duration;
-    const int cont_ver = (probe.version == 7) ? 7 : 6;
+    const int cont_ver = (probe.version == 6 || probe.version == 7 || probe.version == 8)
+                             ? probe.version : 6;
     const bool is_mixed = (cont_ver == 7)
         ? ((probe.flags & ZLAF_V7_FLAG_HETEROGENEOUS_TRACKS) != 0)
         : ((probe.flags & ZLAF_V6_FLAG_HETEROGENEOUS_TRACKS) != 0);
@@ -648,10 +649,10 @@ void print_usage(FILE *out) {
         "  %sENCODE / DECODE / ALBUM%s%s\n"
         "    encode              Encode WAV, folder or .cue (--single-file) to .7ZLAF\n"
         "    convert             Convert audio, folder or .cue (--single-file) to .7ZLAF\n"
-        "    decode              Decode .7ZLAF to WAV (or --cue / --split for v6 albums)\n"
-        "    pack                Zero-reencode merge of a .7ZLAF folder into v6 album\n"
-        "    unpack              Zero-reencode split of a v6 album into per-track .7ZLAF\n"
-        "    verify              Bit-exact round-trip & v6 container CRC check\n"
+        "    decode              Decode .7ZLAF to WAV (or --cue / --split for albums)\n"
+        "    pack                Zero-reencode merge of a .7ZLAF folder into an album\n"
+        "    unpack              Zero-reencode split of an album into per-track .7ZLAF\n"
+        "    verify              Bit-exact round-trip & container CRC check\n"
         "    benchmark           Encoder benchmark / codec comparison\n"
         "  %sINSPECT%s%s\n"
         "    info                Container, stream, encoder, artwork and track details\n"
@@ -659,7 +660,7 @@ void print_usage(FILE *out) {
         "    budget              Worker/RAM budget per encoder backend\n"
         "    hwinfo              System and hardware report\n"
         "  %sTAGS & REPLAYGAIN%s%s\n"
-        "    edit                In-place v6 album metadata & deduplicated cover editor\n"
+        "    edit                In-place album metadata & deduplicated cover editor\n"
         "    rg-tag              In-place ReplayGain 2.0 + 4x true-peak tagger\n"
         "    tags-read           Show title/artist/album/year/genre/track/artwork\n"
         "    tags-write          Update tags and/or artwork in place\n"
@@ -736,8 +737,9 @@ const std::vector<CommandSpec> &command_specs() {
         {"info", 1, 1, "info <file.7zlaf>", {},
          "Usage: 7zlaf-cli info <file.7zlaf>\n"
          "\n"
-         "Probe a .7ZLAF file: container version (.7ZLAF v1..v5 or v6 Album/Single),\n"
-         "stream format, block/chunk layout, encoder details, deduplicated artwork\n"
+         "Probe a .7ZLAF file: container version (.7ZLAF v1..v8; v5-v7 legacy,\n"
+         "v8 Album/Single/chunked), stream format, block/chunk layout, encoder\n"
+         "details, deduplicated artwork\n"
          "blobs, ReplayGain 2.0 loudness/peak, and per-track table.\n"
          "\n"
          "EXAMPLES:\n"
@@ -752,16 +754,17 @@ const std::vector<CommandSpec> &command_specs() {
           {"overwrite", false}, {"force", false}, {"f", false}},
          "Usage: 7zlaf-cli encode <in.wav|dir|file.cue> <out.7zlaf> [flags]\n"
          "\n"
-         "Encode a WAV file to classic .7ZLAF v5, or with --v7 to unified chunked\n"
-         ".7ZLAF v7 (Cov-LPC-36/48/64 + Cross-FIR + LMS + bounded LZMA2), or with\n"
-         "--single-file pack a folder of audio files or a .cue sheet into an album\n"
-         "container. Refuses to overwrite an existing output unless -f is given.\n"
+         "Encode a WAV file to .7ZLAF v8 (native BZMR streams via libbamboozmr;\n"
+         "Cov-LPC-36/48/64 + Cross-FIR + LMS predictors as before), or with --v7\n"
+         "to unified chunked .7ZLAF v8 (ZCK\\x08 Cov-LPC), or with --single-file\n"
+         "pack a folder of audio files or a .cue sheet into an album container.\n"
+         "Refuses to overwrite an existing output unless -f is given.\n"
          "\n"
          "OPTIONS:\n"
-         "  --v7               Encode as unified chunked .7ZLAF v7 (ZCK\\x07 Cov-LPC)\n"
-         "  --chunk-ms <ms>    V7 chunk duration: 2000, 4000 (default), or 8000\n"
+         "  --v7               Encode as unified chunked .7ZLAF v8 (ZCK\\x08 Cov-LPC)\n"
+         "  --chunk-ms <ms>    Chunk duration: 2000, 4000 (default), or 8000\n"
          "  --single-file      Pack a folder of audio files or a .cue sheet into a\n"
-         "                     single-file .7ZLAF v6/v7 Album container\n"
+         "                     single-file .7ZLAF v8 Album container\n"
          "  --keep-htoa        Preserve Track 01 INDEX 00 Hidden Track One Audio\n"
          "                     when packing a .cue sheet with --single-file\n"
          "  --backend <id>     Encoder backend: v6_standard (default), v6_potato,\n"
@@ -786,15 +789,16 @@ const std::vector<CommandSpec> &command_specs() {
           {"overwrite", false}, {"force", false}, {"f", false}},
          "Usage: 7zlaf-cli decode <in.7zlaf> <out.wav|out_dir> [flags]\n"
          "\n"
-         "Decode a .7ZLAF file back to bit-identical WAV/RF64. For .7ZLAF v6\n"
+         "Decode a .7ZLAF file back to bit-identical WAV/RF64. For .7ZLAF v6/v8\n"
          "Album containers, --cue exports a contiguous WAV/RF64 + UTF-8 .cue\n"
          "sheet + cover art, and --split exports individual per-track WAV files\n"
-         "into <out_dir>.\n"
+         "into <out_dir>. Legacy v5/v6 XZ payloads decode through libbamboozmr's\n"
+         "XZ decode-only path.\n"
          "\n"
          "OPTIONS:\n"
          "  --threads <N>      Decoder worker threads (0 = automatic, the default)\n"
-         "  --cue              Export .7ZLAF v6 album as contiguous WAV/RF64 + .cue\n"
-         "  --split            Export .7ZLAF v6 album as per-track WAVs in <out_dir>\n"
+         "  --cue              Export .7ZLAF v6/v8 album as contiguous WAV/RF64 + .cue\n"
+         "  --split            Export .7ZLAF v6/v8 album as per-track WAVs in <out_dir>\n"
          "  --no-art           Do not extract embedded cover art alongside --cue/--split\n"
          "  -f, --overwrite    Overwrite existing output files\n"
          "\n"
@@ -809,14 +813,14 @@ const std::vector<CommandSpec> &command_specs() {
           {"no-verify", false}, {"force", false}, {"f", false}},
          "Usage: 7zlaf-cli pack <input_dir> <output.7zlaf> [flags]\n"
          "\n"
-         "Merge a folder of .7ZLAF track files into a single-file .7ZLAF v6 Album\n"
+         "Merge a folder of .7ZLAF track files into a single-file .7ZLAF v8 Album\n"
          "container with ZERO audio re-encoding (or with --v7 encode into a unified\n"
-         "chunked .7ZLAF v7 Album container using Cov-LPC-36/48/64 chunks).\n"
+         "chunked .7ZLAF v8 Album container using Cov-LPC-36/48/64 chunks).\n"
          "\n"
          "OPTIONS:\n"
-         "  --v7               Pack into unified chunked .7ZLAF v7 (ZCK\\x07 Cov-LPC)\n"
-         "  --chunk-ms <ms>    V7 chunk duration: 2000, 4000 (default), or 8000\n"
-         "  --profile <name>   V7 predictor profile: Fast, Aggressive, or Insane\n"
+         "  --v7               Pack into unified chunked .7ZLAF v8 (ZCK\\x08 Cov-LPC)\n"
+         "  --chunk-ms <ms>    Chunk duration: 2000, 4000 (default), or 8000\n"
+         "  --profile <name>   Predictor profile: Fast, Aggressive, or Insane\n"
          "  --album <str>      Override album title in the manifest\n"
          "  --artist <str>     Override album artist in the manifest\n"
          "  --renumber         Renumber merged tracks sequentially 1..N\n"
@@ -831,8 +835,8 @@ const std::vector<CommandSpec> &command_specs() {
          {{"no-verify", false}, {"force", false}, {"f", false}},
          "Usage: 7zlaf-cli unpack <album.7zlaf> <output_dir> [flags]\n"
          "\n"
-         "Split a .7ZLAF v6 Album container into standalone per-track .7ZLAF files\n"
-         "in <output_dir> with ZERO audio re-encoding.\n"
+         "Split a .7ZLAF v6/v8 Album container into standalone per-track .7ZLAF\n"
+         "files in <output_dir> with ZERO audio re-encoding.\n"
          "\n"
          "OPTIONS:\n"
          "  --no-verify        Skip chunk CRC-32 verification while unpacking\n"
@@ -868,8 +872,8 @@ const std::vector<CommandSpec> &command_specs() {
           {"remove-track-art", true}, {"remove-all-art", false}},
          "Usage: 7zlaf-cli edit <file.7zlaf> [flags]\n"
          "\n"
-         "In-place two-tier metadata and deduplicated artwork editor for .7ZLAF v6\n"
-         "containers. Pure metadata edits rewrite only the tail manifest (Tier 1);\n"
+         "In-place two-tier metadata and deduplicated artwork editor for .7ZLAF\n"
+         "v6/v8 containers. Pure metadata edits rewrite only the tail manifest (Tier 1);\n"
          "artwork replacements or removals garbage-collect unreferenced blobs in\n"
          "place (Tier 2) without touching compressed audio chunks.\n"
          "\n"
@@ -1008,12 +1012,12 @@ const std::vector<CommandSpec> &command_specs() {
          "Usage: 7zlaf-cli convert <in.audio|dir|file.cue> <out.7zlaf> [flags]\n"
          "\n"
          "Convert any supported audio file (WAV, FLAC, MP3, M4A, OGG, Opus,\n"
-         "AIFF, ...) to classic .7ZLAF v5, or with --single-file pack a folder of\n"
-         "audio files or a .cue sheet + WAV/FLAC image into a .7ZLAF v6 Album\n"
+         "AIFF, ...) to .7ZLAF v8, or with --single-file pack a folder of\n"
+         "audio files or a .cue sheet + WAV/FLAC image into a .7ZLAF v8 Album\n"
          "container. Refuses to overwrite an existing output unless -f is given.\n"
          "\n"
          "OPTIONS:\n"
-         "  --single-file      Pack a folder of audio files or .cue into .7ZLAF v6\n"
+         "  --single-file      Pack a folder of audio files or .cue into .7ZLAF v8\n"
          "  --keep-htoa        Preserve Track 01 INDEX 00 HTOA for .cue inputs\n"
          "  --backend <id>     Encoder backend (see 'encode --help')\n"
          "  --album <text>     Album title override (for --single-file)\n"
@@ -1063,14 +1067,14 @@ const std::vector<CommandSpec> &command_specs() {
          {{"backend", true}, {"profile", true}, {"json", false}, {"tamper", false}, {"quick", false}},
          "Usage: 7zlaf-cli verify <file|dir> [flags]\n"
          "\n"
-         "Verify .7ZLAF v6 containers (header CRC-32, JSON manifest schema, per-chunk\n"
+         "Verify .7ZLAF v6/v8 containers (header CRC-32, JSON manifest schema, per-chunk\n"
          "CRC-32 and lossless PCM decode) or perform an independent bit-exact\n"
          "round-trip check (PCM -> .7ZLAF -> PCM) on audio files. Given a directory,\n"
          "every audio / .7ZLAF file in it is checked. Exit code 3 means a CRC or\n"
          "round-trip mismatch.\n"
          "\n"
          "OPTIONS:\n"
-         "  --quick            Fast header CRC-32 + manifest check on .7ZLAF v6 files\n"
+         "  --quick            Fast header CRC-32 + manifest check on .7ZLAF v6/v8 files\n"
          "  --backend <id>     Encoder backend for source round-trip (see 'encode --help')\n"
          "  --profile <name>   Classic-backend profile: Fast, Aggressive or Insane\n"
          "  --json             One JSON object per file on stdout\n"
@@ -1084,7 +1088,7 @@ const std::vector<CommandSpec> &command_specs() {
         {"shell", 0, 0, "shell", {},
          "Usage: 7zlaf-cli shell\n"
          "\n"
-         "Open the interactive DOS-style shell menu: encode, pack/unpack v6 albums,\n"
+         "Open the interactive DOS-style shell menu: encode, pack/unpack albums,\n"
          "decode, verify, inspect, edit tags/ReplayGain and rip from a full-screen\n"
          "text menu, in the manner of DOS Shell and Norton Commander. Running\n"
          "7zlaf-cli with no arguments in an interactive terminal opens the same\n"
@@ -2168,7 +2172,7 @@ int pack_single_file_album_cmd(
         if (zlaf_album_probe_file(out_p, &probe, err, sizeof(err)) == ZLAF_OK) {
             const uint64_t fsz = std::filesystem::file_size(out_fs, ec);
             std::printf(
-                "%sPacked '%s' -> '%s' [.7ZLAF v6 (%s, %u tracks, %u chunks), %u artwork blob(s), %llu bytes]\n",
+                "%sPacked '%s' -> '%s' [.7ZLAF v8 (%s, %u tracks, %u chunks), %u artwork blob(s), %llu bytes]\n",
                 success_mark().c_str(),
                 in_p,
                 out_p,
@@ -2281,7 +2285,7 @@ int dispatch_normalized(int argc, char **argv) {
                 "Container: .7ZLAF v%d (%s, %u track%s, %u chunk%s)%s\n"
                 "Audio:      %u Hz, %u-bit, %u ch, %llu samples (%.3f s)%s\n",
                 argv[2],
-                probe.version == 7 ? 7 : 6,
+                (probe.version == 6 || probe.version == 7 || probe.version == 8) ? probe.version : 6,
                 mode_label,
                 probe.track_count,
                 probe.track_count == 1 && !probe.is_album ? "" : "s",
@@ -4452,8 +4456,8 @@ struct ShellUi {
         ansi = term && *term && std::strcmp(term, "dumb") != 0;
 #endif
         if (utf8) {
-            tl = "╔"; tr = "╗"; bl = "╚"; br = "╝";
-            hline = "═"; vline = "║"; pointer = "►"; check = "√";
+            tl = "â•”"; tr = "â•—"; bl = "â•š"; br = "â•";
+            hline = "â•"; vline = "â•‘"; pointer = "â–º"; check = "âˆš";
         }
         if (colour) {
             reset = "\033[0m";
@@ -5195,14 +5199,14 @@ ScreenAction flow_encode(ShellUi &ui) {
 
 ScreenAction flow_decode(ShellUi &ui) {
     const auto in = prompt_text(ui, "DECODE .7ZLAF -> WAV",
-                                {"Decode a .7ZLAF file (or v6 Album with CUE / Split)."},
+                                {"Decode a .7ZLAF file (or v6/v8 Album with CUE / Split)."},
                                 "Input .7ZLAF file:", "", EmptyMode::Cancel);
     if (in.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
     if (in.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
     const std::string input = clean_path_input(in.value);
     std::string mode = "wav";
     if (zlaf_album_is_v6_file(input.c_str())) {
-        const auto m = prompt_text(ui, "DECODE .7ZLAF v6 ALBUM",
+        const auto m = prompt_text(ui, "DECODE .7ZLAF v6/v8 ALBUM",
                                    {"Input: " + input,
                                     "Modes: wav = single WAV, cue = WAV + .cue + cover, split = folder of WAVs"},
                                    "Export mode:", "wav", EmptyMode::UseDefault);
@@ -5236,31 +5240,31 @@ ScreenAction flow_decode(ShellUi &ui) {
 }
 
 ScreenAction flow_encode_album(ShellUi &ui) {
-    const auto in = prompt_text(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v6)",
-                                {"Pack a folder of audio tracks or a .cue sheet into one .7ZLAF v6 Album."},
+    const auto in = prompt_text(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v8)",
+                                {"Pack a folder of audio tracks or a .cue sheet into one .7ZLAF v8 Album."},
                                 "Input folder or .cue file:", "", EmptyMode::Cancel);
     if (in.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
     if (in.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
     const std::string input = clean_path_input(in.value);
-    const auto out = prompt_text(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v6)",
+    const auto out = prompt_text(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v8)",
                                  {"Input:  " + input},
-                                 "Output .7ZLAF v6 file:",
+                                 "Output .7ZLAF v8 file:",
                                  default_output_path(input, ".7zlaf"),
                                  EmptyMode::UseDefault);
     if (out.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
     if (out.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
     const std::string output = clean_path_input(out.value);
-    const auto album = prompt_text(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v6)",
+    const auto album = prompt_text(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v8)",
                                    {"Input:  " + input, "Output: " + output},
                                    "Album title (optional):", "", EmptyMode::Allow);
     if (album.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
     if (album.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
-    const auto artist = prompt_text(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v6)",
+    const auto artist = prompt_text(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v8)",
                                     {"Input:  " + input, "Output: " + output},
                                     "Album artist (optional):", "", EmptyMode::Allow);
     if (artist.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
     if (artist.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
-    const auto cover = prompt_text(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v6)",
+    const auto cover = prompt_text(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v8)",
                                    {"Input:  " + input, "Output: " + output},
                                    "Cover image path (optional):", "", EmptyMode::Allow);
     if (cover.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
@@ -5272,13 +5276,13 @@ ScreenAction flow_encode_album(ShellUi &ui) {
     if (!cover.value.empty()) { args.push_back("--artwork"); args.push_back(clean_path_input(cover.value)); }
     if (path_exists(output)) {
         const ConfirmOutcome confirm = prompt_confirm(
-            ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v6)",
+            ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v8)",
             "'" + output + "' already exists. Overwrite it?");
         if (confirm == ConfirmOutcome::Quit) return ScreenAction::Quit;
         if (confirm == ConfirmOutcome::No) return ScreenAction::Back;
         args.push_back("-f");
     }
-    return run_and_show(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v6)", "Packing " + input + " ...", args);
+    return run_and_show(ui, "ENCODE SINGLE-FILE ALBUM (.7ZLAF v8)", "Packing " + input + " ...", args);
 }
 
 ScreenAction flow_pack_album(ShellUi &ui) {
@@ -5290,7 +5294,7 @@ ScreenAction flow_pack_album(ShellUi &ui) {
     const std::string input = clean_path_input(in.value);
     const auto out = prompt_text(ui, "PACK .7ZLAF FOLDER -> ALBUM",
                                  {"Folder: " + input},
-                                 "Output .7ZLAF v6 album:",
+                                 "Output .7ZLAF v8 album:",
                                  default_output_path(input, ".7zlaf"),
                                  EmptyMode::UseDefault);
     if (out.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
@@ -5316,8 +5320,8 @@ ScreenAction flow_pack_album(ShellUi &ui) {
 
 ScreenAction flow_unpack_album(ShellUi &ui) {
     const auto in = prompt_text(ui, "UNPACK ALBUM -> .7ZLAF TRACKS",
-                                {"Zero-reencode split of a .7ZLAF v6 Album into per-track .7ZLAF files."},
-                                "Input .7ZLAF v6 album:", "", EmptyMode::Cancel);
+                                {"Zero-reencode split of a .7ZLAF v6/v8 Album into per-track .7ZLAF files."},
+                                "Input .7ZLAF v6/v8 album:", "", EmptyMode::Cancel);
     if (in.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
     if (in.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
     const std::string input = clean_path_input(in.value);
@@ -5334,9 +5338,9 @@ ScreenAction flow_unpack_album(ShellUi &ui) {
 }
 
 ScreenAction flow_edit_album(ShellUi &ui) {
-    const auto in = prompt_text(ui, "EDIT .7ZLAF v6 ALBUM IN PLACE",
+    const auto in = prompt_text(ui, "EDIT .7ZLAF v6/v8 ALBUM IN PLACE",
                                 {"Two-tier in-place metadata & deduplicated cover editor."},
-                                "Input .7ZLAF v6 file:", "", EmptyMode::Cancel);
+                                "Input .7ZLAF v6/v8 file:", "", EmptyMode::Cancel);
     if (in.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
     if (in.kind == PromptOutcome::Kind::Cancel) return ScreenAction::Back;
     const std::string input = clean_path_input(in.value);
@@ -5350,7 +5354,7 @@ ScreenAction flow_edit_album(ShellUi &ui) {
         {"--cover", "New cover image path (blank = keep):"},
     };
     for (const auto &field : fields) {
-        const auto v = prompt_text(ui, "EDIT .7ZLAF v6 ALBUM IN PLACE",
+        const auto v = prompt_text(ui, "EDIT .7ZLAF v6/v8 ALBUM IN PLACE",
                                    {"File: " + input},
                                    field.label, "", EmptyMode::Allow);
         if (v.kind == PromptOutcome::Kind::Quit) return ScreenAction::Quit;
@@ -5363,10 +5367,10 @@ ScreenAction flow_edit_album(ShellUi &ui) {
         }
     }
     if (args.size() == 2) {
-        return show_lines(ui, "EDIT .7ZLAF v6 ALBUM IN PLACE",
+        return show_lines(ui, "EDIT .7ZLAF v6/v8 ALBUM IN PLACE",
                           {"Nothing to change: all fields were left blank."}, false);
     }
-    return run_and_show(ui, "EDIT .7ZLAF v6 ALBUM IN PLACE", "Editing " + input + " ...", args);
+    return run_and_show(ui, "EDIT .7ZLAF v6/v8 ALBUM IN PLACE", "Editing " + input + " ...", args);
 }
 
 ScreenAction flow_rg_tag(ShellUi &ui) {
@@ -5475,11 +5479,11 @@ ScreenAction flow_help(ShellUi &ui) {
         "",
         "MENU ITEMS",
         "  [E] Encode WAV -> .7ZLAF       lossless single-track encode",
-        "  [A] Encode Album (.7ZLAF v6)   pack folder or .cue into one file",
+        "  [A] Encode Album (.7ZLAF v8)   pack folder or .cue into one file",
         "  [D] Decode .7ZLAF -> WAV       WAV, WAV+CUE, or per-track split",
         "  [P] Pack .7ZLAF folder         zero-reencode merge + cover dedup",
-        "  [U] Unpack .7ZLAF v6 album     zero-reencode split to tracks",
-        "  [M] Edit v6 album metadata     in-place tags & deduplicated art",
+        "  [U] Unpack album (v6/v8)       zero-reencode split to tracks",
+        "  [M] Edit album metadata        in-place tags & deduplicated art",
         "  [R] ReplayGain 2.0 tagger      in-place EBU R128 + 4x true peak",
         "  [V] Verify a file              CRC-32 & bit-exact round-trip check",
         "  [I] File info / tags           container, stream, tracks and tags",
@@ -5526,15 +5530,15 @@ int run_shell() {
         static const MenuItem items[] = {
             {'E', "Encode WAV -> .7ZLAF",
              "Lossless single-track encode with SHA-256 verification and tags.", flow_encode},
-            {'A', "Encode single-file Album (.7ZLAF v6)",
-             "Pack an audio folder or .cue sheet into a single .7ZLAF v6 Album.", flow_encode_album},
+            {'A', "Encode single-file Album (.7ZLAF v8)",
+             "Pack an audio folder or .cue sheet into a single .7ZLAF v8 Album.", flow_encode_album},
             {'D', "Decode .7ZLAF -> WAV / CUE / Split",
              "Decode back to WAV, contiguous WAV + .cue, or split track WAVs.", flow_decode},
             {'P', "Pack .7ZLAF folder -> Album",
              "Zero-reencode folder merge with deduplicated cover artwork.", flow_pack_album},
             {'U', "Unpack Album -> .7ZLAF folder",
-             "Zero-reencode split of a .7ZLAF v6 Album into standalone tracks.", flow_unpack_album},
-            {'M', "Edit .7ZLAF v6 Album metadata / cover",
+             "Zero-reencode split of a .7ZLAF v6/v8 Album into standalone tracks.", flow_unpack_album},
+            {'M', "Edit .7ZLAF v6/v8 Album metadata / cover",
              "In-place two-tier metadata and deduplicated artwork editor.", flow_edit_album},
             {'R', "ReplayGain 2.0 tagger",
              "In-place EBU R128 loudness & 4x true-peak tagger.", flow_rg_tag},
@@ -5592,7 +5596,7 @@ int run_shell() {
                 {{ui.blue_cyan, std::string("  ") + ui.pointer + " "},
                  {ui.blue, items[selected].description}}));
             std::string hint = ui.utf8
-                ? "Select with ↑/↓ and Enter, or press the highlighted letter."
+                ? "Select with â†‘/â†“ and Enter, or press the highlighted letter."
                 : "Select with Up/Dn and Enter, or press the highlighted letter.";
             if (count > item_rows) {
                 hint += "  (" + std::to_string(scroll + 1) + "-" +

@@ -4,6 +4,16 @@ import org.tukaani.xz.XZInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 
+/**
+ * Decoder for embedded `7ZART` artwork payloads stored in `.7ZLAF` containers.
+ *
+ * Supports three container-specific encodings identified by a 6-byte magic prefix:
+ * - `7ZART\x01` (v1): raw image bytes (JPEG/PNG/etc.) compressed in a single XZ/LZMA2 stream.
+ * - `7ZART\x02` (v2): planar spatially-filtered 8-bit pixels compressed with XZ and re-encoded to PNG.
+ * - `7ZART\x03` (v3): lossless JPEG recompression splitting marker metadata and entropy substreams.
+ *
+ * Unrecognized payloads (such as raw JPEG or PNG bytes) are returned verbatim.
+ */
 object ArtworkDecoder {
     private val MAGIC_V1 = byteArrayOf(0x37, 0x5A, 0x41, 0x52, 0x54, 0x01)
     private val MAGIC_V2 = byteArrayOf(0x37, 0x5A, 0x41, 0x52, 0x54, 0x02)
@@ -12,6 +22,14 @@ object ArtworkDecoder {
     private const val MAX_ART_DECOMPRESSED_BYTES = 32 * 1024 * 1024 // 32 MiB output cap
     private const val MAX_PIXELS = 32_000_000L
 
+    /**
+     * Decodes a stored `7ZART` artwork payload back to standard image bytes (e.g., JPEG or PNG),
+     * or returns [stored] unchanged if it is empty or does not begin with a `7ZART` magic header.
+     *
+     * @param stored Raw or `7ZART`-wrapped artwork bytes read from a `.7ZLAF` container.
+     * @return Standard image bytes suitable for platform image decoding.
+     * @throws IllegalArgumentException If a `7ZART` payload is truncated, corrupt, or exceeds size/pixel caps.
+     */
     fun decompressArtwork(stored: ByteArray): ByteArray {
         if (stored.isEmpty()) return stored
         if (hasPrefix(stored, MAGIC_V1)) {
@@ -29,6 +47,10 @@ object ArtworkDecoder {
     private fun hasPrefix(data: ByteArray, prefix: ByteArray): Boolean =
         data.size >= prefix.size && prefix.indices.all { data[it] == prefix[it] }
 
+    /**
+     * Decompresses an XZ/LZMA2 slice from `[offset, offset + length)` while enforcing both a
+     * 32 MiB decoder dictionary limit and [maxOutputBytes] to protect against decompression bombs.
+     */
     private fun xzDecompress(
         data: ByteArray,
         offset: Int = 0,
@@ -53,6 +75,14 @@ object ArtworkDecoder {
         return out.toByteArray()
     }
 
+    /**
+     * Decodes a `7ZART\x02` planar image into an uncompressed-filter PNG.
+     *
+     * Binary header (16 bytes): `[0..5]` magic, `[6..9]` width (u32 LE), `[10..13]` height (u32 LE),
+     * `[14]` channel count (`1..4`), `[15]` flags (bit 0: subtract-green transform; bits 1..2:
+     * spatial prediction filter `0 = none`, `1 = horizontal`, `2 = vertical`, `3 = horizontal + vertical`),
+     * followed at offset `16` by XZ-compressed planar channel bytes.
+     */
     private fun decodePlanarPng(stored: ByteArray): ByteArray {
         if (stored.size < 16) throw IllegalArgumentException("Truncated 7ZART planar artwork")
         val w = readU32Le(stored, 6)
@@ -89,6 +119,7 @@ object ArtworkDecoder {
         return PngEncoder.encode(w, h, ch, planes, (flags and 1) != 0 && ch >= 3)
     }
 
+    /** Segment entry in a `7ZART\x03` metadata table: raw JPEG marker (`stype == 0`) or ECS scan (`stype != 0`). */
     private class JpegSegment(
         val stype: Int,
         val raw: ByteArray? = null,
@@ -97,6 +128,7 @@ object ArtworkDecoder {
         val niv: Int = 0,
     )
 
+    /** Sequential unsigned-byte cursor over an unpacked `7ZART\x03` DC/AC symbol substream. */
     private class ByteCursor(val data: ByteArray, var pos: Int = 0) {
         fun nextU8(): Int {
             if (pos >= data.size) throw IllegalArgumentException("Corrupt 7ZART v3 stream")
@@ -104,6 +136,7 @@ object ArtworkDecoder {
         }
     }
 
+    /** MSB-first bitstream reader for `7ZART\x03` sign, magnitude, and progressive misc substreams. */
     private class BitReader(private val data: ByteArray) {
         private var pos = 0
         private var buf = 0L
@@ -124,6 +157,10 @@ object ArtworkDecoder {
         }
     }
 
+    /**
+     * JPEG Entropy-Coded Segment (ECS) bit writer implementing MSB-first bit packing,
+     * `0xFF -> 0xFF 0x00` byte stuffing, and restart-interval padding + `RSTn` markers.
+     */
     private class EcsWriter {
         val out = ByteArrayOutputStream()
         private var bitBuf = 0L
@@ -156,6 +193,16 @@ object ArtworkDecoder {
     private data class SosComp(val cIdx: Int, val hs: Int, val vs: Int, val td: Int, val ta: Int)
     private data class BlockSpec(val cIdx: Int, val td: Int, val ta: Int)
 
+    /**
+     * Losslessly reconstructs a bit-exact baseline (`SOF0`) or progressive (`SOF2`) JPEG bitstream
+     * from a `7ZART\x03` container.
+     *
+     * Binary layout: `[0..5]` magic, `[6]` compression flags (bits 0..2 indicate XZ compression
+     * for the sign, magnitude, and misc substreams respectively), followed by 6 u32-LE length-prefixed
+     * blobs: `meta` (XZ), `dc` (XZ), `ac` (XZ), `sign`, `mag`, and `misc`. Replays marker segments
+     * (rebuilding canonical Huffman tables from `DHT`, frame geometry from `SOF`, restart interval
+     * from `DRI`, and scan selectors from `SOS`) and re-encodes each scan's entropy-coded segments.
+     */
     private fun decodeLosslessJpegV3(stored: ByteArray): ByteArray {
         if (stored.size < 31) throw IllegalArgumentException("Truncated 7ZART v3 JPEG header")
         val flags = stored[6].toInt() and 0xff
@@ -538,9 +585,11 @@ object ArtworkDecoder {
         return out.toByteArray()
     }
 
+    /** Reads an unsigned 16-bit little-endian integer at `[pos, pos + 2)`. */
     private fun readU16Le(data: ByteArray, pos: Int): Int =
         (data[pos].toInt() and 0xff) or ((data[pos + 1].toInt() and 0xff) shl 8)
 
+    /** Reads a 32-bit little-endian integer at `[pos, pos + 4)`. */
     private fun readU32Le(data: ByteArray, pos: Int): Int =
         (data[pos].toInt() and 0xff) or ((data[pos + 1].toInt() and 0xff) shl 8) or
             ((data[pos + 2].toInt() and 0xff) shl 16) or ((data[pos + 3].toInt() and 0xff) shl 24)

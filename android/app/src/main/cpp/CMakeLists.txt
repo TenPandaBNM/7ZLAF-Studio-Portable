@@ -12,38 +12,86 @@ find_package(Threads REQUIRED)
 find_library(ANDROID_LOG_LIB log REQUIRED)
 
 set(ZLAF_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../..")
-set(ZLAF_MIN_LZMA_VERSION "5.8.5")
 
-# Match root CMakeLists.txt liblzma >= 5.8.5 security floor (0BSD / public domain).
-include(FetchContent)
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-set(XZ_DOC OFF CACHE BOOL "" FORCE)
-set(XZ_NLS OFF CACHE BOOL "" FORCE)
-set(XZ_TOOL_XZ OFF CACHE BOOL "" FORCE)
-set(XZ_TOOL_XZDEC OFF CACHE BOOL "" FORCE)
-set(XZ_TOOL_LZMADEC OFF CACHE BOOL "" FORCE)
-set(XZ_TOOL_LZMAINFO OFF CACHE BOOL "" FORCE)
-set(XZ_TOOL_SYMLINKS OFF CACHE BOOL "" FORCE)
-set(XZ_TOOL_SYMLINKS_LZMA OFF CACHE BOOL "" FORCE)
-set(XZ_SANDBOX "no" CACHE STRING "" FORCE)
-set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+# Codec: libbamboozmr (PandaCo), vendored snapshot at
+# ${ZLAF_ROOT}/third_party/pandaco-lzma (see its VENDORED.md). Replaces the
+# FetchContent xz v5.8.5 block — no network fetch on any build host.
+# Source list and defines replicate F:\PandaCo-LZMA\CMakeLists.txt /
+# root cmake/BamboozmrVendored.cmake (this is an NDK clang/POSIX build, so
+# the POSIX branch applies: _POSIX_C_SOURCE=200809L + pthread/m).
+#
+# GNU-stack note: the vendored SDK's Asm/ tree — including
+# Asm/arm64/LzmaDecOpt.S, the one file carrying a
+# `.section .note.GNU-stack,"",@progbits` note that would give this .so an
+# executable-stack PT_GNU_STACK (SELinux rejection on some devices) — was
+# pruned from the snapshot and is NOT named by any build: PandaCo's CMake
+# compiles no assembly on any platform (every optimised path is a portable
+# *Opt.c), and neither CMakeLists names an Asm/ file. If a future platform
+# ever enables SDK assembly here, assemble those files with -Wa,--noexecstack.
+set(BAMBOOZMR_ROOT "${ZLAF_ROOT}/third_party/pandaco-lzma")
+set(BAMBOOZMR_SDK "${BAMBOOZMR_ROOT}/vendor/lzma-sdk-26.07/C")
 
-if(EXISTS "${ZLAF_ROOT}/external/xz/CMakeLists.txt")
-    message(STATUS "Using pre-staged xz v${ZLAF_MIN_LZMA_VERSION} at ${ZLAF_ROOT}/external/xz")
-    FetchContent_Declare(
-        xz_liblzma
-        SOURCE_DIR "${ZLAF_ROOT}/external/xz"
-    )
-else()
-    FetchContent_Declare(
-        xz_liblzma
-        GIT_REPOSITORY https://github.com/tukaani-project/xz.git
-        GIT_TAG v5.8.5
-        GIT_SHALLOW TRUE
-    )
+if(NOT EXISTS "${BAMBOOZMR_SDK}/LzmaEnc.c")
+    message(FATAL_ERROR
+        "Vendored LZMA SDK sources not found at ${BAMBOOZMR_SDK} "
+        "(see third_party/pandaco-lzma/VENDORED.md)")
 endif()
-FetchContent_MakeAvailable(xz_liblzma)
-set(ZLAF_LZMA_INCLUDE_DIR "${xz_liblzma_SOURCE_DIR}/src/liblzma/api")
+
+# SDK sources — exactly the list PandaCo's CMake compiles (25 files, no Asm).
+set(BAMBOOZMR_SDK_SOURCES
+    "${BAMBOOZMR_SDK}/Alloc.c"
+    "${BAMBOOZMR_SDK}/CpuArch.c"
+    "${BAMBOOZMR_SDK}/Threads.c"
+    "${BAMBOOZMR_SDK}/LzmaEnc.c"
+    "${BAMBOOZMR_SDK}/LzmaDec.c"
+    "${BAMBOOZMR_SDK}/LzFind.c"
+    "${BAMBOOZMR_SDK}/LzFindMt.c"
+    "${BAMBOOZMR_SDK}/LzFindOpt.c"
+    "${BAMBOOZMR_SDK}/Lzma2Enc.c"
+    "${BAMBOOZMR_SDK}/Lzma2Dec.c"
+    "${BAMBOOZMR_SDK}/Delta.c"
+    "${BAMBOOZMR_SDK}/Xz.c"
+    "${BAMBOOZMR_SDK}/XzDec.c"
+    "${BAMBOOZMR_SDK}/Bra.c"
+    "${BAMBOOZMR_SDK}/Bra86.c"
+    "${BAMBOOZMR_SDK}/MtDec.c"
+    "${BAMBOOZMR_SDK}/MtCoder.c"
+    "${BAMBOOZMR_SDK}/7zBuf2.c"
+    "${BAMBOOZMR_SDK}/7zStream.c"
+    "${BAMBOOZMR_SDK}/Sha256.c"
+    "${BAMBOOZMR_SDK}/Sha256Opt.c"
+    "${BAMBOOZMR_SDK}/7zCrc.c"
+    "${BAMBOOZMR_SDK}/7zCrcOpt.c"
+    "${BAMBOOZMR_SDK}/XzCrc64.c"
+    "${BAMBOOZMR_SDK}/XzCrc64Opt.c"
+)
+
+add_library(bamboozmr STATIC
+    "${BAMBOOZMR_ROOT}/src/bamboo.c"
+    "${BAMBOOZMR_ROOT}/src/bzmr_alloc.c"
+    ${BAMBOOZMR_SDK_SOURCES}
+)
+
+target_include_directories(bamboozmr
+    PUBLIC  "${BAMBOOZMR_ROOT}/include"
+    PRIVATE "${BAMBOOZMR_SDK}" "${BAMBOOZMR_ROOT}/src"
+)
+
+set_target_properties(bamboozmr PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+)
+
+target_compile_definitions(bamboozmr PRIVATE _POSIX_C_SOURCE=200809L)
+target_link_libraries(bamboozmr PUBLIC m)
+if(NOT ANDROID)
+    # Bionic (NDK r21+) folds pthread into libc and ships no libpthread.so;
+    # -lpthread would fail with "unable to find library". Only link it where
+    # a real libpthread exists.
+    target_link_libraries(bamboozmr PUBLIC pthread)
+endif()
 
 # Zero desktop-only dependencies (no curl, hwinfo, WASAPI, ALSA, cd_optical, flac_reader).
 add_library(7zlaf_v7_jni SHARED
@@ -64,7 +112,6 @@ add_library(7zlaf_v7_jni SHARED
 target_include_directories(7zlaf_v7_jni PRIVATE
     "${ZLAF_ROOT}/include"
     "${ZLAF_ROOT}/src"
-    "${ZLAF_LZMA_INCLUDE_DIR}"
 )
 
 target_compile_definitions(7zlaf_v7_jni PRIVATE
@@ -89,9 +136,11 @@ target_link_options(7zlaf_v7_jni PRIVATE
 )
 
 target_link_libraries(7zlaf_v7_jni PRIVATE
-    liblzma
-    Threads::Threads
+    bamboozmr
     m
     dl
     ${ANDROID_LOG_LIB}
 )
+if(NOT ANDROID)
+    target_link_libraries(7zlaf_v7_jni PRIVATE Threads::Threads)
+endif()

@@ -20,6 +20,27 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.math.abs
 
+/**
+ * Low-level streaming PCM audio playback engine built on [AudioTrack] (`MODE_STREAM`).
+ *
+ * Key responsibilities and invariants:
+ * - **Threading**: Audio decoding reads, optional ReplayGain + 10-band [RbjPeakingEqualizer] DSP,
+ *   and blocking `AudioTrack.write` calls run on a dedicated daemon worker thread elevated to
+ *   [Process.THREAD_PRIORITY_URGENT_AUDIO]. All lifecycle/progress callbacks ([onPositionChanged],
+ *   [onCompleted], [onPlaybackError], gapless `onTransition`) are marshaled onto the main looper.
+ * - **Locking & native release safety**: [stateLock] + [stateCondition] coordinate pause/resume,
+ *   cancellation ([stopToken]), and gapless handoff ([gaplessNext]). When a worker thread is
+ *   running, its `finally` block exclusively owns `AudioTrack.release()` (via a one-shot
+ *   `AtomicBoolean`) so [stop] never races native AudioTrack JNI while a write is unwinding.
+ * - **Audio focus**: Requests [AudioManager.AUDIOFOCUS_GAIN] with delayed-focus support and
+ *   automatic transient ducking ([DUCK_GAIN]). Focus callbacks execute on the main looper.
+ * - **Bit-exact fast path**: When [dspBypass] is `true` (or EQ is bypassed and ReplayGain is unity)
+ *   and the track uses 8-bit or 16-bit PCM, raw bytes are written directly to [AudioTrack] without
+ *   float conversion.
+ * - **Gapless playback**: Format-identical successors queued via [enqueueGaplessNext] are streamed
+ *   continuously onto the same [AudioTrack], with transition callbacks fired only when the hardware
+ *   playback head crosses each queued [TrackBoundary].
+ */
 class AudioEngine {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val stateLock = ReentrantLock()
@@ -56,6 +77,10 @@ class AudioEngine {
     private var currentAudio: DecodedAudio? = null
     private var startFrame = 0
     private val equalizer = RbjPeakingEqualizer()
+    /**
+     * Lock-free mono sample tap and hardware clock-anchor publisher consumed by [SpectrumAnalyzer].
+     * Uses `SystemClock.elapsedRealtimeNanos` as its monotonic time base.
+     */
     val spectrumTap = SpectrumTap(1 shl 18).apply {
         realtimeNanosProvider = SystemClock::elapsedRealtimeNanos
     }
@@ -96,6 +121,16 @@ class AudioEngine {
         }
     }
 
+    /**
+     * Binds an application [Context] to obtain [AudioManager] and configure the reusable
+     * [AudioFocusRequest] (`USAGE_MEDIA` / `CONTENT_TYPE_MUSIC`, delayed focus accepted,
+     * ducking handled via [DUCK_GAIN]).
+     *
+     * Must be called before [play] or [resume] to participate in Android audio focus arbitration;
+     * if never called, focus requests succeed unconditionally (useful for JVM tests).
+     *
+     * @param context Any context; its `applicationContext` is queried so no Activity is leaked.
+     */
     fun attachContext(context: Context) {
         val manager = context.applicationContext.getSystemService(AudioManager::class.java)
         audioManager = manager
@@ -114,6 +149,11 @@ class AudioEngine {
         }
     }
 
+    /**
+     * Requests [AudioManager.AUDIOFOCUS_GAIN]. Returns `true` immediately when granted (or when
+     * no [AudioManager] is attached). On `AUDIOFOCUS_REQUEST_DELAYED`, arms [resumeOnFocusGain]
+     * and returns `false` so playback starts paused until `AUDIOFOCUS_GAIN` arrives.
+     */
     private fun requestAudioFocus(): Boolean {
         val manager = audioManager ?: return true
         val req = focusRequest ?: return true
@@ -139,6 +179,7 @@ class AudioEngine {
         }
     }
 
+    /** Abandons any held or delayed [AudioFocusRequest] and resets focus tracking flags. */
     private fun abandonAudioFocus() {
         val manager = audioManager ?: return
         val req = focusRequest ?: return
@@ -147,12 +188,14 @@ class AudioEngine {
         runCatching { manager.abandonAudioFocusRequest(req) }
     }
 
+    /** Pending gapless successor awaiting the end of the current track's PCM write loop. */
     private class GaplessEntry(
         val audio: DecodedAudio,
         val replayGainLinear: Float,
         val onTransition: () -> Unit,
     )
 
+    /** Hardware `playbackHeadPosition` threshold at which a gaplessly chained track becomes audible. */
     private class TrackBoundary(
         val headFrame: Long,
         val numFrames: Int,
@@ -170,9 +213,14 @@ class AudioEngine {
     @Volatile
     private var activeHeadOrigin: Long = 0L
 
+    /** Controls whether the audio worker feeds [spectrumTap] and publishes hardware clock anchors. */
     @Volatile
     var spectrumEnabled: Boolean = true
 
+    /**
+     * Linear ReplayGain amplitude multiplier applied before the equalizer when [dspBypass] is
+     * `false`. Non-finite or non-positive assignments normalize to `1f`.
+     */
     @Volatile
     var replayGainLinear: Float = 1f
         set(value) {
@@ -180,6 +228,7 @@ class AudioEngine {
             activeReplayGainLinear = field
         }
 
+    /** Software output gain in `[0f, 1f]` (ignored when [dspBypass] is `true`, unless [muted]). */
     @Volatile
     var volume: Float = 1f
         set(value) {
@@ -187,6 +236,7 @@ class AudioEngine {
             track?.setVolume(effectiveVolume())
         }
 
+    /** When `true`, forces the active [AudioTrack] volume to `0f` regardless of [dspBypass]. */
     @Volatile
     var muted: Boolean = false
         set(value) {
@@ -194,6 +244,11 @@ class AudioEngine {
             track?.setVolume(effectiveVolume())
         }
 
+    /**
+     * Active 10-band equalizer configuration. Updating this property immediately recomputes and
+     * atomically publishes biquad coefficients for the currently loaded stream without interrupting
+     * playback.
+     */
     @Volatile
     var eqSettings: EqSettings = EqSettings.OFF
         set(value) {
@@ -201,6 +256,10 @@ class AudioEngine {
             currentAudio?.let { equalizer.configure(it.sampleRate, it.channels, value) }
         }
 
+    /**
+     * When `true`, bypasses ReplayGain, 10-band EQ, and software [volume] scaling (keeping [muted]
+     * and audio-focus ducking honored) so 8/16-bit PCM streams bit-exactly to [AudioTrack].
+     */
     @Volatile
     var dspBypass: Boolean = false
         set(value) {
@@ -208,18 +267,48 @@ class AudioEngine {
             track?.setVolume(effectiveVolume())
         }
 
+    /** Invoked on the main thread with `(playedFrame, totalFrames)` as playback advances (throttled to ~4 Hz). */
     var onPositionChanged: ((Int, Int) -> Unit)? = null
+
+    /** Invoked on the main thread once the last queued track finishes draining through the hardware buffer. */
     var onCompleted: (() -> Unit)? = null
+
+    /** Invoked on the main thread if an unrecoverable I/O or OOM error interrupts the playback worker. */
     var onPlaybackError: ((Exception) -> Unit)? = null
+
+    /**
+     * Optional main-thread hook invoked on audio focus loss; `resumeOnGain` is `true` for
+     * transient loss (`AUDIOFOCUS_LOSS_TRANSIENT`) and `false` for permanent loss. When unset,
+     * [AudioEngine] pauses itself directly.
+     */
     var onFocusPauseRequested: ((resumeOnGain: Boolean) -> Unit)? = null
+
+    /**
+     * Optional main-thread hook invoked when `AUDIOFOCUS_GAIN` restores focus after a transient
+     * pause or delayed grant. When unset, [AudioEngine] calls [resume] directly.
+     */
     var onFocusResumeRequested: (() -> Unit)? = null
 
+    /** Computes the effective `AudioTrack` scalar gain combining [muted], [dspBypass], [volume], and [duckMultiplier]. */
     private fun effectiveVolume(): Float =
         if (muted) 0f else (if (dspBypass) 1f else volume) * duckMultiplier
 
+    /** Returns `true` if an [AudioTrack] and live, uncancelled playback worker thread are active. */
     fun hasActiveTrack(): Boolean =
         track != null && playbackThread?.isAlive == true && stopToken?.get() == false
 
+    /**
+     * Queues a decoded successor track for seamless gapless chaining on the currently active
+     * [AudioTrack] (replacing any previously queued successor).
+     *
+     * The worker thread will only splice [audio] seamlessly if its `sampleRate`, `channels`, and
+     * `sampleWidth` match the active [AudioTrack]; incompatible formats are ignored at handoff.
+     *
+     * @param audio Pre-decoded next track.
+     * @param replayGainLinear Linear ReplayGain multiplier to activate once [audio] starts writing.
+     * @param onTransition Main-thread callback invoked when the audible playback head crosses into [audio].
+     * @return `true` if accepted while the worker is still accepting gapless entries, `false` otherwise.
+     */
     fun enqueueGaplessNext(audio: DecodedAudio, replayGainLinear: Float = 1f, onTransition: () -> Unit): Boolean {
         val cleanGain = if (replayGainLinear.isFinite() && replayGainLinear > 0f) replayGainLinear else 1f
         return stateLock.withLock {
@@ -232,6 +321,10 @@ class AudioEngine {
         }
     }
 
+    /**
+     * Removes and returns any queued gapless successor [DecodedAudio] that has not yet been
+     * consumed by the playback worker, or `null` if none was pending.
+     */
     fun clearGaplessNext(): DecodedAudio? =
         stateLock.withLock {
             val removed = gaplessNext?.audio
@@ -239,6 +332,14 @@ class AudioEngine {
             removed
         }
 
+    /**
+     * Computes the currently audible frame index within the active track segment by translating
+     * `AudioTrack.playbackHeadPosition` (unsigned 32-bit) relative to [activeHeadOrigin] and
+     * [activeBaseStartFrame].
+     *
+     * @return Clamped frame index in `[activeBaseStartFrame, activeNumFrames]`, or `null` if no
+     * initialized [AudioTrack] is active.
+     */
     fun currentPlayedFrame(): Int? {
         val activeTrack = track ?: return null
         val total = activeNumFrames
@@ -252,6 +353,12 @@ class AudioEngine {
             .toInt()
     }
 
+    /**
+     * Blocks the audio worker thread on [stateCondition] while paused (`!shouldPlay`) until either
+     * playback resumes or [cancelled] is set.
+     *
+     * @return `true` if playback may proceed, `false` if cancelled.
+     */
     private fun awaitShouldPlay(cancelled: AtomicBoolean): Boolean {
         if (cancelled.get()) return false
         if (shouldPlay) return true
@@ -267,6 +374,23 @@ class AudioEngine {
         }
     }
 
+    /**
+     * Stops any existing stream and starts streaming [audio] from [fromFrame] on a newly created
+     * [AudioTrack] and `ZlafUrgentAudio` worker thread.
+     *
+     * Allocates a ~1.0 s shared-memory `AudioTrack` buffer (`>= 4x minBytes`), prefills at least
+     * `max(2 chunks, 0.25 s)` before calling `AudioTrack.play()`, supports both in-memory PCM and
+     * progressively decoded `pcmFile` sources, splices format-compatible gapless successors, and
+     * drains the hardware buffer with stall protection before invoking [onCompleted].
+     *
+     * If audio focus is delayed or denied, initializes the track in paused state (`shouldPlay = false`)
+     * so delayed `AUDIOFOCUS_GAIN` can start playback seamlessly.
+     *
+     * @param audio Decoded PCM source (in-memory array or progressive temp file).
+     * @param fromFrame Starting frame index (clamped to `[0, audio.numFrames]`).
+     * @throws IOException If the sample width, channel count, or sample rate is unsupported, or if
+     * `AudioTrack` initialization fails.
+     */
     fun play(audio: DecodedAudio, fromFrame: Int = 0) {
         stop(keepSpectrum = false, clearAudio = true)
         val focusGranted = requestAudioFocus()
@@ -717,6 +841,12 @@ class AudioEngine {
         }
     }
 
+    /**
+     * Pauses hardware playback and parks the audio worker thread without tearing down the
+     * [AudioTrack] or discarding buffered PCM. Publishes a paused [SpectrumTap] clock anchor.
+     *
+     * @return Current audible frame index at pause time, or `null` if no track is initialized.
+     */
     fun pause(): Int? {
         val activeTrack = stateLock.withLock {
             shouldPlay = false
@@ -742,6 +872,10 @@ class AudioEngine {
         return currentPlayedFrame()
     }
 
+    /**
+     * Re-acquires audio focus and resumes a paused [AudioTrack], waking the worker thread and
+     * publishing a playing [SpectrumTap] clock anchor. No-ops if audio focus is not granted.
+     */
     fun resume() {
         val focusGranted = requestAudioFocus()
         if (!focusGranted) {
@@ -770,11 +904,27 @@ class AudioEngine {
         }
     }
 
+    /**
+     * Seeks within the currently loaded [DecodedAudio] by restarting playback at [frame].
+     * No-ops if no audio is currently loaded.
+     *
+     * @param frame Target zero-based frame index.
+     */
     fun seek(frame: Int) {
         val audio = currentAudio ?: return
         play(audio, frame)
     }
 
+    /**
+     * Cancels the active playback worker, flushes and stops the [AudioTrack], clears any queued
+     * gapless successor, and requests an equalizer delay-line reset.
+     *
+     * Waits up to `250 ms` for a separate worker thread to exit after interrupting it; native
+     * `AudioTrack.release()` remains owned by the worker's `finally` block to prevent JNI races.
+     *
+     * @param keepSpectrum If `false`, clears [spectrumTap] samples and clock anchor.
+     * @param clearAudio If `true`, drops the loaded [DecodedAudio] reference and frame counters.
+     */
     fun stop(keepSpectrum: Boolean = true, clearAudio: Boolean = true) {
         val oldThread: Thread?
         val oldTrack: AudioTrack?
@@ -813,11 +963,18 @@ class AudioEngine {
         equalizer.reset()
     }
 
+    /** Abandons audio focus and tears down all active playback and spectrum state. */
     fun release() {
         abandonAudioFocus()
         stop(keepSpectrum = false, clearAudio = true)
     }
 
+    /**
+     * Routes one raw PCM chunk either down the bit-exact 8/16-bit integer bypass path (feeding
+     * [spectrumTap] directly from PCM bytes) or through float DSP ([processChunk] + [writeProcessed]).
+     *
+     * @return `true` if the entire chunk was written, `false` if cancelled mid-write.
+     */
     private fun processAndWriteChunk(
         audioTrack: AudioTrack,
         pcm: ByteArray,
@@ -864,6 +1021,15 @@ class AudioEngine {
         )
     }
 
+    /**
+     * Unpacks little-endian 8/16/24/32-bit PCM bytes into normalized `[-1, 1]` floats in [out],
+     * applies ReplayGain and [RbjPeakingEqualizer] in place when [dspBypass] is `false`, and
+     * pushes post-DSP samples to [spectrumTap] when [spectrumEnabled] is `true`.
+     *
+     * @return Number of unpacked float samples (`byteCount / sampleWidth`).
+     * @throws IllegalStateException If [out] is smaller than `byteCount / sampleWidth`.
+     * @throws IOException If [sampleWidth] is not in `1..4`.
+     */
     private fun processChunk(
         pcm: ByteArray,
         offset: Int,
@@ -920,6 +1086,14 @@ class AudioEngine {
         return sampleCount
     }
 
+    /**
+     * Writes processed float [samples] to [audioTrack] in its configured [encoding] (direct
+     * `ENCODING_PCM_FLOAT`, or clamped 16-bit signed / 8-bit unsigned packing into [byteScratch])
+     * via [writeAllLoop].
+     *
+     * @return `true` if all samples were written, `false` if cancelled.
+     * @throws IOException If the target write format is unsupported or `AudioTrack.write` returns an error.
+     */
     private fun writeProcessed(
         audioTrack: AudioTrack,
         samples: FloatArray,
@@ -979,6 +1153,7 @@ class AudioEngine {
         else -> throw IOException("Unsupported write format")
     }
 
+    /** Decodes a single little-endian PCM sample of width `1..4` bytes at [pos] into normalized `[-1f, 1f]`. */
     private fun readSample(pcm: ByteArray, pos: Int, sampleWidth: Int): Float = when (sampleWidth) {
         1 -> ((pcm[pos].toInt() and 0xff) - 128) / 128f
         2 -> {
@@ -1004,7 +1179,10 @@ class AudioEngine {
     }
 
     companion object {
+        /** Number of PCM frames read, DSP-processed, and written per worker iteration (`2048`). */
         const val PLAYBACK_CHUNK_FRAMES = 2048
+
+        /** Volume multiplier applied during `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK` (`~-13 dB`). */
         const val DUCK_GAIN = 0.22f
         private const val POSITION_PUBLISH_INTERVAL_MS = 250L
         private const val INV_128F = 1.0f / 128.0f
@@ -1014,10 +1192,20 @@ class AudioEngine {
 
         /**
          * Writes all [totalUnits] (bytes or float samples) across pause/resume boundaries.
+         *
          * On Android (especially Samsung One UI / Android 15-16), `AudioTrack.write(..., WRITE_BLOCKING)`
          * unblocks immediately and returns `0` (or a partial count `< remaining`) whenever `AudioTrack.pause()`
          * transitions the track out of `PLAYSTATE_PLAYING`. Looping with [awaitPlayable] prevents advancing
          * the file cursor on `0`/partial writes and avoids dropping samples or jumping to end-of-track.
+         *
+         * @param totalUnits Total bytes or float samples to write.
+         * @param cancelled Cancellation token checked before and after each write call.
+         * @param awaitPlayable Blocks while paused; returns `false` if cancelled.
+         * @param onBeforeWrite Hook called immediately before each [writeSlice] attempt.
+         * @param onZeroWrite Hook called when [writeSlice] returns `0` (e.g., to start or pace the track).
+         * @param writeSlice Performs a single write starting at `done` for up to `remaining` units.
+         * @return `true` if all [totalUnits] were written, `false` if [cancelled].
+         * @throws IOException If [writeSlice] returns a negative `AudioTrack` error code.
          */
         internal inline fun writeAllLoop(
             totalUnits: Int,
@@ -1043,8 +1231,10 @@ class AudioEngine {
             return true
         }
 
+        /** Delegates to [RbjPeakingEqualizer.softClip] for smooth saturation above `0.95 FS`. */
         fun softClip(x: Float): Float = RbjPeakingEqualizer.softClip(x)
 
+        /** Returns `true` if every band gain in [gains] is within [EqBands.BYPASS_EPSILON_DB] of `0 dB`. */
         fun nearlyFlat(gains: FloatArray): Boolean =
             gains.all { abs(it) <= EqBands.BYPASS_EPSILON_DB }
     }

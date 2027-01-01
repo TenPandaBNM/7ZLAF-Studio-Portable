@@ -79,6 +79,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Primary Jetpack Compose host activity for 7ZLAF Player.
+ *
+ * Binds to [ZlafMediaSessionService] and connects a Media3 [MediaController] so playback survives
+ * configuration changes, coordinates SAF file/folder selection and `7ZLAF\x06` album expansion,
+ * hosts the player, settings, and `7ZLAF\x05` tag-editor UIs, and persists queue/preference state.
+ */
 class MainActivity : ComponentActivity() {
     private lateinit var queueStore: QueueStore
     private lateinit var preferences: PlayerPreferences
@@ -270,6 +277,11 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    /**
+     * Initializes preferences and persisted queue, starts and binds [ZlafMediaSessionService],
+     * handles any initial `ACTION_VIEW` intent, requests notification permission on Android 13+,
+     * and composes the themed player/settings/tag-editor UI.
+     */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         preferences = PlayerPreferences(this)
@@ -628,12 +640,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Updates the activity's intent and enqueues any incoming `ACTION_VIEW` audio URI. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleViewIntent(intent)
     }
 
+    /** Detaches service callbacks, unbinds [ZlafMediaSessionService], and releases the Media3 controller future. */
     override fun onDestroy() {
         playerService?.onQueueItemEnriched = null
         playerService?.setStateListener(null)
@@ -646,6 +660,11 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    /**
+     * Handles an incoming [Intent.ACTION_VIEW] audio URI by expanding v6 albums on [Dispatchers.IO]
+     * and immediately playing the first added track (or queueing it in [pendingViewItems] until
+     * [serviceConnection] binds).
+     */
     private fun handleViewIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_VIEW) return
         val uri = intent.data ?: return
@@ -671,6 +690,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Expands [uri] into virtual album [QueueItem]s when it is a `7ZLAF\x06` container with a
+     * non-empty track table; otherwise wraps it as a single standalone [QueueItem].
+     *
+     * Must be called off the main thread when [uri] requires disk or SAF I/O.
+     */
     private fun expandIfV6Album(
         uri: Uri,
         fallbackName: String,
@@ -692,6 +717,12 @@ class MainActivity : ComponentActivity() {
         return listOf(QueueItem(uri, fallbackName, artworkUri, treeUri, parentDocumentId))
     }
 
+    /**
+     * Probes [uri] (`file://` or `content://`) for a `7ZLAF\x06` header and parses its
+     * [AlbumManifestParser.AlbumManifest] if present.
+     *
+     * @return Parsed manifest, or `null` if [uri] is not a readable v6 container.
+     */
     private fun tryReadV6Manifest(uri: Uri): AlbumManifestParser.AlbumManifest? {
         if (uri.scheme == "file") {
             val direct = uri.path?.let { java.io.File(it) }?.takeIf { it.isFile && it.canRead() }
@@ -715,6 +746,7 @@ class MainActivity : ComponentActivity() {
         return null
     }
 
+    /** Prompts for `POST_NOTIFICATIONS` on Android 13+ (API 33+) when not yet granted. */
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -723,6 +755,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Appends [items] to the queue, persists via [queueStore], synchronizes [playerService], and
+     * begins playback at the first appended track if nothing is currently selected.
+     */
     private fun appendToQueue(items: List<QueueItem>) {
         if (items.isEmpty()) return
         val wasEmpty = queue.isEmpty()
@@ -734,12 +770,14 @@ class MainActivity : ComponentActivity() {
         if (playback.currentIndex < 0) playerService?.playAt(firstNewIndex)
     }
 
+    /** Clears the in-memory queue, persisted [queueStore], and bound [playerService] queue. */
     private fun clearQueue() {
         queue.clear()
         queueStore.save(emptyList())
         playerService?.setQueue(emptyList())
     }
 
+    /** Removes the item at [index] from the queue, persists the update, and notifies [playerService]. */
     private fun removeQueueItem(index: Int) {
         if (index !in queue.indices) return
         queue.removeAt(index)
@@ -747,6 +785,7 @@ class MainActivity : ComponentActivity() {
         playerService?.removeQueueItem(index)
     }
 
+    /** Reorders a queue item from [fromIndex] to [toIndex], persists the update, and notifies [playerService]. */
     private fun moveQueueItem(fromIndex: Int, toIndex: Int) {
         if (fromIndex !in queue.indices || toIndex !in queue.indices || fromIndex == toIndex) return
         val moved = queue.removeAt(fromIndex)
@@ -755,6 +794,11 @@ class MainActivity : ComponentActivity() {
         playerService?.moveQueueItem(fromIndex, toIndex)
     }
 
+    /**
+     * Attempts to take a persistable read URI permission for [uri] via [contentResolver].
+     *
+     * @return `true` if persisted; `false` if the provider only granted a transient session permission.
+     */
     private fun tryPersistReadPermission(uri: Uri): Boolean =
         try {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -765,6 +809,14 @@ class MainActivity : ComponentActivity() {
             false
         }
 
+    /**
+     * Reads all bytes from [uri] up to [maxBytes], failing fast if the stream exceeds the cap.
+     *
+     * @param uri Readable content URI for selected cover artwork.
+     * @param maxBytes Maximum permitted byte count.
+     * @return Complete file contents as a [ByteArray].
+     * @throws IOException if the URI cannot be opened or its payload exceeds [maxBytes].
+     */
     private fun readBoundedUri(uri: Uri, maxBytes: Int): ByteArray {
         val input = contentResolver.openInputStream(uri)
             ?: throw IOException("Cannot open selected cover art")
@@ -785,6 +837,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Queries SAF for the display name of [uri], falling back to the last path segment or `"Track"`.
+     */
     private fun getName(uri: Uri): String {
         val cursor = try {
             contentResolver.query(
@@ -805,6 +860,16 @@ class MainActivity : ComponentActivity() {
         return uri.lastPathSegment?.substringAfterLast('/')?.takeIf(String::isNotBlank) ?: "Track"
     }
 
+    /**
+     * Breadth-first traverses a SAF document [tree], matching companion folder artwork and expanding
+     * any `7ZLAF\x06` album containers into virtual tracks.
+     *
+     * Tracks visited directory IDs to prevent cycles. Must be invoked on a background I/O thread.
+     *
+     * @param tree Root SAF tree [Uri] returned by `OpenDocumentTree`.
+     * @return Discovered audio [QueueItem]s in traversal order.
+     * @throws IOException if the document provider fails to list a directory.
+     */
     private fun scanTree(tree: Uri): List<QueueItem> {
         val pendingDirectories = ArrayDeque<String>()
         val visitedDirectories = mutableSetOf<String>()
@@ -861,6 +926,7 @@ class MainActivity : ComponentActivity() {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
+    /** Converts trimmed [TagEditorFields] values into the canonical tag key map expected by [ZlafV5TagSave]. */
     private fun TagEditorFields.toTagMap(): Map<String, String> = mapOf(
         "title" to title.trim(),
         "artist" to artist.trim(),
@@ -872,8 +938,17 @@ class MainActivity : ComponentActivity() {
     )
 }
 
+/**
+ * Returns `true` if [sdkInt] supports Android 16 (Baklava) Material 3 Expressive styling by default.
+ *
+ * @param sdkInt Android API level (e.g. [Build.VERSION.SDK_INT]).
+ */
 internal fun supportsExpressiveUi(sdkInt: Int): Boolean = sdkInt >= Build.VERSION_CODES.BAKLAVA
 
+/**
+ * Wraps [content] in either [MaterialExpressiveTheme] or standard [MaterialTheme] using palettes,
+ * shapes, and motion metrics resolved from [designScheme], [isDark], and [oledBlack].
+ */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun PlayerTheme(

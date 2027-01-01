@@ -117,10 +117,11 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
         self.assertIn("test_uninstall.sh", ci)
         self.assertNotIn("Setup.exe", release)
 
-    def test_flatpak_manifest_builds_offline_with_pinned_xz_v585(self):
+    def test_flatpak_manifest_builds_offline_vendored_codec(self):
         flatpak_yaml = self._require_file(self.REPO / "packaging" / "linux" / "linux-flatpak.yaml").read_text(encoding="utf-8")
         flatpak_sh = self._require_file(self.REPO / "packaging" / "linux" / "build_linux_flatpak.sh").read_text(encoding="utf-8")
         # CMake FetchContent stays offline; only the Slint module's Cargo crate fetch may use the network.
+        # Since Phase 2 the codec is vendored (third_party/pandaco-lzma) - no xz FetchContent staging.
         self.assertNotIn("--share=network", flatpak_sh)
         self.assertEqual(flatpak_yaml.count("build-args:"), 1)
         studio_module = flatpak_yaml[flatpak_yaml.index("- name: zlaf-studio"):]
@@ -128,7 +129,9 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
         self.assertIn("-DFETCHCONTENT_FULLY_DISCONNECTED=ON", flatpak_yaml)
         self.assertIn("-DFETCHCONTENT_SOURCE_DIR_SLINT=", flatpak_yaml)
         self.assertIn("-DFETCHCONTENT_SOURCE_DIR_CORROSION=", flatpak_yaml)
-        self.assertIn("4ff438ec456af147cd881dc2e168c7d555ef5b51", flatpak_yaml)
+        self.assertNotIn("tukaani-project/xz.git", flatpak_yaml)
+        self.assertNotIn("-DZLAF_USE_SYSTEM_LZMA=", flatpak_yaml)
+        self.assertIn("libbamboozmr-MIT.txt", flatpak_yaml)
         self.assertIn("com.github.TenPandaBNM.ZLAFStudio.metainfo.xml", flatpak_yaml)
 
     def test_cpp_studio_honors_msi_and_linux_default_output_folder(self):
@@ -165,6 +168,7 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
         self.assertIn("v5.37", text)
         html = full.read_text(encoding="utf-8")
         self.assertIn("7ZLAF Studio - Full change log", html)
+        self.assertIn("<h3>0.0.7.0-b3</h3>", html)
         self.assertIn("<h3>0.0.7.0-b2</h3>", html)
         self.assertIn("<h3>0.0.7.0-b1</h3>", html)
         self.assertIn("<h3>0.0.6.2-b5</h3>", html)
@@ -173,6 +177,7 @@ class NativeInstallerAndStudioContractTests(unittest.TestCase):
         self.assertIn("<h3>0.0.6.2-b2</h3>", html)
         self.assertIn("<h3>0.0.6.2-b1</h3>", html)
         self.assertIn("<h3>0.0.6.1</h3>", html)
+        self.assertLess(html.index("<h3>0.0.7.0-b3</h3>"), html.index("<h3>0.0.7.0-b2</h3>"))
         self.assertLess(html.index("<h3>0.0.7.0-b2</h3>"), html.index("<h3>0.0.7.0-b1</h3>"))
         self.assertLess(html.index("<h3>0.0.7.0-b1</h3>"), html.index("<h3>0.0.6.2-b5</h3>"))
         self.assertLess(html.index("<h3>0.0.6.2-b5</h3>"), html.index("<h3>0.0.6.2-b4</h3>"))

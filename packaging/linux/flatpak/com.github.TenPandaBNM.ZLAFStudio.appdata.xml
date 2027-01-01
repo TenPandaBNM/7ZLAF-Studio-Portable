@@ -71,6 +71,22 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.7.0~b3" date="2027-01-01" type="development">
+      <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.7.0-b3</url>
+      <description>
+        <p>
+          0.0.7.0-b3 BZMR/v8 codec cutover: vendored libbamboozmr replaces
+          liblzma everywhere on the C/C++ side (86-file hash-verified
+          snapshot), v8 is the only written encode format with v5/v6/v7
+          legacy-readable through the single pandaco_decode entry point, the
+          blocker-B1 encode-cancel fix is re-vendored and the codec shim's
+          live cancel pointer is restored, and synchronised desktop packaging
+          identity (Windows MSI ProductVersion 0.7.2, Linux AppStream
+          0.0.7.0~b3, Flatpak-only Linux releases, companion Android Player
+          0.0.0.8-a, versionCode 10, 7ZLAF-Player-V0.0.0.8-a.apk).
+        </p>
+      </description>
+    </release>
     <release version="0.0.7.0~b2" date="2026-12-30" type="development">
       <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.7.0-b2</url>
       <description>

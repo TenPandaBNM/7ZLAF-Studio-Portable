@@ -12,8 +12,15 @@ import java.net.URL
 import java.net.URLEncoder
 import javax.net.ssl.HttpsURLConnection
 
-/** Opt-in, user-initiated HTTPS metadata and cover art lookup (MusicBrainz, CAA, iTunes). */
+/**
+ * Opt-in, user-initiated HTTPS metadata and cover art lookup backed by MusicBrainz, Cover Art
+ * Archive (CAA), and the iTunes Search API.
+ *
+ * Enforces HTTPS-only connections (blocking cleartext redirects), MusicBrainz's ~1 req/s rate limit,
+ * and bounded in-memory payload caps for both JSON responses and downloaded artwork.
+ */
 object MetadataLookup {
+    /** HTTP `User-Agent` header identifying this app build on MusicBrainz, CAA, and iTunes requests. */
     const val USER_AGENT = "7ZLAF-Player/${BuildConfig.VERSION_NAME} ( https://github.com/TenPandaBNM )"
     private const val MIN_INTERVAL_MS = 1100L
     private const val MAX_JSON_BYTES = 2 * 1024 * 1024
@@ -22,6 +29,17 @@ object MetadataLookup {
     private val rateLock = Any()
     private var nextAllowedMonoMs = 0L
 
+    /**
+     * A single metadata/artwork match returned by [search].
+     *
+     * @property title Recording title reported by the provider (or the query fallback).
+     * @property artist Primary credited artist name, or empty if unavailable.
+     * @property album Release/album title, or empty if unavailable.
+     * @property year Four-digit release year prefix, or empty if unavailable.
+     * @property genre Genre string when supplied by a provider, or empty.
+     * @property coverJpegOrPng Raw JPEG/PNG artwork bytes bounded by 8 MiB, or `null` if no cover was found.
+     * @property source Provider name that produced this candidate (e.g., `"MusicBrainz"`, `"iTunes"`).
+     */
     data class Candidate(
         val title: String,
         val artist: String,
@@ -32,9 +50,22 @@ object MetadataLookup {
         val source: String,
     )
 
+    /** Escapes backslashes and double quotes for safe embedding in a MusicBrainz Lucene phrase query. */
     private fun escapeLucenePhrase(s: String): String =
         s.trim().replace("\\", "\\\\").replace("\"", "\\\"")
 
+    /**
+     * Searches MusicBrainz for up to 5 recording candidates matching [title] and [artist], enriching
+     * each with cover art from Cover Art Archive or an iTunes fallback.
+     *
+     * If MusicBrainz yields no candidates, attempts a direct iTunes artwork fallback. Executes on
+     * [Dispatchers.IO].
+     *
+     * @param title Track title query (may be blank if [artist] is provided).
+     * @param artist Artist name query (may be blank if [title] is provided).
+     * @return List of matching [Candidate]s, or an empty list if both inputs are blank or no matches exist.
+     * @throws IOException if the primary MusicBrainz HTTPS request fails or violates response bounds.
+     */
     suspend fun search(title: String, artist: String): List<Candidate> = withContext(Dispatchers.IO) {
         val cleanTitle = escapeLucenePhrase(title)
         val cleanArtist = escapeLucenePhrase(artist)
@@ -89,6 +120,11 @@ object MetadataLookup {
         out
     }
 
+    /**
+     * Fetches the 500px front cover from Cover Art Archive for a validated MusicBrainz release UUID.
+     *
+     * @return Image bytes, or `null` on network/HTTP failure.
+     */
     private suspend fun fetchCoverArt(releaseId: String): ByteArray? =
         try {
             getHttpsBytes("https://coverartarchive.org/release/$releaseId/front-500", applyMbRateLimit = true)
@@ -96,6 +132,11 @@ object MetadataLookup {
             null
         }
 
+    /**
+     * Queries the iTunes Search API for a song match and downloads its 600x600 HTTPS artwork.
+     *
+     * @return Image bytes, or `null` if no HTTPS artwork URL is found or the request fails.
+     */
     private suspend fun fetchItunesCover(title: String, artist: String): ByteArray? =
         try {
             val term = URLEncoder.encode("$title $artist".trim(), Charsets.UTF_8.name())
@@ -117,6 +158,17 @@ object MetadataLookup {
     private suspend fun getHttpsBytes(url: String, applyMbRateLimit: Boolean): ByteArray =
         fetchBounded(url, "image/*, */*", MAX_ARTWORK_BYTES, applyMbRateLimit)
 
+    /**
+     * Executes an HTTPS `GET` request with timeouts, cleartext-redirect rejection, optional
+     * MusicBrainz rate limiting, and a hard [maxBytes] payload cap.
+     *
+     * @param url Target HTTPS URL.
+     * @param accept HTTP `Accept` header value.
+     * @param maxBytes Maximum permitted response size in bytes.
+     * @param applyMbRateLimit When `true`, suspends until the next MusicBrainz rate-limit slot.
+     * @return Full response body bytes.
+     * @throws IOException on non-HTTPS URLs/redirects, non-2xx HTTP status, I/O errors, or payloads exceeding [maxBytes].
+     */
     private suspend fun fetchBounded(
         url: String,
         accept: String,
@@ -170,6 +222,10 @@ object MetadataLookup {
         }
     }
 
+    /**
+     * Atomically reserves the next MusicBrainz/CAA request time slot (spaced at least
+     * `MIN_INTERVAL_MS` apart on the monotonic clock) and suspends until that slot arrives.
+     */
     private suspend fun awaitRateLimitSlot() {
         val waitMs: Long
         synchronized(rateLock) {

@@ -8,6 +8,16 @@ import java.nio.ByteOrder
 import kotlin.math.pow
 import kotlin.math.roundToLong
 
+/**
+ * Stream metadata, Vorbis comments, and optional embedded cover artwork probed from a native FLAC header.
+ *
+ * @property sampleRate Sample rate in Hz parsed from `STREAMINFO`.
+ * @property channels Channel count (`1..8`) parsed from `STREAMINFO`.
+ * @property bitsPerSample Bit depth per sample (`4..32`) parsed from `STREAMINFO`.
+ * @property totalSamples Total inter-channel sample count (`0L` if unspecified in the stream).
+ * @property tags Normalized lowercase tag map (`title`, `artist`, `album`, `year`, `genre`, `tracknumber`, `comment`).
+ * @property artwork Raw encoded image bytes from the first `METADATA_BLOCK_PICTURE`, or `null` if absent.
+ */
 internal data class FlacProbeMetadata(
     val sampleRate: Int,
     val channels: Int,
@@ -17,7 +27,25 @@ internal data class FlacProbeMetadata(
     val artwork: ByteArray?,
 )
 
+/**
+ * Pure-Kotlin reader for uncompressed linear PCM containers (RIFF/WAVE, AIFF/AIFC, Apple CAF)
+ * plus lightweight metadata probing for FLAC and ISO-BMFF/MP4 DRM detection.
+ */
 internal object UncompressedAudioReader {
+    /**
+     * Sniffs the 12-byte container header of [inputFile] and, when it is a supported uncompressed
+     * RIFF/WAVE, FORM/AIFF, FORM/AIFC, or Apple CAF (`caff`) linear PCM file, transcodes its
+     * audio samples into [outputFile] as interleaved little-endian PCM.
+     *
+     * @param inputFile Candidate audio file to inspect and decode.
+     * @param outputFile Destination file overwritten with raw interleaved little-endian PCM bytes
+     *   (unsigned 8-bit for 1-byte PCM, signed 16/24/32-bit LE for 2/3/4-byte PCM; 32-bit float
+     *   inputs are clamped to `[-1, 1]` and converted to signed 32-bit LE).
+     * @param checkCancelled Periodic cancellation hook invoked during streaming I/O loops.
+     * @return [DecodedAudio] pointing at [outputFile], or `null` if [inputFile] is not a recognized
+     *   uncompressed container (caller should fall back to another decoder).
+     * @throws IOException If a recognized container is malformed, uses an unsupported codec/channel count, or fails I/O.
+     */
     fun tryDecodeToPcmFile(
         inputFile: File,
         outputFile: File,
@@ -39,6 +67,15 @@ internal object UncompressedAudioReader {
         }
     }
 
+    /**
+     * Probes metadata blocks of a native `fLaC` stream without decoding audio frames.
+     *
+     * Parses `STREAMINFO` (block type 0), `VORBIS_COMMENT` (block type 4, up to 4 MiB), and the
+     * first `PICTURE` block (block type 6, up to 16 MiB).
+     *
+     * @param inputFile Candidate FLAC file.
+     * @return Parsed [FlacProbeMetadata], or `null` if [inputFile] lacks `fLaC` magic or valid `STREAMINFO`.
+     */
     fun probeFlacMetadata(inputFile: File): FlacProbeMetadata? {
         if (inputFile.length() < 42L) return null
         RandomAccessFile(inputFile, "r").use { raf ->
@@ -92,6 +129,12 @@ internal object UncompressedAudioReader {
         }
     }
 
+    /**
+     * Scans the leading 512 KiB of an ISO-BMFF/MP4 (`ftyp`) file for DRM-protected sample-entry codec boxes.
+     *
+     * @param inputFile Candidate MP4/M4A file.
+     * @return `true` if the file starts with an `ftyp` box and contains a protected codec tag (e.g. FairPlay/CENC).
+     */
     fun detectMp4ProtectedCodecTag(inputFile: File): Boolean {
         val len = inputFile.length()
         if (len < 16L) return false
@@ -107,6 +150,12 @@ internal object UncompressedAudioReader {
         return scanIsoBmffBoxesForProtection(buf, 0, scanBytes)
     }
 
+    /**
+     * Recursively walks ISO-BMFF boxes within `buf[start until limit]` looking for protected codec FourCCs.
+     *
+     * Descends into container boxes (`moov`, `trak`, `mdia`, `minf`, `stbl`, `udta`) and skips the
+     * 8-byte FullBox header (`version`/`flags` + `entry_count`) before inspecting `stsd` child entries.
+     */
     private fun scanIsoBmffBoxesForProtection(buf: ByteArray, start: Int, limit: Int): Boolean {
         var pos = start
         while (pos + 8 <= limit) {
@@ -139,6 +188,12 @@ internal object UncompressedAudioReader {
         return false
     }
 
+    /**
+     * Parses a little-endian Vorbis comment payload into normalized lowercase keys in [tags].
+     *
+     * First occurrence of each normalized key wins; `year`/`date` values longer than 4 characters are
+     * truncated to the 4-digit year prefix.
+     */
     private fun parseVorbisComments(vc: ByteArray, tags: MutableMap<String, String>) {
         if (vc.size < 8) return
         var p = 0
@@ -174,6 +229,11 @@ internal object UncompressedAudioReader {
         }
     }
 
+    /**
+     * Reads raw embedded artwork bytes from a FLAC `METADATA_BLOCK_PICTURE` at the current [raf] position.
+     *
+     * Enforces [blockEnd] bounds and a 16 MiB payload cap, returning `null` on malformed lengths.
+     */
     private fun readFlacPictureFromRaf(raf: RandomAccessFile, blockEnd: Long): ByteArray? {
         if (raf.filePointer + 8 > blockEnd) return null
         raf.skipBytes(4) // skip picture type
@@ -190,6 +250,16 @@ internal object UncompressedAudioReader {
         return out
     }
 
+    /**
+     * Parses a RIFF/WAVE file (`fmt `, `data`, and `LIST`/`INFO` chunks) and streams PCM to [outputFile].
+     *
+     * Supports mono/stereo linear PCM (`formatTag = 1`), 32-bit IEEE float (`formatTag = 3`), and
+     * `WAVE_FORMAT_EXTENSIBLE` (`0xFFFE`) with the standard `KSDATAFORMAT_SUBTYPE` GUID tail. Handles
+     * sub-byte/non-packed valid bit depths via MSB alignment and bitmasking, and passes through exact
+     * little-endian integer PCM without re-packing.
+     *
+     * @throws IOException If required chunks are missing, the format/channel count is unsupported, or data is empty.
+     */
     private fun decodeWave(
         inputFile: File,
         outputFile: File,
@@ -400,6 +470,10 @@ internal object UncompressedAudioReader {
         }
     }
 
+    /**
+     * Parses RIFF `LIST`/`INFO` metadata sub-chunks (`INAM`, `IART`, `IPRD`, `ICRD`, `IGNR`, `ITRK`/`IPRT`, `ICMT`)
+     * up to [endPos], respecting 2-byte word alignment padding.
+     */
     private fun parseRiffInfoTags(raf: RandomAccessFile, endPos: Long, tags: MutableMap<String, String>) {
         while (raf.filePointer + 8 <= endPos) {
             val idBytes = ByteArray(4)
@@ -431,6 +505,13 @@ internal object UncompressedAudioReader {
         }
     }
 
+    /**
+     * Parses a big-endian IFF `FORM`/`AIFF` or `AIFC` file (`COMM`, `SSND`, and `NAME`/`AUTH`/`ANNO` chunks)
+     * and transcodes linear PCM (`NONE`, `twos`, `sowt`, `fl32`/`FL32`) to little-endian PCM in [outputFile].
+     *
+     * @param isAifc `true` when the form type is `AIFC` (reads the 4-byte compression FourCC in `COMM`).
+     * @throws IOException If chunks are malformed, compression or channel count is unsupported, or audio is empty.
+     */
     private fun decodeAiff(
         inputFile: File,
         outputFile: File,
@@ -548,6 +629,16 @@ internal object UncompressedAudioReader {
         }
     }
 
+    /**
+     * Parses an Apple Core Audio Format v1 (`caff`) file (`desc`, `data`, and `info` chunks) and
+     * transcodes packed linear PCM (`lpcm`, 8/16/24/32-bit integer or 32-bit float) to little-endian
+     * PCM in [outputFile].
+     *
+     * Supports streaming `data` chunks with `chunkSize == -1` (extending to EOF) and skips the leading
+     * 4-byte `mEditCount` field in `data`.
+     *
+     * @throws IOException If the CAF version, codec, channel count, or frame packing is unsupported.
+     */
     private fun decodeCaf(
         inputFile: File,
         outputFile: File,
@@ -659,6 +750,9 @@ internal object UncompressedAudioReader {
         }
     }
 
+    /**
+     * Parses up to 512 null-terminated UTF-8 key/value pairs from a CAF `info` chunk into [tags].
+     */
     private fun parseCafInfoStrings(raw: ByteArray, numEntries: Int, tags: MutableMap<String, String>) {
         var p = 0
         fun nextCString(): String? {
@@ -685,6 +779,14 @@ internal object UncompressedAudioReader {
         }
     }
 
+    /**
+     * Streams [totalBytes] of linear PCM from [raf] into [outputFile], normalizing to little-endian
+     * integer PCM (unsigned 8-bit for `sampleWidth == 1`, signed 16/24/32-bit LE for `2..4`).
+     *
+     * 32-bit IEEE float inputs are clamped to `[-1.0, 1.0]` (with non-finite values zeroed) and scaled
+     * to signed 32-bit integers; big-endian multi-byte integers are byte-swapped; signed 8-bit inputs
+     * are offset by `+128` when [signedEightBit] is `true`.
+     */
     private fun transcodeLinearPcmToLittleEndian(
         raf: RandomAccessFile,
         outputFile: File,
@@ -764,6 +866,10 @@ internal object UncompressedAudioReader {
         }
     }
 
+    /**
+     * Decodes a 10-byte big-endian IEEE 754 80-bit extended-precision floating-point sample rate
+     * as stored in AIFF `COMM` chunks, returning `0` if zero or out of valid exponent bounds.
+     */
     private fun parseIeee80ExtendedSampleRate(bytes: ByteArray): Int {
         val exp = (((bytes[0].toInt() and 0x7f) shl 8) or (bytes[1].toInt() and 0xff)) - 16383
         var mantissa = 0UL
@@ -775,12 +881,14 @@ internal object UncompressedAudioReader {
         return rate.roundToLong().coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     }
 
+    /** Reads an unsigned 16-bit little-endian integer from [raf]. */
     private fun readU16LeRaf(raf: RandomAccessFile): Int {
         val b0 = raf.readUnsignedByte()
         val b1 = raf.readUnsignedByte()
         return b0 or (b1 shl 8)
     }
 
+    /** Reads an unsigned 32-bit little-endian integer from [raf] as a non-negative [Long]. */
     private fun readU32LeRaf(raf: RandomAccessFile): Long {
         val b0 = raf.readUnsignedByte().toLong()
         val b1 = raf.readUnsignedByte().toLong()
@@ -789,21 +897,25 @@ internal object UncompressedAudioReader {
         return b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
     }
 
+    /** Reads an unsigned 32-bit big-endian integer from [raf] as a non-negative [Long]. */
     private fun readU32BeRaf(raf: RandomAccessFile): Long =
         raf.readInt().toLong() and 0xffffffffL
 
+    /** Reads a signed 32-bit little-endian integer from [b] starting at offset [p]. */
     private fun readI32Le(b: ByteArray, p: Int): Int =
         (b[p].toInt() and 0xff) or
             ((b[p + 1].toInt() and 0xff) shl 8) or
             ((b[p + 2].toInt() and 0xff) shl 16) or
             ((b[p + 3].toInt() and 0xff) shl 24)
 
+    /** Reads a signed 32-bit big-endian integer from [b] starting at offset [p]. */
     private fun readI32Be(b: ByteArray, p: Int): Int =
         ((b[p].toInt() and 0xff) shl 24) or
             ((b[p + 1].toInt() and 0xff) shl 16) or
             ((b[p + 2].toInt() and 0xff) shl 8) or
             (b[p + 3].toInt() and 0xff)
 
+    /** Reads an unsigned 32-bit big-endian integer from [b] at offset [p] as a non-negative [Long]. */
     private fun readU32BeLong(b: ByteArray, p: Int): Long =
         readI32Be(b, p).toLong() and 0xffffffffL
 }

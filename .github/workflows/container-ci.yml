@@ -54,8 +54,7 @@ jobs:
             pkg-config \
             libgdk-pixbuf2.0-dev \
             libasound2-dev \
-            libcurl4-openssl-dev \
-            liblzma-dev
+            libcurl4-openssl-dev
 
       - name: Configure & build headless C11/C++23 suite with ASan + UBSan
         run: |
@@ -64,7 +63,6 @@ jobs:
             -DZLAF_BUILD_GUI=OFF \
             -DZLAF_BUILD_TESTS=ON \
             -DZLAF_ENABLE_SANITIZERS=ON \
-            -DXZ_SANDBOX=no \
             -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
@@ -134,7 +132,6 @@ jobs:
             -DZLAF_BUILD_CLI=OFF \
             -DZLAF_BUILD_TESTS=OFF \
             -DZLAF_ENABLE_FUZZING=ON \
-            -DXZ_SANDBOX=no \
             -DCMAKE_C_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer"
           cmake --build build-fuzz --target fuzz_container_parser --parallel

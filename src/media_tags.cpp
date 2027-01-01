@@ -1709,8 +1709,13 @@ ZLAF_API int zlaf_read_media_tags(
     if (!zlaf::read_file_bytes(path, raw)) return ZLAF_ERR_IO;
     if (raw.size() < 8) return ZLAF_ERR_CORRUPT;
 
-    /* Detect .7ZLAF containers by magic bytes */
-    if (std::memcmp(raw.data(), "7ZLAF", 5) == 0 && raw[5] == 6) {
+    /* Detect .7ZLAF containers by magic bytes. v8 shares the \x08 version
+     * byte between the album (v6 layout: audio_offset==64 u64 LE at offset 8)
+     * and single-track (v5 layout: sample_width 1..4 at offset 8) containers;
+     * the offset-8 discriminator resolves it unambiguously. */
+    const bool v8_album = (raw.size() >= 16 && raw[5] == 8 &&
+                           rd_u32_le(raw.data() + 8) == 64u && rd_u32_le(raw.data() + 12) == 0u);
+    if ((std::memcmp(raw.data(), "7ZLAF", 5) == 0 && raw[5] == 6) || v8_album) {
         zlaf_album_probe_t ap{};
         int rc = zlaf_album_probe_buffer(raw.data(), raw.size(), &ap, nullptr, 0);
         if (rc != ZLAF_OK) return rc;
@@ -1750,7 +1755,8 @@ ZLAF_API int zlaf_read_media_tags(
         return ZLAF_OK;
     }
 
-    if (std::memcmp(raw.data(), "7ZLAF", 5) == 0 && raw[5] >= 1 && raw[5] <= 5) {
+    if ((std::memcmp(raw.data(), "7ZLAF", 5) == 0 && raw[5] >= 1 && raw[5] <= 5) ||
+        (raw.size() >= 16 && raw[5] == 8 && !v8_album)) {
         zlaf_probe_info_t info{};
         int rc = zlaf_probe_buffer(raw.data(), raw.size(), 1, &info);
         if (rc != ZLAF_OK) return rc;
@@ -1800,7 +1806,11 @@ ZLAF_API int zlaf_write_media_tags(
     bool do_art = (apply_artwork != 0);
     bool rm_art = (remove_artwork != 0);
 
-    if (std::memcmp(raw.data(), "7ZLAF\x06", 6) == 0) {
+    /* v8 album vs single-track discriminator (see read path above). */
+    const bool v8_album_w = (raw.size() >= 16 && raw[5] == 8 &&
+                             rd_u32_le(raw.data() + 8) == 64u && rd_u32_le(raw.data() + 12) == 0u);
+
+    if (std::memcmp(raw.data(), "7ZLAF\x06", 6) == 0 || v8_album_w) {
         zlaf_album_edit_options_t eopts{};
         zlaf_album_metadata_t am{};
         zlaf_album_track_info_t tr{};
@@ -1829,7 +1839,8 @@ ZLAF_API int zlaf_write_media_tags(
         return zlaf_album_edit_inplace(utf8_path, &eopts, nullptr, 0);
     }
 
-    if (std::memcmp(raw.data(), "7ZLAF\x05", 6) == 0) {
+    if (std::memcmp(raw.data(), "7ZLAF\x05", 6) == 0 ||
+        (raw.size() >= 16 && raw[5] == 8 && !v8_album_w)) {
         zlaf::TagMap merged;
         if (raw.size() >= 40) {
             uint32_t tlen = rd_u32_le(raw.data() + 32);

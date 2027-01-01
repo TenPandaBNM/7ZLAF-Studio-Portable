@@ -13,7 +13,25 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.IOException
 
+/**
+ * Storage Access Framework (SAF) helper that atomically saves updated `.7ZLAF` v5 containers via
+ * [SevenZlafV5TagWriter.updateStream].
+ *
+ * All writes are staged to a temporary file under [Context.getCacheDir] on [Dispatchers.IO] before
+ * copying to the destination SAF document, deleting both the temp file and any incomplete target
+ * document if an error or coroutine cancellation occurs.
+ */
 object ZlafV5TagSave {
+    /**
+     * Rewrites in-memory `.7ZLAF` v5 [sourceBytes] with [fields] and [artwork] and writes the
+     * result to SAF [targetUri] on [Dispatchers.IO].
+     *
+     * Deletes [targetUri] via [DocumentsContract.deleteDocument] if writing fails or is cancelled
+     * before completion.
+     *
+     * @throws IOException If [targetUri] cannot be opened or an I/O failure occurs.
+     * @throws IllegalArgumentException If [sourceBytes] or tag/artwork inputs fail validation.
+     */
     suspend fun writeNewDocument(
         context: Context,
         targetUri: Uri,
@@ -54,6 +72,16 @@ object ZlafV5TagSave {
         }
     }
 
+    /**
+     * Streams a `.7ZLAF` v5 document from SAF [sourceUri], applies [fields] and [artwork] via a
+     * staged cache file, and copies the rewritten container to SAF [targetUri] on [Dispatchers.IO].
+     *
+     * Avoids loading large source audio files into JVM heap and deletes [targetUri] if staging or
+     * copying fails or the coroutine is cancelled before completion.
+     *
+     * @throws IOException If [sourceUri] or [targetUri] cannot be opened or an I/O failure occurs.
+     * @throws IllegalArgumentException If the source container or tag/artwork inputs fail validation.
+     */
     suspend fun writeNewDocument(
         context: Context,
         targetUri: Uri,

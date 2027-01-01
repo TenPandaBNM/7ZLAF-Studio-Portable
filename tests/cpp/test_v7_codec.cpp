@@ -500,7 +500,7 @@ void test_legacy_v5_v6_regression() {
     if (v5) {
         zlaf_decoded_audio_t d{};
         CHECK(zlaf_decode_to_pcm_buffer(v5, v5_len, 2, nullptr, &d) == ZLAF_OK);
-        CHECK(d.info.version == 5);
+        CHECK(d.info.version == 8); /* Phase 2: single-track encoder writes 7ZLAF\\x08 (v8) */
         CHECK(d.pcm_len == pcm.size() && std::memcmp(d.pcm_data, pcm.data(), pcm.size()) == 0);
         zlaf_free_decoded_audio(&d);
         zlaf_free_buffer(v5);

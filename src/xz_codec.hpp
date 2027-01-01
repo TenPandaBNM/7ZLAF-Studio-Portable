@@ -1,5 +1,14 @@
 #pragma once
 
+/* Bounded codec shim over libbamboozmr (pandaco rev.3) — see xz_codec.cpp
+ * for the full mapping table. Names are kept (xz_*) for call-site stability:
+ *   xz_compress_bounded() writes native BZMR streams (v8 is BZMR-only);
+ *   xz_decompress() decodes BZMR and legacy XZ (pandaco_detect_format
+ *   dispatches internally; the container version governs, never the payload).
+ * `depth` is accepted and ignored (SDK bt4 has no depth knob). Encode
+ * memlimit is always the pandaco default (256 MiB); the 64 MiB art cap is a
+ * DECODE-side limit only. */
+
 #include <cstddef>
 #include <cstdint>
 #include <vector>

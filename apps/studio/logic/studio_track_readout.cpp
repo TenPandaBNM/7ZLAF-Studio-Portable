@@ -39,6 +39,12 @@ uint32_t read_le_u32(const uint8_t *p) noexcept {
            (static_cast<uint32_t>(p[3]) << 24);
 }
 
+uint64_t read_le_u64(const uint8_t *p) noexcept {
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; --i) v = (v << 8) | p[i];
+    return v;
+}
+
 bool parse_7zlaf_header_lengths(
     const uint8_t *prefix,
     size_t len,
@@ -51,6 +57,25 @@ bool parse_7zlaf_header_lengths(
     const int ver = static_cast<int>(prefix[5]);
     if (out_version) *out_version = ver;
     if (ver == 5) {
+        if (out_tag_len) *out_tag_len = read_le_u32(prefix + 32);
+        if (out_art_len) *out_art_len = read_le_u32(prefix + 36);
+        return true;
+    }
+    if (ver == 8) {
+        /* Phase 2 v8 disambiguation (mirrors src/zlaf_decoder.cpp
+         * is_v8_album_layout): BOTH layouts carry magic 7ZLAF\x08. Album
+         * container (v6 layout, 64-byte header) stores audio_offset == 64
+         * (u64 LE) at offset 8 and behaves like v6 here — no tag/art in the
+         * prefix. Single-track frame (v5-identical 40-byte header) stores
+         * sample_width (1..4) at offset 8 and carries the tag/art lengths at
+         * 32/36 exactly like v5. Lead reconciliation fix (C/B seam): without
+         * this the sibling-artwork scan sees alen == 0 in every v8 single-track
+         * sibling and the GUI self-test fails "sibling artwork source=''". */
+        if (read_le_u64(prefix + 8) == 64ull && read_le_u64(prefix + 16) > 64ull) {
+            if (out_tag_len) *out_tag_len = 0;
+            if (out_art_len) *out_art_len = 0;
+            return true;
+        }
         if (out_tag_len) *out_tag_len = read_le_u32(prefix + 32);
         if (out_art_len) *out_art_len = read_le_u32(prefix + 36);
         return true;
@@ -1468,18 +1493,23 @@ std::string format_track_codec_line(const TrackMetadataInfo &meta, bool is_7zlaf
     const std::string eg = trim_ascii(meta.encoder_generation);
     const std::string em = trim_ascii(meta.encoder_mode);
     const std::string eb = trim_ascii(meta.encoder_backend);
-    const bool is_v7_meta = is_7zlaf_track &&
+    const bool is_v8_meta = is_7zlaf_track &&
+                            (meta.container_version_num == 8 ||
+                             ascii_iequals(trim_ascii(meta.container_version), "v8") ||
+                             ascii_iequals(eg, "V8"));
+    const bool is_v7_meta = !is_v8_meta && is_7zlaf_track &&
                             (meta.container_version_num == 7 ||
                              ascii_iequals(trim_ascii(meta.container_version), "v7") ||
                              ascii_iequals(eg, "V7"));
-    if (is_v7_meta && (ml.empty() || !ascii_icontains(ml, "ZCK v7"))) {
+    if ((is_v7_meta || is_v8_meta) &&
+        (ml.empty() || (!ascii_icontains(ml, "ZCK v7") && !ascii_icontains(ml, "ZCK v8")))) {
         const char *cov_label = "Cov-LPC-36";
         if (ascii_icontains(eb, "insane") || ascii_icontains(em, "insane") || ascii_icontains(ml, "insane")) {
             cov_label = "Cov-LPC-64";
         } else if (ascii_icontains(eb, "aggressive") || ascii_icontains(em, "aggressive") || ascii_icontains(ml, "aggressive")) {
             cov_label = "Cov-LPC-48";
         }
-        parts.push_back(std::string("ZCK v7 (") + cov_label + ")");
+        parts.push_back(std::string(is_v8_meta ? "ZCK v8 (" : "ZCK v7 (") + cov_label + ")");
         if (!ml.empty() && !ascii_icontains(ml, "Cov-LPC")) {
             parts.push_back(ml);
         }
@@ -1629,7 +1659,10 @@ void enrich_track_file_metrics(TrackMetadataInfo &info, std::string_view path) {
                 info.container_version_num = static_cast<uint32_t>(ver);
             }
         }
-        if (ascii_iequals(info.encoder_generation, "V7")) {
+        if (ascii_iequals(info.encoder_generation, "V8")) {
+            info.container_version = "v8";
+            info.container_version_num = 8;
+        } else if (ascii_iequals(info.encoder_generation, "V7")) {
             info.container_version = "v7";
             info.container_version_num = 7;
         } else if (ascii_iequals(info.encoder_generation, "V6")) {
@@ -2458,7 +2491,11 @@ TrackMetadataInfo inspect_audio_tags_and_art(std::string_view path) {
             info.num_frames = probe.num_frames;
             info.container_version_num = probe.version > 0 ? static_cast<uint32_t>(probe.version) : 0;
             if (probe.version > 0) info.container_version = "v" + std::to_string(probe.version);
-            if (probe.version == 7) {
+            if (probe.version == 8) {
+                info.container_version = "v8";
+                info.container_version_num = 8;
+                if (info.encoder_generation.empty()) info.encoder_generation = "V8";
+            } else if (probe.version == 7) {
                 info.container_version = "v7";
                 info.container_version_num = 7;
                 if (info.encoder_generation.empty()) info.encoder_generation = "V7";

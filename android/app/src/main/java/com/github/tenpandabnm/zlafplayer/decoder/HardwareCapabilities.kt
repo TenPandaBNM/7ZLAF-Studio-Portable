@@ -4,13 +4,23 @@ import java.io.File
 import kotlin.math.roundToInt
 
 /**
- * Runtime hardware topology and memory telemetry detector for Android & JVM.
+ * Point-in-time snapshot of CPU topology and live JVM + OS memory headroom used to size decoder
+ * worker pools, in-memory buffers, and progressive prebuffers.
  *
- * Inspects Linux/Android cpuset affinity (`/proc/self/status` `Cpus_allowed_list`), online CPU mask
- * (`/sys/devices/system/cpu/online`), per-core EAS capacity (`cpu_capacity`) and max clock frequency
- * (`cpufreq/cpuinfo_max_freq`) to distinguish homogeneous vs heterogeneous (big.LITTLE / Prime+Mid+Little /
- * P+E) topologies across ANY core/thread count (1 to 128+), alongside live ART JVM heap headroom and
- * kernel `MemAvailable` (`/proc/meminfo`).
+ * Produced by [HardwareCapabilities.snapshot] after inspecting Linux/Android cpuset affinity
+ * (`/proc/self/status` `Cpus_allowed_list`), online CPU mask (`/sys/devices/system/cpu/online`),
+ * per-core EAS capacity (`cpu_capacity`), max clock frequency (`cpufreq/cpuinfo_max_freq`),
+ * ART JVM heap limits, and kernel `MemAvailable` (`/proc/meminfo`).
+ *
+ * @property usableLogicalCores Number of online logical CPUs permitted by process affinity (`>= 1`).
+ * @property performanceCores Count of top-tier (Prime/Big/P) logical cores (`>= 1`).
+ * @property efficiencyCores Count of lower-tier (LITTLE/E) logical cores (`>= 0`).
+ * @property isHeterogeneous `true` if the fastest core scores at least 1.35x the slowest core.
+ * @property normalizedComputeUnits Sum of each core's performance relative to the fastest core (`>= 0.5`).
+ * @property maxJvmHeapBytes Maximum JVM/ART heap size in bytes (`Runtime.maxMemory()`).
+ * @property freeJvmHeapBytes Estimated remaining JVM heap before OOM in bytes.
+ * @property availSystemRamBytes Kernel `MemAvailable` (or `MemFree + Buffers + Cached`) in bytes, or `0` if unreadable.
+ * @property totalSystemRamBytes Kernel `MemTotal` in bytes, or `0` if unreadable.
  */
 data class HardwareSnapshot(
     val usableLogicalCores: Int,
@@ -62,8 +72,8 @@ data class HardwareSnapshot(
 
     /**
      * Computes concurrent LZMA2 decompression workers for [streamCount] streams given each stream's
-     * actual dictionary byte requirement ([dictBytesPerStream]), bounded by both usable logical cores
-     * and live JVM + system RAM headroom.
+     * dictionary byte requirement ([dictBytesList]), bounded by both usable logical cores and live
+     * JVM + system RAM headroom.
      */
     fun xzInflationWorkers(streamCount: Int, dictBytesList: LongArray): Int {
         if (streamCount <= 1 || usableLogicalCores <= 1) return 1
@@ -173,6 +183,12 @@ data class HardwareSnapshot(
     }
 }
 
+/**
+ * Runtime hardware topology and memory telemetry detector for Android and JVM hosts.
+ *
+ * Caches sysfs/procfs CPU topology probes for 5 seconds while sampling JVM heap and
+ * `/proc/meminfo` live on each [snapshot] call.
+ */
 object HardwareCapabilities {
     private const val TOPOLOGY_CACHE_TTL_MS = 5_000L
 
@@ -187,6 +203,10 @@ object HardwareCapabilities {
     @Volatile
     private var cachedTopology: Pair<Long, CpuTopology>? = null
 
+    /**
+     * Captures a [HardwareSnapshot] combining cached CPU topology with live JVM heap and
+     * Linux `/proc/meminfo` memory availability.
+     */
     fun snapshot(): HardwareSnapshot {
         val topo = readTopologyCached()
         val rt = Runtime.getRuntime()
@@ -208,6 +228,10 @@ object HardwareCapabilities {
         )
     }
 
+    /**
+     * Parses a Linux kernel CPU list specification (e.g. `"0-3,6,7"`) into a sorted, deduplicated
+     * array of CPU IDs in `0..1023`. Returns an empty array if [spec] is null or blank.
+     */
     internal fun parseCpuListSpec(spec: String?): IntArray {
         if (spec.isNullOrBlank()) return IntArray(0)
         val result = sortedSetOf<Int>()
@@ -228,6 +252,15 @@ object HardwareCapabilities {
         return result.toIntArray()
     }
 
+    /**
+     * Classifies per-core relative performance [scores] into homogeneous vs heterogeneous tiers.
+     *
+     * Marks the topology heterogeneous when `maxScore >= 1.35 * minScore` across multiple cores,
+     * counting cores at `>= 65%` of `maxScore` as performance cores and summing normalized core
+     * weights (clamped to `[0.2, 1.0]`).
+     *
+     * @return `Triple(performanceCores, efficiencyCores, isHeterogeneous) to normalizedComputeUnits`.
+     */
     internal fun analyzeCoreScores(scores: LongArray): Pair<Triple<Int, Int, Boolean>, Double> {
         if (scores.isEmpty()) return Triple(1, 0, false) to 1.0
         val count = scores.size
@@ -254,9 +287,15 @@ object HardwareCapabilities {
     }
 
     /**
-     * Peeks the actual LZMA2 dictionary size in bytes from an `.xz` stream header + first block header
-     * without decompressing any payload. Falls back to [fallbackBytes] if header uses multi-filter or
-     * non-standard layout.
+     * Peeks the actual LZMA2 dictionary size in bytes from an `.xz` stream header (12 bytes, magic
+     * `FD 37 7A 58 5A 00`) plus its first block header (filter ID `0x21`, 1-byte encoded dictionary
+     * property) without decompressing any payload.
+     *
+     * @param readByte Random-access unsigned byte reader (`0..255`) for offsets in `0 until availableLength`.
+     * @param availableLength Total readable prefix length in bytes.
+     * @param fallbackBytes Value returned when the stream is not XZ or uses an unreadable/non-LZMA2 header.
+     * @param capBytes Upper clamp on the reported dictionary size in bytes.
+     * @return Estimated LZMA2 dictionary size in bytes (`4096..capBytes`), or `64 KiB` for tiny/empty streams.
      */
     internal fun peekXzDictionaryBytes(
         readByte: (Int) -> Int,
@@ -339,6 +378,10 @@ object HardwareCapabilities {
         return detected
     }
 
+    /**
+     * Probes usable logical CPU IDs by intersecting `/proc/self/status` `Cpus_allowed_list` with
+     * `/sys/devices/system/cpu/online`, falling back to `Runtime.availableProcessors()`.
+     */
     private fun detectCpuTopology(): CpuTopology {
         val fallbackCount = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val allowed = runCatching { readProcAllowedCpus() }.getOrNull() ?: IntArray(0)
@@ -386,6 +429,10 @@ object HardwareCapabilities {
         return IntArray(0)
     }
 
+    /**
+     * Estimates a single core's relative performance score from sysfs `cpu_capacity` and
+     * `cpufreq/cpuinfo_max_freq`, defaulting to a uniform baseline (`1_024_000L`) when inaccessible.
+     */
     private fun readCorePerformanceScore(cpuId: Int): Long {
         val cap = runCatching {
             val f = File("/sys/devices/system/cpu/cpu$cpuId/cpu_capacity")
@@ -405,6 +452,10 @@ object HardwareCapabilities {
         }
     }
 
+    /**
+     * Reads `(availableBytes, totalBytes)` from `/proc/meminfo`, preferring `MemAvailable` and
+     * falling back to `MemFree + Buffers + Cached` (or `0L to 0L` if unreadable).
+     */
     private fun readLinuxMemInfo(): Pair<Long, Long> {
         return runCatching {
             val meminfo = File("/proc/meminfo")

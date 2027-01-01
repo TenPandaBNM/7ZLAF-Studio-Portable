@@ -17,18 +17,42 @@ import java.util.concurrent.atomic.AtomicReference
  * - `uncompressed_inner_bytes` `<= 16 MiB`
  */
 object ZckV6ChunkDecoder {
+    /** Fixed size in bytes of the little-endian ZCK6 chunk header. */
     const val HEADER_BYTES = 16
+
+    /** Maximum permitted sample frames per chunk (`262,144`). */
     const val MAX_FRAME_COUNT = 262_144
+
+    /** Maximum permitted audio channels per chunk (`8`). */
     const val MAX_CHANNELS = 8
+
+    /** Upper bound in bytes on the decompressed inner payload (`16 MiB`). */
     const val MAX_INNER_BYTES = 16 * 1024 * 1024
+
+    /** Maximum LPC predictor order supported in sub-mode 2 (`12`). */
     const val MAX_LPC_ORDER = 12
+
+    /** Minimum Rice partition size in samples (`16`). */
     const val MIN_PART_SIZE = 16
+
+    /** Maximum Golomb-Rice parameter `k` (`30`). */
     const val MAX_RICE_K = 30
     private const val XZ_MEM_LIMIT_KIB = 64 * 1024
     private const val PARALLEL_STEREO_MIN_FRAMES = 16_384
 
+    /** Four-byte ZCK6 chunk magic signature (`'Z','C','K',0x06`). */
     val MAGIC = byteArrayOf('Z'.code.toByte(), 'C'.code.toByte(), 'K'.code.toByte(), 0x06)
 
+    /**
+     * Parsed and validated 16-byte ZCK6 chunk header.
+     *
+     * @property frameCount Number of audio frames in the chunk (`1..MAX_FRAME_COUNT`).
+     * @property channels Channel count (`1..MAX_CHANNELS`).
+     * @property bitDepth PCM bit depth (`8`, `16`, `24`, or `32`).
+     * @property decorrMode Stereo decorrelation mode (`0` independent, `1` Left-Side, `2` Right-Side, `3` Mid-Side).
+     * @property compFlags Inner payload compression (`0x00` raw uncompressed, `0x01` `.xz` LZMA2).
+     * @property uncompressedInnerBytes Exact expected byte size of the inner payload (`1..MAX_INNER_BYTES`).
+     */
     data class ChunkHeader(
         val frameCount: Int,
         val channels: Int,
@@ -37,14 +61,29 @@ object ZckV6ChunkDecoder {
         val compFlags: Int,
         val uncompressedInnerBytes: Int,
     ) {
+        /** Bytes per PCM sample (`bitDepth / 8`, in `1..4`). */
         val sampleWidth: Int get() = bitDepth / 8
     }
 
+    /**
+     * Decoded ZCK6 chunk containing its validated [header] and planar per-channel signed PCM samples.
+     *
+     * @property header Parsed chunk header metadata.
+     * @property channels Planar sample arrays (`channels.size == header.channels`, each with at least
+     *   `header.frameCount` valid entries starting at index `0`).
+     */
     data class DecodedChunk(
         val header: ChunkHeader,
         val channels: Array<LongArray>,
     )
 
+    /**
+     * Checks whether [data] starting at [offset] begins with the 4-byte [MAGIC] (`'Z','C','K',0x06`) header.
+     *
+     * @param data Source buffer.
+     * @param offset Byte offset within [data] to test.
+     * @return `true` if at least 4 bytes remain from [offset] and match [MAGIC].
+     */
     fun isZckMagic(data: ByteArray, offset: Int = 0): Boolean =
         data.size - offset >= 4 &&
             data[offset] == MAGIC[0] &&
@@ -52,6 +91,15 @@ object ZckV6ChunkDecoder {
             data[offset + 2] == MAGIC[2] &&
             data[offset + 3] == MAGIC[3]
 
+    /**
+     * Parses and validates the 16-byte little-endian ZCK6 chunk header at `data[offset until offset + length]`.
+     *
+     * @param data Buffer containing the encoded chunk.
+     * @param offset Start offset of the chunk header in [data].
+     * @param length Available byte length from [offset].
+     * @return Validated [ChunkHeader].
+     * @throws IllegalArgumentException If the header is truncated, magic mismatches, or any field violates wire bounds.
+     */
     fun parseHeader(data: ByteArray, offset: Int = 0, length: Int = data.size - offset): ChunkHeader {
         if (length < HEADER_BYTES || offset < 0 || offset > data.size - HEADER_BYTES) {
             throw IllegalArgumentException("Truncated ZCK6 chunk header")
@@ -93,6 +141,21 @@ object ZckV6ChunkDecoder {
         )
     }
 
+    /**
+     * Decodes a complete ZCK6 chunk into planar per-channel signed PCM samples.
+     *
+     * Decompresses the inner payload (raw or exact-length `.xz`), decodes each channel block
+     * (optionally parallelizing stereo chunks with `>= 16,384` frames on devices with `>= 2`
+     * usable logical cores), verifies zero trailing bytes, and applies inverse stereo decorrelation.
+     *
+     * @param chunkBytes Buffer holding the ZCK6 header and payload.
+     * @param offset Byte offset of the chunk start in [chunkBytes].
+     * @param length Total byte length of the chunk (header + payload).
+     * @param allowParallelChannels Enables a background worker thread (`ZlafZckCh1`) for large stereo chunks.
+     * @param reuseChannels Optional caller-owned planar buffers reused when channel count and capacities suffice.
+     * @return [DecodedChunk] with validated header and decoded planar samples.
+     * @throws IllegalArgumentException If header, XZ stream, channel framing, or trailing byte checks fail.
+     */
     fun decodeChunk(
         chunkBytes: ByteArray,
         offset: Int = 0,
@@ -187,6 +250,15 @@ object ZckV6ChunkDecoder {
         return DecodedChunk(header, channelSamples)
     }
 
+    /**
+     * Decodes a ZCK6 chunk and packs its planar samples directly into interleaved little-endian PCM bytes.
+     *
+     * @param chunkBytes Buffer holding the encoded ZCK6 chunk.
+     * @param offset Start byte offset in [chunkBytes].
+     * @param length Byte length of the chunk.
+     * @return Newly allocated interleaved PCM byte array of size `frameCount * channels * sampleWidth`.
+     * @throws IllegalArgumentException If the chunk header or payload is malformed.
+     */
     fun decodeChunkToInterleavedPcm(
         chunkBytes: ByteArray,
         offset: Int = 0,
@@ -199,6 +271,14 @@ object ZckV6ChunkDecoder {
         return out
     }
 
+    /**
+     * Decompresses an `.xz` (LZMA2) inner payload enforcing a 64 MiB memory limit and exact output size.
+     *
+     * Rejects both truncated streams (fewer than [expectedBytes]) and overlong streams (extra data
+     * beyond [expectedBytes]) to guard against malformed chunks or decompression bombs.
+     *
+     * @throws IllegalArgumentException If decompression fails or output length does not match [expectedBytes].
+     */
     private fun decompressXzExact(
         data: ByteArray,
         offset: Int,
@@ -228,6 +308,13 @@ object ZckV6ChunkDecoder {
         return out
     }
 
+    /**
+     * Validates framing and locates the end byte offset of a single encoded channel block without
+     * decoding samples, enabling concurrent stereo decoding of channels 0 and 1.
+     *
+     * @return Exclusive end offset in [inner] immediately following this channel block.
+     * @throws IllegalArgumentException If the channel sub-mode or section lengths are invalid or truncated.
+     */
     private fun scanChannelBlockEnd(inner: ByteArray, startPos: Int, endPos: Int, n: Int): Int {
         if (startPos >= endPos) throw IllegalArgumentException("Truncated ZCK6 channel sub_mode")
         var pos = startPos
@@ -291,6 +378,12 @@ object ZckV6ChunkDecoder {
         }
     }
 
+    /**
+     * Reads a channel's 1-byte `sub_mode` tag (`0` Constant, `1` BytePlanes, `2` LpcLmsRice) and
+     * dispatches decoding of [n] samples into [out].
+     *
+     * @return Exclusive end byte offset in [inner] consumed by this channel block.
+     */
     private fun decodeChannelBlock(
         inner: ByteArray,
         startPos: Int,
@@ -309,6 +402,9 @@ object ZckV6ChunkDecoder {
         }
     }
 
+    /**
+     * Decodes sub-mode `0` (Constant): fills `out[0 until n]` with a single signed 64-bit LE value.
+     */
     private fun decodeConstant(inner: ByteArray, startPos: Int, endPos: Int, n: Int, out: LongArray): Int {
         if (endPos - startPos < 8) throw IllegalArgumentException("Truncated ZCK6 Constant block")
         val value = readI64Le(inner, startPos)
@@ -316,6 +412,10 @@ object ZckV6ChunkDecoder {
         return startPos + 8
     }
 
+    /**
+     * Decodes sub-mode `1` (BytePlanes): reassembles `1..5` byte-striped planar slices (LSB plane
+     * first) and sign-extends each `elemBytes`-wide sample into `out[0 until n]`.
+     */
     private fun decodeBytePlanes(inner: ByteArray, startPos: Int, endPos: Int, n: Int, out: LongArray): Int {
         var pos = startPos
         if (pos >= endPos) throw IllegalArgumentException("Truncated ZCK6 BytePlanes elem_bytes")
@@ -371,9 +471,27 @@ object ZckV6ChunkDecoder {
         return pos + needed.toInt()
     }
 
+    /** Clamps a ZCK6 adaptive LMS tap weight to `[-4096, 4096]`. */
     private fun clamp4096(v: Long): Long =
         if (v > 4096L) 4096L else if (v < -4096L) -4096L else v
 
+    /**
+     * Decodes sub-mode `2` (LpcLmsRice) into `out[0 until n]`.
+     *
+     * Wire layout after `sub_mode`:
+     * 1. Header (`lpc_order: u8`, `use_lms: u8`, `part_size: u16le`).
+     * 2. Quantized Q12 LPC coefficients (`lpc_order * i16le`) and warm-up samples (`lpc_order * i64le`).
+     * 3. Per-partition Golomb-Rice parameters `rice_k[pCount]` (`0..30`).
+     * 4. Length-prefixed nibble-packed quotients (`q_nibbles`, low nibble = even sample), unsigned
+     *    LEB128 escape quotients (`esc_bytes`, used when nibble == 15), and LSB-first Rice remainders (`rem_bytes`).
+     *
+     * Residuals are un-zigzagged from `(q << k) | rem`, added to the Q12 rounded LPC prediction
+     * (`(dot + 2048) >> 12`), and optionally combined with a dual-bank (4-tap fast step ±4 + 8-tap
+     * slow step ±2) Q10 sign-sign LMS predictor operating on LPC prediction errors.
+     *
+     * @return Exclusive end byte offset in [inner] consumed by this channel block.
+     * @throws IllegalArgumentException If any header field, Rice parameter, or bitstream section is invalid/truncated.
+     */
     private fun decodeLpcLmsRice(inner: ByteArray, startPos: Int, endPos: Int, n: Int, out: LongArray): Int {
         var pos = startPos
         if (endPos - pos < 4) throw IllegalArgumentException("Truncated ZCK6 LpcLmsRice header")
@@ -680,6 +798,10 @@ object ZckV6ChunkDecoder {
         return pos
     }
 
+    /**
+     * Applies in-place inverse stereo decorrelation to planar channels [c0] and [c1] over `0 until n`
+     * for modes `1` (Left-Side), `2` (Right-Side), and `3` (Mid-Side).
+     */
     private fun inverseDecorrelateStereo(c0: LongArray, c1: LongArray, n: Int, mode: Int) {
         when (mode) {
             1 -> { // LeftSide: (L, L - R) -> (L, R)
@@ -704,17 +826,21 @@ object ZckV6ChunkDecoder {
         }
     }
 
+    /** Reads an unsigned 16-bit little-endian integer from [data] at [pos]. */
     private fun readU16Le(data: ByteArray, pos: Int): Int =
         (data[pos].toInt() and 0xFF) or ((data[pos + 1].toInt() and 0xFF) shl 8)
 
+    /** Reads a signed 16-bit little-endian integer from [data] at [pos]. */
     private fun readI16Le(data: ByteArray, pos: Int): Short = readU16Le(data, pos).toShort()
 
+    /** Reads an unsigned 32-bit little-endian integer from [data] at [pos] as a non-negative [Long]. */
     private fun readU32Le(data: ByteArray, pos: Int): Long =
         (data[pos].toLong() and 0xFFL) or
             ((data[pos + 1].toLong() and 0xFFL) shl 8) or
             ((data[pos + 2].toLong() and 0xFFL) shl 16) or
             ((data[pos + 3].toLong() and 0xFFL) shl 24)
 
+    /** Reads a signed 64-bit little-endian integer from [data] at [pos]. */
     private fun readI64Le(data: ByteArray, pos: Int): Long {
         var v = 0L
         for (b in 0 until 8) {

@@ -22,3 +22,11 @@ All workflows under `.github/workflows/` must run on the **latest stable Node.js
 ## Windows Releases: MSI Only
 
 See [.cursor/rules/windows-release-msi-only.mdc](.cursor/rules/windows-release-msi-only.mdc): Windows GitHub releases ship `*-x64.msi` and `7ZLAF-Studio-Uninstall.ps1` only — never build, upload, or recommend WiX Burn `Setup.exe` / `build_setup.ps1` unless explicitly requested.
+
+## Muse ↔ Antigravity Handoff Routine
+
+See [docs/muse-antigravity-routine.md](docs/muse-antigravity-routine.md) and [.agents/rules/muse-handoff.md](.agents/rules/muse-handoff.md): every Antigravity chat on this repo reads AGENTS.md, docs/AI_RULES.md, the muse-handoff rule and the routine spec at job start; writes a handoff evidence file under docs/handoffs/ before finishing any job; checks all four usage limits (Gemini 5-hour & weekly + other/third-party 5-hour & weekly, with reset times) at start, milestones and before large tasks, computing `Gemini % + 0.25 × Other %` per window and treating `min(5-hour effective, weekly effective)` as the binding figure (when binding ≤ 15, stop new coding and hand off to Muse/PandaBot, recording all four raw percentages plus both window calculations and flagging any unexposed window as `unknown`); and never posts, closes, pushes or publishes on GitHub without Benjamin's explicit approval.
+
+### Standing `/swarm` Model-Pool Spreading
+
+When running `/swarm` on future jobs, spread members across **both** model pools (Gemini models and Other/third-party Claude Opus/Sonnet) instead of putting every member on a single pool (e.g. all on Gemini Helium). For example, assign the coordinator and one workstream to Gemini, and the remaining workstreams and the verifier to the Other-models pool (Claude Opus/Sonnet), adjusted to each pool's remaining quota. Account for the ~4× faster per-task drain on the Other-models pool (`effective remaining = Gemini % + 0.25 × Other %` per window) — do not overload the Other pool either; aim for a genuine quota-balanced spread. Every `/swarm` handoff under `docs/handoffs/` must list **every swarm member** and the **exact model** it ran on. (Do not restart or re-staff an already-running swarm solely to rebalance models.)

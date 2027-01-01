@@ -1,10 +1,20 @@
 package com.github.tenpandabnm.zlafplayer.decoder
 
-/** Flat string-only tag maps matching the desktop `.7ZLAF` v5 JSON header. */
+/**
+ * Parser and canonical serializer for flat string-only JSON tag objects matching the desktop
+ * `.7ZLAF` v5 metadata header (`{"key": "value", ...}`).
+ */
 object FlatTagJson {
+    /**
+     * Leniently decodes UTF-8 JSON bytes into a flat tag map, returning an empty map if [raw]
+     * is empty or malformed.
+     */
     fun parse(raw: ByteArray): Map<String, String> =
         if (raw.isEmpty()) emptyMap() else parse(raw.toString(Charsets.UTF_8))
 
+    /**
+     * Leniently parses [json] via [parseStrict], returning an empty map on syntax or type errors.
+     */
     fun parse(json: String): Map<String, String> =
         try {
             parseStrict(json)
@@ -12,9 +22,21 @@ object FlatTagJson {
             emptyMap()
         }
 
+    /**
+     * Strictly decodes UTF-8 JSON bytes into a flat string-only tag map.
+     *
+     * @throws IllegalArgumentException If the JSON object is malformed or contains non-string values.
+     */
     fun parseStrict(raw: ByteArray): Map<String, String> =
         if (raw.isEmpty()) emptyMap() else parseStrict(raw.toString(Charsets.UTF_8))
 
+    /**
+     * Strictly parses a flat JSON object whose keys and values are all JSON strings, omitting
+     * entries with blank keys or blank values.
+     *
+     * @return Parsed tag map (empty if [json] is blank or `{}`).
+     * @throws IllegalArgumentException On syntax errors, non-string values, trailing commas, or trailing bytes.
+     */
     fun parseStrict(json: String): Map<String, String> {
         if (json.isBlank()) return emptyMap()
         val result = mutableMapOf<String, String>()
@@ -60,6 +82,11 @@ object FlatTagJson {
         throw IllegalArgumentException("Unterminated v5 tag JSON object")
     }
 
+    /**
+     * Serializes [tags] into a deterministic sorted JSON object string (`{"a": "1", "b": "2"}`),
+     * trimming keys/values and dropping blank entries. Returns an empty string when no non-blank
+     * entries remain.
+     */
     fun serialize(tags: Map<String, String>): String {
         if (tags.isEmpty()) return ""
         val entries = tags.entries
@@ -81,6 +108,12 @@ object FlatTagJson {
         }
     }
 
+    /**
+     * Produces a cleaned copy of [updated] (trimmed, non-empty values) while protecting reserved
+     * V6 encoder provenance tags (`encoder_generation`, `encoder_backend`, `encoder_mode`) from
+     * user modification: any caller-supplied values are stripped, and valid V6 non-classic
+     * provenance from [existing] is carried forward verbatim.
+     */
     fun preserveV6Provenance(existing: Map<String, String>, updated: Map<String, String>): Map<String, String> {
         val clean = updated.mapValues { it.value.trim() }
             .filterValues { it.isNotEmpty() }
@@ -110,6 +143,12 @@ object FlatTagJson {
     private fun isHexDigit(c: Char): Boolean =
         c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F'
 
+    /**
+     * Parses a single RFC 8259 JSON string literal starting at [start] (after optional whitespace),
+     * handling standard escapes and `\uXXXX` code units while rejecting unescaped control chars.
+     *
+     * @return `(decodedString, nextOffset)` or `null` if malformed.
+     */
     private fun readString(json: String, start: Int): Pair<String, Int>? {
         var pos = skipWs(json, start)
         if (pos >= json.length || json[pos] != '"') return null
@@ -151,6 +190,7 @@ object FlatTagJson {
         return null
     }
 
+    /** Escapes quotes, backslashes, and control characters (`< 0x20`) for JSON string output. */
     private fun escape(text: String): String = buildString(text.length + 8) {
         text.forEach { c ->
             when (c) {

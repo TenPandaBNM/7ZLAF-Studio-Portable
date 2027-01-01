@@ -98,6 +98,15 @@ inline bool checked_mul3_size(uint64_t a, uint64_t b, uint64_t c, size_t &out) n
     return checked_mul_size(static_cast<uint64_t>(ab), c, out);
 }
 
+/* Phase 2 v8 disambiguation: BOTH the album container (v6 layout, 64-byte
+ * header) and the single-track container (v5 layout, 40-byte header) carry
+ * magic 7ZLAF\x08. The album layout stores audio_offset == 64 (u64 LE) at
+ * header offset 8; the single-track layout stores sample_width (1..4) there,
+ * so rd_u64(data+8) == 64 is impossible for a single-track v8 file. */
+bool is_v8_album_layout(const uint8_t *data, size_t len) noexcept {
+    return len >= 16 && rd_u64(data + 8) == 64ull && rd_u64(data + 16) > 64ull;
+}
+
 inline bool checked_add_size(size_t a, size_t b, size_t &out) noexcept {
     if (a > std::numeric_limits<size_t>::max() - b) {
         out = 0;
@@ -1995,11 +2004,11 @@ ZLAF_API int zlaf_probe_buffer(
         zlaf_v7_free_probe(&vp);
         return ZLAF_OK;
     }
-    if (ver == 6) {
+    if (ver == 6 || (ver == 8 && is_v8_album_layout(data, len))) {
         zlaf_album_probe_t ap{};
         int arc = zlaf_album_probe_buffer(data, len, &ap, nullptr, 0);
         if (arc != ZLAF_OK) return arc;
-        out_info->version = 6;
+        out_info->version = (ver == 8) ? 8 : 6;
         out_info->channels = ap.channels;
         out_info->sample_width = static_cast<uint16_t>(ap.bit_depth / 8);
         out_info->sample_rate = ap.sample_rate;
@@ -2008,7 +2017,8 @@ ZLAF_API int zlaf_probe_buffer(
             ? (static_cast<double>(ap.total_samples) / static_cast<double>(ap.sample_rate))
             : 0.0;
         out_info->num_blocks = ap.chunk_count;
-        copy_cstr_trunc(out_info->encoder_generation, sizeof(out_info->encoder_generation), "V6");
+        copy_cstr_trunc(out_info->encoder_generation, sizeof(out_info->encoder_generation),
+                        (ver == 8) ? "V8" : "V6");
         copy_cstr_trunc(out_info->encoder_backend, sizeof(out_info->encoder_backend), "v6_album");
         copy_cstr_trunc(out_info->encoder_mode, sizeof(out_info->encoder_mode), ap.encoder_profile);
         copy_cstr_trunc(out_info->mode_label, sizeof(out_info->mode_label),
@@ -2051,7 +2061,9 @@ ZLAF_API int zlaf_probe_buffer(
         zlaf_album_free_probe(&ap);
         return ZLAF_OK;
     }
-    if (ver < 1 || ver > 5) return ZLAF_ERR_UNSUPPORTED;
+    /* v1..v5 legacy, plus v8 (the v5-identical single-track layout with BZMR
+     * payloads). v6/v7 handled above; anything else is UNSUPPORTED. */
+    if ((ver < 1 || ver > 5) && ver != 8) return ZLAF_ERR_UNSUPPORTED;
 
     out_info->version = ver;
     out_info->channels = rd_u16(data + 6);
@@ -2068,7 +2080,7 @@ ZLAF_API int zlaf_probe_buffer(
         copy_cstr_trunc(out_info->mode_label, sizeof(out_info->mode_label), vbuf);
     }
 
-    if (ver == 5) {
+    if (ver == 5 || ver == 8) {
         if (len < 40) return ZLAF_ERR_CORRUPT;
         out_info->num_blocks = rd_u32(data + 22);
         out_info->part_size = rd_u16(data + 26);
@@ -2225,8 +2237,10 @@ ZLAF_API int zlaf_decode_to_pcm_buffer(
         }
     }
 
-    /* Best-effort optional cover-art extraction: corrupt cover art must never abort lossless PCM audio decoding. */
-    if (out_decoded->info.version == 5 && len >= 40) {
+    /* Best-effort optional cover-art extraction: corrupt cover art must never abort lossless PCM audio decoding.
+     * (Single-track v5 or single-track v8 only — v8 album containers have no tags/art section here.) */
+    if ((out_decoded->info.version == 5 ||
+         (out_decoded->info.version == 8 && !is_v8_album_layout(data, len))) && len >= 40) {
         const uint32_t tlen = rd_u32(data + 32);
         const uint32_t alen = rd_u32(data + 36);
         if (alen > 0 && 40ULL + tlen + alen <= len) {
@@ -2267,8 +2281,9 @@ ZLAF_API int zlaf_decode_to_pcm_buffer(
         return zlaf_v7_decode_buffer_to_pcm(data, len, n_threads, cancel_flag, out_decoded);
     }
 
-    if (out_decoded->info.version == 6) {
-        /* Decode full contiguous V6 stream (all tracks) */
+    if (out_decoded->info.version == 6 ||
+        (out_decoded->info.version == 8 && is_v8_album_layout(data, len))) {
+        /* Decode full contiguous V6/V8-album stream (all tracks; identical layout) */
         const uint64_t chunk_tbl_off = rd_u64(data + 16);
         const uint32_t chunk_cnt = rd_u32(data + 48);
         const uint64_t audio_off = rd_u64(data + 8);
@@ -2324,7 +2339,8 @@ ZLAF_API int zlaf_decode_to_pcm_buffer(
             }
             uint8_t *cpcm = nullptr;
             size_t cpcm_len = 0;
-            if (cbytes >= 6 && std::memcmp(cptr, "7ZLAF\x05", 6) == 0) {
+            if ((cbytes >= 6 && (std::memcmp(cptr, "7ZLAF\x05", 6) == 0 ||
+                                 std::memcmp(cptr, "7ZLAF\x08", 6) == 0))) {
                 zlaf_decoded_audio_t sub{};
                 int src = zlaf_decode_to_pcm_buffer(cptr, cbytes, n_threads, cancel_flag, &sub);
                 if (src != ZLAF_OK) {
@@ -2368,6 +2384,7 @@ ZLAF_API int zlaf_decode_to_pcm_buffer(
             case 3: rc = decode_v3_v4(3, data, len, cancel_flag, out_decoded); break;
             case 4: rc = decode_v3_v4(4, data, len, cancel_flag, out_decoded); break;
             case 5: rc = decode_v5(data, len, n_threads, cancel_flag, out_decoded); break;
+            case 8: rc = decode_v5(data, len, n_threads, cancel_flag, out_decoded); break; /* v8 = v5 layout, BZMR payloads */
             default: rc = ZLAF_ERR_UNSUPPORTED; break;
         }
     } catch (const std::bad_alloc &) {
@@ -2440,7 +2457,12 @@ ZLAF_API int zlaf_update_v5_metadata_buffer(
     *out_bytes = nullptr;
     *out_len = 0;
     try {
-    if (in_len < 40 + 24 || std::memcmp(in_bytes, "7ZLAF\x05", 6) != 0) {
+    /* v5 or single-track v8 (v8 album containers route through the album
+     * decoder before reaching here, but the layout guard keeps this honest). */
+    const bool is_v5_or_v8_single =
+        (in_len >= 6 && (std::memcmp(in_bytes, "7ZLAF\x05", 6) == 0 ||
+                         (std::memcmp(in_bytes, "7ZLAF\x08", 6) == 0 && !is_v8_album_layout(in_bytes, in_len))));
+    if (in_len < 40 + 24 || !is_v5_or_v8_single) {
         return ZLAF_ERR_UNSUPPORTED;
     }
     uint32_t old_tlen = rd_u32(in_bytes + 32);

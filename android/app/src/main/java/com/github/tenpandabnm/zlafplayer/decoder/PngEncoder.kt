@@ -4,7 +4,24 @@ import java.io.ByteArrayOutputStream
 import java.util.zip.CRC32
 import java.util.zip.Deflater
 
+/**
+ * Minimal pure-JVM 8-bit PNG encoder used by [ArtworkDecoder] to reconstruct `7ZART\x02` planar
+ * cover art into standard PNG byte streams.
+ */
 object PngEncoder {
+    /**
+     * Encodes planar 8-bit channel data into an unfiltered (PNG filter type `0`) 8-bit PNG image
+     * with zlib level-1 `IDAT` compression.
+     *
+     * @param w Image width in pixels (`> 0`).
+     * @param h Image height in pixels (`> 0`).
+     * @param channels Channel count: `1` (Grayscale), `2` (Grayscale+Alpha), `3` (RGB), or `4` (RGBA).
+     * @param planes Array of [channels] pixel planes, each containing at least `w * h` bytes in row-major order.
+     * @param subtractGreen If `true` and `channels >= 3`, applies the inverse subtract-green color
+     *   transform assuming planes are ordered `(G, R - G, B - G[, A])` modulo 256.
+     * @return Complete PNG file bytes (`signature + IHDR + IDAT + IEND`).
+     * @throws IllegalArgumentException If dimensions, channel count, or plane sizes are invalid.
+     */
     fun encode(w: Int, h: Int, channels: Int, planes: Array<ByteArray>, subtractGreen: Boolean): ByteArray {
         require(w > 0 && h > 0) { "Invalid PNG dimensions: ${w}x${h}" }
         val colorType = when (channels) {
@@ -58,6 +75,7 @@ object PngEncoder {
         return output.toByteArray()
     }
 
+    /** Drains all deflated bytes from this [Deflater] and calls [Deflater.end]. */
     private fun Deflater.compress(): ByteArray {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(32768)
@@ -69,6 +87,7 @@ object PngEncoder {
         return out.toByteArray()
     }
 
+    /** Writes a single PNG chunk: big-endian u32 length, 4-byte [type], [data], and big-endian CRC-32. */
     private fun chunk(out: ByteArrayOutputStream, type: ByteArray, data: ByteArray) {
         val len = data.size
         out.write(byteArrayOf((len ushr 24).toByte(), (len ushr 16).toByte(), (len ushr 8).toByte(), len.toByte()))

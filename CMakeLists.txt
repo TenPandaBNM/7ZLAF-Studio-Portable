@@ -6,7 +6,6 @@ option(ZLAF_BUILD_GUI "Build standalone C++23 7ZLAF-Studio desktop GUI" ON)
 option(ZLAF_BUILD_TESTS "Build native C++23 CTest verification suite" ON)
 option(ZLAF_ENABLE_SANITIZERS "Enable ASan/UBSan on non-MSVC toolchains" OFF)
 option(ZLAF_ENABLE_FUZZING "Build LibFuzzer container parser target (Clang only)" OFF)
-option(ZLAF_USE_SYSTEM_LZMA "Prefer system-installed liblzma before FetchContent" OFF)
 set(ZLAF_STUDIO_UI "auto" CACHE STRING "Desktop Studio UI frontend: auto, slint, qt, or win32")
 set_property(CACHE ZLAF_STUDIO_UI PROPERTY STRINGS auto slint qt win32)
 
@@ -20,61 +19,15 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 find_package(Threads REQUIRED)
 include(GNUInstallDirs)
 
-set(ZLAF_LZMA_TARGET "")
-# Security floor: desktop AppImage/MSI FetchContent and Flatpak /app module
-# must ship liblzma >= 5.8.5 (matches tests/cpp/test_lib7zlaf.cpp gate).
-set(ZLAF_MIN_LZMA_VERSION "5.8.5")
-if(ZLAF_USE_SYSTEM_LZMA)
-    find_package(LibLZMA QUIET)
-    if(LibLZMA_FOUND)
-        if(NOT DEFINED LibLZMA_VERSION)
-            message(WARNING
-                "System liblzma found but version unknown; falling back to FetchContent "
-                "xz ${ZLAF_MIN_LZMA_VERSION} so the security floor cannot be skipped.")
-        elseif(LibLZMA_VERSION VERSION_LESS ZLAF_MIN_LZMA_VERSION)
-            message(FATAL_ERROR
-                "System liblzma ${LibLZMA_VERSION} is older than required ${ZLAF_MIN_LZMA_VERSION}. "
-                "Upgrade the system package or configure with -DZLAF_USE_SYSTEM_LZMA=OFF "
-                "to FetchContent xz ${ZLAF_MIN_LZMA_VERSION}.")
-        else()
-            set(ZLAF_LZMA_TARGET LibLZMA::LibLZMA)
-            message(STATUS "Using system liblzma ${LibLZMA_VERSION} (>= ${ZLAF_MIN_LZMA_VERSION})")
-        endif()
-    endif()
-endif()
-
-if(NOT ZLAF_LZMA_TARGET)
-    include(FetchContent)
-    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-    set(XZ_DOC OFF CACHE BOOL "" FORCE)
-    set(XZ_NLS OFF CACHE BOOL "" FORCE)
-    set(XZ_TOOL_XZ OFF CACHE BOOL "" FORCE)
-    set(XZ_TOOL_XZDEC OFF CACHE BOOL "" FORCE)
-    set(XZ_TOOL_LZMADEC OFF CACHE BOOL "" FORCE)
-    set(XZ_TOOL_LZMAINFO OFF CACHE BOOL "" FORCE)
-    set(XZ_TOOL_SYMLINKS OFF CACHE BOOL "" FORCE)
-    set(XZ_TOOL_SYMLINKS_LZMA OFF CACHE BOOL "" FORCE)
-    set(XZ_SANDBOX "no" CACHE STRING "" FORCE)
-    set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
-
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/xz/CMakeLists.txt")
-        message(STATUS "Using pre-staged xz v5.8.5 source tree at ${CMAKE_CURRENT_SOURCE_DIR}/external/xz")
-        FetchContent_Declare(
-            xz_liblzma
-            SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/xz"
-        )
-    else()
-        FetchContent_Declare(
-            xz_liblzma
-            GIT_REPOSITORY https://github.com/tukaani-project/xz.git
-            GIT_TAG v5.8.5
-            GIT_SHALLOW TRUE
-        )
-    endif()
-    FetchContent_MakeAvailable(xz_liblzma)
-    set(ZLAF_LZMA_TARGET liblzma)
-    set(ZLAF_LZMA_INCLUDE_DIR "${xz_liblzma_SOURCE_DIR}/src/liblzma/api")
-endif()
+# Codec: libbamboozmr (PandaCo), vendored snapshot under third_party/pandaco-lzma
+# (BZMR native encode + legacy XZ decode-only). Replaces liblzma everywhere on
+# the C/C++ side: no ZLAF_USE_SYSTEM_LZMA option, no find_package(LibLZMA),
+# no FetchContent xz — nothing is fetched for the codec (Flatpak has no
+# network). Defines the static `bamboozmr` target whose PUBLIC include dir is
+# third_party/pandaco-lzma/include. NOTE: the opus FetchContent below and the
+# Slint FetchContent (cmake/SlintGui.cmake) are out of scope for Phase 2 and
+# still fetch when not pre-staged/installed.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/BamboozmrVendored.cmake")
 
 # Permissively licensed Ogg Opus decoder (xiph/opus, BSD-3-Clause)
 set(ZLAF_OPUS_TARGET "")
@@ -195,9 +148,9 @@ endif()
 add_library(7zlaf_static STATIC ${ZLAF_CORE_SOURCES})
 target_include_directories(7zlaf_static
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR} ${ZLAF_OPUS_INCLUDE_DIR}
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_OPUS_INCLUDE_DIR}
 )
-target_link_libraries(7zlaf_static PUBLIC ${ZLAF_LZMA_TARGET} Threads::Threads ${ZLAF_PLATFORM_LIBS} ${ZLAF_HWINFO_LIBS} PRIVATE ${ZLAF_OPUS_TARGET})
+target_link_libraries(7zlaf_static PUBLIC bamboozmr Threads::Threads ${ZLAF_PLATFORM_LIBS} ${ZLAF_HWINFO_LIBS} PRIVATE ${ZLAF_OPUS_TARGET})
 if(ZLAF_HAS_OPUS_DEF)
     target_compile_definitions(7zlaf_static PRIVATE ${ZLAF_HAS_OPUS_DEF})
 endif()
@@ -222,9 +175,9 @@ if(ZLAF_HAS_HWINFO_DEF)
 endif()
 target_include_directories(7zlaf_core
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR} ${ZLAF_OPUS_INCLUDE_DIR}
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_OPUS_INCLUDE_DIR}
 )
-target_link_libraries(7zlaf_core PRIVATE ${ZLAF_LZMA_TARGET} ${ZLAF_OPUS_TARGET} Threads::Threads ${ZLAF_PLATFORM_LIBS} ${ZLAF_HWINFO_LIBS})
+target_link_libraries(7zlaf_core PRIVATE bamboozmr ${ZLAF_OPUS_TARGET} Threads::Threads ${ZLAF_PLATFORM_LIBS} ${ZLAF_HWINFO_LIBS})
 set_target_properties(7zlaf_core PROPERTIES PREFIX "")
 if(UNIX AND NOT APPLE AND NOT ANDROID)
     set_target_properties(7zlaf_core PROPERTIES PREFIX "lib")
@@ -468,7 +421,7 @@ endif()
 if(ZLAF_BUILD_TESTS)
     enable_testing()
     add_executable(test_lib7zlaf tests/cpp/test_lib7zlaf.cpp)
-    target_include_directories(test_lib7zlaf PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR})
+    target_include_directories(test_lib7zlaf PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(test_lib7zlaf PRIVATE 7zlaf_static)
     if(MSVC)
         target_compile_definitions(test_lib7zlaf PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
@@ -479,7 +432,7 @@ if(ZLAF_BUILD_TESTS)
     add_test(NAME test_lib7zlaf COMMAND test_lib7zlaf)
 
     add_executable(test_album_container tests/cpp/test_album_container.cpp)
-    target_include_directories(test_album_container PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR})
+    target_include_directories(test_album_container PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(test_album_container PRIVATE 7zlaf_static)
     if(MSVC)
         target_compile_definitions(test_album_container PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
@@ -494,7 +447,7 @@ if(ZLAF_BUILD_TESTS)
     add_test(NAME test_album_container COMMAND test_album_container)
 
     add_executable(test_v7_codec tests/cpp/test_v7_codec.cpp)
-    target_include_directories(test_v7_codec PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR})
+    target_include_directories(test_v7_codec PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(test_v7_codec PRIVATE 7zlaf_static)
     if(MSVC)
         target_compile_definitions(test_v7_codec PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
@@ -542,7 +495,7 @@ endif()
 
 if(ZLAF_ENABLE_FUZZING AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     add_executable(fuzz_container_parser tests/cpp/fuzz_container_parser.cpp)
-    target_include_directories(fuzz_container_parser PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${ZLAF_LZMA_INCLUDE_DIR})
+    target_include_directories(fuzz_container_parser PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(fuzz_container_parser PRIVATE 7zlaf_static)
     target_compile_options(fuzz_container_parser PRIVATE -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -O1)
     target_link_options(fuzz_container_parser PRIVATE -fsanitize=fuzzer,address,undefined)
@@ -613,7 +566,8 @@ elseif(UNIX AND NOT APPLE AND NOT ANDROID)
         RENAME NOTICE.txt
     )
     install(FILES
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/liblzma-COPYING.0BSD.txt"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/libbamboozmr-MIT.txt"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/lzma-sdk-26.07-PUBLIC-DOMAIN.txt"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/lfreist-hwinfo-MIT.txt"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/SVGRepo-Orchid-MIT.txt"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/hwinfo/PCI-IDS-LICENSE.txt"

@@ -24,6 +24,23 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
+/**
+ * Primary decoder for 7ZLAF lossless audio containers across format versions v1 through v7.
+ *
+ * Dispatch strategy:
+ * - **v7**: Delegates to the native decoder via [NativeV7Bridge] with optional progressive
+ *   prefetching (`ZlafV7Prefetch` / `ZlafV7ProgWriter`).
+ * - **v6**: Parses album/multi-track manifests with [AlbumManifestParser] and decodes `ZCK6`
+ *   chunks via [ZckV6ChunkDecoder] (or wrapped v5 chunks), caching parsed manifests and shared
+ *   gapless boundary chunks.
+ * - **v1–v5**: Decodes single-track streams in pure Kotlin using XZ/LZMA2, byte planes or
+ *   Golomb-Rice residual unpacking, LMS/LPC/cross-channel prediction, and stereo inverse
+ *   decorrelation, with pipelined progressive early-start support for v5 streams.
+ *
+ * Also manages process-wide caches for decoded cover-art bitmaps (16 MiB LRU) and parsed v6
+ * container headers. Callers may supply a [File] `cacheDir` to stream temporary buffers and PCM
+ * output to disk so large high-resolution tracks stay within Android JVM heap caps.
+ */
 object SevenZlafDecoder {
     private const val HEAP_CAP_NUMERATOR = 9L
     private const val HEAP_CAP_DENOMINATOR = 10L
@@ -43,22 +60,43 @@ object SevenZlafDecoder {
         }
     }
 
+    /**
+     * Builds the composite cache key (`"<containerUri>\u0000<artId>"`) used to store and retrieve
+     * decoded artwork bitmaps in the process-wide cover-art LRU cache.
+     */
     fun coverArtCacheKey(containerUri: String, artId: String): String = "$containerUri\u0000$artId"
 
+    /**
+     * Returns a cached decoded cover-art [Bitmap] for `(containerUri, artId)`, or `null` on a
+     * cache miss (or when running on JVM unit tests without Android [LruCache] implementations).
+     */
     fun getCachedArtworkBitmap(containerUri: String, artId: String): Bitmap? =
         runCatching { coverArtCache.get(coverArtCacheKey(containerUri, artId)) }.getOrNull()
 
+    /**
+     * Stores [bitmap] in the 16 MiB cover-art LRU cache under `(containerUri, artId)` if its
+     * [Bitmap.getByteCount] fits within the cache capacity.
+     */
     fun putCachedArtworkBitmap(containerUri: String, artId: String, bitmap: Bitmap) {
         if (bitmap.byteCount <= COVER_ART_CACHE_MAX_BYTES) {
             runCatching { coverArtCache.put(coverArtCacheKey(containerUri, artId), bitmap) }
         }
     }
 
+    /** Evicts all cached cover-art bitmaps and clears cached v6 container/boundary-chunk state. */
     fun clearArtworkCache() {
         runCatching { coverArtCache.evictAll() }
         clearV6Caches()
     }
 
+    /**
+     * Holds the most recently decoded v6 `ZCK6` chunk that ends mid-chunk at a track boundary so
+     * the immediately following gapless track can reuse it without re-decoding.
+     *
+     * @property key Stable container URI/path key identifying the source v6 file.
+     * @property chunkIndex 0-based index of the cached chunk in the v6 chunk table.
+     * @property decoded Decoded multi-channel PCM samples for the entire chunk.
+     */
     private data class CachedV6BoundaryChunk(
         val key: String,
         val chunkIndex: Int,
@@ -74,6 +112,7 @@ object SevenZlafDecoder {
     @Volatile
     private var lastV6BoundaryChunk: CachedV6BoundaryChunk? = null
 
+    /** Clears both the parsed v6 container manifest LRU cache and the cached boundary chunk. */
     fun clearV6Caches() {
         synchronized(parsedV6CacheLock) {
             parsedV6Cache.clear()
@@ -81,19 +120,35 @@ object SevenZlafDecoder {
         lastV6BoundaryChunk = null
     }
 
+    /** Looks up a previously parsed v6 container keyed by `(containerUriKey, fileSize)`. */
     private fun getCachedParsedV6(containerUriKey: String, fileSize: Long): AlbumManifestParser.ParsedContainer? =
         synchronized(parsedV6CacheLock) { parsedV6Cache["$containerUriKey\u0000$fileSize"] }
 
+    /** Stores a parsed v6 container manifest in the thread-safe 4-entry LRU cache. */
     private fun putCachedParsedV6(containerUriKey: String, fileSize: Long, parsed: AlbumManifestParser.ParsedContainer) {
         synchronized(parsedV6CacheLock) { parsedV6Cache["$containerUriKey\u0000$fileSize"] = parsed }
     }
 
+    /** Returns 90% of the JVM max heap in bytes, or `0L` when the runtime reports no finite cap. */
     private fun jvmMaxHeapCapBytes(): Long {
         val maxHeap = Runtime.getRuntime().maxMemory()
         if (maxHeap <= 0L || maxHeap == Long.MAX_VALUE) return 0L
         return (maxHeap / HEAP_CAP_DENOMINATOR) * HEAP_CAP_NUMERATOR
     }
 
+    /**
+     * Validates audio stream geometry and checks that decoding fits within JVM heap (in-memory mode)
+     * or free disk space (streaming mode) before allocating decode buffers.
+     *
+     * @param channels Channel count (must be in `1..MAX_CHANNELS`).
+     * @param sampleWidth Bytes per sample (must be in `1..4`).
+     * @param numFrames Total frame count (must be in `0..Int.MAX_VALUE`).
+     * @param cacheDir Temporary directory for disk-backed decoding, or `null` for in-memory decoding.
+     * @return [numFrames] validated as an [Int].
+     * @throws IllegalArgumentException if [channels], [sampleWidth], or [numFrames] is out of range.
+     * @throws DecodeOutOfMemory if sample count/PCM byte length overflows [Int.MAX_VALUE] or exceeds
+     *   available heap or [cacheDir] disk headroom.
+     */
     private fun validateAndCheckHeapBudget(
         channels: Int,
         sampleWidth: Int,
@@ -135,6 +190,12 @@ object SevenZlafDecoder {
         return numFrames.toInt()
     }
 
+    /**
+     * Positionally reads exactly [length] bytes from [channel] starting at [position] into [dest]
+     * at [destOffset] without mutating the channel's shared file cursor.
+     *
+     * @throws IllegalArgumentException if EOF is reached before [length] bytes are read.
+     */
     private fun readFullyFromChannel(
         channel: FileChannel,
         position: Long,
@@ -153,6 +214,12 @@ object SevenZlafDecoder {
         }
     }
 
+    /**
+     * Positionally fills all remaining bytes of [buffer] from [channel] starting at [position]
+     * without mutating the channel's shared file cursor.
+     *
+     * @throws IllegalArgumentException if EOF is reached before [buffer] is filled.
+     */
     private fun readFullyFromChannel(
         channel: FileChannel,
         position: Long,
@@ -167,6 +234,11 @@ object SevenZlafDecoder {
         }
     }
 
+    /**
+     * Positionally writes all remaining bytes of [buffer] to [channel] starting at [position].
+     *
+     * @throws IOException if the underlying channel makes no forward progress (`write <= 0`).
+     */
     private fun writeFullyToChannel(
         channel: FileChannel,
         position: Long,
@@ -180,6 +252,10 @@ object SevenZlafDecoder {
         }
     }
 
+    /**
+     * Random-access, 32-bit indexed positional byte source abstraction backing in-memory arrays,
+     * sub-ranges, file channels, and progressive LZMA2 streams.
+     */
     private interface ByteSource : AutoCloseable {
         val size: Int
         operator fun get(pos: Int): Byte
@@ -189,6 +265,7 @@ object SevenZlafDecoder {
         override fun close() {}
     }
 
+    /** [ByteSource] backed directly by a slice of an in-memory [ByteArray]. */
     private class ArrayByteSource(
         private val data: ByteArray,
         private val baseOffset: Int = 0,
@@ -210,6 +287,7 @@ object SevenZlafDecoder {
             ByteArrayInputStream(data, baseOffset + pos, len)
     }
 
+    /** Zero-copy view exposing `[baseOffset, baseOffset + size)` of a [parent] [ByteSource]. */
     private class SubByteSource(
         private val parent: ByteSource,
         private val baseOffset: Int,
@@ -226,6 +304,10 @@ object SevenZlafDecoder {
         override fun openStream(pos: Int, len: Int): InputStream = parent.openStream(baseOffset + pos, len)
     }
 
+    /**
+     * Buffered [InputStream] over a positional `[position, endPosition)` byte range backed by
+     * [readRange], using a 64 KiB read-ahead cache for small reads and bypassing it for large reads.
+     */
     private class ChannelRangeInputStream(
         private val readRange: (pos: Int, dest: ByteArray, destOffset: Int, len: Int) -> Unit,
         private var position: Int,
@@ -280,7 +362,7 @@ object SevenZlafDecoder {
     /**
      * Streaming [ByteSource] populated progressively by a background [XZInputStream] producer
      * (either into an in-RAM [ByteArray] when within hardware heap allowance, or into a disk-backed
-     * [FileChannel] temporary file in [cacheDir] when larger), allowing Rice unpacking and early audio
+     * [FileChannel] temporary file in `cacheDir` when larger), allowing Rice unpacking and early audio
      * playback to run concurrently in lockstep with LZMA2 decompression without leaking ART `mmap`s.
      */
     private class ProgressiveXzByteSource private constructor(
@@ -310,10 +392,18 @@ object SevenZlafDecoder {
 
         private var producerThread: Thread? = null
 
+        /** Adjusts the background producer thread's Android nice delta once playback has started. */
         fun enterBackgroundPriority(niceDelta: Int) {
             targetNiceDelta = niceDelta
         }
 
+        /**
+         * Blocks until at least [requiredEnd] inflated bytes (clamped to [size]) have been produced
+         * by the background XZ thread, propagating cancellation, producer errors, or premature EOF.
+         *
+         * @throws DecodeCancelled if cancelled, closed, or interrupted while waiting.
+         * @throws IllegalArgumentException if the XZ stream finished with fewer than [requiredEnd] bytes.
+         */
         fun awaitBytes(requiredEnd: Int) {
             val target = requiredEnd.coerceAtMost(size)
             if (availableBytes >= target && producerError == null) return
@@ -385,6 +475,11 @@ object SevenZlafDecoder {
         }
 
         companion object {
+            /**
+             * Launches a daemon XZ producer thread inflating `[offset, offset + compressedLength)`
+             * of [data] into either an in-RAM array (if [expectedOutputBytes] fits within
+             * [inMemoryAllowanceBytes]) or a pre-sized temporary file in [cacheDir].
+             */
             fun start(
                 data: ByteSource,
                 offset: Int,
@@ -499,6 +594,10 @@ object SevenZlafDecoder {
         }
     }
 
+    /**
+     * Positional [FileChannel]-backed [ByteSource] that avoids `mmap` and caches the leading
+     * 4 KiB header in RAM to eliminate syscalls during header inspection.
+     */
     private class ChannelByteSource private constructor(
         private val channel: FileChannel,
         private val closeTarget: AutoCloseable?,
@@ -542,6 +641,12 @@ object SevenZlafDecoder {
         companion object {
             private const val HEADER_CACHE_BYTES = 4096
 
+            /**
+             * Opens [file] as a read-only [ChannelByteSource], optionally deleting it on [close].
+             *
+             * @throws IllegalArgumentException if [file] is not a regular file.
+             * @throws DecodeOutOfMemory if [file] exceeds [Int.MAX_VALUE] bytes or header allocation fails.
+             */
             fun open(file: File, deleteOnClose: Boolean = false): ByteSource {
                 if (!file.isFile) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
                 val len = file.length()
@@ -597,11 +702,21 @@ object SevenZlafDecoder {
         }
     }
 
+    /**
+     * Mutable sliding-window byte cache over a [ByteSource] used by Rice escape scanners and
+     * partition unpackers to amortize positional reads. Not thread-safe; allocate one per worker.
+     */
     private class ByteSourceWindow(private val source: ByteSource, initialCap: Int = 65536) {
         var buf = ByteArray(minOf(maxOf(initialCap, 1024), source.size.coerceAtLeast(1)))
         var windowStart = 0
         var windowEnd = 0
 
+        /**
+         * Ensures `[pos, pos + len)` is buffered in [buf], refilling (and growing [buf] if needed)
+         * on a window miss, and returns the offset of [pos] within [buf].
+         *
+         * @throws IllegalArgumentException if `[pos, pos + len)` exceeds [source] bounds.
+         */
         fun ensureSpan(pos: Int, len: Int): Int {
             if (len <= 0) return 0
             if (pos >= windowStart && pos + len <= windowEnd) {
@@ -620,6 +735,11 @@ object SevenZlafDecoder {
             return 0
         }
 
+        /**
+         * Returns the unsigned byte (`0..255`) at [pos], refilling the sliding window on a miss.
+         *
+         * @throws IllegalArgumentException with [truncatedMessage] if [pos] is out of bounds.
+         */
         fun byteAt(pos: Int, truncatedMessage: String = DecodeConstants.INVALID_HEADER): Int {
             if (pos < windowStart || pos >= windowEnd) {
                 if (pos < 0 || pos >= source.size) throw IllegalArgumentException(truncatedMessage)
@@ -632,6 +752,14 @@ object SevenZlafDecoder {
         }
     }
 
+    /**
+     * Thread-safe indexed storage for unpacked signed prediction residuals, storing either compact
+     * 32-bit `Int` elements (`compact == true`, for `<= 24-bit` PCM) or 64-bit `Long` elements.
+     *
+     * Backed by a heap array when within the caller's RAM allowance, or by a pre-sized little-endian
+     * temporary [FileChannel] file in `cacheDir` using per-thread scratch [ByteBuffer]s for
+     * lock-free concurrent tile writes and block reads.
+     */
     private class ResidueBuffer private constructor(
         private val longs: LongArray? = null,
         private val ints: IntArray? = null,
@@ -797,6 +925,13 @@ object SevenZlafDecoder {
             private const val IO_CHUNK_INTS = IO_CHUNK_BYTES / 4
             private const val IO_CHUNK_LONGS = IO_CHUNK_BYTES / 8
 
+            /**
+             * Allocates a [ResidueBuffer] for [count] signed residuals in RAM when [cacheDir] is
+             * `null` or total bytes fit within [inMemoryAllowanceBytes], automatically falling back
+             * to a delete-on-close temporary file in [cacheDir] on heap pressure or [OutOfMemoryError].
+             *
+             * @throws DecodeOutOfMemory if heap allocation fails without [cacheDir] or disk space is exhausted.
+             */
             fun allocate(
                 count: Int,
                 compact: Boolean,
@@ -852,6 +987,10 @@ object SevenZlafDecoder {
     private const val V7_PREBUFFER_DENOMINATOR = 100L
     private const val V7_PREFETCH_CHUNKS = 2
 
+    /**
+     * Checks whether [channel] starts with the 6-byte 7ZLAF v7 magic header using positional reads
+     * at offset 0 (leaving the channel's current position unchanged).
+     */
     fun isV7Channel(channel: FileChannel): Boolean {
         val buf = ByteBuffer.allocate(6)
         var pos = 0L
@@ -867,6 +1006,7 @@ object SevenZlafDecoder {
         }
     }
 
+    /** Returns `true` if the seekable [FileDescriptor] [fd] starts with the 7ZLAF v7 magic header. */
     fun isV7FileDescriptor(fd: FileDescriptor): Boolean =
         try {
             isV7Channel(FileInputStream(fd).channel)
@@ -874,6 +1014,23 @@ object SevenZlafDecoder {
             false
         }
 
+    /**
+     * Decodes a complete 7ZLAF container held in memory ([data]) across format versions v1–v7.
+     *
+     * For v6 and v7 containers, [data] is spooled to a temporary file before delegating to the
+     * corresponding container decoder and deleted before returning.
+     *
+     * @param data Complete 7ZLAF container bytes.
+     * @param cancelled Cooperative cancellation flag.
+     * @param cacheDir Optional directory for temporary files and disk-backed PCM output, or `null`
+     *   for in-memory PCM decoding.
+     * @param trackIndex Track index for multi-track v6/v7 containers, or `-1` for the first track.
+     * @param includeArtwork Whether to extract embedded cover artwork into [DecodedAudio.metadata].
+     * @return Decoded audio samples (in-memory or temp-file-backed) and metadata.
+     * @throws DecodeCancelled if [cancelled] is set.
+     * @throws DecodeOutOfMemory if decoding exceeds heap or disk budgets.
+     * @throws IllegalArgumentException if the header or stream data is malformed.
+     */
     fun decode(
         data: ByteArray,
         cancelled: AtomicBoolean = AtomicBoolean(false),
@@ -923,6 +1080,21 @@ object SevenZlafDecoder {
         ).copy(decoderBackend = BACKEND_KOTLIN_V5_V6)
     }
 
+    /**
+     * Decodes a 7ZLAF file on disk across format versions v1–v7, automatically selecting the
+     * native v7, Kotlin v6, or Kotlin v1–v5 decoder.
+     *
+     * @param inputFile 7ZLAF file to decode.
+     * @param cancelled Cooperative cancellation flag.
+     * @param cacheDir Directory for temporary decode/PCM files (defaults to [inputFile]'s parent),
+     *   or `null` for in-memory PCM decoding.
+     * @param progressive When `true` and [cacheDir] is non-null, returns a [DecodedAudio] backed
+     *   by a [ProgressiveDecodeHandle] as soon as the initial prebuffer is ready (v5/v6/v7).
+     * @param trackIndex Track index for multi-track v6/v7 containers, or `-1` for the first track.
+     * @param includeArtwork Whether to extract embedded artwork into metadata.
+     * @param verifyChunkCrcs Whether to verify per-chunk CRC-32 checksums on v6 containers.
+     * @return Decoded audio and metadata.
+     */
     fun decodeFile(
         inputFile: File,
         cancelled: AtomicBoolean = AtomicBoolean(false),
@@ -964,6 +1136,26 @@ object SevenZlafDecoder {
         ).copy(decoderBackend = BACKEND_KOTLIN_V5_V6)
     }
 
+    /**
+     * Decodes a 7ZLAF stream from a seekable [FileChannel] across format versions v1–v7.
+     *
+     * Takes ownership of closing [closeOnExit]: closes it upon synchronous completion or error,
+     * or transfers closing responsibility to background workers when progressive decoding starts.
+     * For v7 channels, spools the stream into a temporary `.7zlaf` file before opening the native
+     * decoder session (closing [closeOnExit] immediately after spooling).
+     *
+     * @param channel Seekable channel reading the 7ZLAF stream via positional reads.
+     * @param length Known byte length of the stream, or `<= 0` to query [FileChannel.size] for v6/v7.
+     * @param cancelled Cooperative cancellation flag.
+     * @param cacheDir Directory for temporary files and disk-backed PCM, or `null` for in-memory PCM.
+     * @param progressive Whether to allow early-start progressive decoding when [cacheDir] is non-null.
+     * @param trackIndex Track index for multi-track v6/v7 containers, or `-1` for the first track.
+     * @param closeOnExit Optional owner resource to close when reading is finished.
+     * @param containerUriKey Optional cache key for parsed v6 headers and gapless boundary-chunk reuse.
+     * @param includeArtwork Whether to extract embedded artwork into metadata.
+     * @param verifyChunkCrcs Whether to verify per-chunk CRC-32 checksums on v6 containers.
+     * @return Decoded audio and metadata.
+     */
     fun decodeChannel(
         channel: FileChannel,
         length: Long,
@@ -1026,6 +1218,22 @@ object SevenZlafDecoder {
         }
     }
 
+    /**
+     * Decodes a 7ZLAF stream from a caller-owned seekable [FileDescriptor] across versions v1–v7
+     * without closing [fd].
+     *
+     * Note that v6 descriptors always decode synchronously; v5 and v7 honor [progressive] when
+     * [cacheDir] is non-null.
+     *
+     * @param fd Seekable file descriptor (caller remains responsible for closing it).
+     * @param length Known byte length of the stream.
+     * @param cancelled Cooperative cancellation flag.
+     * @param cacheDir Directory for disk-backed temporary PCM output, or `null` for in-memory PCM.
+     * @param progressive Whether to allow progressive decoding on supported formats.
+     * @param trackIndex Track index for multi-track v6/v7 containers, or `-1` for the first track.
+     * @param includeArtwork Whether to extract embedded artwork into metadata.
+     * @return Decoded audio and metadata.
+     */
     fun decodeFileDescriptor(
         fd: FileDescriptor,
         length: Long,
@@ -1067,6 +1275,20 @@ object SevenZlafDecoder {
         ).copy(decoderBackend = BACKEND_KOTLIN_V5_V6)
     }
 
+    /**
+     * Decodes a track from a 7ZLAF v7 container file via [NativeV7Bridge].
+     *
+     * @param inputFile 7ZLAF v7 file on disk.
+     * @param trackIndex Target track index in the v7 manifest, or `-1` for the first track.
+     * @param cancelled Cooperative cancellation flag.
+     * @param cacheDir Directory for disk-backed PCM output, or `null` for in-memory PCM.
+     * @param includeArtwork Whether to extract embedded artwork bytes into metadata.
+     * @param progressive When `true` and [cacheDir] is non-null, prebuffers ~350 ms of PCM and
+     *   streams the remainder on background prefetch/writer threads.
+     * @param deleteInputWhenDone If `true`, deletes [inputFile] once decoding (including any
+     *   progressive background workers) completes or fails.
+     * @return Decoded audio tagged with [NativeV7Bridge.BACKEND_LABEL].
+     */
     fun decodeV7File(
         inputFile: File,
         trackIndex: Int = -1,
@@ -1098,6 +1320,18 @@ object SevenZlafDecoder {
         }
     }
 
+    /**
+     * Decodes a track from a seekable 7ZLAF v7 [FileDescriptor] via [NativeV7Bridge].
+     *
+     * @param fd Seekable file descriptor (duplicated/managed by [NativeV7Bridge.openFileDescriptor]).
+     * @param length Known stream length in bytes, or `0L` to auto-detect.
+     * @param trackIndex Target track index in the v7 manifest, or `-1` for the first track.
+     * @param cancelled Cooperative cancellation flag.
+     * @param cacheDir Directory for disk-backed PCM output, or `null` for in-memory PCM.
+     * @param includeArtwork Whether to extract embedded artwork bytes into metadata.
+     * @param progressive When `true` and [cacheDir] is non-null, enables progressive prebuffering.
+     * @return Decoded audio tagged with [NativeV7Bridge.BACKEND_LABEL].
+     */
     fun decodeV7FileDescriptor(
         fd: FileDescriptor,
         length: Long = 0L,
@@ -1119,6 +1353,11 @@ object SevenZlafDecoder {
         ).first
     }
 
+    /**
+     * Copies up to [length] bytes (or until EOF if `length <= 0`) from [channel] into a temporary
+     * `.7zlaf` file in [cacheDir], checking [cancelled] between 64 KiB reads and deleting the temp
+     * file if copying fails or is cancelled.
+     */
     private fun spoolChannelToTempFile(
         channel: FileChannel,
         length: Long,
@@ -1152,6 +1391,23 @@ object SevenZlafDecoder {
         }
     }
 
+    /**
+     * Drives an opened [NativeV7Bridge.Session] to decode the selected track (`trackIndex` or
+     * first track): extracts tags, album/track ReplayGain, and optional artwork from the v7 JSON
+     * manifest, seeks to `startSample`, and streams interleaved PCM via a pooled direct buffer.
+     *
+     * When [progressive] is `true` and [cacheDir] is non-null, prebuffers ~350 ms (minimum 2048
+     * frames) synchronously to a temp `.pcm` file and hands off the remaining frames plus ownership
+     * of [session], the direct buffer, and [cleanupOnFinish] to a 2-thread pipeline
+     * (`ZlafV7Prefetch` -> `ZlafV7ProgWriter`).
+     *
+     * @return Pair of `(decodedAudio, transferredOwnership)` where the second element is `true` iff
+     *   [session] and [cleanupOnFinish] are now owned by the progressive background threads.
+     * @throws DecodeCancelled if [cancelled] is signaled.
+     * @throws DecodeOutOfMemory if the track exceeds heap or disk budgets.
+     * @throws IOException if native seeking or PCM reading fails.
+     * @throws IllegalArgumentException if [trackIndex] does not exist in the v7 manifest.
+     */
     private fun decodeV7FromSession(
         session: NativeV7Bridge.Session,
         trackIndex: Int,
@@ -1437,6 +1693,17 @@ object SevenZlafDecoder {
         }
     }
 
+    /**
+     * Extracts raw embedded cover-artwork image bytes (e.g., JPEG/PNG) from a 7ZLAF v5, v6, or v7
+     * file without decoding audio.
+     *
+     * @param inputFile 7ZLAF container file on disk.
+     * @param trackIndex Track index whose artwork should be resolved in multi-track v6/v7 containers,
+     *   or `-1` to select the first track / primary album artwork.
+     * @param containerUriKey Optional stable URI key for caching parsed v6 container headers; defaults
+     *   to [inputFile]'s absolute path.
+     * @return Non-empty raw image bytes, or `null` if no artwork is embedded or extraction fails.
+     */
     fun extractEmbeddedArtworkFile(
         inputFile: File,
         trackIndex: Int = -1,
@@ -1466,6 +1733,21 @@ object SevenZlafDecoder {
         }
     }
 
+    /**
+     * Extracts raw embedded cover-artwork image bytes from a seekable [FileChannel] across 7ZLAF
+     * v5, v6, and v7 containers without decoding audio.
+     *
+     * For v5 streams, reads the tag/artwork lengths from the 40-byte header and decompresses the
+     * `7ZART` payload via [ArtworkDecoder.decompressArtwork]. For v6 containers, consults the cached
+     * or parsed [AlbumManifestParser] artwork table and decompresses `7ZART` payloads when present.
+     * For v7 containers, spools the channel to a temporary file and delegates to [extractEmbeddedArtworkFile].
+     *
+     * @param channel Seekable channel positioned over a 7ZLAF container (channel position is not modified).
+     * @param length Known byte length of the container, or `<= 0` to query [FileChannel.size].
+     * @param trackIndex Track index in multi-track v6/v7 containers, or `-1` for the first track.
+     * @param containerUriKey Optional cache key for parsed v6 headers.
+     * @return Non-empty raw image bytes, or `null` if the stream has no embedded artwork or is invalid.
+     */
     fun extractEmbeddedArtworkChannel(
         channel: FileChannel,
         length: Long,
@@ -1537,6 +1819,25 @@ object SevenZlafDecoder {
         return runCatching { ArtworkDecoder.decompressArtwork(raw) }.getOrNull()?.takeIf { it.isNotEmpty() }
     }
 
+    /**
+     * Decodes a single track from a 7ZLAF v6 container file on disk.
+     *
+     * @param inputFile Seekable v6 container file.
+     * @param trackIndex Target track index (matched by `TrackEntry.index`, falling back to 0-based
+     *   list position), or `-1` for the first track.
+     * @param cancelled Cooperative cancellation flag.
+     * @param cacheDir Directory for disk-backed temporary PCM output, or `null` for in-memory PCM.
+     * @param verifyChunkCrcs Whether to verify per-chunk CRC-32 checksums when reading ZCK6/v5 chunks.
+     * @param containerUriKey Optional cache key for parsed container headers and boundary-chunk reuse;
+     *   defaults to [inputFile]'s absolute path.
+     * @param includeArtwork Whether to read and decompress embedded artwork into [DecodedAudio.metadata].
+     * @param progressive When `true` and [cacheDir] is non-null, prebuffers the leading chunks and
+     *   decodes remaining chunks asynchronously via [ProgressiveDecodeHandle].
+     * @return Decoded track audio and metadata.
+     * @throws DecodeCancelled if [cancelled] is set.
+     * @throws DecodeOutOfMemory if the track exceeds heap or disk budgets.
+     * @throws IllegalArgumentException if the container or requested track is invalid.
+     */
     fun decodeV6TrackFile(
         inputFile: File,
         trackIndex: Int = -1,
@@ -1567,6 +1868,20 @@ object SevenZlafDecoder {
         }
     }
 
+    /**
+     * Synchronously decodes a single track from a caller-owned seekable 7ZLAF v6 [FileDescriptor]
+     * without closing [fd].
+     *
+     * @param fd Seekable file descriptor for a v6 container.
+     * @param length Container length in bytes, or `<= 0` to query the channel size.
+     * @param trackIndex Target track index, or `-1` for the first track.
+     * @param cancelled Cooperative cancellation flag.
+     * @param cacheDir Directory for disk-backed temporary PCM output, or `null` for in-memory PCM.
+     * @param verifyChunkCrcs Whether to verify per-chunk CRC-32 checksums.
+     * @param containerUriKey Optional cache key for parsed v6 headers and boundary-chunk reuse.
+     * @param includeArtwork Whether to extract embedded artwork into metadata.
+     * @return Decoded track audio and metadata.
+     */
     fun decodeV6TrackFileDescriptor(
         fd: FileDescriptor,
         length: Long = -1L,
@@ -1593,6 +1908,27 @@ object SevenZlafDecoder {
         )
     }
 
+    /**
+     * Decodes a single track from a seekable 7ZLAF v6 [FileChannel], reusing cached parsed container
+     * manifests when [containerUriKey] matches.
+     *
+     * Takes ownership of closing [closeOnExit]: closes it immediately on synchronous return or
+     * error, or transfers closing responsibility to the progressive background coordinator when
+     * [progressive] handoff occurs.
+     *
+     * @param channel Seekable channel reading the v6 container via positional reads.
+     * @param fileSize Total container size in bytes.
+     * @param trackIndex Target track index, or `-1` for the first track.
+     * @param cancelled Cooperative cancellation flag.
+     * @param cacheDir Directory for temporary `.pcm` output, or `null` for in-memory decoding.
+     * @param verifyChunkCrcs Whether to verify per-chunk CRC-32 checksums.
+     * @param containerUriKey Optional cache key for parsed v6 headers and boundary-chunk caching.
+     * @param includeArtwork Whether to extract embedded artwork bytes into metadata.
+     * @param progressive Whether to allow multi-chunk progressive handoff when [cacheDir] is non-null.
+     * @param closeOnExit Optional resource (such as the owning [RandomAccessFile]) to close once
+     *   decoding finishes.
+     * @return Decoded track audio and metadata.
+     */
     fun decodeV6TrackChannel(
         channel: FileChannel,
         fileSize: Long = channel.size(),
@@ -1633,6 +1969,22 @@ object SevenZlafDecoder {
         }
     }
 
+    /**
+     * Decodes a track from an already-parsed 7ZLAF v6 container ([parsed]).
+     *
+     * Plans the ordered chunk slices (`V6SlicePlan`) covering the track's sample span, handling
+     * both native `ZCK6` chunks ([ZckV6ChunkDecoder]) and wrapped v5 chunks, and caching any
+     * partial tail chunk in [lastV6BoundaryChunk] so consecutive gapless tracks avoid re-decoding
+     * shared boundary chunks. Multi-chunk tracks run either progressively (`ZlafV6ProgCoord` +
+     * worker threads) or in parallel synchronously via [parallelFor].
+     *
+     * @return Pair of `(decodedAudio, transferredCloseOwnership)` where the second value is `true`
+     *   iff [closeOnExit] was handed off to the progressive background coordinator.
+     * @throws IllegalArgumentException if the track is missing, chunk bounds are invalid, or a chunk
+     *   format/frame count mismatches the manifest.
+     * @throws DecodeCancelled if [cancelled] is signaled.
+     * @throws DecodeOutOfMemory if track PCM exceeds heap or disk budgets.
+     */
     private fun decodeV6TrackFromParsed(
         channel: FileChannel,
         parsed: AlbumManifestParser.ParsedContainer,
@@ -2116,6 +2468,7 @@ object SevenZlafDecoder {
         }
     }
 
+    /** Returns `true` if [data] starts with the 5-byte ASCII `"7ZART"` compressed artwork header. */
     private fun is7zartMagic(data: ByteArray): Boolean =
         data.size >= 5 &&
             data[0] == 0x37.toByte() &&
@@ -2124,6 +2477,7 @@ object SevenZlafDecoder {
             data[3] == 0x52.toByte() &&
             data[4] == 0x54.toByte()
 
+    /** Returns `true` if [data] starts with the 6-byte `"7ZLAF\x05"` magic of a v5 stream or wrapped v6 chunk. */
     private fun isV5TrackFrameMagic(data: ByteArray): Boolean =
         data.size >= 6 &&
             data[0] == 0x37.toByte() &&
@@ -2133,6 +2487,17 @@ object SevenZlafDecoder {
             data[4] == 0x46.toByte() &&
             data[5] == 0x05.toByte()
 
+    /**
+     * Parses the common 22-byte 7ZLAF v1–v5 header (`"7ZLAF"` + version byte, channels, sample width,
+     * sample rate, frame count), validates heap/disk budgets, and dispatches to [decodeV1]–[decodeV5].
+     *
+     * Closes [data] on exit when [closeSourceOnExit] is `true`, unless ownership is handed off to
+     * a v5 progressive background coordinator.
+     *
+     * @throws DecodeCancelled if [cancelled] is signaled.
+     * @throws DecodeOutOfMemory if the decoded stream exceeds heap or disk budgets.
+     * @throws IllegalArgumentException if the magic prefix, version, or header fields are invalid.
+     */
     private fun decodeSource(
         data: ByteSource,
         cancelled: AtomicBoolean,
@@ -2190,10 +2555,17 @@ object SevenZlafDecoder {
         }
     }
 
+    /** Throws [DecodeCancelled] if [cancelled] is currently `true`. */
     private fun check(cancelled: AtomicBoolean) {
         if (cancelled.get()) throw DecodeCancelled()
     }
 
+    /**
+     * Validates that `[pos, pos + length)` lies within `[0, totalSize]` without integer overflow
+     * and returns [length] as an [Int].
+     *
+     * @throws IllegalArgumentException if [pos] or [length] is negative or exceeds [totalSize].
+     */
     private fun requireSpan(totalSize: Int, pos: Int, length: Long): Int {
         if (pos < 0 || pos > totalSize || length < 0L || length > (totalSize - pos).toLong()) {
             throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
@@ -2201,26 +2573,45 @@ object SevenZlafDecoder {
         return length.toInt()
     }
 
+    /** Reads an unsigned 8-bit integer at [pos]. */
     private fun u8(data: ByteSource, pos: Int) = data[pos].toInt() and 0xff
+    /** Reads a little-endian unsigned 16-bit integer at [pos]. */
     private fun u16(data: ByteSource, pos: Int) =
         (data[pos].toInt() and 0xff) or ((data[pos + 1].toInt() and 0xff) shl 8)
+    /** Reads a little-endian unsigned 32-bit integer at [pos] as a non-negative [Long]. */
     private fun u32(data: ByteSource, pos: Int): Long =
         ((u16(data, pos).toLong()) or (u16(data, pos + 2).toLong() shl 16)) and 0xffffffffL
+    /** Reads a little-endian 64-bit integer at [pos]. */
     private fun u64(data: ByteSource, pos: Int): Long =
         u32(data, pos) or (u32(data, pos + 4) shl 32)
 
+    /** Reads an unsigned 8-bit integer from [data] at [pos]. */
     private fun u8(data: ByteArray, pos: Int) = data[pos].toInt() and 0xff
+    /** Reads a little-endian unsigned 16-bit integer from [data] at [pos]. */
     private fun u16(data: ByteArray, pos: Int) =
         (data[pos].toInt() and 0xff) or ((data[pos + 1].toInt() and 0xff) shl 8)
+    /** Reads a little-endian signed 16-bit integer from [data] at [pos], sign-extended to [Int]. */
     private fun i16(data: ByteArray, pos: Int): Int {
         val v = u16(data, pos)
         return if (v and 0x8000 != 0) v or -0x10000 else v
     }
+    /** Reads a little-endian unsigned 32-bit integer from [data] at [pos] as a non-negative [Long]. */
     private fun u32(data: ByteArray, pos: Int): Long =
         ((u16(data, pos).toLong()) or (u16(data, pos + 2).toLong() shl 16)) and 0xffffffffL
+    /** Reads a little-endian 64-bit integer from [data] at [pos]. */
     private fun u64(data: ByteArray, pos: Int): Long =
         u32(data, pos) or (u32(data, pos + 4) shl 32)
 
+    /**
+     * Inflates an XZ/LZMA2-compressed slice `[offset, offset + length)` of [data] into a [ByteArray].
+     *
+     * Enforces [XZ_MEM_LIMIT_KIB] on the LZMA2 dictionary, cooperative cancellation via [cancelled],
+     * and an upper bound of [maxOutputBytes] (and [Int.MAX_VALUE]).
+     *
+     * @throws DecodeCancelled if [cancelled] becomes `true` while inflating.
+     * @throws DecodeOutOfMemory if the inflated output exceeds [maxOutputBytes] or [Int.MAX_VALUE].
+     * @throws IllegalArgumentException if `[offset, offset + length)` is out of bounds.
+     */
     private fun xzBytes(
         data: ByteSource,
         offset: Int = 0,
@@ -2250,6 +2641,23 @@ object SevenZlafDecoder {
         return output.toByteArray()
     }
 
+    /**
+     * Inflates an XZ/LZMA2-compressed slice of [data] into a [ByteSource], keeping the output in
+     * RAM when [cacheDir] is `null` or the inflated size stays within [inMemoryAllowanceBytes], and
+     * spilling seamlessly to a delete-on-close temporary file in [cacheDir] otherwise.
+     *
+     * @param data Source containing the compressed XZ blob.
+     * @param offset Byte offset of the XZ blob within [data].
+     * @param length Compressed byte length.
+     * @param cancelled Optional cooperative cancellation flag.
+     * @param cacheDir Directory for spilled temporary files, or `null` to force in-memory inflation.
+     * @param inMemoryAllowanceBytes Maximum inflated bytes permitted in RAM before spilling to disk.
+     * @param maxOutputBytes Hard safety cap on inflated byte length.
+     * @return [ByteSource] over the inflated payload; caller must close it to delete any temp file.
+     * @throws DecodeCancelled if [cancelled] is signaled.
+     * @throws DecodeOutOfMemory if the inflated size exceeds [maxOutputBytes] or [Int.MAX_VALUE].
+     * @throws IllegalArgumentException if `[offset, offset + length)` is out of bounds.
+     */
     private fun xzToByteSource(
         data: ByteSource,
         offset: Int,
@@ -2338,6 +2746,19 @@ object SevenZlafDecoder {
         }
     }
 
+    /**
+     * Reconstructs [totalElements] signed 64-bit zigzag-encoded residuals stored across [planeCount]
+     * length-prefixed XZ/LZMA2 byte planes (LSB plane 0 to MSB plane `planeCount - 1`) in
+     * `[startOffset, endOffset)` of [data].
+     *
+     * Used by v2 streams and `emode == 0` byte-plane tracks in v4 and v5.
+     *
+     * @return Newly allocated 64-bit [ResidueBuffer] containing inverse-zigzag-decoded signed
+     *   residuals; caller must close it.
+     * @throws DecodeCancelled if [cancelled] is signaled.
+     * @throws DecodeOutOfMemory if any plane inflates past `totalElements + 4096` bytes or buffer allocation fails.
+     * @throws IllegalArgumentException if plane headers are truncated or out of range.
+     */
     private fun inflateBytePlanesIntoResidue(
         data: ByteSource,
         startOffset: Int,
@@ -2411,6 +2832,12 @@ object SevenZlafDecoder {
         }
     }
 
+    /**
+     * Opens either a 64 KiB-buffered temporary `.pcm` file in [cacheDir] or an exact-sized in-memory
+     * [ByteArrayOutputStream], passes it to [writeBlocks], and deletes any temp file on failure.
+     *
+     * @return Pair of `(pcmBytes, pcmFile)` where only one of the two is populated depending on [cacheDir].
+     */
     private fun writePcmSink(
         cacheDir: File?,
         expectedPcmBytes: Long,
@@ -2496,6 +2923,7 @@ object SevenZlafDecoder {
         firstError.get()?.let { throw it }
     }
 
+    /** Builds the common metadata map shared by v1–v5 [DecodedAudio] results. */
     private fun baseMeta(version: Int, ch: Int, sw: Int, sr: Int, frames: Int, mode: String): Map<String, Any?> =
         mapOf(
             "version" to version,
@@ -2507,6 +2935,10 @@ object SevenZlafDecoder {
             "mode_label" to mode,
         )
 
+    /**
+     * Decodes a 7ZLAF v1 stream: raw interleaved PCM stored directly inside a single XZ/LZMA2
+     * payload starting at byte offset 23.
+     */
     private fun decodeV1(data: ByteSource, cancelled: AtomicBoolean, cacheDir: File?): DecodedAudio {
         check(cancelled)
         if (data.size < 23) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
@@ -2533,6 +2965,10 @@ object SevenZlafDecoder {
         return DecodedAudio(baseMeta(1, ch, sw, sr, frames, "v1 Raw LZMA2"), ch, sw, sr, frames, pcm, pcmFile)
     }
 
+    /**
+     * Decodes a 7ZLAF v2 stream: fixed-size blocks with XZ-compressed stereo modes and LPC
+     * orders/shifts/coefficients followed by byte-plane XZ residuals and legacy stereo inverse.
+     */
     private fun decodeV2(data: ByteSource, cancelled: AtomicBoolean, cacheDir: File?): DecodedAudio {
         check(cancelled)
         if (data.size < 32) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
@@ -2636,12 +3072,27 @@ object SevenZlafDecoder {
         return DecodedAudio(baseMeta(2, ch, sw, sr, frames, "v2 LPC + ${planeCount}P LZMA2"), ch, sw, sr, frames, pcm, pcmFile)
     }
 
+    /** Decodes a 7ZLAF v3 stream via [decodeLegacyRice]. */
     private fun decodeV3(data: ByteSource, cancelled: AtomicBoolean, cacheDir: File?): DecodedAudio =
         decodeLegacyRice(data, 3, cancelled, cacheDir)
 
+    /** Decodes a 7ZLAF v4 stream via [decodeLegacyRice]. */
     private fun decodeV4(data: ByteSource, cancelled: AtomicBoolean, cacheDir: File?): DecodedAudio =
         decodeLegacyRice(data, 4, cancelled, cacheDir)
 
+    /**
+     * Decodes a 7ZLAF v3 or v4 stream containing 6 length-prefixed blobs: block/LPC/cross-channel
+     * metadata, Rice `k` deltas, warmup samples, quotients (or v4 `emode == 0` byte planes),
+     * LEB128 escapes, and raw/XZ Rice remainders.
+     *
+     * For v4 streams, additionally applies multi-mode LMS residual decoding (`lmodes` 1..3),
+     * cross-channel FIR prediction on channel 1, and v4/v5 stereo inverse decorrelation.
+     *
+     * @param version Container format version (`3` or `4`).
+     * @throws DecodeCancelled if [cancelled] is set.
+     * @throws DecodeOutOfMemory if blob inflation or buffer allocation exceeds limits.
+     * @throws IllegalArgumentException if header fields, metadata lengths, or stream blobs are corrupt.
+     */
     private fun decodeLegacyRice(data: ByteSource, version: Int, cancelled: AtomicBoolean, cacheDir: File?): DecodedAudio {
         check(cancelled)
         val minHdr = if (version == 3) 54 else 56
@@ -2898,6 +3349,20 @@ object SevenZlafDecoder {
         return DecodedAudio(baseMeta(version, ch, sw, sr, frames, "v$version Rice/LPC"), ch, sw, sr, frames, pcm, pcmFile)
     }
 
+    /**
+     * Counts Golomb-Rice escape sentinel values in [qMain] across sample indices `[sampleStart, sampleEnd)`.
+     *
+     * Used during tiled parallel Rice unpacking to locate each tile's starting offset in the
+     * LEB128-encoded escape stream (`qEsc`). Escape sentinels depend on [emode]: `15` for 4-bit
+     * nibbles (`emode == 1`), `3` for 2-bit crumbs (`emode == 3`), and `255` for 8-bit bytes (otherwise).
+     *
+     * @param qMain Packed quotient byte stream.
+     * @param emode Quotient packing mode (`1` = 4-bit nibbles, `3` = 2-bit crumbs, else 8-bit bytes).
+     * @param sampleStart Inclusive start sample index.
+     * @param sampleEnd Exclusive end sample index.
+     * @return Number of escape sentinels in the requested range, or `0` if empty.
+     * @throws IllegalArgumentException if [qMain] is truncated within the scanned range.
+     */
     private fun countEscapesInRange(
         qMain: ByteSource,
         emode: Int,
@@ -2983,6 +3448,31 @@ object SevenZlafDecoder {
         return count
     }
 
+    /**
+     * Unpacks Golomb-Rice + zigzag encoded prediction residuals in parallel tiles into a [ResidueBuffer].
+     *
+     * Partitions are grouped into tiles according to [HardwareSnapshot.riceUnpackPlan]. For each tile,
+     * quotient and bit-packed remainder byte offsets are computed analytically from [blens], [orders],
+     * [psz], and [allK], escape counts are tallied in parallel via [countEscapesInRange], and LEB128 escape
+     * boundaries are scanned sequentially before workers decode all tiles concurrently.
+     *
+     * @param qMain Packed quotient stream (2-bit, 4-bit, or 8-bit depending on [emode]).
+     * @param qEsc Unsigned LEB128 overflow quotients for each escape sentinel in [qMain].
+     * @param rem Bit-packed (or byte/word-aligned for `k == 8` / `16`) Rice remainder stream.
+     * @param emode Quotient packing mode (`1` = 4-bit, `3` = 2-bit, else 8-bit).
+     * @param allK Decoded Rice parameter `k` (`0..32`) per partition.
+     * @param blens Frame length of each audio block.
+     * @param orders LPC warmup order per `(block, channel)` entry (`orders[b * ch + c]`).
+     * @param ch Channel count.
+     * @param psz Maximum number of residual samples per Rice partition (must be positive).
+     * @param channelMajor `true` for v5 channel-major partition order; `false` for v3/v4 block-major order.
+     * @param compact When `true`, stores unpacked residuals as 32-bit `Int`s (`sampleWidth <= 3`); otherwise 64-bit `Long`s.
+     * @param cacheDir Optional directory for spilling the [ResidueBuffer] to a temporary file when exceeding heap allowance.
+     * @param hw Hardware capability snapshot governing worker and tile counts.
+     * @return Newly allocated [ResidueBuffer] holding signed residuals; caller must close it.
+     * @throws IllegalArgumentException if partition metadata, Rice `k` values, or stream lengths are corrupt/truncated.
+     * @throws ArithmeticException if a compact residual overflows 32-bit signed range.
+     */
     private fun unpackResidues(
         qMain: ByteSource,
         qEsc: ByteSource,
@@ -3263,10 +3753,15 @@ object SevenZlafDecoder {
         }
     }
 
+    /** Reads a little-endian signed 32-bit integer from [data] starting at [pos]. */
     private fun i32(data: ByteArray, pos: Int): Int =
         (data[pos].toInt() and 0xff) or ((data[pos + 1].toInt() and 0xff) shl 8) or
             ((data[pos + 2].toInt() and 0xff) shl 16) or ((data[pos + 3].toInt() and 0xff) shl 24)
 
+    /**
+     * Reusable per-worker scratch workspace for fused v5 block reconstruction (LMS, LPC, cross-channel
+     * prediction, stereo inverse, and interleaved PCM packing) to avoid per-block heap allocations.
+     */
     private class FusedV5Workspace(
         ch: Int,
         maxBlk: Int,
@@ -3284,6 +3779,12 @@ object SevenZlafDecoder {
         val batchPcm = if (batchPcmBytes > 0) ByteArray(batchPcmBytes) else ByteArray(0)
     }
 
+    /**
+     * Mutable sliding-window and cursor state preserved across incremental [streamUnpackPartitions]
+     * invocations during pipelined v5 progressive decoding.
+     *
+     * @property compact Whether residuals are buffered as 32-bit `Int`s (`true`) or 64-bit `Long`s (`false`).
+     */
     private class StreamRiceState(
         qMain: ByteSource,
         qEsc: ByteSource,
@@ -3302,6 +3803,22 @@ object SevenZlafDecoder {
         var zi = 0
     }
 
+    /**
+     * Sequentially unpacks Golomb-Rice partitions `[pStart, pEnd)` into [residues] using incremental
+     * cursors in [state], allowing unpacking to run concurrently behind [ProgressiveXzByteSource]
+     * inflation of `qMain` and `rem`.
+     *
+     * @param partLengths Residual sample count of each partition.
+     * @param allK Rice parameter `k` (`0..32`) per partition.
+     * @param pStart Inclusive starting partition index.
+     * @param pEnd Exclusive ending partition index.
+     * @param emode Quotient packing mode (`1` = 4-bit, `3` = 2-bit, else 8-bit).
+     * @param state Cursor and window state updated in place on return.
+     * @param residues Destination buffer receiving unpacked signed residuals.
+     * @param cancelled Cooperative cancellation flag checked periodically.
+     * @throws DecodeCancelled if [cancelled] is set.
+     * @throws IllegalArgumentException if LEB128 escape data is truncated or overflows 64 bits.
+     */
     private fun streamUnpackPartitions(
         partLengths: IntArray,
         allK: IntArray,
@@ -3437,6 +3954,33 @@ object SevenZlafDecoder {
         state.zi = flushResStart
     }
 
+    /**
+     * Decodes a 7ZLAF v5 single-track stream (`>= 64`-byte header with flat JSON tags, optional
+     * `7ZART` artwork, and 6 XZ/raw blobs using channel-major Golomb-Rice or byte-plane residuals,
+     * 0–7 single/dual-stage LMS modes, cross-channel FIR prediction, fused LPC, and stereo inverse).
+     *
+     * Supports three execution modes:
+     * 1. **Pipelined progressive mode** ([progressive] `&& cacheDir != null && emode != 0` with
+     *    multiple batches): overlaps `qMain`/`rem` LZMA2 inflation with Rice unpacking, decodes the
+     *    initial prebuffer batches synchronously for early playback, and hands off remaining batches
+     *    to background workers (`ZlafProgCoord` + `ZlafV5Bg-*`).
+     * 2. **Synchronous in-memory mode** (`cacheDir == null`): reconstructs all blocks into a heap `ByteArray`.
+     * 3. **Synchronous disk-backed mode** (`cacheDir != null`): writes batched PCM to a temporary `.pcm` file.
+     *
+     * @param data Seekable source positioned at the start of the v5 stream.
+     * @param cancelled Cooperative cancellation flag.
+     * @param cacheDir Directory for temporary decode/PCM files, or `null` for in-memory decoding.
+     * @param progressive Whether to enable early-start progressive handoff when eligible.
+     * @param closeInputInBackground When `true` and progressive handoff succeeds, background workers
+     *   take ownership of closing [data] once Rice unpacking completes.
+     * @param includeArtwork Whether to decompress and attach embedded artwork bytes in metadata.
+     * @param includeTags Whether to parse and attach embedded UTF-8 JSON tags in metadata.
+     * @return Pair of `(decodedAudio, ownsInputSource)` where the second element is `true` iff
+     *   ownership of closing [data] was transferred to the progressive background coordinator.
+     * @throws DecodeCancelled if [cancelled] is set during decoding.
+     * @throws DecodeOutOfMemory if blob inflation, residue allocation, or temporary disk space fails.
+     * @throws IllegalArgumentException if header fields, block metadata, or blob spans are invalid.
+     */
     private fun decodeV5(
         data: ByteSource,
         cancelled: AtomicBoolean,
@@ -4245,11 +4789,30 @@ object SevenZlafDecoder {
         }
     }
 
+    /** Parses a v5 UTF-8 flat JSON tag payload into a string-keyed metadata map. */
     private fun parseTags(raw: ByteArray): Map<String, Any?> =
         FlatTagJson.parse(raw).mapValues { it.value as Any? }
 }
 
+/**
+ * Lightweight header prober for 7ZLAF audio streams that inspects basic stream geometry without
+ * decompressing payload blobs.
+ */
 object SevenZlafProbe {
+    /**
+     * Parses the leading 22-byte header of a 7ZLAF v1–v5 or v7 stream and returns its audio properties.
+     *
+     * Note that 7ZLAF v6 album containers use a separate binary container header parsed by
+     * [AlbumManifestParser] and are rejected here. Frame counts exceeding [Int.MAX_VALUE] are
+     * clamped to [Int.MAX_VALUE].
+     *
+     * @param data Byte array containing at least the first 22 bytes of the 7ZLAF stream.
+     * @param name Optional source display name (currently unused, retained for call-site clarity).
+     * @return [ProbeInfo] with format version, channel count, sample width in bytes, sample rate in Hz,
+     *   frame count, and computed duration in seconds (`0.0` if sample rate is non-positive).
+     * @throws IllegalArgumentException if [data] is shorter than 22 bytes, lacks the `"7ZLAF"` magic
+     *   prefix, or specifies an unsupported version byte.
+     */
     fun peekAudioInfo(data: ByteArray, name: String = ""): ProbeInfo {
         if (data.size < 22) throw IllegalArgumentException(DecodeConstants.INVALID_HEADER)
         val magic = data.copyOfRange(0, 6)
@@ -4267,10 +4830,13 @@ object SevenZlafProbe {
         return ProbeInfo(version, ch, sw, sr, frames, if (sr > 0) frames.toDouble() / sr else 0.0)
     }
 
+    /** Reads a little-endian unsigned 16-bit integer at [pos]. */
     private fun u16(data: ByteArray, pos: Int) =
         (data[pos].toInt() and 0xff) or ((data[pos + 1].toInt() and 0xff) shl 8)
+    /** Reads a little-endian unsigned 32-bit integer at [pos]. */
     private fun u32(data: ByteArray, pos: Int) =
         (u16(data, pos).toLong() or (u16(data, pos + 2).toLong() shl 16)) and 0xffffffffL
+    /** Reads a little-endian 64-bit integer at [pos]. */
     private fun u64(data: ByteArray, pos: Int): Long =
         u32(data, pos) or (u32(data, pos + 4) shl 32)
 }

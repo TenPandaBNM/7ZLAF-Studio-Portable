@@ -5,6 +5,7 @@
 #include "zlaf/zlaf_v7.h"
 
 #include <cstdint>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -55,10 +56,32 @@ private:
 /** Canonical path key (forward slashes, weakly_canonical/lexically_normal, lowercase on Windows). */
 std::string canonical_container_key(std::string_view utf8_path);
 
-/** True when `utf8_path` points to a chunked 7ZLAF container (`7ZLAF\x06` or `7ZLAF\x07`). */
+/** True when `utf8_path` points to a chunked 7ZLAF container (`7ZLAF\x06`,
+ *  `7ZLAF\x07`, or the v8 ALBUM layout). Phase 2: the `\x08` magic alone is
+ *  NOT sufficient — a v8 single-track frame carries the same magic with a
+ *  v5-identical 40-byte header, while the album layout (v6-identical 64-byte
+ *  header) stores audio_offset == 64 (u64 LE) at offset 8 and
+ *  chunk_table_offset > 64 at offset 16 (mirrors is_v8_album_layout in
+ *  src/zlaf_decoder.cpp). Without this disambiguation a v8 single frame is
+ *  classified chunked, its 40-byte header fails the album probe, and the
+ *  track is silently dropped from the queue — the b2 GUI self-test caught
+ *  exactly that (sibling/queue shift by one track). */
 inline bool is_chunked_container_file(const char *utf8_path) noexcept {
-    return utf8_path != nullptr && utf8_path[0] != '\0' &&
-           (zlaf_album_is_v6_file(utf8_path) != 0 || zlaf_v7_is_file(utf8_path) != 0);
+    if (utf8_path == nullptr || utf8_path[0] == '\0') return false;
+    if (zlaf_v7_is_file(utf8_path) != 0) return true;
+    if (zlaf_album_is_v6_file(utf8_path) == 0) return false;
+    /* v6 or v8 magic: for v8 require the album layout before classing chunked. */
+    std::ifstream ifs(u8_to_path(utf8_path), std::ios::binary);
+    if (!ifs) return true; /* v6 verdict already made; unreadable -> keep it */
+    uint8_t head[24]{};
+    ifs.read(reinterpret_cast<char *>(head), sizeof(head));
+    if (ifs.gcount() == static_cast<std::streamsize>(sizeof(head)) && head[5] == 0x08) {
+        uint64_t off8 = 0, off16 = 0;
+        for (int i = 7; i >= 0; --i) off8 = (off8 << 8) | head[8 + i];
+        for (int i = 7; i >= 0; --i) off16 = (off16 << 8) | head[16 + i];
+        return (off8 == 64ull && off16 > 64ull); /* album layout => chunked */
+    }
+    return true; /* v6 */
 }
 
 /** Shared options for packing a folder/list of WAV tracks into a 7ZLAF v6 or opt-in v7 Album container. */

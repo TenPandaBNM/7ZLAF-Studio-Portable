@@ -5,18 +5,49 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import java.io.ByteArrayOutputStream
 
+/**
+ * Dual-budget compacted album artwork produced by [ArtworkCompactor.compact].
+ *
+ * @property displayBytes Encoded image bytes bounded for in-app UI rendering
+ * (`<=` [ArtworkCompactor.MAX_DISPLAY_ART_BYTES]), or `null` if unavailable or uncompactable.
+ * @property mediaSessionBytes Encoded JPEG bytes bounded for MediaSession / Android Auto Binder
+ * metadata (`<=` [ArtworkCompactor.MAX_MEDIA_SESSION_ART_BYTES]), or `null` if unavailable or
+ * uncompactable.
+ */
 data class CompactedArtwork(
     val displayBytes: ByteArray?,
     val mediaSessionBytes: ByteArray?,
 )
 
+/**
+ * Downscales and re-encodes embedded cover artwork into bounded byte payloads for both in-app
+ * display and IPC-constrained MediaSession / Android Auto metadata, safely recycling intermediate
+ * [Bitmap] instances and failing open to size-checked raw bytes on decode errors.
+ */
 object ArtworkCompactor {
+    /** Maximum width or height in pixels for in-app display artwork. */
     const val MAX_DISPLAY_ART_DIM_PX = 640
+
+    /** Maximum byte size for in-app display artwork (`384 KiB`). */
     const val MAX_DISPLAY_ART_BYTES = 384 * 1024
+
+    /** Maximum width or height in pixels for MediaSession / Android Auto artwork. */
     const val MAX_MEDIA_SESSION_ART_DIM_PX = 320
+
+    /** Maximum byte size for MediaSession / Android Auto artwork (`96 KiB`) to protect Binder IPC. */
     const val MAX_MEDIA_SESSION_ART_BYTES = 96 * 1024
     private const val OPAQUE_BG_COLOR = 0xFF12161F.toInt()
 
+    /**
+     * Computes the largest power-of-two `inSampleSize` that keeps decoded dimensions at or above
+     * `2 * maxDimPx` where possible, limiting peak decode memory without over-subsampling before
+     * bilinear scaling.
+     *
+     * @param srcW Source image width in pixels.
+     * @param srcH Source image height in pixels.
+     * @param maxDimPx Target maximum edge length in pixels.
+     * @return Power-of-two sample factor (`>= 1`), or `1` if any input dimension is non-positive.
+     */
     fun selectInSampleSize(srcW: Int, srcH: Int, maxDimPx: Int): Int {
         if (srcW <= 0 || srcH <= 0 || maxDimPx <= 0) return 1
         var sample = 1
@@ -26,6 +57,15 @@ object ArtworkCompactor {
         return sample
     }
 
+    /**
+     * Computes aspect-ratio-preserving target dimensions bounded by [maxDimPx] on the longest edge.
+     * Does not upscale images already within [maxDimPx].
+     *
+     * @param srcW Source width in pixels.
+     * @param srcH Source height in pixels.
+     * @param maxDimPx Maximum allowed width or height in pixels.
+     * @return Pair of `(width, height)` in pixels, each at least `1`.
+     */
     fun computeScaledDimensions(srcW: Int, srcH: Int, maxDimPx: Int): Pair<Int, Int> {
         if (srcW <= 0 || srcH <= 0 || maxDimPx <= 0) return 1 to 1
         val maxSide = maxOf(srcW, srcH)
@@ -36,6 +76,16 @@ object ArtworkCompactor {
         return dstW to dstH
     }
 
+    /**
+     * Compacts raw encoded cover artwork into display-sized and MediaSession-sized byte arrays.
+     *
+     * If [raw] already fits within both [MAX_DISPLAY_ART_DIM_PX] and [MAX_DISPLAY_ART_BYTES], it
+     * is reused directly for [CompactedArtwork.displayBytes] without recompression. On any decode
+     * or OOM failure, returns [raw] for whichever budget(s) it already satisfies, or `null`.
+     *
+     * @param raw Raw encoded image bytes (JPEG, PNG, WebP, etc.), or `null`.
+     * @return [CompactedArtwork] with nullable payloads respecting each size cap.
+     */
     fun compact(raw: ByteArray?): CompactedArtwork {
         if (raw == null || raw.isEmpty()) return CompactedArtwork(null, null)
         return try {
@@ -92,6 +142,10 @@ object ArtworkCompactor {
         return Bitmap.createScaledBitmap(source, dstW, dstH, true)
     }
 
+    /**
+     * Composites a transparent bitmap onto [OPAQUE_BG_COLOR] in `RGB_565` so JPEG compression does
+     * not turn transparent regions black. Returns [source] unchanged if it has no alpha channel.
+     */
     private fun flattenIfAlpha(source: Bitmap): Bitmap {
         if (!source.hasAlpha()) return source
         val flat = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.RGB_565)
@@ -107,6 +161,11 @@ object ArtworkCompactor {
         return out.toByteArray()
     }
 
+    /**
+     * Encodes [bitmap] within [MAX_DISPLAY_ART_BYTES], preferring lossless PNG when alpha is
+     * present and fits the budget, then falling back to progressively lower JPEG quality levels
+     * and a `480px` downscale.
+     */
     private fun encodeDisplayBytes(bitmap: Bitmap): ByteArray? {
         if (bitmap.hasAlpha()) {
             val pngOut = ByteArrayOutputStream(64 * 1024)
@@ -133,6 +192,10 @@ object ArtworkCompactor {
         }
     }
 
+    /**
+     * Scales [source] to [MAX_MEDIA_SESSION_ART_DIM_PX] and encodes an opaque JPEG within
+     * [MAX_MEDIA_SESSION_ART_BYTES] using descending quality steps and a `256px` fallback.
+     */
     private fun encodeMediaSessionBytes(source: Bitmap): ByteArray? {
         val sessionBitmap = scaleDown(source, MAX_MEDIA_SESSION_ART_DIM_PX)
         try {

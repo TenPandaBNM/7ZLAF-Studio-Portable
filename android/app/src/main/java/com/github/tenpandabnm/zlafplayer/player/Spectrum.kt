@@ -10,6 +10,12 @@ import kotlin.math.sin
 /**
  * Immutable timing snapshot published by [AudioEngine] so the visualiser can smoothly
  * interpolate the hardware playback head at 60–120 FPS between AudioTrack chunk writes.
+ *
+ * @property writtenFrames Cumulative frames written to the active `AudioTrack` at anchor time.
+ * @property playbackHeadFrames Observed hardware playback head position in frames (`<= writtenFrames`).
+ * @property anchorRealtimeNs Monotonic timestamp in nanoseconds matching [SpectrumTap.realtimeNanosProvider].
+ * @property sampleRate Active stream sample rate in Hz used to extrapolate elapsed frames.
+ * @property playing Whether audio playback was actively advancing when the anchor was captured.
  */
 data class AudibleClockAnchor(
     val writtenFrames: Long,
@@ -20,9 +26,15 @@ data class AudibleClockAnchor(
 )
 
 /**
- * Single-producer / single-consumer ring of post-EQ mono samples. The audio thread writes into a
- * pre-allocated buffer (no allocations, no locks); the analyser copies out the window aligned to
- * the interpolated audible cursor (or [audibleLagFrames] fallback) with zero per-frame allocations.
+ * Single-producer / single-consumer lock-free ring buffer of post-EQ mono samples.
+ *
+ * The audio worker thread writes into the pre-allocated power-of-two ring (zero allocations, zero
+ * locks) and publishes [written] with volatile release semantics; the UI/visualiser thread copies
+ * out windows aligned to the interpolated audible cursor (or [audibleLagFrames] fallback) with
+ * zero per-frame allocations.
+ *
+ * @param capacityPow2 Ring buffer length in mono frames; must be a positive power of two.
+ * @throws IllegalArgumentException If [capacityPow2] is not a positive power of two.
  */
 class SpectrumTap(capacityPow2: Int = 1 shl 17) {
     private val mask = capacityPow2 - 1
@@ -31,13 +43,15 @@ class SpectrumTap(capacityPow2: Int = 1 shl 17) {
     @Volatile
     private var written = 0L
 
+    /** Fallback frame lag (`writtenFrames - playbackHeadFrames`) used when [clockAnchor] is `null`. */
     @Volatile
     var audibleLagFrames: Long = 0L
 
+    /** Latest immutable hardware-clock anchor published by [AudioEngine], or `null` before playback. */
     @Volatile
     var clockAnchor: AudibleClockAnchor? = null
 
-    /** Clock source matching [AudibleClockAnchor.anchorRealtimeNs] (overridable for JVM tests). */
+    /** Clock source matching [AudibleClockAnchor.anchorRealtimeNs] (overridable for deterministic JVM tests). */
     @Volatile
     var realtimeNanosProvider: () -> Long = System::nanoTime
 
@@ -51,7 +65,17 @@ class SpectrumTap(capacityPow2: Int = 1 shl 17) {
         require(capacityPow2 > 0 && capacityPow2 and mask == 0) { "capacity must be a power of two" }
     }
 
-    /** Atomically publishes a new playback-head timing anchor for 60–120 FPS cursor interpolation. */
+    /**
+     * Atomically publishes a new playback-head timing anchor for 60–120 FPS cursor interpolation.
+     *
+     * Resets the monotonic interpolation watermark if [writtenFrames] regressed (new track/seek).
+     *
+     * @param writtenFrames Total frames written to the active `AudioTrack` so far.
+     * @param playbackHeadFrames Hardware `AudioTrack.playbackHeadPosition` in frames.
+     * @param anchorRealtimeNs Monotonic capture timestamp in nanoseconds.
+     * @param sampleRate Active stream sample rate in Hz.
+     * @param playing Whether the `AudioTrack` is currently playing (enables forward extrapolation).
+     */
     fun publishAnchor(
         writtenFrames: Long,
         playbackHeadFrames: Long,
@@ -75,7 +99,16 @@ class SpectrumTap(capacityPow2: Int = 1 shl 17) {
         )
     }
 
-    /** Down-mixes [count] interleaved float samples to mono and appends them. */
+    /**
+     * Down-mixes [count] interleaved normalized float samples to mono (averaging across
+     * [channels]), sanitizes non-finite values to `0f`, and appends them to the ring buffer.
+     *
+     * Must only be called from the single producer (audio worker) thread.
+     *
+     * @param samples Interleaved float PCM buffer.
+     * @param count Number of float samples (frames * channels) to consume.
+     * @param channels Interleaved channel count (clamped to `>= 1`).
+     */
     fun push(samples: FloatArray, count: Int, channels: Int) {
         val ch = channels.coerceAtLeast(1)
         var w = written
@@ -116,8 +149,18 @@ class SpectrumTap(capacityPow2: Int = 1 shl 17) {
     }
 
     /**
-     * Single-pass down-mix & append directly from raw little-endian PCM bytes on the bypassed
+     * Single-pass down-mix and append directly from raw little-endian PCM bytes on the bypassed
      * audio fast path (eliminates the redundant two-pass `readSample` + floatScratch copy).
+     *
+     * Supports unsigned 8-bit (`sampleWidth == 1`, offset-128) and signed 16/24/32-bit
+     * little-endian PCM, with unrolled fast paths for mono/stereo 8-bit and 16-bit formats.
+     * Must only be called from the single producer thread.
+     *
+     * @param pcm Source byte buffer containing interleaved little-endian PCM.
+     * @param offset Starting byte offset into [pcm].
+     * @param byteCount Number of valid PCM bytes starting at [offset].
+     * @param sampleWidth Bytes per sample per channel (`1`, `2`, `3`, or `4`).
+     * @param channels Interleaved channel count (clamped to `>= 1`).
      */
     fun pushPcmBytes(pcm: ByteArray, offset: Int, byteCount: Int, sampleWidth: Int, channels: Int) {
         val ch = channels.coerceAtLeast(1)
@@ -208,6 +251,7 @@ class SpectrumTap(capacityPow2: Int = 1 shl 17) {
         written = w
     }
 
+    /** Resets write/clock counters and clears the active [clockAnchor] without reallocating the ring. */
     fun clear() {
         written = 0L
         audibleLagFrames = 0L
@@ -216,6 +260,7 @@ class SpectrumTap(capacityPow2: Int = 1 shl 17) {
         lastAnchorWritten = -1L
     }
 
+    /** Copies [count] frames from the circular ring starting at [startFrame] into [dst] at [dstOffset], handling wrap-around in at most two `System.arraycopy` calls. */
     private fun copyRingSlice(startFrame: Long, count: Int, dst: FloatArray, dstOffset: Int) {
         if (count <= 0) return
         val srcIdx = (startFrame and mask.toLong()).toInt()
@@ -227,7 +272,12 @@ class SpectrumTap(capacityPow2: Int = 1 shl 17) {
         }
     }
 
-    /** Copies the latest [dst].size samples; returns false when fewer have been written. */
+    /**
+     * Copies the most recent `dst.size` mono frames from the ring into [dst].
+     *
+     * @param dst Destination sample buffer.
+     * @return `true` if at least `dst.size` frames were available and copied, `false` otherwise.
+     */
     fun copyLatest(dst: FloatArray): Boolean {
         val end = written
         if (end < dst.size) return false
@@ -236,11 +286,13 @@ class SpectrumTap(capacityPow2: Int = 1 shl 17) {
     }
 
     /**
-     * Copies a window of [dst].size samples aligned to the interpolated audible playback cursor
-     * (centred `[audibleNow - size/2, audibleNow + size/2)` when a [clockAnchor] is present, or
-     * trailing `written - audibleLagFrames` in legacy fallback mode). Zero per-frame allocations.
+     * Copies a window of `dst.size` samples aligned to the interpolated audible playback cursor
+     * (centered `[audibleNow - size/2, audibleNow + size/2)` when a [clockAnchor] is present, or
+     * trailing `[audibleEnd - size, audibleEnd)` via [audibleLagFrames] in legacy fallback mode),
+     * zero-padding leading samples near the start of a stream. Zero per-frame allocations.
      *
-     * Returns the resolved audible cursor (`<= 0L` if no audio has been written yet).
+     * @param dst Destination sample window filled in place.
+     * @return Resolved audible cursor frame (`<= 0L` if no audio has been written yet).
      */
     fun copyAtAudibleCursor(dst: FloatArray): Long {
         val w = written
@@ -296,6 +348,17 @@ class SpectrumTap(capacityPow2: Int = 1 shl 17) {
         return audibleEnd
     }
 
+    /**
+     * Extrapolates the current hardware playback head from [anchor] using [realtimeNanosProvider],
+     * splitting seconds and remainder nanoseconds to prevent 64-bit overflow at high sample rates.
+     *
+     * Clamps the estimate to `[anchor.playbackHeadFrames, anchor.writtenFrames]` and preserves
+     * monotonicity against [lastInterpolatedHead] while playing so visualiser bars never jitter
+     * backwards between AudioTrack head updates.
+     *
+     * @param anchor Latest published playback clock anchor.
+     * @return Interpolated playback head position in frames.
+     */
     internal fun resolveInterpolatedHead(anchor: AudibleClockAnchor): Long {
         val rawHead = if (anchor.playing && anchor.sampleRate > 0) {
             val elapsedNs = (realtimeNanosProvider() - anchor.anchorRealtimeNs).coerceAtLeast(0L)
@@ -329,7 +392,14 @@ class SpectrumTap(capacityPow2: Int = 1 shl 17) {
     }
 }
 
-/** Hann-windowed radix-2 FFT collapsed into [BANDS] log-spaced, dBFS-scaled, smoothed bars. */
+/**
+ * Hann-windowed radix-2 FFT analyser that collapses mono audio from [tap] into [BANDS]
+ * logarithmically spaced (`40 Hz`–`16 kHz`), dBFS-scaled, exponentially smoothed bar levels.
+ *
+ * Pre-allocates all FFT and band buffers once so [update] runs allocation-free at 60–120 FPS.
+ *
+ * @param tap Lock-free mono sample ring feeding time-domain windows.
+ */
 class SpectrumAnalyzer(private val tap: SpectrumTap) {
     private val samples = FloatArray(FFT_SIZE)
     private val re = FloatArray(FFT_SIZE)
@@ -342,6 +412,11 @@ class SpectrumAnalyzer(private val tap: SpectrumTap) {
     private var cachedSampleRate = -1
     private var lastAnalyzedCursor = -1L
 
+    /**
+     * Recomputes inclusive FFT bin ranges `[bandLo[b], bandHi[b]]` for [BANDS] log-spaced bands
+     * whenever [sampleRate] changes, marking bands whose lower edge meets or exceeds Nyquist as
+     * invalid (`0f` output).
+     */
     private fun ensureBandBins(sampleRate: Int) {
         if (sampleRate == cachedSampleRate) return
         cachedSampleRate = sampleRate
@@ -362,8 +437,18 @@ class SpectrumAnalyzer(private val tap: SpectrumTap) {
     }
 
     /**
-     * Fills [out] (size [BANDS]) with 0..1 bar heights. [dtSeconds] drives the attack/release
-     * ballistics so motion is frame-rate independent. When not [playing] the bars decay to floor.
+     * Advances the spectrum analyser by [dtSeconds] and writes [BANDS] smoothed bar heights in
+     * `[0f, 1f]` into [out].
+     *
+     * Skips redundant FFT work when the audible cursor has not moved since the previous call, and
+     * applies frame-rate-independent exponential attack/release smoothing (`1 - exp(-dt / tau)`).
+     * When not [playing], targets drop to `0f` so bars decay smoothly to floor. Synchronized to
+     * guard internal scratch buffers if invoked across UI/render threads.
+     *
+     * @param sampleRate Active stream sample rate in Hz.
+     * @param dtSeconds Elapsed frame delta in seconds (clamped to `[0.001f, 0.25f]`).
+     * @param playing Whether playback is actively running.
+     * @param out Destination array of at least [BANDS] floats populated in place.
      */
     @Synchronized
     fun update(sampleRate: Int, dtSeconds: Float, playing: Boolean, out: FloatArray) {
@@ -396,12 +481,18 @@ class SpectrumAnalyzer(private val tap: SpectrumTap) {
         }
     }
 
+    /** Zeroes all smoothed and target bar levels and invalidates the last analyzed cursor. */
     fun reset() {
         smoothed.fill(0f)
         targetLevels.fill(0f)
         lastAnalyzedCursor = -1L
     }
 
+    /**
+     * Applies a fused bit-reversal permutation and Hann window to [samples], runs the in-place
+     * radix-2 [fft], and maps each band's peak bin power to a normalized `[0f, 1f]` target level
+     * over `[FLOOR_DB, 0 dBFS]` using `10 * log10(peakPower * SCALE_SQ)` (avoiding `sqrt`).
+     */
     private fun analyze() {
         // Fused bit-reversal + Hann windowing in one pass (no post-load swap loop).
         val s = samples
@@ -435,6 +526,14 @@ class SpectrumAnalyzer(private val tap: SpectrumTap) {
         }
     }
 
+    /**
+     * In-place iterative Cooley-Tukey decimation-in-time radix-2 FFT over bit-reversed `re`/`im`
+     * arrays of length [FFT_SIZE].
+     *
+     * Stage 1 (`size = 2`) is multiplication-free, Stage 2 (`size = 4`) specializes the `(1, 0)`
+     * and `(0, -1)` twiddles, and Stages 3..`log2(FFT_SIZE)` consume contiguous per-stage
+     * precomputed cosine/sine tables (`STAGE_COS`, `STAGE_SIN`).
+     */
     private fun fft() {
         val r = re
         val imag = im
@@ -496,8 +595,13 @@ class SpectrumAnalyzer(private val tap: SpectrumTap) {
     }
 
     companion object {
+        /** Number of logarithmically spaced visualiser bands (`40 Hz` to `16 kHz`). */
         const val BANDS = 15
+
+        /** Radix-2 FFT window size in mono samples (`2048`). */
         const val FFT_SIZE = 2048
+
+        /** Noise-floor cutoff in dBFS mapped to bar height `0f` (`-64 dBFS`). */
         const val FLOOR_DB = -64f
         private const val INV_NEG_FLOOR_DB = 1f / -FLOOR_DB
         // Amplitude normalisation: a full-scale sine reads 0 dBFS (Hann coherent gain is 0.5).
@@ -505,7 +609,11 @@ class SpectrumAnalyzer(private val tap: SpectrumTap) {
         private const val SCALE_SQ = SCALE * SCALE
         private const val MIN_HZ = 40.0
         private const val MAX_HZ = 16000.0
+
+        /** Exponential rise time constant in seconds for upward bar ballistics (`22 ms`). */
         const val ATTACK_SECONDS = 0.022f
+
+        /** Exponential decay time constant in seconds for downward bar ballistics (`75 ms`). */
         const val RELEASE_SECONDS = 0.075f
 
         private val WINDOW = FloatArray(FFT_SIZE) {

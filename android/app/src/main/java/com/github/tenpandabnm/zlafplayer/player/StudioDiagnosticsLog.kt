@@ -17,11 +17,24 @@ object StudioDiagnosticsLog {
     private val entries = ArrayDeque<String>(MAX_ENTRIES)
     private val seq = AtomicInteger(0)
 
+    /** When `true`, messages logged with `verboseOnly = true` are retained in the ring buffer. */
     @Volatile
     var verbose: Boolean = false
 
+    /**
+     * Returns a monotonically increasing sequence number incremented on every [log] append and
+     * [clear] call so UI observers can detect buffer mutations without string diffing.
+     */
     fun revision(): Int = seq.get()
 
+    /**
+     * Appends a timestamped log line to the bounded in-memory ring buffer (thread-safe).
+     * Evicts the oldest entry once capacity (`120` entries) is reached.
+     *
+     * @param tag Short subsystem label rendered in brackets (e.g., `"AudioEngine"`).
+     * @param message Human-readable diagnostic message.
+     * @param verboseOnly If `true`, the entry is dropped unless [verbose] is enabled.
+     */
     fun log(tag: String, message: String, verboseOnly: Boolean = false) {
         if (verboseOnly && !verbose) return
         val stamp = runCatching { LocalTime.now().format(TIME_FMT) }.getOrDefault("--:--:--.---")
@@ -33,6 +46,7 @@ object StudioDiagnosticsLog {
         }
     }
 
+    /** Clears all buffered diagnostic entries and advances [revision] (thread-safe). */
     fun clear() {
         synchronized(entries) {
             entries.clear()
@@ -40,10 +54,24 @@ object StudioDiagnosticsLog {
         }
     }
 
+    /**
+     * Returns a point-in-time newline-joined snapshot of all buffered diagnostic lines in
+     * chronological order (thread-safe).
+     */
     fun snapshotText(): String = synchronized(entries) {
         entries.joinToString("\n")
     }
 
+    /**
+     * Formats a multi-line device, CPU topology, memory, and audio-pipeline summary using
+     * [HardwareCapabilities.snapshot].
+     *
+     * @param dspBypass Whether the bit-exact DSP bypass mode is currently enabled.
+     * @param verifyV6Crc Whether v6 container CRC verification is enabled during decoding.
+     * @param uiScalePercent Current UI density/scale setting as a percentage.
+     * @param oledBlack Whether pure-black OLED theme mode is active.
+     * @return Formatted plain-text hardware and pipeline inventory report.
+     */
     fun buildHardwareInventoryReport(
         dspBypass: Boolean,
         verifyV6Crc: Boolean,

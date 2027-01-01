@@ -33,10 +33,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-/** Decoder backend tier for standard (non-`.7ZLAF`) audio formats. */
+/**
+ * Decoder backend tier for standard (non-`.7ZLAF`) audio formats, ordered by [StandardDecoderRouter].
+ */
 enum class StandardDecoderTier {
+    /** OS-provided in-process software `MediaCodec` (`c2.android.inproc.*`, Android 17 QPR2+). */
     INPROC_MEDIACODEC,
+    /** Bundled native Symphonia 0.5.5 JNI decoder (API 26+). */
     SYMPHONIA_JNI,
+    /** Default Android platform `MediaCodec` decoder fallback. */
     PLATFORM_MEDIACODEC,
 }
 
@@ -47,6 +52,7 @@ enum class StandardDecoderTier {
  * 3. Platform `MediaCodec` fallback (Opus on API 26–36, xHE-AAC, unsupported profiles)
  */
 object StandardDecoderRouter {
+    /** Display label recorded for [DecodedAudio.decoderBackend] when decoding via Symphonia JNI. */
     const val BACKEND_SYMPHONIA = "Symphonia 0.5.5 (JNI)"
 
     private val SYMPHONIA_SUPPORTED_MIMES = setOf(
@@ -69,11 +75,32 @@ object StandardDecoderRouter {
         "audio/x-aiff",
     )
 
+    /**
+     * Returns `true` if [mime] matches an audio MIME type supported by the bundled Symphonia decoder.
+     *
+     * Matching trims surrounding whitespace and folds ASCII case using [Locale.ROOT].
+     *
+     * @param mime Candidate audio MIME type, or `null`/blank when unknown.
+     * @return `true` if Symphonia can attempt decoding this MIME type.
+     */
     fun isSymphoniaCandidateMime(mime: String?): Boolean {
         if (mime.isNullOrBlank()) return false
         return mime.trim().lowercase(Locale.ROOT) in SYMPHONIA_SUPPORTED_MIMES
     }
 
+    /**
+     * Computes the ordered fallback chain of [StandardDecoderTier] backends to attempt for a stream.
+     *
+     * When [mime] is `null` or blank, [StandardDecoderTier.SYMPHONIA_JNI] remains eligible whenever
+     * [symphoniaLoaded] is `true` so container probing can proceed. [StandardDecoderTier.PLATFORM_MEDIACODEC]
+     * is always included as the terminal fallback.
+     *
+     * @param mime Sniffed or declared audio MIME type, or `null` if unknown.
+     * @param inprocName Resolved in-process software `MediaCodec` component name, or `null` if unavailable.
+     * @param symphoniaLoaded Whether the native Symphonia JNI library loaded successfully.
+     * @param pref User or diagnostic decoder selection preference.
+     * @return Non-empty list of tiers ordered from highest to lowest priority.
+     */
     fun decideOrder(
         mime: String?,
         inprocName: String?,
@@ -101,22 +128,47 @@ object StandardDecoderRouter {
         }
     }
 
+    /**
+     * Formats a resolved `MediaCodec` component name into a displayable backend label.
+     *
+     * @param codecName Platform codec name from `MediaCodec.getName()`, or `null`/blank.
+     * @return `"MediaCodec (<codecName>)"`, or `"MediaCodec (default)"` when [codecName] is null or blank.
+     */
     fun formatMediaCodecBackend(codecName: String?): String =
         if (codecName.isNullOrBlank()) "MediaCodec (default)" else "MediaCodec ($codecName)"
 }
 
+/**
+ * Decodes standard (non-`.7ZLAF`) audio files and SAF `content://` URIs into interleaved signed
+ * little-endian PCM temporary files in [Context.getCacheDir].
+ *
+ * Decoding routes through:
+ * - [UncompressedAudioReader] for bit-exact WAV/AIFF/CAF reads (unless [StandardDecoderPreference.PREFER_SYMPHONIA] is active).
+ * - Zero-copy seekable file descriptors for `content://` URIs, falling back to a cached stream copy for
+ *   non-seekable pipes or uncompressed containers.
+ * - The 3-tier [StandardDecoderRouter] chain (`INPROC_MEDIACODEC`, `SYMPHONIA_JNI`, `PLATFORM_MEDIACODEC`),
+ *   supporting progressive playback startup, high-precision (16/24/32-bit) PCM output, stereo fold-down
+ *   for `>2ch` streams, DRM rejection, and FLAC/retriever metadata extraction.
+ *
+ * @param context Android context used for `ContentResolver`, cache temp files, and [PlayerPreferences].
+ */
 class StandardAudioDecoder(private val context: Context) {
     private val playerPrefs by lazy { runCatching { PlayerPreferences(context) }.getOrNull() }
 
+    /** Reads the user's [StandardDecoderPreference], defaulting to [StandardDecoderPreference.AUTO]. */
     private fun currentPreference(): StandardDecoderPreference =
         playerPrefs?.standardDecoderPreference ?: StandardDecoderPreference.AUTO
 
+    /** Persists the active decoder backend label for diagnostics if [backend] is non-blank. */
     private fun recordActiveBackend(backend: String) {
         if (backend.isNotBlank()) {
             runCatching { playerPrefs?.lastActiveDecoderBackend = backend }
         }
     }
 
+    /**
+     * Checks whether [fd] supports random seeking via `lseek(SEEK_CUR, 0)` without moving its offset.
+     */
     private fun isSeekableFd(fd: FileDescriptor): Boolean =
         try {
             Os.lseek(fd, 0L, OsConstants.SEEK_CUR) >= 0L
@@ -126,6 +178,16 @@ class StandardAudioDecoder(private val context: Context) {
             false
         }
 
+    /**
+     * Infers an audio MIME hint from leading container magic bytes, falling back to the file extension.
+     *
+     * Recognizes `fLaC`, `RIFF`/`WAVE`, `FORM`/`AIFF`|`AIFC`, `OggS` (distinguishing `OpusHead` vs `vorbis`),
+     * `ID3`/MPEG frame sync (`0xFFE0`), and ISO BMFF `ftyp` boxes before checking [fallbackName].
+     *
+     * @param header Leading bytes read from the stream (up to 64 bytes recommended), or `null`.
+     * @param fallbackName Optional filename or URI path segment used for extension fallback.
+     * @return Sniffed audio MIME type string, or `null` if unrecognized.
+     */
     private fun sniffMimeHintFromHeader(header: ByteArray?, fallbackName: String? = null): String? {
         if (header != null && header.size >= 4) {
             val h4 = String(header, 0, 4, Charsets.ISO_8859_1)
@@ -172,6 +234,12 @@ class StandardAudioDecoder(private val context: Context) {
         private const val PREBUFFER_DENOMINATOR = 100L
         private const val INV_SQRT2 = 0.70710677f
 
+        /**
+         * Deletes leftover temporary input, PCM, archive, and artwork cache files (`zlaf-*`)
+         * in [context]'s cache directory from previous or interrupted playback sessions.
+         *
+         * @param context Context providing [Context.getCacheDir].
+         */
         fun clearStaleCache(context: Context) {
             val files = context.cacheDir.listFiles()
             if (files == null) {
@@ -198,6 +266,16 @@ class StandardAudioDecoder(private val context: Context) {
         }
     }
 
+    /**
+     * Decodes the entire audio stream at [uri] into a temporary PCM file with embedded artwork included.
+     *
+     * Equivalent to calling [decodeProgressive] with `progressive = false` and `includeArtwork = true`.
+     *
+     * @param uri `file://` or `content://` URI of the audio document.
+     * @return Fully decoded [DecodedAudio] backed by a temporary `.pcm` file in cache.
+     * @throws IOException If the source cannot be read, is DRM-protected, or no backend can decode it.
+     * @throws CancellationException If the calling coroutine is cancelled.
+     */
     suspend fun decode(uri: Uri): DecodedAudio =
         decodeProgressive(
             uri = uri,
@@ -207,13 +285,23 @@ class StandardAudioDecoder(private val context: Context) {
         )
 
     /**
-     * Decodes [uri] using zero-copy `openFileDescriptor` + `MediaExtractor.setDataSource(fd, 0, len)`
-     * whenever the provider exposes a seekable descriptor (falling back to a temp stream copy only
-     * for non-seekable pipes or uncompressed containers needing random file access).
+     * Decodes [uri] using zero-copy `openFileDescriptor` across Tiers 1/2/3 whenever a `content://`
+     * provider exposes a seekable descriptor for a compressed stream, falling back to a temporary
+     * stream copy in cache for non-seekable pipes or uncompressed containers needing random file access.
      *
-     * When [progressive] is true and the stream exposes a duration, returns once ~0.35 s of PCM
-     * is flushed to the backing file while a background worker drains `MediaCodec` with greedy
-     * `0 µs` inner output loops.
+     * When [progressive] is `true` and the stream exposes a total frame/duration estimate, returns
+     * once ~0.35 s (minimum 2048 frames) of PCM is flushed to the backing file while a background
+     * daemon thread finishes decoding (`MediaCodec` with greedy `0 µs` inner output loops, or
+     * Symphonia JNI) and owns closing the source descriptor/temp input.
+     *
+     * @param uri `file://` or `content://` URI of the audio document.
+     * @param cancelled Shared cancellation flag polled during decoding and background streaming.
+     * @param progressive Whether to return early with a [ProgressiveDecodeHandle] once prebuffered.
+     * @param includeArtwork Whether to extract embedded cover art bytes into `metadata["art_bytes"]`.
+     * @return [DecodedAudio] backed by a temporary `.pcm` file; callers own deleting `pcmFile` once done.
+     * @throws IOException If the document cannot be opened, is DRM-protected, or decoding fails.
+     * @throws DecodeCancelled If [cancelled] is set during foreground decoding.
+     * @throws CancellationException If the calling coroutine is cancelled.
      */
     suspend fun decodeProgressive(
         uri: Uri,
@@ -357,7 +445,16 @@ class StandardAudioDecoder(private val context: Context) {
         }
     }
 
-    /** Extracts embedded artwork off the critical playback-start path. */
+    /**
+     * Extracts embedded cover artwork bytes from [uri] off the critical playback-start path.
+     *
+     * Prefers direct FLAC `PICTURE` metadata block parsing before falling back to
+     * [MediaMetadataRetriever.getEmbeddedPicture].
+     *
+     * @param uri `file://` or `content://` URI to inspect.
+     * @param cancelled Cancellation flag checked before opening the source.
+     * @return Raw encoded image bytes (e.g., JPEG/PNG), or `null` if absent, unreadable, or cancelled.
+     */
     fun extractArtwork(uri: Uri, cancelled: AtomicBoolean = AtomicBoolean(false)): ByteArray? {
         if (cancelled.get()) return null
         if (uri.scheme == "file") {
@@ -392,6 +489,23 @@ class StandardAudioDecoder(private val context: Context) {
         return null
     }
 
+    /**
+     * Decodes a local [input] file into a newly created temporary `.pcm` file in cache.
+     *
+     * Rejects DRM-protected ISO BMFF files upfront, routes uncompressed WAV/AIFF/CAF containers through
+     * [UncompressedAudioReader] (or Symphonia first when [StandardDecoderPreference.PREFER_SYMPHONIA]
+     * is selected), and delegates all other formats to [decodeWithRouter]. When [deleteInputWhenDone]
+     * is `true`, deletion of [input] is handed off to the progressive background worker if one starts.
+     *
+     * @param input Readable local audio file to decode.
+     * @param cancelled Shared cancellation flag checked across foreground and progressive worker loops.
+     * @param progressive Whether to permit progressive handoff after prebuffering.
+     * @param includeArtwork Whether to populate `metadata["art_bytes"]`.
+     * @param checkCancelled Callback enforcing coroutine and [cancelled] checks.
+     * @param deleteInputWhenDone If `true`, deletes [input] once decoding (or background streaming) finishes.
+     * @return [DecodedAudio] pointing to the generated temporary PCM file.
+     * @throws IOException If the file is DRM-protected or decoding fails across all candidate backends.
+     */
     private suspend fun decodeFile(
         input: File,
         cancelled: AtomicBoolean,
@@ -528,6 +642,13 @@ class StandardAudioDecoder(private val context: Context) {
         }
     }
 
+    /**
+     * Supplements tags and optional embedded artwork on [base] using [MediaMetadataRetriever] for [input],
+     * preserving any non-blank tags already parsed from container headers.
+     *
+     * Sets `has_embedded_artwork` to `true` when artwork was found or when [includeArtwork] is `false`
+     * (signalling to callers that artwork probing was deferred rather than confirmed absent).
+     */
     private fun enrichMetadataWithRetriever(
         input: File,
         base: DecodedAudio,
@@ -551,6 +672,18 @@ class StandardAudioDecoder(private val context: Context) {
         return base.copy(metadata = meta)
     }
 
+    /**
+     * Populates missing standard metadata tags (`title`, `artist`, `album`, `year`, `genre`) into
+     * [tagsOut] via [MediaMetadataRetriever] and optionally extracts embedded artwork bytes.
+     *
+     * Existing keys in [tagsOut] are never overwritten. All retriever errors are swallowed and the
+     * retriever is safely closed/released across API levels.
+     *
+     * @param configure Lambda that binds the data source on the fresh [MediaMetadataRetriever].
+     * @param tagsOut Destination map updated in-place for missing tag keys.
+     * @param needArtwork Whether to query [MediaMetadataRetriever.getEmbeddedPicture].
+     * @return Non-empty embedded artwork bytes if [needArtwork] is `true` and present, else `null`.
+     */
     private fun extractRetrieverMetadata(
         configure: (MediaMetadataRetriever) -> Unit,
         tagsOut: MutableMap<String, String>,
@@ -593,6 +726,29 @@ class StandardAudioDecoder(private val context: Context) {
         }
     }
 
+    /**
+     * Attempts each [StandardDecoderTier] returned by [StandardDecoderRouter.decideOrder] in priority
+     * order until one succeeds.
+     *
+     * [DecodeCancelled] propagates immediately without fallback; all other tier errors are logged and
+     * fall through to the next tier. [closeSourceInBackground] is only closed on failure by the final
+     * tier (`ownCloseOnError`) so earlier fallback attempts retain a valid source descriptor.
+     *
+     * @param mimeHint Sniffed audio MIME hint used for in-process codec probing and tier eligibility.
+     * @param symphoniaOpener Factory that opens a native [SymphoniaJniBridge.Session], or returns `null`.
+     * @param setDataSource Callback configuring [MediaExtractor] for MediaCodec tiers.
+     * @param closeSourceInBackground Resource closed when a progressive background worker finishes (or on final failure).
+     * @param retrieverSource Callback configuring [MediaMetadataRetriever] for tags/artwork.
+     * @param output Destination temporary `.pcm` file written by whichever tier succeeds.
+     * @param flacProbe Pre-parsed FLAC header metadata when the input is FLAC, else `null`.
+     * @param cancelled Shared cancellation flag.
+     * @param progressive Whether progressive background decoding is allowed.
+     * @param includeArtwork Whether embedded artwork should be loaded into metadata.
+     * @param checkCancelled Cancellation check callback.
+     * @return [DecodedAudio] produced by the first succeeding tier.
+     * @throws IOException If every candidate tier fails.
+     * @throws DecodeCancelled If decoding is cancelled.
+     */
     private fun decodeWithRouter(
         mimeHint: String?,
         symphoniaOpener: () -> SymphoniaJniBridge.Session?,
@@ -685,6 +841,29 @@ class StandardAudioDecoder(private val context: Context) {
         throw (lastError as? IOException) ?: IOException("No decoder available for $mimeHint", lastError)
     }
 
+    /**
+     * Decodes a stream using an opened [SymphoniaJniBridge.Session] into signed little-endian PCM in [output].
+     *
+     * Selects a 2-, 3-, or 4-byte target sample width from the stream's bit depth and encoding type,
+     * folds `>2ch` streams down to stereo via [writeCodecBufferAsTargetPcm], and — when [progressive]
+     * is `true` with a known frame count — hands off remaining decoding once ~0.35 s (at least 2048 frames)
+     * is flushed to daemon thread `"ZlafSymphoniaProgDec"` (`THREAD_PRIORITY_DEFAULT + 4`), publishing
+     * progress every 4096+ frames.
+     *
+     * @param sessionOpener Factory returning a new Symphonia session, or `null` if unsupported.
+     * @param closeSourceInBackground Resource owned and closed by the background worker once handed off,
+     *   or closed in `finally` on failure when [ownCloseOnError] is `true`.
+     * @param retrieverSource Callback configuring [MediaMetadataRetriever] when tags/artwork are needed.
+     * @param output Destination temporary `.pcm` file.
+     * @param flacProbe Optional pre-parsed FLAC metadata supplying authoritative bit depth, frame count, and tags.
+     * @param cancelled Shared cancellation flag polled in foreground and background decode loops.
+     * @param progressive Whether to hand off decoding to a background thread after prebuffering.
+     * @param includeArtwork Whether to populate `metadata["art_bytes"]`.
+     * @param checkCancelled Foreground cancellation guard.
+     * @param ownCloseOnError Whether to close [closeSourceInBackground] if this attempt exits without handoff.
+     * @return [DecodedAudio] on success, or `null` if [sessionOpener] returned `null`.
+     * @throws IOException On invalid stream metadata, native decode error, or empty/truncated PCM output.
+     */
     private fun decodeWithSymphoniaSession(
         sessionOpener: () -> SymphoniaJniBridge.Session?,
         closeSourceInBackground: AutoCloseable?,
@@ -913,6 +1092,32 @@ class StandardAudioDecoder(private val context: Context) {
         }
     }
 
+    /**
+     * Demuxes the first `audio/` track via [MediaExtractor] and decodes it via [MediaCodec] into
+     * signed little-endian PCM in [output].
+     *
+     * Rejects DRM-protected streams (`psshInfo`), negotiates high-precision (`>16-bit`) PCM output
+     * with automatic fallback to `ENCODING_PCM_16BIT` if codec configuration fails, drains output
+     * buffers greedily (`0 µs` inner timeout) while adapting to `INFO_OUTPUT_FORMAT_CHANGED`, and —
+     * when [progressive] is `true` with an estimated frame count — hands off remaining work to daemon
+     * thread `"ZlafStdProgDec"` once ~0.35 s (at least 2048 frames) is buffered.
+     *
+     * @param setDataSource Callback attaching the input source to [MediaExtractor].
+     * @param closeSourceInBackground Resource closed by the background worker after handoff, or on exit
+     *   when [ownCloseOnError] is `true`.
+     * @param retrieverSource Callback configuring [MediaMetadataRetriever] for tag/artwork extraction.
+     * @param output Destination temporary `.pcm` file.
+     * @param flacProbe Optional FLAC header probe supplying fallback format info, exact frame count, and tags.
+     * @param cancelled Shared cancellation flag.
+     * @param progressive Whether to return early with a [ProgressiveDecodeHandle] once prebuffered.
+     * @param includeArtwork Whether to include embedded artwork bytes in `metadata["art_bytes"]`.
+     * @param checkCancelled Foreground cancellation guard.
+     * @param forcedCodecName Explicit `MediaCodec` name (e.g. `c2.android.inproc.*`) for Tier 1, or `null`
+     *   for platform default codec resolution by MIME type.
+     * @param ownCloseOnError Whether to close [closeSourceInBackground] when returning or throwing without handoff.
+     * @return [DecodedAudio] backed by [output] (either complete or actively streaming).
+     * @throws IOException If the container is unreadable, DRM-protected, lacks an audio track, or fails decoding.
+     */
     private fun decodeWithMediaCodec(
         setDataSource: (MediaExtractor) -> Unit,
         closeSourceInBackground: AutoCloseable?,
@@ -1259,33 +1464,53 @@ class StandardAudioDecoder(private val context: Context) {
         }
     }
 
+    /**
+     * Per-session reusable scratch arrays for [writeCodecBufferAsTargetPcm] and [writeFloatsWithFoldDown],
+     * growing geometrically to avoid per-buffer heap allocations in the hot decode loop.
+     */
     private class CodecScratchBuffers {
         var raw = ByteArray(65536)
         var shorts = ShortArray(32768)
         var floats = FloatArray(16384)
         var conv = ByteArray(98304)
 
+        /** Ensures [raw] has at least [minSize] bytes, reallocating with >=2x growth if needed. */
         fun ensureRaw(minSize: Int): ByteArray {
             if (raw.size < minSize) raw = ByteArray(maxOf(minSize, raw.size * 2))
             return raw
         }
 
+        /** Ensures [shorts] has at least [minSize] elements, reallocating with >=2x growth if needed. */
         fun ensureShorts(minSize: Int): ShortArray {
             if (shorts.size < minSize) shorts = ShortArray(maxOf(minSize, shorts.size * 2))
             return shorts
         }
 
+        /** Ensures [floats] has at least [minSize] elements, reallocating with >=2x growth if needed. */
         fun ensureFloats(minSize: Int): FloatArray {
             if (floats.size < minSize) floats = FloatArray(maxOf(minSize, floats.size * 2))
             return floats
         }
 
+        /** Ensures [conv] has at least [minSize] bytes, reallocating with >=2x growth if needed. */
         fun ensureConv(minSize: Int): ByteArray {
             if (conv.size < minSize) conv = ByteArray(maxOf(minSize, conv.size * 2))
             return conv
         }
     }
 
+    /**
+     * Folds a single interleaved multichannel float frame (`channels > 2`) into stereo `[L, R]` in [outLr].
+     *
+     * Applies layout-specific attenuation (`0.5858f` for 3/4ch, `0.4142f` for 5ch/5.1+) with `-3 dB`
+     * ([INV_SQRT2]) center/surround mixing, skips LFE channel index 3 for 5.1+, alternates any extra
+     * channels (`>= 6`) into L/R at `0.5f`, replaces non-finite values with `0f`, and clamps to `[-1f, 1f]`.
+     *
+     * @param src Interleaved normalized float sample buffer.
+     * @param base Starting element index of the frame in [src].
+     * @param channels Source channel count for the frame.
+     * @param outLr 2-element output array receiving `[left, right]` in `[-1f, 1f]`.
+     */
     private fun foldDownFrameToStereo(src: FloatArray, base: Int, channels: Int, outLr: FloatArray) {
         var l = src[base]
         var r = if (channels > 1) src[base + 1] else l
@@ -1326,8 +1551,21 @@ class StandardAudioDecoder(private val context: Context) {
     }
 
     /**
-     * Converts a `MediaCodec` PCM output buffer to target little-endian PCM using bulk buffer
-     * reads and folds down `>2ch` layouts to stereo. Returns the number of output frames written.
+     * Converts a decoded PCM output buffer (`MediaCodec` or Symphonia JNI) into signed little-endian
+     * PCM of width [dstSampleWidth] bytes per sample, folding `>2ch` layouts down to stereo.
+     *
+     * Supports `PCM_16BIT`, `PCM_FLOAT`, packed 24-bit (`21`), 32-bit (`22`), and unsigned `PCM_8BIT`
+     * inputs, using a direct pass-through write whenever `srcChannels <= 2` and sample width matches.
+     *
+     * @param src Source buffer positioned at the start of the decoded bytes.
+     * @param byteLen Number of valid bytes to consume from [src].
+     * @param srcEncoding Android `AudioFormat.ENCODING_PCM_*` encoding constant of [src].
+     * @param srcChannels Interleaved channel count in [src].
+     * @param dstSampleWidth Target signed PCM width in bytes (`2`, `3`, or `4`; `1` only for 8-bit passthrough).
+     * @param scratch Reusable conversion buffers owned by the current decode loop.
+     * @param out Buffered destination stream receiving converted PCM bytes.
+     * @return Number of output frames written to [out].
+     * @throws IOException If [srcEncoding] or [dstSampleWidth] is unsupported.
      */
     private fun writeCodecBufferAsTargetPcm(
         src: ByteBuffer,
@@ -1566,6 +1804,17 @@ class StandardAudioDecoder(private val context: Context) {
         }
     }
 
+    /**
+     * Folds [frames] interleaved multichannel float frames (`srcChannels > 2`) down to stereo via
+     * [foldDownFrameToStereo] and quantizes each sample to signed little-endian 16-, 24-, or 32-bit PCM.
+     *
+     * @param floats Interleaved normalized float samples (`frames * srcChannels` elements).
+     * @param frames Number of multichannel frames to convert.
+     * @param srcChannels Number of interleaved channels per input frame.
+     * @param dstSampleWidth Target PCM width in bytes (`2`, `3`, or `4`).
+     * @param scratch Reusable byte buffer pool.
+     * @param out Buffered output stream receiving `frames * 2 * dstSampleWidth` bytes.
+     */
     private fun writeFloatsWithFoldDown(
         floats: FloatArray,
         frames: Int,
@@ -1608,6 +1857,12 @@ class StandardAudioDecoder(private val context: Context) {
         out.write(conv, 0, outLen)
     }
 
+    /**
+     * Reads the first [len] bytes at offset 0 of [fd] via positional `FileChannel.read` without
+     * modifying the descriptor's current stream position.
+     *
+     * @return Exact [len]-byte array, or `null` if the stream is shorter than [len] or unreadable.
+     */
     private fun peekHeader(fd: FileDescriptor, len: Int): ByteArray? =
         try {
             val ch = FileInputStream(fd).channel
@@ -1623,6 +1878,10 @@ class StandardAudioDecoder(private val context: Context) {
             null
         }
 
+    /**
+     * Returns `true` if [header] (at least 12 bytes) identifies an uncompressed container
+     * (`RIFF`/`WAVE`, `FORM`/`AIFF`, `FORM`/`AIFC`, or Apple `caff`).
+     */
     private fun isUncompressedContainerMagic(header: ByteArray): Boolean {
         if (header.size < 12) return false
         val magic4 = String(header, 0, 4, Charsets.ISO_8859_1)
@@ -1632,6 +1891,14 @@ class StandardAudioDecoder(private val context: Context) {
             magic4 == "caff"
     }
 
+    /**
+     * Scans up to the first 512 KiB of an ISO BMFF (`ftyp`) stream on [fd] for DRM-protected
+     * sample-entry codec tags without advancing the descriptor's file offset.
+     *
+     * @param fd Seekable descriptor for the audio document.
+     * @param length Total stream length in bytes.
+     * @return `true` if a protected codec tag is detected, `false` otherwise or on read error.
+     */
     private fun detectMp4ProtectedCodecTag(fd: FileDescriptor, length: Long): Boolean {
         if (length < 16L) return false
         val scan = minOf(length, 512_000L).toInt()
@@ -1658,6 +1925,11 @@ class StandardAudioDecoder(private val context: Context) {
         }
     }
 
+    /**
+     * Recursively walks big-endian ISO BMFF boxes in `buf[start until limit]` (supporting 32-bit,
+     * 64-bit extended, and to-EOF sizes) inside container boxes (`moov`, `trak`, `mdia`, `minf`,
+     * `stbl`, `udta`, and `stsd` sample descriptions) to detect DRM codec tags via `isProtectedCodecTag`.
+     */
     private fun scanIsoBmff(buf: ByteArray, start: Int, limit: Int): Boolean {
         var pos = start
         while (pos + 8 <= limit) {
@@ -1695,6 +1967,15 @@ class StandardAudioDecoder(private val context: Context) {
         return false
     }
 
+    /**
+     * Parses FLAC metadata blocks (`STREAMINFO` type 0, `VORBIS_COMMENT` type 4 up to 4 MiB, and
+     * optionally the first `PICTURE` type 6 up to 16 MiB) directly from [fd] via positional reads.
+     *
+     * @param fd Seekable descriptor positioned anywhere (stream offset is left unchanged).
+     * @param length Total stream length in bytes (must be at least 42 for a valid FLAC header).
+     * @param includeArtwork Whether to extract embedded `PICTURE` block bytes.
+     * @return Parsed [FlacProbeMetadata], or `null` if [fd] is not a valid FLAC stream.
+     */
     private fun probeFlacHeaderFromFd(
         fd: FileDescriptor,
         length: Long,
@@ -1765,6 +2046,11 @@ class StandardAudioDecoder(private val context: Context) {
         }
     }
 
+    /**
+     * Parses a little-endian Vorbis Comment payload [vc] (up to 4096 entries) into normalized lowercase
+     * keys (`title`, `artist`, `album`, `genre`, `tracknumber`, `comment`, `year` truncated to 4 chars)
+     * in [tags] without overwriting existing entries.
+     */
     private fun parseVorbisComments(vc: ByteArray, tags: MutableMap<String, String>) {
         if (vc.size < 8) return
         fun i32le(p: Int) = (vc[p].toInt() and 0xff) or
@@ -1803,6 +2089,12 @@ class StandardAudioDecoder(private val context: Context) {
         }
     }
 
+    /**
+     * Extracts raw encoded image bytes (up to 16 MiB) from a big-endian FLAC `METADATA_BLOCK_PICTURE`
+     * body [pic], skipping picture type, MIME string, description, and 16-byte image dimension fields.
+     *
+     * @return Copied image payload bytes, or `null` if the block is malformed or exceeds size bounds.
+     */
     private fun extractFlacPictureBytes(pic: ByteArray): ByteArray? {
         if (pic.size < 32) return null
         fun i32be(p: Int) = ((pic[p].toInt() and 0xff) shl 24) or
@@ -1822,6 +2114,10 @@ class StandardAudioDecoder(private val context: Context) {
     }
 }
 
+/**
+ * Safely reads an integer property [key] from this [MediaFormat], returning [defaultValue] if the
+ * key is absent or holds a non-integer value.
+ */
 private fun MediaFormat.getIntOrDefault(key: String, defaultValue: Int): Int =
     if (containsKey(key)) {
         try {
@@ -1833,6 +2129,10 @@ private fun MediaFormat.getIntOrDefault(key: String, defaultValue: Int): Int =
         defaultValue
     }
 
+/**
+ * Safely reads a 64-bit long property [key] from this [MediaFormat], returning [defaultValue] if
+ * the key is absent or holds a non-long value.
+ */
 private fun MediaFormat.getLongOrDefault(key: String, defaultValue: Long): Long =
     if (containsKey(key)) {
         try {

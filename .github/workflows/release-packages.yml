@@ -160,7 +160,6 @@ jobs:
             libx11-dev \
             libasound2-dev \
             libcurl4-openssl-dev \
-            liblzma-dev \
             libgdk-pixbuf2.0-dev \
             flatpak \
             flatpak-builder \
@@ -462,20 +461,25 @@ jobs:
           sha256sum "${ASSETS[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-          TITLE="7ZLAF Studio 0.0.7.0-b2 — Headphone Fix, AIFF/OGG/Opus Decoders, EOF Fix & Library Views"
+          TITLE="7ZLAF Studio 0.0.7.0-b3 — BZMR/v8 Codec Cutover, Vendored libbamboozmr & Encode Cancel"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES_FILE" <<EOF
-          ## 7ZLAF Studio \`0.0.7.0-b2\` — Headphone Fix, AIFF/OGG/Opus Decoders, EOF Fix & Library Views
+          ## 7ZLAF Studio \`0.0.7.0-b3\` — BZMR/v8 Codec Cutover, Vendored libbamboozmr & Encode Cancel
 
-          Beta 2 (**\`0.0.7.0-b2\`**) preview of the native **C11/C++23** desktop line (MSI \`ProductVersion\` \`0.7.1\`, Linux AppStream \`0.0.7.0~b2\`), shipping **Windows x64** and **Linux x86_64** (Flatpak-only) with the **Slint V6** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`, alongside companion **Android Player \`0.0.0.8-a\`** (\`versionCode 10\`, asset filename \`7ZLAF-Player-V0.0.0.8-a.apk\`).
+          Beta 3 (**\`0.0.7.0-b3\`**) preview of the native **C11/C++23** desktop line (MSI \`ProductVersion\` \`0.7.2\`, Linux AppStream \`0.0.7.0~b3\`), shipping **Windows x64** and **Linux x86_64** (Flatpak-only) with the **Slint V6** desktop frontend under **Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT) over decoupled \`zlaf_studio_logic\`, alongside companion **Android Player \`0.0.0.8-a\`** (\`versionCode 10\`, asset filename \`7ZLAF-Player-V0.0.0.8-a.apk\`).
 
-          ### What's new in \`0.0.7.0-b2\`
+          ### What's new in \`0.0.7.0-b3\`
+          - **libbamboozmr (BZMR) codec cutover (Phase 2):** vendored libbamboozmr replaces liblzma everywhere on the C/C++ side — 86-file hash-verified snapshot at \`third_party/pandaco-lzma/\`, static \`bamboozmr\` CMake target (root + Android, no network for the codec); **v8 is the only written encode format** (wire magic \`7ZLAF\x08\`, BZMR payloads, CRC-64 trailer, optional \`pcm_sha256\` manifest key), v5/v6/v7 remain readable through the single \`pandaco_decode\` entry point, and the symbol audit shows **zero \`lzma_*\` API/linkage** in every built binary.
+          - **Blocker-B1 re-vendor & encode cancel restored:** the B1 encode-cancel fix is re-vendored from the library tree (exactly-one-file delta, 85/85 hash-verified) and the codec shim's \`eo.cancel = NULL\` workaround is removed — the live cancel pointer is wired through to \`pandaco_encode\` (mid-encode cooperative cancel restored), covered by the library's t22 and a new 7ZLAF-side shim regression test.
+          - **Synchronised \`0.0.7.0-b3\` identity:** MSI \`ProductVersion\` \`0.7.2\`, Linux AppStream \`0.0.7.0~b3\`, companion Android Player \`0.0.0.8-a\` (\`versionCode 10\`, \`7ZLAF-Player-V0.0.0.8-a.apk\`).
+
+          ### Highlights carried from \`0.0.7.0-b2\`
           - **P0 Headphone output lockup & UI-thread stall fixes:** moves WASAPI endpoint resolution and format negotiation off the UI/STA thread onto the MTA worker with a bounded \`4 s\` timeout, guards uninitialised \`IAudioClient\` \`Stop()\`/\`Reset()\`, adds Shared-mode \`dur=0\` retry and \`thread_local\` staging buffer, offloads device handback asynchronously, caches hardware-volume probes and About text, and runs startup hardware detection off the UI thread.
           - **P1 Native permissive AIFF/AIFC, Ogg Vorbis & Ogg Opus decoders:** adds first-party MIT \`aiff_reader\`, vendored MIT/Unlicense \`stb_vorbis.c\` v1.25 (Unicode Windows paths supported), and BSD-3-Clause \`xiph/opus\` v1.5.2 (0 GPL/LGPL/FFmpeg).
           - **P1 EOF auto-advance, legacy/V7 \`0:00/0:00\`, durations & M4A speed:** fixes the Windows WASAPI \`dev_q\` drain stall so tracks advance cleanly at EOF, adds zero-frame guards and \`clear_current_track_state()\` so playback errors clear stale Now Playing, adds MP3 Xing/Info/VBRI/CBR and AIFF duration probing, switches tag reading to streaming, and disables DXVA with duration pre-allocation for faster large M4A decoding.
           - **P2 Five Library views & live Search:** implements distinct **Music** (grouped track list with left cover art), **Album** (crisp box-downsampled 5-col grid, \`app-emblem\` fallback, single normalised \`"Unknown Album"\`), **Artist** (grid → albums drill-down), **Genre** (grid → albums drill-down), and **Playlist** pages with live search filtering.
           - **Flatpak-only Linux releases:** Linux releases ship the \`org.freedesktop.Platform//25.08\` Flatpak bundle and \`7ZLAF-Studio-Uninstall.sh\` only (since \`0.0.7.0-b1\`).
-          - **Synchronised \`0.0.7.0-b2\` identity:** MSI \`ProductVersion\` \`0.7.1\`, Linux AppStream \`0.0.7.0~b2\`, companion Android Player \`0.0.0.8-a\` (\`versionCode 10\`, \`7ZLAF-Player-V0.0.0.8-a.apk\`).
+          - **Previous \`0.0.7.0-b2\` identity:** MSI \`ProductVersion\` \`0.7.1\`, Linux AppStream \`0.0.7.0~b2\`, companion Android Player \`0.0.0.8-a\` (\`versionCode 10\`, \`7ZLAF-Player-V0.0.0.8-a.apk\`).
 
           ### Highlights carried from \`0.0.7.0-b1\`
           - **Slint V6 desktop UI overhaul:** delivers 4 V6 themes, wordmark-free \`app-emblem\`, 33 monochrome V6 SVG icons, Right-Rail 4-theme Visualiser, Queue/Album library views, and Mini/Fullscreen V6 parity.

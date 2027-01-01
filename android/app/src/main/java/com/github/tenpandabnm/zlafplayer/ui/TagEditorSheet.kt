@@ -35,6 +35,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.github.tenpandabnm.zlafplayer.network.MetadataLookup
 
+/**
+ * Mutable metadata tag values edited in [TagEditorDialog] before writing a non-destructive tagged copy.
+ *
+ * @property title Track title tag.
+ * @property artist Performing artist tag.
+ * @property album Album name tag.
+ * @property year Release year string.
+ * @property genre Genre name tag.
+ * @property trackNumber Track index string (e.g. `"1"` or `"1/12"`).
+ * @property comment Free-form multi-line comment tag.
+ */
 data class TagEditorFields(
     val title: String = "",
     val artist: String = "",
@@ -45,6 +56,26 @@ data class TagEditorFields(
     val comment: String = "",
 )
 
+/**
+ * Modal dialog for editing audio metadata tags and cover-art selection, with optional online
+ * MusicBrainz/iTunes metadata lookup and non-destructive "Save copy" export.
+ *
+ * @param fileName Display name of the source file being edited.
+ * @param initial Pre-populated [TagEditorFields] loaded from the current track.
+ * @param hasExistingCover `true` if the track already has embedded or sidecar cover art.
+ * @param hasPendingNewCover `true` if the user has selected replacement cover art for the saved copy.
+ * @param removeCoverSelected `true` when the user has toggled cover-art removal for the saved copy.
+ * @param onlineLookupEnabled Whether opt-in HTTPS metadata lookup is enabled in Settings.
+ * @param lookupRunning `true` while an online metadata lookup request is in flight.
+ * @param lookupAttempted `true` once at least one lookup has completed in this session (enables empty-result feedback).
+ * @param lookupCandidates Metadata candidates returned by [MetadataLookup] for selection in a secondary dialog.
+ * @param onDismiss Callback invoked when the dialog is cancelled or dismissed.
+ * @param onLookup Callback invoked with the current [TagEditorFields] when the user taps Lookup.
+ * @param onApplyCandidate Callback invoked when the user chooses a [MetadataLookup.Candidate] from lookup results.
+ * @param onPickCover Callback invoked to launch an image picker for new cover art.
+ * @param onToggleRemoveCover Callback invoked when the user toggles the "Remove cover" chip.
+ * @param onSaveCopy Callback invoked with the edited [TagEditorFields] when the user taps "Save copy".
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TagEditorDialog(
@@ -207,6 +238,13 @@ fun TagEditorDialog(
     }
 }
 
+/**
+ * Full-width outlined metadata text field used inside [TagEditorDialog]; multi-line only when [label] is `"Comment"`.
+ *
+ * @param label Field label displayed inside the outlined text input.
+ * @param value Current field value.
+ * @param onValue Callback invoked when the user edits the text.
+ */
 @Composable
 private fun Field(label: String, value: String, onValue: (String) -> Unit) {
     OutlinedTextField(

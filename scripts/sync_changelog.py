@@ -61,6 +61,11 @@ def commit_dates_equivalent(left, right):
 
 
 PREVIEW_HISTORY = (
+    ("0.0.7.0-b3", (
+        "libbamboozmr (BZMR) codec cutover (Phase 2): vendored libbamboozmr replaces liblzma everywhere on the C/C++ side — 86-file hash-verified snapshot at third_party/pandaco-lzma/, static bamboozmr CMake target (root + Android, no network for the codec); v8 is the only written encode format (wire magic 7ZLAF\\x08, BZMR payloads, CRC-64 trailer, optional pcm_sha256 manifest key), v5/v6/v7 remain readable through the single pandaco_decode entry point, and the symbol audit shows zero lzma_* API/linkage in every built binary.",
+        "Blocker-B1 re-vendor & encode cancel restored: the B1 encode-cancel fix is re-vendored from the library tree (exactly-one-file delta, 85/85 hash-verified) and the codec shim's eo.cancel = NULL workaround is removed — the live cancel pointer is wired through to pandaco_encode (mid-encode cooperative cancel restored), covered by the library's t22 and a new 7ZLAF-side shim regression test.",
+        "Synchronised 0.0.7.0-b3 desktop identity: desktop application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version identity synchronise to 0.0.7.0-b3 (Windows MSI ProductVersion 0.7.2, Linux AppStream 0.0.7.0~b3, Flatpak-only Linux releases, companion Android Player 0.0.0.8-a, versionCode 10, 7ZLAF-Player-V0.0.0.8-a.apk).",
+    )),
     ("0.0.7.0-b2", (
         "Headphone lockup & UI-thread stall fixes (P0): moves WASAPI endpoint resolution and format negotiation off the UI/STA thread onto the MTA worker with a bounded 4 s timeout, guards uninitialised IAudioClient Stop()/Reset(), adds Shared-mode dur=0 retry and thread_local staging buffer, offloads device handback asynchronously, and moves hardware-volume probes, About loading, and startup system-info detection off the UI thread.",
         "Native AIFF/AIFC, Ogg Vorbis & Ogg Opus decoding, EOF fix & M4A speed (P1): adds first-party MIT aiff_reader, vendored MIT/Unlicense stb_vorbis.c v1.25 (Unicode paths), and BSD-3-Clause xiph/opus v1.5.2 (zero GPL/LGPL/FFmpeg); fixes the Windows WASAPI dev_q EOF auto-advance stall and legacy/V7 0:00/0:00 hang; clears stale Now Playing state on playback errors; adds MP3/AIFF duration probing and streaming tag/M4A fast-probe optimizations.",

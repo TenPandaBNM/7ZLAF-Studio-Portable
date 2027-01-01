@@ -15,18 +15,45 @@ import java.security.MessageDigest
  * carry raw `content://` or `file://` URIs.
  */
 object AndroidAutoBrowseTree {
+    /** Root container media ID returned by `onGetLibraryRoot`. */
     const val ROOT_ID = "zlaf:root"
+
+    /** Top-level tab media ID listing the active playback queue. */
     const val QUEUE_ID = "zlaf:queue"
+
+    /** Top-level tab media ID listing tracks grouped by album. */
     const val ALBUMS_ID = "zlaf:albums"
+
+    /** Media ID prefix for browsable album containers (`zlaf:album:<sha256_16>`). */
     const val ALBUM_PREFIX = "zlaf:album:"
+
+    /** Media ID prefix for playable track leaves (`zlaf:track:<index>:<sha256_16>`). */
     const val TRACK_PREFIX = "zlaf:track:"
 
+    /** Default display title for the [QUEUE_ID] browse tab. */
     const val TAB_QUEUE_TITLE = "Queue"
+
+    /** Default display title for the [ALBUMS_ID] browse tab. */
     const val TAB_ALBUMS_TITLE = "Albums"
+
+    /** Fallback album name used when a track has no blank-free album metadata. */
     const val UNKNOWN_ALBUM_TITLE = "Unknown album"
+
+    /** Maximum embedded artwork payload size in bytes attached to browse/track [MediaItem]s. */
     const val MAX_BROWSE_ARTWORK_BYTES = 96 * 1024
 
-    /** Pure-Kotlin projection of a [QueueItem] for JVM unit-testable browse/search/resolution. */
+    /**
+     * Pure-Kotlin projection of a [QueueItem] for JVM unit-testable browse, search, and ID
+     * resolution without Android framework dependencies.
+     *
+     * @property index Zero-based position of the track in the playback queue.
+     * @property uriKey Canonical string form of the source URI, used only to derive the opaque hash.
+     * @property title Display title shown to automotive controllers.
+     * @property artist Optional track artist; `null` if unavailable or blank.
+     * @property albumTitle Optional album title; `null` if unavailable or blank.
+     * @property trackNumber 1-based track number within the album or queue, if known.
+     * @property durationMs Effective track duration in milliseconds, or `0` if unknown.
+     */
     data class TrackDescriptor(
         val index: Int,
         val uriKey: String,
@@ -37,6 +64,14 @@ object AndroidAutoBrowseTree {
         val durationMs: Long = 0L,
     )
 
+    /**
+     * Album container grouping queue tracks that share the same normalized album title.
+     *
+     * @property mediaId Opaque album container ID ([ALBUM_PREFIX] + 16-char SHA-256 prefix).
+     * @property title Album display title (or [UNKNOWN_ALBUM_TITLE] when untagged).
+     * @property artist First non-blank artist found among [tracks], or `null` if none.
+     * @property tracks Ordered list of tracks belonging to this album in queue appearance order.
+     */
     data class AlbumGroup(
         val mediaId: String,
         val title: String,
@@ -44,6 +79,19 @@ object AndroidAutoBrowseTree {
         val tracks: List<TrackDescriptor>,
     )
 
+    /**
+     * Framework-agnostic representation of a node in the Android Auto browse hierarchy.
+     *
+     * @property mediaId Opaque Media3 identifier (`zlaf:*`).
+     * @property title Primary display label.
+     * @property subtitle Optional secondary label (artist for tracks/albums; `null` for tabs).
+     * @property albumTitle Album title associated with track or album nodes, if applicable.
+     * @property trackNumber 1-based track number for playable tracks; `null` for folders.
+     * @property isBrowsable Whether the node can be expanded via `getChildren`.
+     * @property isPlayable Whether the node can be directly played.
+     * @property mediaType [MediaMetadata] media type constant describing this node.
+     * @property durationMs Effective duration in milliseconds (`0` for non-playable containers).
+     */
     data class BrowseNode(
         val mediaId: String,
         val title: String,
@@ -56,12 +104,32 @@ object AndroidAutoBrowseTree {
         val durationMs: Long = 0L,
     )
 
+    /**
+     * Builds an opaque track media ID of the form `zlaf:track:<index>:<sha256_16>`.
+     *
+     * @param index Zero-based queue index embedded as a fast-path lookup hint.
+     * @param uriKey Raw source URI string to hash so SAF/file URIs are never leaked over Binder.
+     * @return Opaque track media ID safe to expose to external controllers.
+     */
     fun trackId(index: Int, uriKey: String): String =
         "$TRACK_PREFIX$index:${sha256_16(uriKey)}"
 
+    /**
+     * Builds an opaque album container ID of the form `zlaf:album:<sha256_16>` from the
+     * trimmed, lowercased [albumName].
+     *
+     * @param albumName Album display title to normalize and hash.
+     * @return Opaque album media ID.
+     */
     fun albumId(albumName: String): String =
         "$ALBUM_PREFIX${sha256_16(albumName.trim().lowercase())}"
 
+    /**
+     * Validates whether [mediaId] strictly conforms to `zlaf:track:<nonNegInt>:<16 lower-hex>`.
+     *
+     * @param mediaId Candidate media ID from an external controller.
+     * @return `true` if [mediaId] is a well-formed opaque track ID, `false` otherwise.
+     */
     fun isOpaqueTrackId(mediaId: String?): Boolean {
         if (mediaId.isNullOrBlank() || !mediaId.startsWith(TRACK_PREFIX)) return false
         val rest = mediaId.removePrefix(TRACK_PREFIX)
@@ -75,6 +143,13 @@ object AndroidAutoBrowseTree {
             hashPart.all { it in '0'..'9' || it in 'a'..'f' }
     }
 
+    /**
+     * Computes the lowercase hexadecimal encoding of the first 8 bytes (64 bits / 16 hex chars)
+     * of the UTF-8 SHA-256 digest of [value].
+     *
+     * @param value Arbitrary string to hash.
+     * @return 16-character lowercase hex digest prefix.
+     */
     fun sha256_16(value: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
         val out = CharArray(16)
@@ -86,6 +161,12 @@ object AndroidAutoBrowseTree {
         return String(out)
     }
 
+    /**
+     * Converts live [QueueItem] entries into pure-Kotlin [TrackDescriptor] snapshots.
+     *
+     * @param items Current playback queue items in display order.
+     * @return Descriptors preserving queue indices and defaulting missing track numbers to `index + 1`.
+     */
     fun toDescriptors(items: List<QueueItem>): List<TrackDescriptor> =
         items.mapIndexed { index, item ->
             TrackDescriptor(
@@ -99,6 +180,13 @@ object AndroidAutoBrowseTree {
             )
         }
 
+    /**
+     * Builds the top-level browse tabs directly under [ROOT_ID] (Queue and Albums).
+     *
+     * @param queueTitle Localized title for the queue folder tab.
+     * @param albumsTitle Localized title for the albums folder tab.
+     * @return Two browsable folder nodes in tab order.
+     */
     fun rootNodes(
         queueTitle: String = TAB_QUEUE_TITLE,
         albumsTitle: String = TAB_ALBUMS_TITLE,
@@ -125,6 +213,13 @@ object AndroidAutoBrowseTree {
         ),
     )
 
+    /**
+     * Groups [tracks] into [AlbumGroup]s in first-seen insertion order by trimmed album title.
+     *
+     * @param tracks Queue track descriptors to group.
+     * @param unknownAlbumTitle Fallback title for tracks with a null or blank album title.
+     * @return Ordered list of album groups, each carrying its constituent tracks in queue order.
+     */
     fun groupAlbums(
         tracks: List<TrackDescriptor>,
         unknownAlbumTitle: String = UNKNOWN_ALBUM_TITLE,
@@ -145,6 +240,17 @@ object AndroidAutoBrowseTree {
         }
     }
 
+    /**
+     * Resolves the child [BrowseNode]s for [parentId] (`ROOT_ID`, `QUEUE_ID`, `ALBUMS_ID`, or a
+     * specific `zlaf:album:*` container).
+     *
+     * @param parentId Parent container media ID requested by a controller.
+     * @param tracks Current queue descriptors backing the tree.
+     * @param queueTitle Localized title for the queue tab.
+     * @param albumsTitle Localized title for the albums tab.
+     * @param unknownAlbumTitle Fallback title for untagged albums.
+     * @return Ordered child nodes, or `null` if [parentId] does not match a known container.
+     */
     fun childrenNodes(
         parentId: String,
         tracks: List<TrackDescriptor>,
@@ -162,6 +268,16 @@ object AndroidAutoBrowseTree {
         else -> null
     }
 
+    /**
+     * Resolves an opaque track [mediaId] back to its current zero-based index in [tracks].
+     *
+     * Checks the embedded index hint in O(1) first (verifying its SHA-256 URI hash), and falls
+     * back to a linear hash scan if the queue was reordered or edited after the ID was issued.
+     *
+     * @param mediaId Opaque track media ID (`zlaf:track:<index>:<hash>`).
+     * @param tracks Current queue descriptors to search.
+     * @return Matching zero-based index in [tracks], or `-1` if invalid or not found.
+     */
     fun resolveTrackIndex(mediaId: String?, tracks: List<TrackDescriptor>): Int {
         if (mediaId == null || !isOpaqueTrackId(mediaId)) return -1
         val rest = mediaId.removePrefix(TRACK_PREFIX)
@@ -176,6 +292,13 @@ object AndroidAutoBrowseTree {
         return tracks.indexOfFirst { sha256_16(it.uriKey) == targetHash }
     }
 
+    /**
+     * Performs a case-insensitive substring search across track title, artist, and album title.
+     *
+     * @param query User or voice-assistant search query; blank queries return all [tracks].
+     * @param tracks Queue descriptors to filter.
+     * @return Matching descriptors in their original queue order.
+     */
     fun searchTracks(query: String, tracks: List<TrackDescriptor>): List<TrackDescriptor> {
         val needle = query.trim().lowercase()
         if (needle.isEmpty()) return tracks
@@ -186,6 +309,16 @@ object AndroidAutoBrowseTree {
         }
     }
 
+    /**
+     * Resolves a single [BrowseNode] for any valid browse container or opaque track [mediaId].
+     *
+     * @param mediaId Target node ID (`ROOT_ID`, `QUEUE_ID`, `ALBUMS_ID`, `zlaf:album:*`, or `zlaf:track:*`).
+     * @param tracks Current queue descriptors.
+     * @param queueTitle Localized title for the queue tab.
+     * @param albumsTitle Localized title for the albums tab.
+     * @param unknownAlbumTitle Fallback title for untagged albums.
+     * @return Matching [BrowseNode], or `null` if [mediaId] is unknown.
+     */
     fun resolveItemNode(
         mediaId: String,
         tracks: List<TrackDescriptor>,
@@ -214,6 +347,13 @@ object AndroidAutoBrowseTree {
         else -> null
     }
 
+    /**
+     * Creates Media3 [MediaLibraryService.LibraryParams] advertising list-item presentation for
+     * both browsable and playable items, preserving any extras in [baseParams].
+     *
+     * @param baseParams Optional caller-supplied params whose extras are copied into the result.
+     * @return Library params configured with Android Auto list content-style hints.
+     */
     fun buildRootParams(baseParams: MediaLibraryService.LibraryParams? = null): MediaLibraryService.LibraryParams {
         val extras = Bundle(baseParams?.extras ?: Bundle()).apply {
             putInt(
@@ -230,6 +370,11 @@ object AndroidAutoBrowseTree {
             .build()
     }
 
+    /**
+     * Builds the browsable root [MediaItem] ([ROOT_ID]) returned by `onGetLibraryRoot`.
+     *
+     * @return Root container [MediaItem] with list-style content hints.
+     */
     fun buildRootMediaItem(): MediaItem =
         buildBrowsableMediaItem(
             mediaId = ROOT_ID,
@@ -238,6 +383,14 @@ object AndroidAutoBrowseTree {
             mediaType = MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
         )
 
+    /**
+     * Converts a [BrowseNode] into a Media3 [MediaItem] suitable for automotive controllers.
+     *
+     * @param node Logical browse tree node to materialize.
+     * @param artworkData Optional encoded front-cover bytes; silently omitted if empty or larger
+     * than [MAX_BROWSE_ARTWORK_BYTES].
+     * @return Browsable or playable [MediaItem] carrying no raw filesystem or SAF URIs.
+     */
     fun buildMediaItem(
         node: BrowseNode,
         artworkData: ByteArray? = null,
@@ -261,6 +414,16 @@ object AndroidAutoBrowseTree {
             )
         }
 
+    /**
+     * Convenience factory that creates a playable [MediaItem] directly from a [QueueItem] at
+     * queue position [index], using an opaque [trackId].
+     *
+     * @param index Zero-based queue position.
+     * @param item Backing queue entry.
+     * @param artworkData Optional encoded front-cover bytes (omitted if empty or exceeding
+     * [MAX_BROWSE_ARTWORK_BYTES]).
+     * @return Playable [MediaItem] with populated music metadata and no raw URI.
+     */
     fun buildTrackMediaItem(
         index: Int,
         item: QueueItem,
@@ -274,6 +437,10 @@ object AndroidAutoBrowseTree {
         artworkData = artworkData,
     )
 
+    /**
+     * Builds a browsable folder/album [MediaItem] with list-item style extras and an artwork
+     * payload capped at [MAX_BROWSE_ARTWORK_BYTES] to stay within Binder transaction budgets.
+     */
     private fun buildBrowsableMediaItem(
         mediaId: String,
         title: String,
@@ -311,6 +478,10 @@ object AndroidAutoBrowseTree {
             .build()
     }
 
+    /**
+     * Builds a playable music [MediaItem] with positive-only track numbering and an artwork
+     * payload capped at [MAX_BROWSE_ARTWORK_BYTES].
+     */
     private fun buildPlayableMediaItem(
         mediaId: String,
         title: String,

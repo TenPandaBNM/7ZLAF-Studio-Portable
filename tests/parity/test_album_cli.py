@@ -1,9 +1,13 @@
-"""End-to-end parity tests for `.7ZLAF v6` single-file Album CLI workflows.
+"""End-to-end parity tests for `.7ZLAF` single-file Album CLI workflows.
+
+Phase 2 (BZMR/libbamboozmr cutover): every freshly-written encode now emits the
+`.7ZLAF v8` container (`7ZLAF\\x08`, native BZMR streams); legacy v5/v6/v7
+containers stay readable. Magic assertions below cover freshly-written encodes.
 
 Covers:
 - `encode --single-file` (audio folder & `.cue` sheet + `--keep-htoa`) and `convert --single-file`
-- preserving classic `.7ZLAF v5` output when `--single-file` is omitted
-- `info` on `.7ZLAF v6` containers (Album header, encoder, deduplicated artwork, ReplayGain, track table)
+- classic single-track encode without `--single-file` (v8 since Phase 2)
+- `info` on `.7ZLAF v8` Album containers (Album header, encoder, deduplicated artwork, ReplayGain, track table)
 - `verify` and `verify --quick` (including backward-compatible `--json` and exit `3` on a single flipped bit in an audio chunk)
 - `pack` -> `unpack` zero-reencode round-trip & artwork deduplication byte savings
 - `rg-tag` (`--dry-run`, in-place v6 album tagging, `--force`, folder mode)
@@ -83,13 +87,14 @@ class AlbumCliTests(unittest.TestCase):
             cover_path = root / "cover_red.png"
             cover_path.write_bytes(cover_png)
 
-            # Classic single-track encode WITHOUT --single-file must remain .7ZLAF v5.
+            # Classic single-track encode WITHOUT --single-file: v8 since Phase 2
+            # (v5 was the pre-BZMR wire format; v5/v6 are no longer written).
             v5_out = root / "classic_v5.7zlaf"
             proc_v5 = run_cli("encode", str(src_dir / "01 - Dawn.wav"), str(v5_out))
             self.assertEqual(proc_v5.returncode, 0, proc_v5.stderr)
-            self.assertEqual(v5_out.read_bytes()[:6], b"7ZLAF\x05")
+            self.assertEqual(v5_out.read_bytes()[:6], b"7ZLAF\x08")
 
-            # Single-file .7ZLAF v6 Album encode from folder.
+            # Single-file .7ZLAF v8 Album encode from folder.
             album_path = root / "suite.7zlaf"
             proc_enc = run_cli(
                 "encode",
@@ -107,17 +112,17 @@ class AlbumCliTests(unittest.TestCase):
             )
             self.assertEqual(proc_enc.returncode, 0, proc_enc.stderr)
             raw_album = album_path.read_bytes()
-            self.assertEqual(raw_album[:6], b"7ZLAF\x06")
+            self.assertEqual(raw_album[:6], b"7ZLAF\x08")
 
             # Overwrite protection exits 2 without -f.
             proc_exists = run_cli("encode", str(src_dir), str(album_path), "--single-file")
             self.assertEqual(proc_exists.returncode, 2)
             self.assertIn("already exists", proc_exists.stderr)
 
-            # Inspect v6 Album via `info`.
+            # Inspect v8 Album via `info`.
             proc_info = run_cli("info", str(album_path))
             self.assertEqual(proc_info.returncode, 0, proc_info.stderr)
-            self.assertIn("Container: .7ZLAF v6 (Album, 3 tracks,", proc_info.stdout)
+            self.assertIn("Container: .7ZLAF v8 (Album, 3 tracks,", proc_info.stdout)
             self.assertIn("Encoder:", proc_info.stdout)
             self.assertIn("Solar Trilogy", proc_info.stdout)
             self.assertIn("Studio Quartet", proc_info.stdout)
@@ -138,7 +143,7 @@ class AlbumCliTests(unittest.TestCase):
             vj = json.loads(proc_vf.stdout.strip())
             self.assertTrue(vj["bit_exact"])
             self.assertTrue(vj["ok"])
-            self.assertEqual(vj["container_version"], 6)
+            self.assertEqual(vj["container_version"], 8)
             self.assertEqual(vj["tracks_checked"], 3)
             self.assertEqual(vj["pcm_bytes"], len(pcm1) + len(pcm2) + len(pcm3))
 
@@ -197,7 +202,7 @@ class AlbumCliTests(unittest.TestCase):
             self.assertEqual(p1.returncode, 0, p1.stderr)
             info1 = run_cli("info", str(out_no_htoa))
             self.assertEqual(info1.returncode, 0, info1.stderr)
-            self.assertIn("Container: .7ZLAF v6 (Album, 2 tracks,", info1.stdout)
+            self.assertIn("Container: .7ZLAF v8 (Album, 2 tracks,", info1.stdout)
             self.assertIn("Prelude", info1.stdout)
             self.assertIn("Fugue", info1.stdout)
 
@@ -206,7 +211,7 @@ class AlbumCliTests(unittest.TestCase):
             self.assertEqual(p2.returncode, 0, p2.stderr)
             info2 = run_cli("info", str(out_htoa))
             self.assertEqual(info2.returncode, 0, info2.stderr)
-            self.assertIn("Container: .7ZLAF v6 (Album, 3 tracks,", info2.stdout)
+            self.assertIn("Container: .7ZLAF v8 (Album, 3 tracks,", info2.stdout)
             self.assertIn("HTOA", info2.stdout)
 
     def test_pack_unpack_rg_tag_edit_and_decode_cue_split(self) -> None:
@@ -423,7 +428,7 @@ class AlbumCliTests(unittest.TestCase):
             split_tracks = sorted(split_v6_dir.glob("*.7zlaf"))
             self.assertEqual(len(split_tracks), 2)
             for st in split_tracks:
-                self.assertEqual(st.read_bytes()[:6], b"7ZLAF\x06")
+                self.assertEqual(st.read_bytes()[:6], b"7ZLAF\x08")
 
             # Overwrite protection on unpack without -f/--force exits 2, succeeds with --force.
             p_unp_exists = run_cli("unpack", str(v6_album), str(split_v6_dir))

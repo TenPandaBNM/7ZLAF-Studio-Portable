@@ -48,7 +48,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/** Structured offline licence card metadata displayed in [OpenSourceLicencesContent]. */
+/**
+ * Structured offline licence card metadata displayed in [OpenSourceLicencesContent].
+ *
+ * @property id Stable identifier used to track expanded/collapsed state across recompositions.
+ * @property title Component and licence headline shown at the top of the card.
+ * @property licenceBadge Compact badge label (e.g. `"MIT"`, `"MPL-2.0"`, `"56 Audited"`).
+ * @property summary Short description of the covered library or native module.
+ * @property attributionDetails Copyright, pinned commit/version, and source-retrieval notices.
+ * @property verbatimSectionTitle Heading displayed above the expandable monospace licence text.
+ * @property verbatimText Full verbatim licence or crate-inventory text sliced from [AboutLicenses.ASSET_NAME].
+ * @property searchKeywords Lowercase keyword string augmenting live search filtering.
+ */
 internal data class LicenceComponentCard(
     val id: String,
     val title: String,
@@ -61,13 +72,22 @@ internal data class LicenceComponentCard(
 )
 
 private const val MIT_MARKER = "MIT License\n"
-private const val ZERO_BSD_MARKER = "1. Tukaani liblzma 5.8.5"
+private const val ZERO_BSD_MARKER = "1. XZ for Java"
 private const val APACHE_SUMMARY_MARKER = "2. AndroidX, Jetpack Compose"
 private const val SYMPHONIA_SECTION_MARKER = "3. Symphonia 0.5.5"
 private const val CRATES_SECTION_MARKER = "4. Transitive Cargo Crates"
 private const val APACHE_FULL_MARKER = "Full Text — Apache License, Version 2.0"
 private const val MPL_FULL_MARKER = "Full Text — Mozilla Public License Version 2.0"
 
+/**
+ * Extracts the trimmed section of [fullText] starting at [startMarker] and ending just before
+ * [endMarker] (or EOF when [endMarker] is `null`), stripping trailing horizontal divider dashes.
+ *
+ * @param fullText Normalized (`\n`-delimited) text of [AboutLicenses.ASSET_NAME].
+ * @param startMarker Heading substring marking the beginning of the section.
+ * @param endMarker Heading substring marking the start of the following section, or `null` to read to EOF.
+ * @return Sliced section text, or [fullText] unmodified if [startMarker] is not found.
+ */
 private fun sliceBetween(fullText: String, startMarker: String, endMarker: String?): String {
     val startIdx = fullText.indexOf(startMarker)
     if (startIdx < 0) return fullText
@@ -76,6 +96,14 @@ private fun sliceBetween(fullText: String, startMarker: String, endMarker: Strin
     return raw.trim().trimEnd('-').trim()
 }
 
+/**
+ * Parses the bundled offline notice document into structured [LicenceComponentCard] entries
+ * covering first-party MIT code, isolated MPL-2.0 Symphonia/JNI, transitive Rust crates,
+ * 0BSD liblzma/XZ, and Apache-2.0 AndroidX/Compose/Media3/Kotlin dependencies.
+ *
+ * @param fullText Raw text loaded from [AboutLicenses.ASSET_NAME].
+ * @return Ordered list of component cards ready for display and search filtering.
+ */
 private fun buildLicenceCards(fullText: String): List<LicenceComponentCard> {
     val normalised = fullText.replace("\r\n", "\n")
     val mitText = sliceBetween(normalised, MIT_MARKER, ZERO_BSD_MARKER)
@@ -124,13 +152,13 @@ private fun buildLicenceCards(fullText: String): List<LicenceComponentCard> {
         ),
         LicenceComponentCard(
             id = "tukaani-0bsd",
-            title = "liblzma 5.8.5 & XZ for Java 1.12 — 0BSD",
-            licenceBadge = "0BSD",
-            summary = "Tukaani liblzma 5.8.5 (statically linked in lib7zlaf_v7_jni.so for v7 LZMA2 decoding) and XZ for Java 1.12 (org.tukaani:xz:1.12 for v1–v6 and 7ZART LZMA2 decoding).",
-            attributionDetails = "Copyright (C) Lasse Collin and contributors. Zero-Clause BSD (0BSD) / Public Domain.",
+            title = "XZ for Java 1.12 & libbamboozmr — 0BSD / MIT",
+            licenceBadge = "0BSD / MIT",
+            summary = "libbamboozmr (PandaCo, vendored, statically linked in lib7zlaf_v7_jni.so for native BZMR + legacy XZ decode-only; MIT per the first-party text above) and XZ for Java 1.12 (org.tukaani:xz:1.12 for legacy Kotlin v1–v6 and 7ZART LZMA2 decoding).",
+            attributionDetails = "Copyright (C) Lasse Collin and contributors. Zero-Clause BSD (0BSD) / Public Domain. libbamboozmr: Copyright (c) 2026 Benjamin Nicholas Miller (PandaCo), MIT.",
             verbatimSectionTitle = "Full 0BSD licence text",
             verbatimText = zeroBsdText,
-            searchKeywords = "liblzma 5.8.5 xz for java 1.12 org.tukaani:xz tukaani lasse collin 0bsd zero-clause bsd public domain lzma2",
+            searchKeywords = "libbamboozmr bamboozmr pandaco xz for java 1.12 org.tukaani:xz tukaani lasse collin 0bsd zero-clause bsd public domain lzma2 bzmr",
         ),
         LicenceComponentCard(
             id = "androidx-apache",
@@ -146,8 +174,14 @@ private fun buildLicenceCards(fullText: String): List<LicenceComponentCard> {
 }
 
 /**
- * Searchable, 100% offline open-source licences viewer with structured component cards
- * and expandable verbatim licence text panels.
+ * Searchable, 100% offline open-source licences viewer with structured component cards,
+ * expandable verbatim licence text panels, and an unabridged raw [AboutLicenses.ASSET_NAME] viewer.
+ *
+ * @param cardColor Background colour applied to the search bar and licence cards.
+ * @param cardBorder Optional border stroke matching the active [AndroidDesignScheme].
+ * @param singleCardShape Corner shape used for standalone licence cards.
+ * @param pillShape Corner shape used for the search input bar.
+ * @param modifier Modifier applied to the outer scrollable column.
  */
 @Composable
 internal fun OpenSourceLicencesContent(
@@ -447,6 +481,8 @@ internal fun OpenSourceLicencesContent(
 
 /**
  * Optional modal bottom-sheet wrapper presenting [OpenSourceLicencesContent] offline.
+ *
+ * @param onDismissRequest Callback invoked when the user dismisses the sheet or taps the close icon.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

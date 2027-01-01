@@ -2,6 +2,11 @@
 <h1>7ZLAF Studio - Full change log</h1>
 <h2>Release candidate and Experimental Qt preview test builds</h2>
 <p>Release candidate and historical preview notes describe each build at that stage; hardware acceptance items remain noted explicitly.</p>
+<h3>0.0.7.0-b3</h3><ul>
+<li>libbamboozmr (BZMR) codec cutover (Phase 2): vendored libbamboozmr replaces liblzma everywhere on the C/C++ side — 86-file hash-verified snapshot at third_party/pandaco-lzma/, static bamboozmr CMake target (root + Android, no network for the codec); v8 is the only written encode format (wire magic 7ZLAF\x08, BZMR payloads, CRC-64 trailer, optional pcm_sha256 manifest key), v5/v6/v7 remain readable through the single pandaco_decode entry point, and the symbol audit shows zero lzma_* API/linkage in every built binary.</li>
+<li>Blocker-B1 re-vendor &amp; encode cancel restored: the B1 encode-cancel fix is re-vendored from the library tree (exactly-one-file delta, 85/85 hash-verified) and the codec shim&#x27;s eo.cancel = NULL workaround is removed — the live cancel pointer is wired through to pandaco_encode (mid-encode cooperative cancel restored), covered by the library&#x27;s t22 and a new 7ZLAF-side shim regression test.</li>
+<li>Synchronised 0.0.7.0-b3 desktop identity: desktop application, lib7zlaf, benchmark, MusicBrainz User-Agent, and Windows PE/MSI version identity synchronise to 0.0.7.0-b3 (Windows MSI ProductVersion 0.7.2, Linux AppStream 0.0.7.0~b3, Flatpak-only Linux releases, companion Android Player 0.0.0.8-a, versionCode 10, 7ZLAF-Player-V0.0.0.8-a.apk).</li>
+</ul>
 <h3>0.0.7.0-b2</h3><ul>
 <li>Headphone lockup &amp; UI-thread stall fixes (P0): moves WASAPI endpoint resolution and format negotiation off the UI/STA thread onto the MTA worker with a bounded 4 s timeout, guards uninitialised IAudioClient Stop()/Reset(), adds Shared-mode dur=0 retry and thread_local staging buffer, offloads device handback asynchronously, and moves hardware-volume probes, About loading, and startup system-info detection off the UI thread.</li>
 <li>Native AIFF/AIFC, Ogg Vorbis &amp; Ogg Opus decoding, EOF fix &amp; M4A speed (P1): adds first-party MIT aiff_reader, vendored MIT/Unlicense stb_vorbis.c v1.25 (Unicode paths), and BSD-3-Clause xiph/opus v1.5.2 (zero GPL/LGPL/FFmpeg); fixes the Windows WASAPI dev_q EOF auto-advance stall and legacy/V7 0:00/0:00 hang; clears stale Now Playing state on playback errors; adds MP3/AIFF duration probing and streaming tag/M4A fast-probe optimizations.</li>
@@ -167,7 +172,7 @@
 <li>Added native Wayland review packages and an AppImage, window transparency, the About dialog, and appearance fixes.</li>
 <li>These builds were experimental and did not connect the preview media controls.</li>
 </ul>
-<p>Master build source: f2a4543e4e3b7e822e89c8c2a705b8f18faacda9<br>Commit date: 2026-12-30T11:31:35Z</p>
+<p>Master build source: cb9efe34397a885f8f2605578c74fad50ba673f7<br>Commit date: 2026-12-30T18:54:15Z</p>
 <p>Release notes and benchmarks reproduced from master. These describe the production player, not features connected in the experimental Qt preview.</p>
 <h2>Windows and Linux release history</h2>
 <h3>v5.37 - Bit-Perfect S16_LE 44.1kHz Audio CD Playback Unified Into Main File Player UI</h3>

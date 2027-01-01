@@ -112,18 +112,42 @@ import com.github.tenpandabnm.zlafplayer.prefs.PlayerPreferences
 import com.github.tenpandabnm.zlafplayer.prefs.StandardDecoderPreference
 import com.github.tenpandabnm.zlafplayer.queue.LoopMode
 
+/**
+ * Navigation destinations within [SettingsScreen].
+ */
 internal enum class SettingsPage {
+    /** Searchable top-level category list. */
     ROOT,
+    /** Theme mode, spectrum visualizer, and Android era design scheme picker. */
     APPEARANCE,
+    /** Default loop mode and queue shuffle behavior. */
     PLAYBACK,
+    /** 10-band equalizer, presets, and ReplayGain 2.0 normalization controls. */
     AUDIO_DSP,
+    /** Online metadata lookup opt-in and network privacy disclosure. */
     PRIVACY,
+    /** App version header (with Developer options tap unlocker) and software links. */
     ABOUT,
+    /** Bundled Android release notes from [AboutChangelog]. */
     CHANGELOG,
+    /** Full open-source licence text viewer. */
     LICENSES,
+    /** Unlocked experimental visual, DSP, decoder, and diagnostics controls. */
     DEVELOPER,
 }
 
+/**
+ * Returns the navigation hierarchy depth (`0`, `1`, or `2`) for [page] relative to [subpageParent].
+ *
+ * Used by [SettingsScreen]'s animated page transition to choose forward (slide-in from right)
+ * versus backward (slide-in from left) horizontal motion.
+ *
+ * @param page Destination or source settings page being evaluated.
+ * @param subpageParent Parent page that opened a nested subpage (for example [SettingsPage.ABOUT]
+ *   vs. [SettingsPage.ROOT] for [SettingsPage.DEVELOPER]).
+ * @return Depth `0` for [SettingsPage.ROOT], `2` for subpages opened from [SettingsPage.ABOUT],
+ *   and `1` for direct category pages.
+ */
 internal fun settingsPageDepth(page: SettingsPage, subpageParent: SettingsPage): Int = when (page) {
     SettingsPage.ROOT -> 0
     SettingsPage.CHANGELOG,
@@ -132,20 +156,50 @@ internal fun settingsPageDepth(page: SettingsPage, subpageParent: SettingsPage):
     else -> 1
 }
 
+/**
+ * Tracks consecutive taps on the About version card to unlock Developer options.
+ *
+ * A tap streak resets whenever more than [tapWindowMs] milliseconds elapse between taps or once
+ * [requiredTaps] is reached.
+ *
+ * @param requiredTaps Number of consecutive taps needed to unlock (or trigger the already-unlocked notice).
+ * @param tapWindowMs Maximum interval in milliseconds between consecutive taps to continue the streak.
+ */
 internal class VersionTapUnlocker(
     private val requiredTaps: Int = 4,
     private val tapWindowMs: Long = 2_500L,
 ) {
+    /**
+     * Outcome returned by [onTap] describing user-facing unlock feedback.
+     */
     sealed interface TapResult {
+        /** Initial tap of a streak (no countdown toast or hint shown yet). */
         data object FirstTap : TapResult
+
+        /**
+         * Intermediate tap in an active streak while Developer options are still locked.
+         *
+         * @property remaining Number of additional taps required to unlock.
+         */
         data class Countdown(val remaining: Int) : TapResult
+
+        /** Final tap that transitioned Developer options from locked to unlocked. */
         data object UnlockedNow : TapResult
+
+        /** Streak completed while Developer options were already unlocked. */
         data object AlreadyUnlocked : TapResult
     }
 
     private var streak = 0
     private var lastTapElapsedMs = 0L
 
+    /**
+     * Records a version-card tap at monotonic timestamp [nowElapsedMs] and advances the unlock state.
+     *
+     * @param nowElapsedMs Monotonic clock reading in milliseconds (e.g. [SystemClock.elapsedRealtime]).
+     * @param alreadyUnlocked Whether Developer options are already unlocked.
+     * @return The [TapResult] indicating whether to show a countdown, unlock, or notify already unlocked.
+     */
     fun onTap(nowElapsedMs: Long, alreadyUnlocked: Boolean): TapResult {
         if (streak == 0 || nowElapsedMs - lastTapElapsedMs > tapWindowMs) {
             streak = 1
@@ -172,6 +226,17 @@ internal class VersionTapUnlocker(
     }
 }
 
+/**
+ * Descriptor for a searchable category entry shown on [SettingsPage.ROOT].
+ *
+ * @property page Target [SettingsPage] opened when the row is clicked.
+ * @property title Primary category heading.
+ * @property subtitle Live summary of current preference values under this category.
+ * @property keywords Space-separated lowercase terms matched by the root settings search bar.
+ * @property icon Vector icon drawn inside the leading badge.
+ * @property badgeBg Background fill color for the leading icon badge.
+ * @property badgeFg Foreground tint for [icon]; defaults to [Color.White].
+ */
 private data class RootCategoryItem(
     val page: SettingsPage,
     val title: String,
@@ -182,8 +247,65 @@ private data class RootCategoryItem(
     val badgeFg: Color = Color.White,
 )
 
+/** Upstream GitHub repository URL opened from the About screen. */
 private const val REPO_URL = "https://github.com/TenPandaBNM/7ZLAF-Studio-Portable"
 
+/**
+ * Full-screen, multi-page Settings experience for 7ZLAF Player.
+ *
+ * Adapts its top bar, card grouping, corner radii, and borders to the active [AndroidDesignScheme]
+ * metrics. Intercepts system back presses to step up the internal subpage stack before invoking
+ * [onBack]. Includes searchable root categories, theme/design-era selection with live miniature
+ * previews, playback queue defaults, 10-band RBJ equalizer and ReplayGain 2.0 controls, online
+ * metadata privacy settings, About/changelog/licences pages, and a tap-unlocked Developer options
+ * page (OLED Black mode, blurred album art background, visualiser art colours, UI scale, DSP
+ * bypass, V6 chunk CRC-32 verification, standard-format decoder backend preference, session
+ * diagnostics log viewer, and hardware/decoder inventory report).
+ *
+ * @param designScheme Active Android era visual design scheme.
+ * @param themeMode User-selected light/dark/system theme preference.
+ * @param resolvedIsDark Effective dark-mode flag after resolving [themeMode] against system state.
+ * @param spectrumEnabled Whether the 15-band post-EQ spectrum visualizer is enabled on the player screen.
+ * @param loopMode Default queue [LoopMode] applied on startup.
+ * @param shuffleDefault Whether newly created queues start shuffled.
+ * @param eqEnabled Whether the 10-band peaking equalizer is active.
+ * @param eqPreset Currently selected [EqPreset] (custom sliders appear when [EqPreset.CUSTOM]).
+ * @param eqGains 10-element per-band gain array in dB within [EqBands.MIN_DB]..[EqBands.MAX_DB].
+ * @param replayGainMode Active [ReplayGainMode] normalization strategy.
+ * @param replayGainPreventClipping Whether ReplayGain boost is clamped using peak metadata to prevent clipping.
+ * @param onlineLookupEnabled Whether manual HTTPS metadata lookup (MusicBrainz, Cover Art Archive, iTunes) is allowed.
+ * @param developerOptionsUnlocked Whether the hidden Developer options page is unlocked and visible.
+ * @param oledBlackEnabled Whether pure `#000000` OLED dark surfaces are enabled when [resolvedIsDark] is true.
+ * @param blurredArtBackground Whether a soft-focus blurred album art wash is rendered behind the player.
+ * @param artBlurRadiusPx Blur radius in pixels (`4..24`) used when [blurredArtBackground] is enabled.
+ * @param visualizerArtColors Whether the spectrum visualizer derives its dual-hue gradient from cover art.
+ * @param uiScalePercent Proportional UI density override percentage (`90`, `100`, `110`, or `125`).
+ * @param dspBypassEnabled Whether software volume, 10-band EQ, and ReplayGain are bypassed for untouched PCM output.
+ * @param verifyV6ChunkCrcs Whether per-chunk CRC-32 checksums are verified when decoding `.7ZLAF` v6 albums.
+ * @param verboseDiagnostics Whether progressive unpack timings and gapless transition events are logged.
+ * @param onBack Invoked when navigating back from [SettingsPage.ROOT].
+ * @param onDesignSchemeChange Invoked when the user selects a new [AndroidDesignScheme].
+ * @param onThemeModeChange Invoked when the user switches [AndroidThemeMode].
+ * @param onSpectrumChange Invoked when the spectrum visualizer toggle changes.
+ * @param onLoopChange Invoked when the default [LoopMode] chip selection changes.
+ * @param onShuffleDefaultChange Invoked when the shuffle-new-queues toggle changes.
+ * @param onEqEnabledChange Invoked when the 10-band EQ master switch changes.
+ * @param onEqPresetChange Invoked when an [EqPreset] chip is selected.
+ * @param onEqGainsChange Invoked with a defensive copy of the 10-band dB gains as custom EQ sliders move or settle.
+ * @param onReplayGainModeChange Invoked when a [ReplayGainMode] chip is selected.
+ * @param onReplayGainPreventClippingChange Invoked when the ReplayGain clipping-prevention switch changes.
+ * @param onOnlineLookupChange Invoked when the online metadata lookup opt-in switch changes.
+ * @param onDeveloperOptionsUnlockedChange Invoked when Developer options are unlocked via version taps or hidden/relocked.
+ * @param onOledBlackChange Invoked when OLED Black mode is toggled or turned off when hiding Developer options.
+ * @param onBlurredArtBackgroundChange Invoked when the blurred album art background toggle changes.
+ * @param onArtBlurRadiusChange Invoked with the clamped blur radius (`4..24` px) when the slider moves.
+ * @param onVisualizerArtColorsChange Invoked when the album-art visualiser colours toggle changes.
+ * @param onUiScalePercentChange Invoked when a UI scale percentage chip is selected.
+ * @param onDspBypassChange Invoked when Direct DSP bypass is toggled.
+ * @param onVerifyV6ChunkCrcsChange Invoked when V6 chunk CRC-32 verification is toggled.
+ * @param onVerboseDiagnosticsChange Invoked when verbose diagnostics logging is toggled.
+ * @param onResetExperimentalControls Invoked to restore default Developer options values (blur, visualiser colours, scale, DSP bypass, CRC, logging).
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -1532,8 +1654,15 @@ fun SettingsScreen(
 }
 
 /**
- * Interactive Android version selection card rendering a live miniature UI preview of [scheme]
- * in the active mode (`Dark` or `Light`) alongside a paired opposite-mode preview swatch.
+ * Interactive Android design-scheme selection card displaying a live miniature UI preview of
+ * [scheme] in the active tone (`Dark` or `Light`) alongside a compact opposite-tone swatch.
+ *
+ * @param scheme Candidate [AndroidDesignScheme] represented by this card.
+ * @param selected Whether [scheme] is currently active; renders an accented border and `Active` badge.
+ * @param resolvedIsDark Effective dark-mode flag used to select the primary preview palette.
+ * @param oledBlackEnabled Whether pure `#000000` OLED surfaces are applied in dark-mode previews.
+ * @param sdkInt Device API level used to resolve [AndroidDesignScheme.AUTO] and dynamic color schemes.
+ * @param onClick Invoked when the user taps the card to apply [scheme].
  */
 @Composable
 private fun DesignSchemePreviewCard(
@@ -1683,6 +1812,17 @@ private fun DesignSchemePreviewCard(
     }
 }
 
+/**
+ * Scaled miniature mock player window rendered inside [DesignSchemePreviewCard] to illustrate an
+ * Android era's chrome, corner geometry, and color palette.
+ *
+ * @param colors Resolved [ColorScheme] for this preview pane.
+ * @param metrics Era-specific [DesignStyleMetrics] controlling radii, top-bar fill, and Holo rule accents.
+ * @param modeTag Short header label (for example `"Dark preview"`, `"Light preview"`, `"Dark"`, or `"Light"`).
+ * @param isPrimaryPane When `true`, renders a miniature album art, progress bar, and play button layout;
+ *   when `false`, renders a compact palette-and-button counterpart swatch.
+ * @param modifier Layout modifier applied to the miniature window frame.
+ */
 @Composable
 private fun MiniAndroidEraWindow(
     colors: ColorScheme,
@@ -1901,6 +2041,16 @@ private fun MiniAndroidEraWindow(
     }
 }
 
+/**
+ * Container for grouped settings rows that adapts to the active Android design era.
+ *
+ * Renders rows as spaced individual cards (`2.dp` gap) when [DesignStyleMetrics.useSegmentedGroups]
+ * is `true`, or wraps them inside a single bordered [Surface] card otherwise.
+ *
+ * @param metrics Era-specific [DesignStyleMetrics] determining segmented vs. unified card layout and radius.
+ * @param border Optional outer border applied in unified-card mode.
+ * @param content Composable rows placed vertically inside the group.
+ */
 @Composable
 private fun GroupContainer(
     metrics: DesignStyleMetrics,
@@ -1925,6 +2075,9 @@ private fun GroupContainer(
     }
 }
 
+/**
+ * Inset horizontal divider rendered between rows inside a non-segmented [GroupContainer].
+ */
 @Composable
 private fun GroupDivider() {
     HorizontalDivider(
@@ -1933,6 +2086,11 @@ private fun GroupDivider() {
     )
 }
 
+/**
+ * Primary-tinted section heading placed above a settings group or standalone card.
+ *
+ * @param text Section header label.
+ */
 @Composable
 private fun SectionLabel(text: String) {
     Text(
@@ -1944,6 +2102,17 @@ private fun SectionLabel(text: String) {
     )
 }
 
+/**
+ * Clickable top-level category row on [SettingsPage.ROOT] displaying a tinted icon badge,
+ * category title, and live summary subtitle.
+ *
+ * @param item Category metadata and badge styling to display.
+ * @param shape Row surface shape (typically computed via [DesignStyleMetrics.groupItemShape]).
+ * @param containerColor Row background fill color.
+ * @param border Optional row outline stroke (used for segmented rows in OLED Black mode).
+ * @param badgeShape Shape clipped around the leading colored icon badge.
+ * @param onClick Invoked when the row is tapped to open [RootCategoryItem.page].
+ */
 @Composable
 private fun RootCategoryRow(
     item: RootCategoryItem,
@@ -2001,6 +2170,20 @@ private fun RootCategoryRow(
     }
 }
 
+/**
+ * Clickable settings toggle row containing a leading icon, title, optional subtitle, and trailing
+ * [Switch]. Tapping anywhere on the row toggles [checked] when [enabled] is `true`.
+ *
+ * @param shape Row surface shape (single-card or segmented group position).
+ * @param containerColor Row background fill color.
+ * @param border Optional row outline stroke.
+ * @param icon Leading decorative vector icon.
+ * @param title Primary setting label (also used as the [Switch] accessibility content description).
+ * @param subtitle Optional explanatory text rendered beneath [title].
+ * @param checked Current toggle state.
+ * @param enabled Whether user interaction is enabled.
+ * @param onCheckedChange Invoked with the new toggle state when the row or switch is activated.
+ */
 @Composable
 private fun SegmentedSwitchTile(
     shape: Shape,
@@ -2056,6 +2239,19 @@ private fun SegmentedSwitchTile(
     }
 }
 
+/**
+ * Clickable settings navigation or action row with a leading icon, title, optional subtitle, and
+ * trailing directional or external-link icon.
+ *
+ * @param shape Row surface shape (single-card or segmented group position).
+ * @param containerColor Row background fill color.
+ * @param border Optional row outline stroke.
+ * @param icon Leading decorative vector icon.
+ * @param title Primary row label.
+ * @param subtitle Optional secondary description displayed below [title].
+ * @param trailingIcon Trailing affordance icon; defaults to a forward chevron.
+ * @param onClick Invoked when the row is tapped.
+ */
 @Composable
 private fun SegmentedNavTile(
     shape: Shape,
@@ -2109,6 +2305,17 @@ private fun SegmentedNavTile(
     }
 }
 
+/**
+ * Theme-adaptive Material 3 [FilterChip] used for discrete option selectors across settings pages
+ * (loop mode, ReplayGain mode, EQ presets, UI scale, and standard-format decoder backend).
+ *
+ * Displays a leading checkmark icon and primary-filled container when [selected] is `true`.
+ *
+ * @param selected Whether this chip represents the active choice.
+ * @param resolvedIsDark Effective dark-mode flag used to tune unselected container opacity.
+ * @param onClick Invoked when the chip is tapped.
+ * @param label Single-line chip text.
+ */
 @Composable
 private fun SettingsFilterChip(
     selected: Boolean,

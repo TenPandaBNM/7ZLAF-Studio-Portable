@@ -1,6 +1,23 @@
 package com.github.tenpandabnm.zlafplayer.decoder
 
+/**
+ * Fixed-point Linear Predictive Coding (LPC) synthesis kernels for 7ZLAF v1–v5 audio blocks.
+ */
 object LpcDecoder {
+    /**
+     * Reconstructs multiple LPC-coded blocks in lockstep across time.
+     *
+     * For each block `b` and sample `t >= orders[b]`, computes
+     * `out[t][b] = residual[t][b] + ((sum_j coeffs[b][j] * out[t - 1 - j][b] + cross[t][b]) >> shifts[b])`.
+     * Leading warm-up samples (`t < orders[b]`) are copied verbatim from [residual].
+     *
+     * @param residual Per-frame residual matrix shaped `[frameCount][blockCount]`.
+     * @param orders LPC prediction order for each block (`>= 0`).
+     * @param shifts Arithmetic right-shift quantization exponents for each block.
+     * @param coeffs Quantized LPC coefficients per block, ordered from lag 1 to `orders[b]`.
+     * @param cross Optional pre-shift cross-channel predictor contributions shaped `[frameCount][blockCount]`.
+     * @return Newly allocated reconstructed sample matrix shaped `[frameCount][blockCount]`, or [residual] if empty.
+     */
     fun decodeLpcBatch(
         residual: Array<LongArray>,
         orders: IntArray,
@@ -44,6 +61,19 @@ object LpcDecoder {
         return out
     }
 
+    /**
+     * Reconstructs a single LPC-coded channel or block into a newly allocated array.
+     *
+     * Warm-up samples (`0 until order`) are copied directly from [residual]; subsequent samples
+     * add `(dot(coeffs, recentSamples) + cross[t]) >> shift` to `residual[t]`.
+     *
+     * @param residual Input warm-up samples followed by prediction residuals.
+     * @param order LPC prediction order (`0` disables autoregressive prediction).
+     * @param shift Arithmetic right-shift applied to the accumulated prediction sum.
+     * @param coeffs Quantized LPC coefficients ordered from lag 1 to [order].
+     * @param cross Optional pre-shift cross-channel prediction terms of length `>= residual.size`.
+     * @return Reconstructed signed PCM samples of length `residual.size`.
+     */
     fun decodeLpcSingle(
         residual: LongArray,
         order: Int,
@@ -77,6 +107,20 @@ object LpcDecoder {
         return out
     }
 
+    /**
+     * Zero-allocation LPC synthesis writing [frameCount] reconstructed samples into [out].
+     *
+     * @param residual Input warm-up samples (`0 until order`) and residuals (`order until frameCount`).
+     * @param frameCount Number of samples to reconstruct.
+     * @param order LPC prediction order (`0` copies [residual] or applies [cross] only).
+     * @param shift Arithmetic right-shift exponent for the fixed-point prediction accumulator.
+     * @param scfs Flat coefficient array containing this block's coefficients starting at [scfOffset].
+     * @param scfOffset Start index in [scfs] of the [order] coefficients (lag 1 to [order]).
+     * @param cross Optional pre-shift cross-channel predictor terms of length `>= frameCount`.
+     * @param reversedCoeffsScratch Caller-owned scratch buffer of length `>= order` for reversed coefficients.
+     * @param historyScratch Caller-owned scratch buffer of length `>= order + frameCount`.
+     * @param out Destination buffer receiving reconstructed samples in `0 until frameCount`.
+     */
     fun decodeLpcInto(
         residual: LongArray,
         frameCount: Int,
@@ -121,10 +165,25 @@ object LpcDecoder {
     }
 
     /**
-     * Fused in-place V5 LPC + optional padded Cross-Channel FIR kernel matching C++23 fast_decode_v5_all:
+     * Fused in-place V5 LPC + optional padded Cross-Channel FIR kernel matching C++23 `fast_decode_v5_all`.
+     *
      * [x] already holds warm samples in `0 until order`, [residuals] holds `frameCount - order` residuals,
      * and [c0Padded] (when [ctaps] > 0) holds channel 0 padded with `crad` leading and trailing zeros so the
-     * inner FIR loop executes with zero bounds-check branches.
+     * inner FIR loop executes with zero bounds-check branches. Includes unrolled specializations for
+     * common LPC orders 4, 8, and 12 when cross-channel prediction is disabled.
+     *
+     * @param x In/out sample buffer pre-populated with warm-up samples in `0 until order`; written in `order until frameCount`.
+     * @param residuals Prediction residuals for `order until frameCount` (indexed from `0`).
+     * @param frameCount Total samples in the block (including warm-up).
+     * @param order LPC prediction order (`>= 0`).
+     * @param shift Arithmetic right-shift applied to the combined LPC + cross-channel accumulator.
+     * @param scfs Flat self-prediction LPC coefficient array.
+     * @param scfOffset Offset in [scfs] for this block's [order] coefficients.
+     * @param reversedCoeffsScratch Caller-owned scratch array of length `>= order`.
+     * @param ccfs Optional flat cross-channel FIR coefficient array, or `null` to disable cross-channel prediction.
+     * @param ccfOffset Offset in [ccfs] for this block's [ctaps] coefficients.
+     * @param ctaps Number of cross-channel FIR taps (`<= 0` disables cross-channel prediction).
+     * @param c0Padded Zero-padded reference channel 0 samples of length `>= frameCount + ctaps - 1`, or `null`.
      */
     fun decodeV5ChannelFused(
         x: LongArray,
@@ -261,21 +320,61 @@ object LpcDecoder {
     }
 }
 
+/**
+ * Reusable working buffers for [LmsDecoder.lmsDecodeStageWithScratch] to avoid per-block heap allocations.
+ *
+ * Sized to support up to 64 adaptive filter taps across [maxLength] samples.
+ *
+ * @param maxLength Maximum number of samples processed in a single LMS decode call.
+ * @property weights Adaptive filter tap weights (clamped to `[-8192, 8192]` during decoding).
+ * @property history Zero-prefixed ring/sliding sample history of length `64 + maxLength`.
+ * @property signs Signum (`-1`, `0`, `+1`) of each corresponding entry in [history].
+ */
 class LmsScratch(maxLength: Int) {
     val weights = IntArray(64)
     val history = LongArray(64 + maxLength)
     val signs = ByteArray(64 + maxLength)
 }
 
+/**
+ * Fixed-point sign-sign Least Mean Squares (LMS) adaptive predictor decoders for 7ZLAF residual stages.
+ *
+ * Tap weights start at zero for each block, predict via `dot(weights, history) >> shift`, and update
+ * by `±1` per tap based on `sign(error) * sign(history)` clamped to `[-8192, 8192]`.
+ */
 object LmsDecoder {
+    /**
+     * Decodes a single sign-sign LMS stage into a newly allocated array.
+     *
+     * @param input Input LMS error residuals.
+     * @param taps Number of adaptive filter taps (`0..64`).
+     * @param shift Arithmetic right-shift scaling factor for the predicted value.
+     * @return Reconstructed samples of length `input.size`.
+     */
     fun lmsDecodeStage(input: LongArray, taps: Int, shift: Int): LongArray =
         input.copyOf().also { lmsDecodeStageInPlace(it, taps, shift) }
 
+    /**
+     * Decodes a single sign-sign LMS stage in place using a freshly allocated [LmsScratch].
+     *
+     * @param input In/out array holding LMS residuals on entry and reconstructed samples on exit.
+     * @param taps Number of adaptive filter taps (`0..64`).
+     * @param shift Arithmetic right-shift scaling factor for the predicted value.
+     */
     fun lmsDecodeStageInPlace(input: LongArray, taps: Int, shift: Int) {
         val scratch = LmsScratch(input.size)
         lmsDecodeStageWithScratch(input, input.size, taps, shift, scratch)
     }
 
+    /**
+     * Zero-allocation, 4x-unrolled in-place sign-sign LMS decoding stage.
+     *
+     * @param input In/out buffer holding residuals in `0 until length`, overwritten with decoded samples.
+     * @param length Number of samples to decode (`<= scratch.history.size - taps`).
+     * @param taps Number of adaptive filter taps (`<= 64`).
+     * @param shift Arithmetic right-shift scaling factor for the predicted value.
+     * @param scratch Reusable scratch buffers; their prefix `0 until taps` is zeroed on entry.
+     */
     fun lmsDecodeStageWithScratch(
         input: LongArray,
         length: Int,
@@ -349,6 +448,16 @@ object LmsDecoder {
         }
     }
 
+    /**
+     * Decodes a multi-column sign-sign LMS stage across a `[frameCount][columns]` residual matrix.
+     *
+     * Each column maintains independent filter weights, sample history, and sign history.
+     *
+     * @param input Residual matrix shaped `[frameCount][columns]`.
+     * @param taps Number of adaptive filter taps per column.
+     * @param shift Arithmetic right-shift scaling factor for the predicted value.
+     * @return Reconstructed sample matrix shaped `[frameCount][columns]`, or [input] if empty.
+     */
     fun lmsDecodeStage(input: Array<LongArray>, taps: Int, shift: Int): Array<LongArray> {
         val frameCount = input.size
         val columns = input.firstOrNull()?.size ?: 0
@@ -379,7 +488,27 @@ object LmsDecoder {
     }
 }
 
+/**
+ * Inverse stereo channel decorrelation transforms for 7ZLAF legacy (v1–v3) and v4/v5 streams.
+ */
 object StereoInverse {
+    /**
+     * Reconstructs interleaved `[frame][2]` `(L, R)` samples from legacy stereo decorrelation modes.
+     *
+     * Supported [mode] values:
+     * - `0` (or unknown): Independent `(L, R)` pass-through.
+     * - `1`: Left-Side `(L, L - R) -> (L, R)`.
+     * - `2`: Right-Side `(L - R, R) -> (L, R)`.
+     * - `3`: Mid-Side `(M, S)` where `R = M - (S >> 1)` and `L = R + S`.
+     * - `4`: Q8-scaled L-to-R prediction `R = c1 + ((scale * c0) >> 8)`.
+     * - `5`: Q8-scaled R-to-L prediction `L = c0 + ((scale * c1) >> 8)`.
+     *
+     * @param c0 Decoded primary channel samples.
+     * @param c1 Decoded secondary channel samples (same length as [c0]).
+     * @param mode Stereo decorrelation mode identifier.
+     * @param scale Signed Q8 cross-channel scale factor used by modes `4` and `5`.
+     * @return Reconstructed `[c0.size][2]` array with `[i][0] = L` and `[i][1] = R`.
+     */
     fun inverseLegacy(c0: LongArray, c1: LongArray, mode: Int, scale: Int = 0): Array<LongArray> {
         val out = Array(c0.size) { LongArray(2) }
         for (i in c0.indices) {
@@ -395,6 +524,19 @@ object StereoInverse {
         return out
     }
 
+    /**
+     * Reconstructs `[frame][2]` `(L, R)` samples for 7ZLAF v4/v5 stereo modes.
+     *
+     * Supported [mode] values:
+     * - `2`: Swapped channels `(R, L) -> (L, R)`.
+     * - `3`: Mid-Side `(M, S)` where `R = M - (S >> 1)` and `L = R + S`.
+     * - Any other value: Direct `(L, R)` pass-through.
+     *
+     * @param c0 Decoded channel 0 samples.
+     * @param c1 Decoded channel 1 samples (same length as [c0]).
+     * @param mode V4/V5 stereo decorrelation mode identifier.
+     * @return Reconstructed `[c0.size][2]` array with `[i][0] = L` and `[i][1] = R`.
+     */
     fun inverseV45(c0: LongArray, c1: LongArray, mode: Int): Array<LongArray> {
         val out = Array(c0.size) { LongArray(2) }
         for (i in c0.indices) {

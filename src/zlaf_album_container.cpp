@@ -34,6 +34,10 @@ namespace {
 
 constexpr uint8_t kV6Magic[6] = {'7', 'Z', 'L', 'A', 'F', 0x06};
 constexpr uint8_t kV5Magic[6] = {'7', 'Z', 'L', 'A', 'F', 0x05};
+/* Phase 2: the album container writer emits v8 (7ZLAF\x08, v6-identical
+ * 64-byte layout, BZMR chunk payloads + pcm_sha256 manifest key). v6 stays
+ * READABLE; every magic check below accepts \x06 or \x08. */
+constexpr uint8_t kV8Magic[6] = {'7', 'Z', 'L', 'A', 'F', 0x08};
 
 inline uint16_t rd_u16_le(const uint8_t *p) noexcept {
     return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
@@ -47,6 +51,25 @@ inline uint32_t rd_u32_le(const uint8_t *p) noexcept {
 inline uint64_t rd_u64_le(const uint8_t *p) noexcept {
     return static_cast<uint64_t>(rd_u32_le(p)) |
            (static_cast<uint64_t>(rd_u32_le(p + 4)) << 32);
+}
+
+bool is_v6_magic(const uint8_t *p) noexcept {
+    return std::memcmp(p, kV6Magic, 6) == 0;
+}
+bool is_v8_magic(const uint8_t *p) noexcept {
+    return std::memcmp(p, kV8Magic, 6) == 0;
+}
+bool is_v6_or_v8_magic(const uint8_t *p) noexcept {
+    return is_v6_magic(p) || is_v8_magic(p);
+}
+/* Single-track v8 frame (v5-identical 40-byte header): magic \x08 and NOT an
+ * album layout (album stores audio_offset==64 u64 LE at offset 8; a
+ * single-track file stores sample_width 1..4 there, so no collision). */
+bool is_v8_single_magic(const uint8_t *p, size_t len) noexcept {
+    if (len < 16 || !is_v8_magic(p)) return false;
+    const uint64_t off8 = rd_u64_le(p + 8);
+    const uint64_t off16 = rd_u64_le(p + 16);
+    return !(off8 == 64ull && off16 > 64ull);
 }
 
 inline void put_u16_le(uint8_t *p, uint16_t v) noexcept {
@@ -114,7 +137,7 @@ struct ChunkTableEntry {
 
 void encode_header(const V6Header &h, uint8_t out[ZLAF_V6_HEADER_SIZE]) noexcept {
     std::memset(out, 0, ZLAF_V6_HEADER_SIZE);
-    std::memcpy(out, kV6Magic, 6);
+    std::memcpy(out, kV8Magic, 6); /* writers emit v8; readers accept v6+v8 */
     put_u16_le(out + 6, h.flags);
     put_u64_le(out + 8, h.audio_offset);
     put_u64_le(out + 16, h.chunk_table_offset);
@@ -129,7 +152,7 @@ void encode_header(const V6Header &h, uint8_t out[ZLAF_V6_HEADER_SIZE]) noexcept
 
 bool decode_header(const uint8_t *in, size_t len, V6Header &out, uint32_t *calc_crc = nullptr) noexcept {
     if (!in || len < ZLAF_V6_HEADER_SIZE) return false;
-    if (std::memcmp(in, kV6Magic, 6) != 0) return false;
+    if (!is_v6_or_v8_magic(in)) return false;
     out.flags = rd_u16_le(in + 6);
     out.audio_offset = rd_u64_le(in + 8);
     out.chunk_table_offset = rd_u64_le(in + 16);
@@ -327,12 +350,20 @@ zlaf::json::Value build_manifest_json(
     uint64_t total_samples,
     const zlaf_album_metadata_t &am,
     const std::vector<ArtBlobRecord> &arts,
-    const std::vector<zlaf_album_track_info_t> &tracks
+    const std::vector<zlaf_album_track_info_t> &tracks,
+    std::string_view pcm_sha256 = {}
 ) {
     using namespace zlaf::json;
     Value root = Value::make_object();
     root.object_val["schema_version"] = Value::make_uint(1);
     root.object_val["container_mode"] = Value::make_string(is_album ? "album" : "single");
+    /* Optional v8 manifest key: SHA-256 of the concatenated track PCM in
+     * track order (encode paths that have the full PCM resident provide it;
+     * verbatim merge/unpack/edit paths omit it and readers tolerate absence;
+     * the in-place edit path carries it through when present). */
+    if (!pcm_sha256.empty()) {
+        root.object_val["pcm_sha256"] = Value::make_string(std::string(pcm_sha256));
+    }
 
     Value enc = Value::make_object();
     enc.object_val["name"] = Value::make_string("7ZLAF-Studio");
@@ -504,10 +535,11 @@ void write_probe_from_parsed(
     const V6Header &hdr,
     const std::string &manifest_str,
     const zlaf::json::Value &root,
-    zlaf_album_probe_t *out
+    zlaf_album_probe_t *out,
+    int container_ver = 6
 ) {
     std::memset(out, 0, sizeof(*out));
-    out->version = 6;
+    out->version = container_ver;
     out->flags = hdr.flags;
     out->audio_section_offset = hdr.audio_offset;
     out->chunk_table_offset = hdr.chunk_table_offset;
@@ -555,22 +587,24 @@ int read_v6_metadata_from_stream(
     std::vector<ChunkTableEntry> &table,
     std::string &manifest_str,
     zlaf::json::Value &manifest_val,
-    std::string &err
+    std::string &err,
+    int *out_magic_ver = nullptr
 ) {
     uint8_t hbuf[ZLAF_V6_HEADER_SIZE]{};
     f.seekg(0, std::ios::beg);
     f.read(reinterpret_cast<char *>(hbuf), ZLAF_V6_HEADER_SIZE);
     if (!f || f.gcount() != ZLAF_V6_HEADER_SIZE) {
-        err = "Failed to read 64-byte 7ZLAF v6 header";
+        err = "Failed to read 64-byte 7ZLAF v6/v8 header";
         return ZLAF_ERR_CORRUPT;
     }
-    if (std::memcmp(hbuf, kV6Magic, 6) != 0) {
-        err = "Not a 7ZLAF v6 container";
+    if (out_magic_ver) *out_magic_ver = (hbuf[5] == 0x08) ? 8 : 6;
+    if (!is_v6_or_v8_magic(hbuf)) {
+        err = "Not a 7ZLAF v6/v8 container";
         return ZLAF_ERR_UNSUPPORTED;
     }
     uint32_t calc_crc = 0;
     if (!decode_header(hbuf, ZLAF_V6_HEADER_SIZE, hdr, &calc_crc)) {
-        err = "7ZLAF v6 header CRC-32 mismatch";
+        err = "7ZLAF v6/v8 header CRC-32 mismatch";
         return ZLAF_ERR_CORRUPT;
     }
     if (!validate_header_bounds(hdr, file_sz, err)) {
@@ -616,7 +650,8 @@ int decode_any_chunk_bytes(
     uint32_t &out_frames,
     volatile int *cancel_flag
 ) {
-    if (chunk_len >= 6 && std::memcmp(chunk_bytes, kV5Magic, 6) == 0) {
+    if ((chunk_len >= 6 && std::memcmp(chunk_bytes, kV5Magic, 6) == 0) ||
+        is_v8_single_magic(chunk_bytes, chunk_len)) {
         zlaf_decoded_audio_t dec{};
         int rc = zlaf_decode_to_pcm_buffer(chunk_bytes, chunk_len, 1, cancel_flag, &dec);
         if (rc != ZLAF_OK) return rc;
@@ -935,6 +970,7 @@ struct zlaf_album_reader_s {
     std::filesystem::path path;
     std::ifstream file;
     V6Header hdr;
+    int magic_ver = 6; /* 6 for legacy \x06, 8 for v8 \x08 containers */
     std::vector<ChunkTableEntry> table;
     uint32_t sample_rate = 0;
     uint16_t channels = 0;
@@ -977,17 +1013,41 @@ ZLAF_API uint32_t zlaf_crc32_ieee(const uint8_t *data, size_t len) {
     return zlaf_crc32_update(0xFFFFFFFFu, data, len) ^ 0xFFFFFFFFu;
 }
 
+/* Phase 2: "is a v6/v8 ALBUM container" — the \x08 magic alone is NOT
+ * sufficient: a v8 single-track frame (v5-identical 40-byte header) carries
+ * the same magic but is not a chunked album container. The album layout is
+ * recognised by audio_offset == 64 (u64 LE) at offset 8 with
+ * chunk_table_offset > 64 at offset 16 (is_v8_single_magic is the negation).
+ * Lead Phase 2 fix: callers (CLI album/single routing, Studio queue
+ * classification, merge_fast) classify with these predicates, so the v8
+ * single-frame misclassification there was silently dropping/re-routing
+ * v8 singles (parity suite: decode probing a v8 single as an album, pack
+ * rejecting v8 singles with a header-CRC mismatch). */
 ZLAF_API int zlaf_album_is_v6_buffer(const uint8_t *data, size_t len) {
-    return (data && len >= 6 && std::memcmp(data, kV6Magic, 6) == 0) ? 1 : 0;
+    if (!data || len < 6) return 0;
+    if (is_v6_magic(data)) return 1;
+    if (is_v8_magic(data)) return is_v8_single_magic(data, len) ? 0 : 1;
+    return 0;
 }
 
 ZLAF_API int zlaf_album_is_v6_file(const char *utf8_path) {
     if (!utf8_path || !utf8_path[0]) return 0;
     std::ifstream f(zlaf::path_from_utf8(utf8_path), std::ios::binary);
     if (!f) return 0;
-    uint8_t m[6]{};
-    f.read(reinterpret_cast<char *>(m), 6);
-    return (f && f.gcount() == 6 && std::memcmp(m, kV6Magic, 6) == 0) ? 1 : 0;
+    uint8_t m[24]{};
+    f.read(reinterpret_cast<char *>(m), sizeof(m));
+    const std::streamsize got = f.gcount();
+    if (got < 6) return 0;
+    if (is_v6_magic(m)) return 1;
+    if (is_v8_magic(m)) {
+        if (got == static_cast<std::streamsize>(sizeof(m))) {
+            return is_v8_single_magic(m, sizeof(m)) ? 0 : 1;
+        }
+        /* Tiny v8 file (< 24 bytes): too small for either full layout; treat
+         * the magic alone as album (same verdict the old check gave). */
+        return 1;
+    }
+    return 0;
 }
 
 ZLAF_API int zlaf_album_probe_buffer(
@@ -1028,8 +1088,8 @@ ZLAF_API int zlaf_album_probe_buffer(
         out_probe->manifest_json_len = vp.manifest_json_len;
         return ZLAF_OK;
     }
-    if (len < ZLAF_V6_HEADER_SIZE || std::memcmp(data, kV6Magic, 6) != 0) {
-        copy_cstr(err_out, err_cap, "Not a 7ZLAF v6 container");
+    if (len < ZLAF_V6_HEADER_SIZE || !is_v6_or_v8_magic(data)) {
+        copy_cstr(err_out, err_cap, "Not a 7ZLAF v6/v8 container");
         return ZLAF_ERR_UNSUPPORTED;
     }
     V6Header hdr;
@@ -1048,7 +1108,8 @@ ZLAF_API int zlaf_album_probe_buffer(
         copy_cstr(err_out, err_cap, err);
         return ZLAF_ERR_CORRUPT;
     }
-    write_probe_from_parsed(hdr, manifest_str, root, out_probe);
+    write_probe_from_parsed(hdr, manifest_str, root, out_probe,
+                            is_v8_magic(data) ? 8 : 6);
     return ZLAF_OK;
 }
 
@@ -1100,10 +1161,11 @@ ZLAF_API int zlaf_album_probe_file(
     std::vector<ChunkTableEntry> table;
     std::string manifest_str, err;
     zlaf::json::Value root;
-    int rc = read_v6_metadata_from_stream(f, fsz, hdr, table, manifest_str, root, err);
+    int magic_ver = 6;
+    int rc = read_v6_metadata_from_stream(f, fsz, hdr, table, manifest_str, root, err, &magic_ver);
     if (rc != ZLAF_OK) { copy_cstr(err_out, err_cap, err); return rc; }
 
-    write_probe_from_parsed(hdr, manifest_str, root, out_probe);
+    write_probe_from_parsed(hdr, manifest_str, root, out_probe, magic_ver);
     return ZLAF_OK;
 }
 
@@ -1265,7 +1327,8 @@ ZLAF_API int zlaf_album_get_chunks_file(
             got = static_cast<size_t>(f.gcount());
         }
 
-        if (got >= 6 && std::memcmp(buf, kV5Magic, 6) == 0) {
+        if ((got >= 6 && std::memcmp(buf, kV5Magic, 6) == 0) ||
+            (got >= 6 && is_v8_single_magic(buf, got))) {
             info.is_v5_frame = 1;
             info.sub_mode = 0xFFu;
             info.decorr_mode = 0;
@@ -1382,7 +1445,7 @@ ZLAF_API int zlaf_album_verify_file(
 
     uint8_t hbuf[ZLAF_V6_HEADER_SIZE]{};
     f.read(reinterpret_cast<char *>(hbuf), ZLAF_V6_HEADER_SIZE);
-    if (!f || f.gcount() != ZLAF_V6_HEADER_SIZE || std::memcmp(hbuf, kV6Magic, 6) != 0) {
+    if (!f || f.gcount() != ZLAF_V6_HEADER_SIZE || !is_v6_or_v8_magic(hbuf)) {
         copy_cstr(out_report->error_message, sizeof(out_report->error_message), "Invalid 7ZLAF v6 magic or truncated header");
         return ZLAF_ERR_CORRUPT;
     }
@@ -1568,15 +1631,16 @@ ZLAF_API int zlaf_album_pack_files(
     zlaf_album_pack_options_t opts{};
     if (options) {
         opts = *options;
-    } else {
-        opts.chunk_frames = ZLAF_V6_DEFAULT_CHUNK_FRAMES;
-        opts.compression_level = 6;
-        opts.use_lms = 1;
-        opts.use_xz = 1;
-        opts.force_comp_flags = -1;
-        opts.force_submode = -1;
-        opts.overwrite = 1;
     }
+    /* Field-wise defaults: a caller-supplied struct may leave fields zero
+     * (the ABI has no struct_size sentinel), so normalize each field the
+     * same way the options==nullptr path does. */
+    if (opts.chunk_frames == 0) opts.chunk_frames = ZLAF_V6_DEFAULT_CHUNK_FRAMES;
+    if (opts.compression_level == 0) opts.compression_level = 6;
+    if (opts.force_comp_flags != 0 && opts.force_comp_flags != 1) opts.force_comp_flags = -1;
+    if (opts.force_submode != 0 && opts.force_submode != 1 && opts.force_submode != 2) opts.force_submode = -1;
+    opts.use_lms = opts.use_lms ? 1 : 0;          /* 0 -> default 1 (v6 semantics) */
+    opts.use_xz = opts.use_xz ? 1 : 0;            /* 0 -> default 1 (v6 semantics) */
     const uint32_t chunk_frames = std::clamp<uint32_t>(
         opts.chunk_frames == 0 ? ZLAF_V6_DEFAULT_CHUNK_FRAMES : opts.chunk_frames,
         16u, ZLAF_V6_MAX_CHUNK_FRAMES);
@@ -1732,7 +1796,7 @@ ZLAF_API int zlaf_album_pack_files(
             ev.channels = loaded.channels;
             ev.total_pcm_frames = track_frames;
             copy_cstr(ev.source_path, sizeof(ev.source_path), zlaf::path_to_utf8(jobs[ti].audio_path));
-            copy_cstr(ev.container_version, sizeof(ev.container_version), "V6");
+            copy_cstr(ev.container_version, sizeof(ev.container_version), "V8");
             copy_cstr(ev.message, sizeof(ev.message),
                       "Stage 1/6 Probing & decoding track " + std::to_string(ti + 1) + "/" + std::to_string(jobs.size()) + "...");
             emit_pack(ev);
@@ -1784,6 +1848,18 @@ ZLAF_API int zlaf_album_pack_files(
         am.replaygain_album_peak = ar.true_peak_linear;
     }
 
+    /* Stage 1.5: SHA-256 over the concatenated track PCM in track order —
+     * the v8 manifest pcm_sha256 key (cryptographic verify anchor). Computed
+     * while every track's PCM is still resident; empty when there is no PCM. */
+    std::string pcm_sha_hex;
+    {
+        zlaf::Sha256 pcm_sha;
+        for (const auto &lt : loaded_tracks) {
+            if (!lt.pcm.empty()) pcm_sha.update(lt.pcm.data(), lt.pcm.size());
+        }
+        pcm_sha_hex = pcm_sha.finalize_hex();
+    }
+
     // Stage 2: Artwork SHA-256 dedup & ReplayGain 2.0 summary
     {
         zlaf_encode_progress_event_t ev{};
@@ -1791,7 +1867,7 @@ ZLAF_API int zlaf_album_pack_files(
         ev.progress_01 = 0.22f;
         ev.art_encoded_bytes = art_dedup.total_bytes();
         ev.tag_count = static_cast<int32_t>(out_tracks.size());
-        copy_cstr(ev.container_version, sizeof(ev.container_version), "V6");
+        copy_cstr(ev.container_version, sizeof(ev.container_version), "V8");
         copy_cstr(ev.artwork_mode, sizeof(ev.artwork_mode),
                   art_dedup.blobs().empty() ? "none" : "deduplicated_v6");
         copy_cstr(ev.message, sizeof(ev.message),
@@ -1809,7 +1885,7 @@ ZLAF_API int zlaf_album_pack_files(
         ev.progress_01 = 0.26f;
         ev.worker_threads = workers;
         ev.chunk_bytes = static_cast<uint32_t>(chunk_frames * frame_bytes);
-        copy_cstr(ev.container_version, sizeof(ev.container_version), "V6");
+        copy_cstr(ev.container_version, sizeof(ev.container_version), "V8");
         copy_cstr(ev.message, sizeof(ev.message),
                   "Stage 3/6 Configured ZCK v6 parallel pipeline (" + std::to_string(workers) +
                   " worker(s), " + std::to_string(chunk_frames) + "-frame chunks)...");
@@ -1982,7 +2058,7 @@ ZLAF_API int zlaf_album_pack_files(
                             ? (static_cast<double>(b_done) * 8.0 / 1000.0) / audio_sec : 0.0;
                         ev.cumulative_elapsed_ms = elapsed_ms();
                         ev.struct_size = static_cast<uint32_t>(sizeof(zlaf_encode_progress_event_t));
-                        copy_cstr(ev.container_version, sizeof(ev.container_version), "V6");
+                        copy_cstr(ev.container_version, sizeof(ev.container_version), "V8");
                         copy_cstr(ev.message, sizeof(ev.message),
                                   "Stage 3/6 Encoding ZCK v6 chunk " + std::to_string(c_done) + "/" +
                                   std::to_string(total_chunks) + "...");
@@ -2065,7 +2141,7 @@ ZLAF_API int zlaf_album_pack_files(
         ev.realtime_x = total_audio_sec > 0.0 ? (total_audio_sec / secs) : 0.0;
         ev.bitrate_kbps = total_audio_sec > 0.0
             ? (static_cast<double>(rel_offset) * 8.0 / 1000.0) / total_audio_sec : 0.0;
-        copy_cstr(ev.container_version, sizeof(ev.container_version), "V6");
+        copy_cstr(ev.container_version, sizeof(ev.container_version), "V8");
         copy_cstr(ev.message, sizeof(ev.message),
                   "Stage 3/6 Encoded " + std::to_string(chunk_table.size()) + "/" +
                   std::to_string(chunk_table.size()) + " ZCK v6 chunks");
@@ -2088,7 +2164,7 @@ ZLAF_API int zlaf_album_pack_files(
         ev.compressed_bytes_written = rel_offset;
         ev.compression_ratio = total_pcm_bytes > 0
             ? static_cast<double>(rel_offset) / static_cast<double>(total_pcm_bytes) : 0.0;
-        copy_cstr(ev.container_version, sizeof(ev.container_version), "V6");
+        copy_cstr(ev.container_version, sizeof(ev.container_version), "V8");
         copy_cstr(ev.message, sizeof(ev.message),
                   "Stage 5/6 Assembling seek table, JSON manifest & verifying IEEE CRC-32 (" +
                   std::to_string(chunk_table.size()) + " chunks)...");
@@ -2105,7 +2181,8 @@ ZLAF_API int zlaf_album_pack_files(
         is_album,
         opts.profile_name ? opts.profile_name : "",
         sample_rate, channels, bit_depth, total_samples,
-        am, art_dedup.blobs(), out_tracks);
+        am, art_dedup.blobs(), out_tracks,
+        pcm_sha_hex);
     const std::string manifest_str = zlaf::json::serialize(manifest_val, true);
 
     std::string werr;
@@ -2134,7 +2211,7 @@ ZLAF_API int zlaf_album_pack_files(
         ev.realtime_x = total_audio_sec > 0.0 ? (total_audio_sec / secs) : 0.0;
         ev.bitrate_kbps = total_audio_sec > 0.0
             ? (static_cast<double>(rel_offset) * 8.0 / 1000.0) / total_audio_sec : 0.0;
-        copy_cstr(ev.container_version, sizeof(ev.container_version), "V6");
+        copy_cstr(ev.container_version, sizeof(ev.container_version), "V8");
         copy_cstr(ev.message, sizeof(ev.message), "Stage 6/6 Published 7ZLAF v6 container");
         emit_pack(ev);
     }
@@ -2181,7 +2258,14 @@ ZLAF_API int zlaf_album_merge_fast(
             copy_cstr(err_out, err_cap, std::string("Failed reading ") + input_7zlaf_paths[i]);
             return ZLAF_ERR_IO;
         }
-        if (raw.size() >= ZLAF_V6_HEADER_SIZE && std::memcmp(raw.data(), kV6Magic, 6) == 0) {
+        /* Phase 2 lead fix: a v8 SINGLE-track frame (v5-identical 40-byte
+         * header, but files easily exceed 64 bytes) must fall through to the
+         * verbatim-wrap branch below, not be probed as an album container
+         * (header-CRC mismatch). Album branch = v6 magic, or v8 magic with
+         * the album layout. */
+        if (raw.size() >= ZLAF_V6_HEADER_SIZE &&
+            (is_v6_magic(raw.data()) ||
+             (is_v8_magic(raw.data()) && !is_v8_single_magic(raw.data(), raw.size())))) {
             V6Header hdr;
             if (!decode_header(raw.data(), raw.size(), hdr)) {
                 copy_cstr(err_out, err_cap, "Input V6 header CRC-32 mismatch");
@@ -2268,7 +2352,8 @@ ZLAF_API int zlaf_album_merge_fast(
                 }
                 out_tracks.push_back(t);
             }
-        } else if (raw.size() >= 40 && std::memcmp(raw.data(), kV5Magic, 6) == 0) {
+        } else if (raw.size() >= 40 && (std::memcmp(raw.data(), kV5Magic, 6) == 0 ||
+                                        is_v8_single_magic(raw.data(), raw.size()))) {
             // Wrap standalone 7ZLAF\x05 frame verbatim with ZERO re-encode!
             has_v5_frames = true;
             zlaf_probe_info_t pi{};
@@ -2453,7 +2538,9 @@ ZLAF_API int zlaf_album_unpack_fast(
         }
 
         // Case A: single wrapped 7ZLAF\x05 frame -> write verbatim!
-        if (tchunks.size() == 1 && tchunks[0].size() >= 6 && std::memcmp(tchunks[0].data(), kV5Magic, 6) == 0) {
+        if (tchunks.size() == 1 && tchunks[0].size() >= 6 &&
+            (std::memcmp(tchunks[0].data(), kV5Magic, 6) == 0 ||
+             is_v8_single_magic(tchunks[0].data(), tchunks[0].size()))) {
             int io_err = ZLAF_OK;
             if (!zlaf::write_file_bytes_atomic(dst_path, tchunks[0].data(), tchunks[0].size(), opts.overwrite != 0, io_err)) {
                 copy_cstr(err_out, err_cap, zlaf_status_message(io_err));
@@ -2712,6 +2799,12 @@ ZLAF_API int zlaf_album_edit_inplace(
     if (const auto *ve = root.find("encoder"); ve && ve->find("profile") && ve->find("profile")->is_string()) {
         profile = ve->find("profile")->string_val;
     }
+    /* Carry the optional v8 pcm_sha256 key through the in-place rewrite
+     * (absent in legacy v6 manifests; readers tolerate absence). */
+    std::string pcm_sha_carry;
+    if (const auto *vps = root.find("pcm_sha256"); vps && vps->is_string()) {
+        pcm_sha_carry = vps->string_val;
+    }
     const bool is_album = root.find("container_mode")->string_val == "album";
 
     zlaf_album_metadata_t am{};
@@ -2827,7 +2920,7 @@ ZLAF_API int zlaf_album_edit_inplace(
 
     const auto new_manifest = build_manifest_json(
         is_album, profile, static_cast<uint32_t>(sr), static_cast<uint16_t>(ch),
-        static_cast<uint16_t>(bd), ts, am, arts, tracks);
+        static_cast<uint16_t>(bd), ts, am, arts, tracks, pcm_sha_carry);
     const std::string new_man_str = zlaf::json::serialize(new_manifest, true);
 
     int rc = rewrite_tail_or_gc_inplace(path, hdr, table, arts, new_man_str, needs_gc, options->used_inplace_tail, err);
@@ -3002,7 +3095,7 @@ ZLAF_API int zlaf_album_open(
 
     std::string man_s, err;
     zlaf::json::Value root;
-    int rc = read_v6_metadata_from_stream(r->file, fsz, r->hdr, r->table, man_s, root, err);
+    int rc = read_v6_metadata_from_stream(r->file, fsz, r->hdr, r->table, man_s, root, err, &r->magic_ver);
     if (rc != ZLAF_OK) { copy_cstr(err_out, err_cap, err); return rc; }
 
     uint64_t sr = 0, ch = 0, bd = 0, ts = 0;
@@ -3220,13 +3313,14 @@ ZLAF_API int zlaf_album_decode_track_to_pcm(
 
     out_decoded->pcm_data = buf;
     out_decoded->pcm_len = static_cast<size_t>(off) * fb;
-    out_decoded->info.version = 6;
+    out_decoded->info.version = reader->magic_ver; /* 6 (legacy) or 8 (v8) */
     out_decoded->info.channels = tch;
     out_decoded->info.sample_width = sw;
     out_decoded->info.sample_rate = tsr;
     out_decoded->info.num_frames = off;
     out_decoded->info.duration_sec = tsr > 0 ? (static_cast<double>(off) / static_cast<double>(tsr)) : 0.0;
-    copy_cstr(out_decoded->info.encoder_generation, sizeof(out_decoded->info.encoder_generation), "V6");
+    copy_cstr(out_decoded->info.encoder_generation, sizeof(out_decoded->info.encoder_generation),
+              reader->magic_ver == 8 ? "V8" : "V6");
     copy_cstr(out_decoded->info.mode_label, sizeof(out_decoded->info.mode_label), "7ZLAF v6 Container");
 
     zlaf::TagMap tm;

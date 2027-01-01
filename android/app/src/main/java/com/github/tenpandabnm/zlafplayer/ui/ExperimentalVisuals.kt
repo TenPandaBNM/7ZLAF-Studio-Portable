@@ -23,6 +23,12 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
+/**
+ * Dominant pair of visually distinct artwork hues extracted for spectrum visualiser and accent gradients.
+ *
+ * @property lowArgb Opaque ARGB (`0xFFRRGGBB`) colour for the primary (low-band) accent.
+ * @property highArgb Opaque ARGB (`0xFFRRGGBB`) colour for the secondary (high-band) accent.
+ */
 internal data class DualHuePair(
     val lowArgb: Int,
     val highArgb: Int,
@@ -35,14 +41,21 @@ internal data class DualHuePair(
  * fallback, and 24-bin dual-hue artwork colour extraction.
  */
 internal object ExperimentalVisuals {
+    /** Default portrait backdrop output width in pixels. */
     const val DEFAULT_BACKDROP_WIDTH = 360
+    /** Default portrait backdrop output height in pixels. */
     const val DEFAULT_BACKDROP_HEIGHT = 640
 
+    /** Precomputed 256-entry IEC 61966-2-1 sRGB byte (`0..255`) to linear-light `[0f, 1f]` LUT. */
     private val SRGB_TO_LINEAR_LUT: FloatArray = FloatArray(256) { i ->
         val c = i / 255f
         if (c <= 0.04045f) c / 12.92f else ((c + 0.055f) / 1.055f).pow(2.4f)
     }
 
+    /**
+     * AGSL fragment shader that adds screen-space monochromatic triangular-PDF Interleaved Gradient
+     * Noise (`±0.75 / 255.0`, scaled by premultiplied alpha) to prevent 8-bit gradient banding.
+     */
     private const val AGSL_TPDF_DITHER_SHADER = """
         uniform shader content;
         float ign(float2 p) {
@@ -59,13 +72,31 @@ internal object ExperimentalVisuals {
 
     /**
      * Builds an API 33+ AGSL [RenderEffect] applying screen-pixel triangular-PDF
-     * (±0.75 / 255.0) dithering over the backdrop layer.
+     * (`±0.75 / 255.0`) dithering over the backdrop layer.
+     *
+     * @return Configured [RenderEffect], or `null` if runtime shader creation fails.
      */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     fun createAgslDitherRenderEffect(): RenderEffect? = runCatching {
         val shader = RuntimeShader(AGSL_TPDF_DITHER_SHADER)
         RenderEffect.createRuntimeShaderEffect(shader, "content")
     }.getOrNull()
+
+    /**
+     * Applies a multi-pass separable clamped-border sliding-window box blur in 32-bit float sRGB
+     * channels, with optional linear vertical scrim compositing and monochromatic TPDF IGN dithering.
+     *
+     * @param pixels Source packed ARGB (`0xAARRGGBB`) pixel array of length at least `width * height`.
+     * @param width Image width in pixels.
+     * @param height Image height in pixels.
+     * @param radius Half-window blur radius in pixels (clamped to `0..96`; `0` returns a copy unchanged).
+     * @param passes Number of separable horizontal+vertical passes (clamped to `1..6`; 4 approximates a cubic B-spline/Gaussian kernel).
+     * @param scrimArgb Optional packed RGB scrim colour blended vertically across rows, or `null` for no scrim.
+     * @param scrimTopAlpha Scrim opacity (`0f..1f`) at row `y = 0`.
+     * @param scrimBottomAlpha Scrim opacity (`0f..1f`) at row `y = height - 1`.
+     * @param ditherAmplitude Peak triangular-PDF dither amplitude in 8-bit LSB units (`<= 0f` disables dithering).
+     * @return Newly allocated opaque ARGB (`0xFFRRGGBB`) blurred pixel buffer.
+     */
     fun blurArgbSeparable(
         pixels: IntArray,
         width: Int,
@@ -194,10 +225,24 @@ internal object ExperimentalVisuals {
     }
 
     /**
-     * Blurs linear float RGB buffers in-place using a 4-pass clamped-border sliding window,
+     * Blurs linear float RGB buffers in-place using a multi-pass clamped-border sliding window,
      * applies soft highlight knee compression with chroma preservation/boost so bright white
      * covers stay rich and colourful behind dark/OLED scrims, and composites an optional vertical
      * scrim in linear light.
+     *
+     * @param srcR In-place linear red channel buffer (`0f..1f`) of size `width * height`.
+     * @param srcG In-place linear green channel buffer (`0f..1f`) of size `width * height`.
+     * @param srcB In-place linear blue channel buffer (`0f..1f`) of size `width * height`.
+     * @param width Buffer width in pixels.
+     * @param height Buffer height in pixels.
+     * @param radius Half-window blur radius in pixels (clamped to `0..96`).
+     * @param passes Number of separable horizontal+vertical passes (clamped to `1..6`).
+     * @param scrimArgb Optional sRGB scrim colour (converted via [SRGB_TO_LINEAR_LUT]), or `null`.
+     * @param scrimTopAlpha Scrim blend factor (`0f..1f`) at the top row.
+     * @param scrimBottomAlpha Scrim blend factor (`0f..1f`) at the bottom row.
+     * @param highlightKnee Linear Rec. 709 luminance threshold above which soft roll-off begins.
+     * @param highlightSlope Compression slope applied to luminance above [highlightKnee].
+     * @param baseChromaBoost Baseline saturation multiplier before high-key chroma recovery.
      */
     private fun blurLinearRgbInPlace(
         srcR: FloatArray,
@@ -338,6 +383,15 @@ internal object ExperimentalVisuals {
         }
     }
 
+    /**
+     * Center-crops and scales [src] to exact `[targetW] x [targetH]` `ARGB_8888` dimensions while
+     * preserving aspect ratio. Returns [src] directly when its dimensions and config already match.
+     *
+     * @param src Decoded source artwork bitmap.
+     * @param targetW Desired output width in pixels.
+     * @param targetH Desired output height in pixels.
+     * @return `ARGB_8888` bitmap of size `[targetW] x [targetH]` (may be [src] itself).
+     */
     private fun centerCropToSize(src: Bitmap, targetW: Int, targetH: Int): Bitmap {
         val srcW = src.width
         val srcH = src.height
@@ -363,6 +417,22 @@ internal object ExperimentalVisuals {
         return out
     }
 
+    /**
+     * Decodes encoded artwork [bytes], center-crops to `[targetWidth] x [targetHeight]`, runs the
+     * 4-pass linear-light blur with highlight knee compression, chroma boost, and optional vertical
+     * scrim, and packs the result into a 16-bit half-float (`RGBA_F16` / `LINEAR_EXTENDED_SRGB`)
+     * [ImageBitmap] suitable for smooth backdrop rendering.
+     *
+     * @param bytes Encoded image bytes (JPEG/PNG/WebP/etc.).
+     * @param radiusPx User-facing blur strength setting (`1..24`, scaled relative to output dimensions).
+     * @param maxSampleDim Minimum decode dimension target used when selecting power-of-two `inSampleSize`.
+     * @param scrimArgb Optional packed sRGB scrim colour pre-composited in linear light, or `null`.
+     * @param scrimTopAlpha Scrim alpha (`0f..1f`) at the top of the backdrop.
+     * @param scrimBottomAlpha Scrim alpha (`0f..1f`) at the bottom of the backdrop.
+     * @param targetWidth Output backdrop width in pixels (clamped to `64..720`).
+     * @param targetHeight Output backdrop height in pixels (clamped to `64..1280`).
+     * @return Blurred half-float [ImageBitmap], or `null` if [bytes] is empty or cannot be decoded.
+     */
     fun blurArtworkBytes(
         bytes: ByteArray,
         radiusPx: Int,
@@ -450,7 +520,11 @@ internal object ExperimentalVisuals {
 
     /**
      * Generates a repeatable 1:1 physical-pixel screen-space monochromatic TPDF IGN dither tile
-     * (at most ±1.5% alpha) to break up 8-bit framebuffer banding after backdrop upsampling.
+     * (at most ±1.5% alpha) to break up 8-bit framebuffer banding after backdrop upsampling on
+     * devices without API 33+ AGSL shaders.
+     *
+     * @param size Tile width and height in pixels (clamped to `32..256`).
+     * @return Repeatable `ARGB_8888` [ImageBitmap] dither overlay tile.
      */
     fun createScreenSpaceDitherTile(size: Int = 128): ImageBitmap {
         val safeSize = size.coerceIn(32, 256)
@@ -473,6 +547,13 @@ internal object ExperimentalVisuals {
         return bmp.asImageBitmap()
     }
 
+    /**
+     * Evaluates Jimenez's Interleaved Gradient Noise (IGN) spatial hash at pixel coordinates `(x, y)`.
+     *
+     * @param x Horizontal pixel coordinate.
+     * @param y Vertical pixel coordinate.
+     * @return Pseudo-random value in `[0f, 1f)` with blue-noise-like high-frequency distribution.
+     */
     private fun ign(x: Int, y: Int): Float {
         val a = 0.06711056f * x.toFloat() + 0.00583715f * y.toFloat()
         val fa = a - floor(a)
@@ -480,6 +561,19 @@ internal object ExperimentalVisuals {
         return b - floor(b)
     }
 
+    /**
+     * Extracts two visually separated vibrant accent hues from packed ARGB [pixels] using a 24-bin
+     * (`15°`-per-bin) HSV histogram weighted by `saturation * value`.
+     *
+     * Near-black, near-white, and low-saturation pixels are discarded. The secondary hue is chosen
+     * from the highest-weight bin at least `45°` (3 bins) away from the dominant bin, or shifted
+     * `+36°` when the image is monochromatic. Both hues enforce a `0.62` minimum saturation and
+     * theme-appropriate brightness (`0.92` dark / `0.72` light).
+     *
+     * @param pixels Packed ARGB (`0xAARRGGBB`) artwork pixels.
+     * @param isDarkTheme Whether the target UI is dark (controls output HSV value).
+     * @return Extracted [DualHuePair], or `null` if no sufficiently colourful pixels exist.
+     */
     fun extractArtworkDualHues(pixels: IntArray, isDarkTheme: Boolean): DualHuePair? {
         val bins = 24
         val weights = FloatArray(bins)
@@ -532,6 +626,14 @@ internal object ExperimentalVisuals {
         )
     }
 
+    /**
+     * Decodes encoded artwork [bytes] downsampled to at most `64 px` on the longest edge and
+     * delegates to [extractArtworkDualHues].
+     *
+     * @param bytes Encoded image bytes.
+     * @param isDarkTheme Whether the target UI is dark.
+     * @return Extracted [DualHuePair], or `null` on empty/invalid image data or achromatic artwork.
+     */
     fun extractDualHuesFromBytes(bytes: ByteArray, isDarkTheme: Boolean): DualHuePair? = runCatching {
         if (bytes.isEmpty()) return@runCatching null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -563,6 +665,14 @@ internal object ExperimentalVisuals {
         extractArtworkDualHues(pixels, isDarkTheme)
     }.getOrNull()
 
+    /**
+     * Linearly interpolates between the RGB channels of [argbA] and [argbB] into an opaque Compose [Color].
+     *
+     * @param argbA Start packed ARGB colour (returned at `fraction = 0f`).
+     * @param argbB End packed ARGB colour (returned at `fraction = 1f`).
+     * @param fraction Interpolation factor clamped to `0f..1f`.
+     * @return Opaque interpolated [Color].
+     */
     fun interpolateArgb(argbA: Int, argbB: Int, fraction: Float): Color {
         val t = fraction.coerceIn(0f, 1f)
         val aR = (argbA ushr 16) and 0xFF
@@ -577,6 +687,14 @@ internal object ExperimentalVisuals {
         return Color(red = r, green = g, blue = b)
     }
 
+    /**
+     * Converts HSV components into an opaque packed ARGB (`0xFFRRGGBB`) integer.
+     *
+     * @param hDeg Hue angle in degrees (wrapped modulo `360`).
+     * @param s Saturation in `0f..1f`.
+     * @param v Value (brightness) in `0f..1f`.
+     * @return Opaque packed ARGB colour integer.
+     */
     private fun hsvToArgb(hDeg: Float, s: Float, v: Float): Int {
         val h = ((hDeg % 360f) + 360f) % 360f
         val c = v * s

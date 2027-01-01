@@ -1,4 +1,5 @@
 #include "zlaf/zlaf_core.h"
+#include "zlaf/zlaf_album.h"
 
 #include "aiff_reader.hpp"
 #include "audio_ring.hpp"
@@ -7,7 +8,7 @@
 #include "wav_io.hpp"
 #include "xz_codec.hpp"
 
-#include <lzma.h>
+#include <pandaco/pandaco.h>
 
 #include <algorithm>
 #include <atomic>
@@ -23,8 +24,8 @@
 #include <thread>
 #include <vector>
 
-/* Linked liblzma must be at least 5.8.5 stable (MAJOR*1e7 + MINOR*1e4 + PATCH*10 + STABILITY). */
-static_assert(LZMA_VERSION >= UINT32_C(50080052), "liblzma headers < 5.8.5");
+/* Linked codec is libbamboozmr (pandaco rev.3): version gate moved from
+ * lzma_version_number() to pandaco_version_number() (Phase 2 cutover). */
 
 namespace {
 
@@ -982,6 +983,9 @@ void test_7zart_v2_v3_folder_artwork_and_mode_labels() {
 
 std::vector<uint8_t> xz_compress_test_blob(const std::vector<uint8_t> &raw) {
     std::vector<uint8_t> out;
+    /* Phase 2: now produces a native BZMR stream (the legacy v1-v4 container
+     * tests below keep their assertions — pandaco_decode dispatches by magic,
+     * so BZMR payloads in legacy containers decode identically). */
     zlaf::xz_compress_bounded(raw.data(), raw.size(), 1, 64, 0, 1024 * 1024, 3, 0, 2, 0, out);
     return out;
 }
@@ -2008,28 +2012,32 @@ void test_online_metadata_sanitizer_and_scorer() {
     CHECK(studio_score >= 0.62, "studio release clears cascade threshold");
 }
 
-void test_liblzma_version_gate() {
-    const uint32_t runtime = lzma_version_number();
-    const char *ver_str = lzma_version_string();
-    std::printf("liblzma runtime: %s (lzma_version_number=%u, LZMA_VERSION=%u)\n",
+void test_pandaco_version_gate() {
+    const uint32_t runtime = pandaco_version_number();
+    const char *ver_str = pandaco_version_string();
+    std::printf("libbamboozmr runtime: %s (pandaco_version_number=%u, header=%u.%u.%u)\n",
                 ver_str ? ver_str : "(null)",
                 static_cast<unsigned>(runtime),
-                static_cast<unsigned>(LZMA_VERSION));
-    CHECK(runtime >= UINT32_C(50080052), "linked liblzma < 5.8.5 (lzma_version_number)");
-    CHECK(runtime == static_cast<uint32_t>(LZMA_VERSION), "liblzma header vs archive version skew");
-    CHECK(ver_str != nullptr && ver_str[0] != '\0', "lzma_version_string() empty");
-    /* Accept 5.8.5 or any newer 5.8.x / 5.9+ / 6.x string prefix parse. */
+                PANDACO_VERSION_MAJOR, PANDACO_VERSION_MINOR, PANDACO_VERSION_PATCH);
+    CHECK(runtime == static_cast<uint32_t>(PANDACO_VERSION_MAJOR * 10000u +
+                                           PANDACO_VERSION_MINOR * 100u +
+                                           PANDACO_VERSION_PATCH),
+          "pandaco header vs archive version skew");
+    CHECK(ver_str != nullptr && ver_str[0] != '\0', "pandaco_version_string() empty");
     unsigned major = 0, minor = 0, patch = 0;
-    CHECK(std::sscanf(ver_str, "%u.%u.%u", &major, &minor, &patch) >= 2, "lzma_version_string() unparsable");
-    const bool ok_ver =
-        (major > 5) ||
-        (major == 5 && minor > 8) ||
-        (major == 5 && minor == 8 && patch >= 5);
-    CHECK(ok_ver, "lzma_version_string() reports older than 5.8.5");
+    CHECK(std::sscanf(ver_str, "%u.%u.%u", &major, &minor, &patch) >= 2, "pandaco_version_string() unparsable");
+    CHECK(major == PANDACO_VERSION_MAJOR && minor == PANDACO_VERSION_MINOR && patch == PANDACO_VERSION_PATCH,
+          "pandaco_version_string() disagrees with header macros");
+    /* The exported 7ZLAF API name (kept to avoid rippling through the UI
+     * apps) must now report the pandaco version, not a liblzma one. */
+    const char *zlaf_v = zlaf_lzma_version_string();
+    CHECK(zlaf_v != nullptr && std::strcmp(zlaf_v, ver_str) == 0,
+          "zlaf_lzma_version_string() reports pandaco_version_string()");
 }
 
 void test_xz_decompression_bomb_and_7zart_bounds() {
-    /* 1. Compress 512 KiB of zeroes and verify xz_decompress rejects when max_output_bytes == 64 KiB */
+    /* 1. Compress 512 KiB of zeroes and verify xz_decompress rejects when max_output_bytes == 64 KiB
+     *    (blob is now BZMR; pandaco OUTPUTCAP maps to ZLAF_ERR_CORRUPT — cap breach = corrupt) */
     std::vector<uint8_t> zeros(512 * 1024, 0);
     std::vector<uint8_t> xz_blob;
     CHECK(zlaf::xz_compress_bounded(zeros.data(), zeros.size(), 3, 64, 0, 1024 * 1024, 3, 0, 2, 0, xz_blob) == ZLAF_OK,
@@ -2472,18 +2480,318 @@ void test_legacy_and_v7_fixtures_probe_and_decode() {
 
 } // namespace
 
+/* ------------------------------------------------------------------------
+ * Phase 2 v8 cutover tests
+ * ------------------------------------------------------------------------ */
+
+/* 256-byte deterministic payload compressed by CPython's _lzma (liblzma
+ * FORMAT_XZ, preset 6, CRC-64 check) — a genuine legacy-XZ blob decoded
+ * through the pandaco XZ decode-only path. Generated 2026-12-31:
+ *   lzma.compress(bytes((i*37 + (i*i)%251) & 0xFF for i in range(256)),
+ *                 format=lzma.FORMAT_XZ, preset=6, check=lzma.CHECK_CRC64)
+ * sha256(payload) = 6f5e8b55eeef669598deb835da755cd50319e9b6c124cbc04914248448c23725
+ * sha256(xz blob) = 365a5f42fb2800a92fcaf905bac32afe4de2f778f4450b3ea9555ec262ae2716 */
+void test_v8_cutover_and_legacy_xz() {
+    /* 1. Legacy XZ decode-only path: pandaco_decode dispatches by magic */
+    {
+        static const uint8_t kXzPayload[] = {
+            0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00, 0x00, 0x04, 0xE6, 0xD6, 0xB4, 0x46,
+            0x02, 0x00, 0x21, 0x01, 0x16, 0x00, 0x00, 0x00, 0x74, 0x2F, 0xE5, 0xA3,
+            0x01, 0x00, 0xFF, 0x00, 0x26, 0x4E, 0x78, 0xA4, 0xD2, 0x02, 0x34, 0x68,
+            0x9E, 0xD6, 0x10, 0x4C, 0x8A, 0xCA, 0x0C, 0x55, 0x9B, 0xE3, 0x2D, 0x79,
+            0xC7, 0x17, 0x6E, 0xC2, 0x18, 0x70, 0xCA, 0x2B, 0x89, 0xE9, 0x4B, 0xB4,
+            0x1A, 0x82, 0xEC, 0x5D, 0xCB, 0x3B, 0xB2, 0x26, 0x9C, 0x19, 0x93, 0x0F,
+            0x92, 0x12, 0x94, 0x1D, 0xA3, 0x2B, 0xBA, 0x46, 0xD9, 0x69, 0x00, 0x94,
+            0x2A, 0xC7, 0x61, 0x02, 0xA0, 0x45, 0xE7, 0x90, 0x36, 0xE3, 0x8D, 0x3E,
+            0xEC, 0xA1, 0x58, 0x0C, 0xC7, 0x7F, 0x3E, 0xFF, 0xBD, 0x82, 0x44, 0x0D,
+            0xD8, 0xA0, 0x6F, 0x40, 0x0E, 0xE3, 0xBA, 0x8E, 0x69, 0x46, 0x20, 0x01,
+            0xE4, 0xC9, 0xAB, 0x94, 0x7F, 0x6C, 0x5B, 0x47, 0x3A, 0x2F, 0x26, 0x1F,
+            0x15, 0x12, 0x11, 0x12, 0x15, 0x1A, 0x21, 0x25, 0x30, 0x3D, 0x4C, 0x5D,
+            0x70, 0x85, 0x9C, 0xB5, 0xD0, 0xED, 0x0C, 0x2D, 0x50, 0x75, 0x9C, 0xC5,
+            0xF0, 0x1D, 0x4C, 0x7D, 0xB0, 0xE5, 0x1C, 0x55, 0x90, 0xCD, 0x0C, 0x52,
+            0x95, 0xDA, 0x21, 0x6A, 0xB5, 0x02, 0x56, 0xA7, 0xFA, 0x4F, 0xA6, 0x04,
+            0x5F, 0xBC, 0x1B, 0x7C, 0xE4, 0x49, 0xB0, 0x19, 0x89, 0xF6, 0x65, 0xDB,
+            0x4E, 0xC3, 0x3F, 0xB8, 0x33, 0xB5, 0x34, 0xB5, 0x3D, 0xC2, 0x4E, 0xD7,
+            0x62, 0xF4, 0x83, 0x19, 0xAC, 0x41, 0xDD, 0x76, 0x16, 0xB3, 0x57, 0xF8,
+            0xA0, 0x45, 0xF1, 0x9A, 0x4A, 0xF7, 0xAB, 0x61, 0x14, 0xCE, 0x85, 0x43,
+            0xFE, 0xC0, 0x84, 0x45, 0x0D, 0xD7, 0x9E, 0x6C, 0x3C, 0x09, 0xDD, 0xB3,
+            0x86, 0x60, 0x3C, 0x15, 0xF5, 0xD7, 0xBB, 0x9C, 0x84, 0x6E, 0x5A, 0x43,
+            0x33, 0x25, 0x19, 0x0F, 0x02, 0xFC, 0xF8, 0xF6, 0xF6, 0xF8, 0xFC, 0xFD,
+            0x05, 0x0F, 0x1B, 0x29, 0x39, 0x4B, 0x5F, 0x75, 0x8D, 0xA7, 0xC3, 0xE1,
+            0x01, 0x23, 0x47, 0x6D, 0x95, 0xBF, 0xEB, 0x00, 0x9C, 0xDD, 0x34, 0x2D,
+            0x23, 0x42, 0x6D, 0x78, 0x00, 0x01, 0x98, 0x02, 0x80, 0x02, 0x00, 0x00,
+            0xC6, 0x71, 0x7D, 0xA6, 0xB1, 0xC4, 0x67, 0xFB, 0x02, 0x00, 0x00, 0x00,
+            0x00, 0x04, 0x59, 0x5A
+        };
+        std::vector<uint8_t> expect(256);
+        for (size_t i = 0; i < expect.size(); ++i) {
+            expect[i] = static_cast<uint8_t>((i * 37u + ((i * i) % 251u)) & 0xFFu);
+        }
+        CHECK(pandaco_detect_format(kXzPayload, sizeof(kXzPayload)) == PANDACO_FORMAT_XZ,
+              "detect: legacy XZ blob");
+        std::vector<uint8_t> out;
+        CHECK(zlaf::xz_decompress(kXzPayload, sizeof(kXzPayload), out) == ZLAF_OK,
+              "legacy XZ blob decodes through pandaco_decode (XZ decode-only path)");
+        CHECK(out == expect, "legacy XZ payload byte-identical");
+
+        /* Same blob wrapped as 7ZART v1: the art decode path takes XZ too */
+        std::vector<uint8_t> art_v1 = {'7', 'Z', 'A', 'R', 'T', 0x01};
+        art_v1.insert(art_v1.end(), kXzPayload, kXzPayload + sizeof(kXzPayload));
+        uint8_t *pix = nullptr;
+        size_t pix_len = 0;
+        CHECK(zlaf_decode_7zart_buffer(art_v1.data(), art_v1.size(), &pix, &pix_len, nullptr, 0, nullptr, nullptr) == ZLAF_OK,
+              "7ZART v1 with legacy XZ payload decodes");
+        CHECK(pix_len == expect.size() && std::memcmp(pix, expect.data(), pix_len) == 0,
+              "7ZART v1 legacy XZ payload byte-identical");
+        zlaf_free_buffer(pix);
+    }
+
+    /* 2. v8 single-track roundtrip + version-gate spot checks */
+    {
+        auto pcm = make_test_pcm(4410, 2, 2, 44100);
+        uint8_t *out_buf = nullptr;
+        size_t out_len = 0;
+        zlaf_encode_options_t eopts{};
+        eopts.backend = ZLAF_BACKEND_V6_POTATO;
+        CHECK(zlaf_encode_pcm_to_v5_buffer(pcm.data(), pcm.size(), 2, 2, 44100, &eopts,
+                                           &out_buf, &out_len, nullptr) == ZLAF_OK,
+              "v8 encode");
+        CHECK(out_len >= 6 && std::memcmp(out_buf, "7ZLAF\x08", 6) == 0,
+              "single-track encoder writes 7ZLAF v8 magic");
+
+        zlaf_probe_info_t info{};
+        CHECK(zlaf_probe_buffer(out_buf, out_len, 0, &info) == ZLAF_OK, "v8 probe");
+        CHECK(info.version == 8, "probe reports version 8");
+
+        zlaf_decoded_audio_t dec{};
+        CHECK(zlaf_decode_to_pcm_buffer(out_buf, out_len, 2, nullptr, &dec) == ZLAF_OK, "v8 decode");
+        CHECK(dec.pcm_len == pcm.size() && std::memcmp(dec.pcm_data, pcm.data(), pcm.size()) == 0,
+              "v8 roundtrip byte-identical");
+        CHECK(dec.info.version == 8, "decoded info reports version 8");
+        zlaf_free_decoded_audio(&dec);
+
+        /* Version gate: patch \x08 -> \x05 (legacy v5, same layout): the v8
+         * reader must accept it through the legacy path — NOT corrupt. */
+        std::vector<uint8_t> patched(out_buf, out_buf + out_len);
+        patched[5] = 0x05;
+        zlaf_probe_info_t info5{};
+        CHECK(zlaf_probe_buffer(patched.data(), patched.size(), 0, &info5) == ZLAF_OK,
+              "patched-to-v5 probe (version gate: legacy-readable)");
+        CHECK(info5.version == 5, "patched file probes as version 5");
+        zlaf_free_probe_info(&info5);
+        zlaf_decoded_audio_t dec5{};
+        CHECK(zlaf_decode_to_pcm_buffer(patched.data(), patched.size(), 2, nullptr, &dec5) == ZLAF_OK,
+              "patched-to-v5 decodes (legacy path)");
+        CHECK(dec5.pcm_len == pcm.size() && std::memcmp(dec5.pcm_data, pcm.data(), pcm.size()) == 0,
+              "patched-to-v5 PCM byte-identical");
+        zlaf_free_decoded_audio(&dec5);
+
+        /* Unknown version byte -> UNSUPPORTED, not CORRUPT */
+        patched[5] = 0x09;
+        zlaf_probe_info_t info9{};
+        CHECK(zlaf_probe_buffer(patched.data(), patched.size(), 0, &info9) == ZLAF_ERR_UNSUPPORTED,
+              "unknown version byte reports UNSUPPORTED (not corrupt)");
+        zlaf_free_probe_info(&info9);
+
+        zlaf_free_buffer(out_buf);
+        zlaf_free_probe_info(&info);
+    }
+
+    /* 3. New encodes emit BZMR: codec shim output starts with the BZMR magic */
+    {
+        std::vector<uint8_t> raw(4096, 0);
+        for (size_t i = 0; i < raw.size(); ++i) raw[i] = static_cast<uint8_t>(i * 7u);
+        std::vector<uint8_t> blob;
+        CHECK(zlaf::xz_compress_bounded(raw.data(), raw.size(), 6, 128, 0, 1024 * 1024, 0, 0, 0, 4, blob) == ZLAF_OK,
+              "BZMR encode (delta 4)");
+        CHECK(blob.size() >= 4 && std::memcmp(blob.data(), "BZMR", 4) == 0,
+              "xz_compress_bounded now writes native BZMR streams");
+        CHECK(pandaco_detect_format(blob.data(), blob.size()) == PANDACO_FORMAT_BZMR,
+              "detect: BZMR stream");
+        std::vector<uint8_t> out;
+        CHECK(zlaf::xz_decompress(blob.data(), blob.size(), out) == ZLAF_OK && out == raw,
+              "BZMR roundtrip byte-identical (CRC-64 trailer verified)");
+
+        /* Determinism: same input + options => same bytes (hash dedup keeps working) */
+        std::vector<uint8_t> blob2;
+        CHECK(zlaf::xz_compress_bounded(raw.data(), raw.size(), 6, 128, 0, 1024 * 1024, 0, 0, 0, 4, blob2) == ZLAF_OK,
+              "BZMR re-encode");
+        CHECK(blob == blob2, "BZMR encode deterministic");
+    }
+
+    /* 4. Album container v8: pack writes 7ZLAF\x08 (v6-identical layout,
+     *    BZMR chunk payloads) + the pcm_sha256 manifest key; probe reports
+     *    version 8; track decode is byte-identical; the legacy v6 read path
+     *    still accepts the file (readers tolerate the extra manifest key). */
+    {
+        const uint32_t sr = 44100;
+        auto pcm_a = make_test_pcm(22050, 2, 2, sr);
+        auto pcm_b = make_test_pcm(16384, 2, 2, sr);
+        auto tmp = std::filesystem::temp_directory_path() / "zlaf_v8_album_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tmp, ec);
+        std::filesystem::create_directories(tmp, ec);
+        auto w1 = tmp / "t1.wav";
+        auto w2 = tmp / "t2.wav";
+        CHECK(zlaf::write_riff_wav_pcm(w1, 2, 2, sr, pcm_a.data(), pcm_a.size()) == ZLAF_OK, "v8 album wav 1");
+        CHECK(zlaf::write_riff_wav_pcm(w2, 2, 2, sr, pcm_b.data(), pcm_b.size()) == ZLAF_OK, "v8 album wav 2");
+        const std::string s1 = zlaf::path_to_utf8(w1), s2 = zlaf::path_to_utf8(w2);
+        const char *ins[2] = {s1.c_str(), s2.c_str()};
+        auto out = tmp / "v8_album.7zlaf";
+        zlaf_album_pack_options_t popts{};
+        popts.chunk_frames = 8192;
+        popts.worker_threads = 2;
+        popts.compression_level = 6;
+        popts.use_lms = 1;
+        popts.use_xz = 1;
+        popts.force_comp_flags = -1;
+        popts.force_submode = -1;
+        popts.overwrite = 1;
+        char err[256]{};
+        CHECK(zlaf_album_pack_files(ins, 2, zlaf::path_to_utf8(out).c_str(), nullptr, nullptr, &popts, err, sizeof(err)) == ZLAF_OK,
+              "v8 album pack");
+
+        std::vector<uint8_t> raw;
+        CHECK(zlaf::read_file_bytes(out, raw) && raw.size() >= 64, "v8 album file readable");
+        CHECK(std::memcmp(raw.data(), "7ZLAF\x08", 6) == 0, "album writer emits 7ZLAF\\x08 magic");
+
+        zlaf_album_probe_t ap{};
+        CHECK(zlaf_album_probe_file(zlaf::path_to_utf8(out).c_str(), &ap, err, sizeof(err)) == ZLAF_OK,
+              "v8 album probe");
+        CHECK(ap.version == 8, "album probe reports version 8");
+        CHECK(ap.chunk_count >= 2, "v8 album has >= 2 chunk entries (2 tracks, 8192-frame chunks)");
+        const bool has_pcm_sha = ap.manifest_json && ap.manifest_json_len > 0 &&
+                                 std::strstr(ap.manifest_json, "\"pcm_sha256\"") != nullptr;
+        CHECK(has_pcm_sha, "v8 album manifest carries pcm_sha256");
+        zlaf_album_free_probe(&ap);
+
+        zlaf_decoded_audio_t d{};
+        CHECK(zlaf_decode_to_pcm_buffer(raw.data(), raw.size(), 2, nullptr, &d) == ZLAF_OK,
+              "v8 album decodes through the generic path");
+        std::vector<uint8_t> expect(pcm_a.size() + pcm_b.size(), 0u);
+        std::memcpy(expect.data(), pcm_a.data(), pcm_a.size());
+        std::memcpy(expect.data() + pcm_a.size(), pcm_b.data(), pcm_b.size());
+        CHECK(d.pcm_len == expect.size() && std::memcmp(d.pcm_data, expect.data(), expect.size()) == 0,
+              "v8 album PCM byte-identical");
+        CHECK(d.info.version == 8, "v8 album decoded info reports version 8");
+        zlaf_free_decoded_audio(&d);
+
+        /* Legacy-readability spot check: flip the magic byte \x08 -> \x06 and
+         * the album must still probe/decode (v6 readers + this build's v6
+         * path; the manifest key is tolerated). The header CRC-32 covers
+         * bytes 0..59 (magic included), so recompute it after the patch. */
+        std::vector<uint8_t> patched = raw;
+        patched[5] = 0x06;
+        const uint32_t new_crc = zlaf_crc32_ieee(patched.data(), 60);
+        patched[60] = static_cast<uint8_t>(new_crc & 0xFFu);
+        patched[61] = static_cast<uint8_t>((new_crc >> 8) & 0xFFu);
+        patched[62] = static_cast<uint8_t>((new_crc >> 16) & 0xFFu);
+        patched[63] = static_cast<uint8_t>((new_crc >> 24) & 0xFFu);
+        zlaf_album_probe_t ap6{};
+        CHECK(zlaf_album_probe_buffer(patched.data(), patched.size(), &ap6, err, sizeof(err)) == ZLAF_OK,
+              "patched-to-v6 album still probes (legacy-readable)");
+        CHECK(ap6.version == 6, "patched album probes as version 6");
+        zlaf_album_free_probe(&ap6);
+
+        std::filesystem::remove_all(tmp, ec);
+    }
+}
+
+/* Regression: encode cancel through the shim (B1 re-vendor, 2027-01-01).
+ * With the old two-struct progress wiring, ANY non-NULL cancel pointer made
+ * pandaco_encode return CANCELLED (Phase 2 blocker B1), so the shim forced
+ * eo.cancel = NULL. The library fix makes a live cancel pointer safe; this
+ * test pins the shim-level contract:
+ *   1. never-set cancel flag  => ZLAF_OK, output byte-identical to the
+ *      cancel=NULL encode, flag untouched;
+ *   2. pre-set cancel flag    => ZLAF_ERR_CANCELLED (entry check), dst cleared;
+ *   3. mid-encode flip from a background thread (incompressible content,
+ *      the t22 method) => ZLAF_ERR_CANCELLED, never OK;
+ *   4. decode guard: dop.cancel never-set still decodes byte-identical
+ *      (the decode side never had the bug — regression guard).
+ * Library-side counterpart: bzmr_tests.c t22 (F:\PandaCo-LZMA). */
+void test_shim_encode_cancel() {
+    /* Deterministic, mildly compressible content. */
+    std::vector<uint8_t> src(256u * 1024u);
+    uint64_t s = 0x9E3779B97F4A7C15ull;
+    for (size_t i = 0; i < src.size(); ++i) {
+        s = s * 6364136223846793005ull + 1442695040888963407ull;
+        src[i] = static_cast<uint8_t>((s >> 33) ^ ((i * 7u) & 0xFFu));
+    }
+
+    /* Baseline: cancel = NULL (the B1-era workaround path). */
+    std::vector<uint8_t> blob_null;
+    CHECK(zlaf::xz_compress_bounded(src.data(), src.size(), 6, 128, 0,
+                                    1024u * 1024u, 0, 0, 0, 4, blob_null) == ZLAF_OK,
+          "cancel baseline: NULL-flag encode OK");
+    CHECK(blob_null.size() >= 4 && std::memcmp(blob_null.data(), "BZMR", 4) == 0,
+          "cancel baseline: BZMR stream");
+
+    /* 1. Never-set cancel flag: OK (this is the path B1 killed), byte-identical
+     *    output, flag untouched. */
+    volatile int flag = 0;
+    std::vector<uint8_t> blob;
+    CHECK(zlaf::xz_compress_bounded(src.data(), src.size(), 6, 128, 0,
+                                    1024u * 1024u, 0, 0, 0, 4, blob, &flag) == ZLAF_OK,
+          "never-set cancel flag: encode OK (B1 regression)");
+    CHECK(blob == blob_null, "never-set-flag output byte-identical to cancel=NULL encode");
+    CHECK(flag == 0, "cancel flag still 0 after encode");
+
+    /* 4. Decode guard: dop.cancel wired and never set. */
+    volatile int dflag = 0;
+    std::vector<uint8_t> out;
+    CHECK(zlaf::xz_decompress(blob.data(), blob.size(), out, &dflag) == ZLAF_OK,
+          "decode with cancel=&0 (never set) OK");
+    CHECK(out == src, "decoded PCM byte-identical");
+    CHECK(dflag == 0, "decode cancel flag still 0");
+
+    /* 2. Pre-set flag: entry check short-circuits to CANCELLED, dst cleared. */
+    flag = 1;
+    std::vector<uint8_t> cblob;
+    CHECK(zlaf::xz_compress_bounded(src.data(), src.size(), 6, 128, 0,
+                                    1024u * 1024u, 0, 0, 0, 4, cblob, &flag) == ZLAF_ERR_CANCELLED,
+          "pre-set cancel flag: CANCELLED mapping (not success)");
+    CHECK(cblob.empty(), "dst cleared on pre-encode cancel");
+
+    /* 3. Mid-encode flip (t22 method): 16 MiB of incompressible LCG data so
+     *    the encode is genuinely still running when the background thread
+     *    flips the flag. Must return CANCELLED — never OK. */
+    std::vector<uint8_t> big(16u * 1024u * 1024u);
+    s = 0xC0FFEE123456789ull;
+    for (size_t i = 0; i < big.size(); ++i) {
+        s = s * 6364136223846793005ull + 1442695040888963407ull;
+        big[i] = static_cast<uint8_t>(s >> 56); /* high bits: incompressible */
+    }
+    volatile int mflag = 0;
+    bool flipped = false;
+    std::thread flipper([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        mflag = 1;
+        flipped = true;
+    });
+    std::vector<uint8_t> mblob;
+    const int mrc = zlaf::xz_compress_bounded(big.data(), big.size(), 6, 64, 0,
+                                              16u * 1024u * 1024u, 0, 0, 0, 0, mblob, &mflag);
+    flipper.join();
+    CHECK(flipped, "mid-encode flipper ran");
+    CHECK(mrc == ZLAF_ERR_CANCELLED, "mid-encode flip: CANCELLED, never OK");
+    CHECK(mblob.empty(), "dst cleared on mid-encode cancel");
+}
+
 int main() {
     std::printf("=== Running native lib7zlaf C++23 verification suite (%s) ===\n", zlaf_version_string());
-    if (std::strcmp(zlaf_version_string(), "0.0.7.0-b2") != 0) {
-        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.7.0-b2, got %s\n", zlaf_version_string());
+    if (std::strcmp(zlaf_version_string(), "0.0.7.0-b3") != 0) {
+        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.7.0-b3, got %s\n", zlaf_version_string());
         return 1;
     }
     if (std::strstr(zlaf_license_notice(), "AceHercules1196") == nullptr) {
         std::fprintf(stderr, "[FAIL] Expected zlaf_license_notice() to include AceHercules1196 copyright attribution\n");
         return 1;
     }
-    test_liblzma_version_gate();
+    test_pandaco_version_gate();
     test_xz_decompression_bomb_and_7zart_bounds();
+    test_v8_cutover_and_legacy_xz();
+    test_shim_encode_cancel();
     test_sha256_vectors();
     test_v6_worker_budgets_and_labels();
     test_decoder_ram_budget_gate();

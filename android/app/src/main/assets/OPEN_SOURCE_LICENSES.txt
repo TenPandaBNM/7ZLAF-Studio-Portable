@@ -10,7 +10,7 @@ MIT License below.
 
 Caveat: This MIT License applies only to first-party files. Bundled third-party
 runtime dependencies remain governed by their respective licences below:
-Zero-Clause BSD (0BSD) for Tukaani liblzma 5.8.5 and XZ for Java 1.12,
+Zero-Clause BSD (0BSD) for XZ for Java 1.12 (legacy Kotlin decode paths) and
 Mozilla Public License Version 2.0 (MPL-2.0) for the file-level isolated
 libzlaf_symphonia_jni.so engine and Symphonia 0.5.5 crates, Apache License 2.0
 for AndroidX / Jetpack Compose / Media3 / Kotlin, and permissive notices for
@@ -42,15 +42,16 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------
-1. Tukaani liblzma 5.8.5 (static) & XZ for Java (org.tukaani:xz:1.12)
-License: 0BSD (Zero-Clause BSD) / Public Domain
+1. XZ for Java (org.tukaani:xz:1.12) & libbamboozmr (PandaCo, vendored)
+License: 0BSD (Zero-Clause BSD) / Public Domain; libbamboozmr MIT
 Upstream:
-  - liblzma 5.8.5: https://tukaani.org/xz/
   - XZ for Java 1.12: https://tukaani.org/xz/java.html
+  - libbamboozmr: third_party/pandaco-lzma (vendored snapshot, MIT)
 
-Note: liblzma 5.8.5 is statically compiled into lib7zlaf_v7_jni.so for native
-7ZLAF v7 chunked (Cov-LPC-36) LZMA2 decoding. XZ for Java 1.12 is bundled for
-JVM/Kotlin 7ZLAF v1–v6 and 7ZART v1–v3 LZMA2 decoding.
+Note: native chunked decoding in lib7zlaf_v7_jni.so now runs through
+libbamboozmr (BZMR native + XZ decode-only, MIT — covered by the MIT text
+above). XZ for Java 1.12 stays bundled for the JVM/Kotlin legacy decode
+paths: 7ZLAF v1–v6 and 7ZART v1–v3 LZMA2 decoding.
 
 Copyright (C) Lasse Collin and contributors.
 

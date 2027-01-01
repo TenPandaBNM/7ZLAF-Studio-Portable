@@ -2,12 +2,20 @@ package com.github.tenpandabnm.zlafplayer.ui
 
 /** Offline Android release history displayed in Settings -> Software changelog and About 7ZLAF Player. */
 internal object AboutChangelog {
+    /**
+     * A single release entry in the offline Android changelog.
+     *
+     * @property version Semantic release version string without a leading `v` prefix (for example `"0.0.0.8-a"`).
+     * @property title Short headline summarizing the release focus.
+     * @property highlights Ordered bullet points detailing notable additions, fixes, and behavioral changes.
+     */
     data class ReleaseEntry(
         val version: String,
         val title: String,
         val highlights: List<String>,
     )
 
+    /** Reverse-chronological list of Android releases, with the newest release at index `0`. */
     val RELEASES: List<ReleaseEntry> = listOf(
         ReleaseEntry(
             version = "0.0.0.8-a",
@@ -106,8 +114,18 @@ internal object AboutChangelog {
         ),
     )
 
+    /**
+     * Returns the most recent Android release entry from [RELEASES].
+     *
+     * @return The first (newest) [ReleaseEntry] in [RELEASES].
+     */
     fun latest(): ReleaseEntry = RELEASES.first()
 
+    /**
+     * Renders the complete release history as a plain-text changelog separated by blank lines.
+     *
+     * @return Multi-line text formatted as `v<version> — <title>` followed by `•`-prefixed highlights.
+     */
     fun fullText(): String =
         RELEASES.joinToString("\n\n") { entry ->
             buildString {

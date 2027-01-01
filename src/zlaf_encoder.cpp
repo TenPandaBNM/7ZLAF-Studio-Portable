@@ -45,7 +45,12 @@ void emit_encode_event(
 
 namespace {
 
+/* Phase 2 (BZMR cutover): the single-track container writer emits v8
+ * (magic 7ZLAF\x08, v5-identical 40-byte header layout, BZMR payloads).
+ * v5 stays READABLE (legacy dispatch in zlaf_decoder/media_tags); MAGIC_V5 is
+ * kept only as documentation of the legacy wire. */
 constexpr uint8_t MAGIC_V5[6] = {'7', 'Z', 'L', 'A', 'F', 0x05};
+constexpr uint8_t MAGIC_V8[6] = {'7', 'Z', 'L', 'A', 'F', 0x08};
 constexpr uint8_t ART_MAGIC_LZMA[6] = {'7', 'Z', 'A', 'R', 'T', 0x01};
 
 struct ProfileConfig {
@@ -1617,8 +1622,7 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
         const std::string cfg_msg = std::string(budget.mode_label) + ": Stage 1/3 Cov-LPC + Cross + Sign-LMS (" +
                                     std::to_string(workers) + " native worker(s))...";
         copy_cstr_s(ev.message, sizeof(ev.message), cfg_msg);
-        copy_cstr_s(ev.container_version, sizeof(ev.container_version),
-                    std::string_view(budget.backend_id).starts_with("v6") ? "V6" : "V5");
+        copy_cstr_s(ev.container_version, sizeof(ev.container_version), "V8");
         copy_cstr_s(ev.provenance_mode, sizeof(ev.provenance_mode), budget.mode_label);
         copy_cstr_s(ev.profile_generation, sizeof(ev.profile_generation), cfg.name);
         ev.worker_threads = workers;
@@ -2176,13 +2180,14 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
         if (b->size() > UINT32_MAX) return ZLAF_ERR_OOM;
     }
 
-    /* Assemble final .7ZLAF\x05 container and release intermediate blob vectors before Stage-3 decode verify */
+    /* Assemble final .7ZLAF\x08 container (v8: v5-identical layout, BZMR payloads)
+     * and release intermediate blob vectors before Stage-3 decode verify */
     std::vector<uint8_t> container;
     size_t est_sz = 40 + tag_json_bytes + stored_art_bytes + 24 +
                     meta_blob.size() + k_blob.size() + warmup_blob.size() +
                     q_main_blob.size() + q_esc_blob.size() + rem_blob.size();
     container.reserve(est_sz);
-    container.insert(container.end(), MAGIC_V5, MAGIC_V5 + 6);
+    container.insert(container.end(), MAGIC_V8, MAGIC_V8 + 6);
     wr_u16_le(container, channels);
     wr_u16_le(container, sample_width);
     wr_u32_le(container, sample_rate);

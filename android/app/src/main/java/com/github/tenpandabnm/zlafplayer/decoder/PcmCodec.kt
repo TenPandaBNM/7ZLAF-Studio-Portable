@@ -1,6 +1,24 @@
 package com.github.tenpandabnm.zlafplayer.decoder
 
+/**
+ * PCM sample packer/unpacker converting between signed 64-bit integer sample arrays and
+ * interleaved little-endian PCM byte buffers.
+ *
+ * Sample conventions by `sampleWidth` (bytes per sample):
+ * - `1`: 8-bit unsigned PCM centered at `128` (mapped to signed `-128..127`).
+ * - `2`: 16-bit signed two's-complement little-endian (`-32768..32767`).
+ * - `3`: 24-bit signed two's-complement little-endian (`-8388608..8388607`).
+ * - `4`: 32-bit signed two's-complement little-endian (`Int.MIN_VALUE..Int.MAX_VALUE`).
+ */
 object PcmCodec {
+    /**
+     * Unpacks interleaved PCM bytes into frame-major signed 64-bit samples (`result[frame][channel]`).
+     *
+     * @param pcm Interleaved PCM byte buffer; any trailing partial frame is ignored.
+     * @param sampleWidth Bytes per sample (`1`, `2`, `3`, or `4`).
+     * @param channels Number of interleaved channels per frame.
+     * @throws IllegalArgumentException If [sampleWidth] is not in `1..4`.
+     */
     fun pcmToInt64(pcm: ByteArray, sampleWidth: Int, channels: Int): Array<LongArray> {
         val frameCount = pcm.size / (sampleWidth * channels)
         val frames = Array(frameCount) { LongArray(channels) }
@@ -35,6 +53,10 @@ object PcmCodec {
         return frames
     }
 
+    /**
+     * Packs frame-major signed 64-bit samples (`frames[frame][channel]`) into a newly allocated
+     * interleaved little-endian PCM byte array, saturating samples to the [sampleWidth] range.
+     */
     fun int64ToPcm(frames: Array<LongArray>, sampleWidth: Int): ByteArray {
         val channels = frames.firstOrNull()?.size ?: 0
         val out = ByteArray(frames.size * channels * sampleWidth)
@@ -47,6 +69,10 @@ object PcmCodec {
         return out
     }
 
+    /**
+     * Interleaves planar channel arrays (`channels[channel][frame]`) into [output] starting at
+     * [startFrame], writing all frames present in `channels[0]`.
+     */
     fun writeInterleavedPcm(
         channels: Array<LongArray>,
         sampleWidth: Int,
@@ -62,6 +88,13 @@ object PcmCodec {
         )
     }
 
+    /**
+     * Interleaves the first [frameCount] samples from planar [channels] (`channels[channel][frame]`)
+     * into [output] starting at byte offset `startFrame * channels.size * sampleWidth`.
+     *
+     * Uses specialized tight loops with inline saturation for stereo (16/24/32-bit) and mono
+     * (16/24-bit), falling back to [writeSample] for 8-bit or multi-channel layouts.
+     */
     fun writeInterleavedPcm(
         channels: Array<LongArray>,
         frameCount: Int,
@@ -169,6 +202,10 @@ object PcmCodec {
         }
     }
 
+    /**
+     * Saturates signed sample [value] to the valid range for [sampleWidth] and writes it in
+     * little-endian PCM order at [offset], returning `offset + sampleWidth`.
+     */
     private fun writeSample(output: ByteArray, offset: Int, value: Long, sampleWidth: Int): Int {
         val clipped = value.coerceIn(
             if (sampleWidth == 1) -128 else -(1L shl (sampleWidth * 8 - 1)),

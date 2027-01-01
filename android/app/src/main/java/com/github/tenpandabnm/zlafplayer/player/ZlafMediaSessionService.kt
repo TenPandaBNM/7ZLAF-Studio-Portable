@@ -69,6 +69,46 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Immutable snapshot of playback transport state, active track metadata, DSP/ReplayGain
+ * configuration, and error state emitted to bound UI observers on the main thread.
+ *
+ * @property title Display title for the active track (falls back to the queue item name when
+ *   no embedded title tag is present).
+ * @property rawTitle Raw embedded `title` tag, or empty if untagged.
+ * @property artist Track artist tag, or empty if unavailable.
+ * @property album Album title tag, or empty if unavailable.
+ * @property year Four-digit release year derived from `year` or `date` tags.
+ * @property genre Genre tag, or empty if unavailable.
+ * @property trackNumber Track number tag (from `tracknumber` or `track`), or empty if unavailable.
+ * @property comment Free-form comment tag.
+ * @property hasEmbeddedArtwork `true` when embedded or cached display artwork is present for the track.
+ * @property encoderGeneration 7ZLAF encoder generation identifier reported in container metadata, if any.
+ * @property encoderBackend 7ZLAF encoder backend identifier reported in container metadata, if any.
+ * @property encoderMode 7ZLAF encoder mode reported in container metadata, if any.
+ * @property artwork Compacted image bytes suitable for in-app display, or `null` when unavailable.
+ * @property positionFrames Current playback position in PCM frames.
+ * @property durationFrames Total track duration in PCM frames.
+ * @property sampleRate Active audio sample rate in Hz, or `0` when no track is loaded.
+ * @property bitDepth Active PCM sample bit depth (bits per sample), or `0` when no track is loaded.
+ * @property playing `true` while playback is active or loading to play.
+ * @property loading `true` while the selected track is being decoded before playback starts.
+ * @property currentIndex 0-based index of the active track in the playback queue, or `-1` if none.
+ * @property loopMode Active repeat behavior across single tracks or the queue.
+ * @property shuffle `true` when shuffled playback ordering is active.
+ * @property volume Linear software volume multiplier in `[0f, 1f]`.
+ * @property muted `true` when playback output is muted without altering [volume].
+ * @property eqEnabled `true` when the parametric equalizer is active.
+ * @property spectrumEnabled `true` when real-time spectrum analysis capture is enabled.
+ * @property replayGainMode Active ReplayGain loudness normalization mode.
+ * @property replayGainPreventClipping `true` to cap ReplayGain amplification using peak metadata.
+ * @property activeReplayGainDb Applied ReplayGain adjustment in dB for the active track, or `null`
+ *   when ReplayGain is disabled or no loudness tags are available.
+ * @property dspBypass `true` when EQ and ReplayGain processing are bypassed on the shared `AudioTrack`.
+ * @property taggableV5 `true` when the active track is a 7ZLAF v5 file eligible for in-place tag editing.
+ * @property error User-facing error message from the last failed decode, seek, or playback operation,
+ *   or `null` when no error is active.
+ */
 data class PlaybackUiState(
     val title: String = "",
     val rawTitle: String = "",
@@ -104,8 +144,28 @@ data class PlaybackUiState(
     val error: String? = null,
 )
 
+/**
+ * Foreground-capable Media3 [MediaLibraryService] that coordinates audio playback, progressive
+ * 7ZLAF and standard audio decoding, gapless next-track prefetching, artwork extraction/caching,
+ * system media notifications, audio-focus/becoming-noisy handling, and Android Auto browse/search
+ * integration.
+ *
+ * Service state, queue mutations, and Media3 callbacks execute on the main thread
+ * (`Dispatchers.Main.immediate` / `Looper.getMainLooper()`), while audio decoding and SAF/file I/O
+ * run on `Dispatchers.IO` and artwork compaction runs on `Dispatchers.Default`.
+ */
 class ZlafMediaSessionService : MediaLibraryService() {
+    /**
+     * In-process [Binder] exposing direct access to [ZlafMediaSessionService] for local UI
+     * components while rejecting calls from foreign UIDs.
+     */
     inner class LocalBinder : Binder() {
+        /**
+         * Returns the hosting [ZlafMediaSessionService] instance.
+         *
+         * @throws IllegalStateException if invoked by a caller whose UID does not match
+         *   [Process.myUid].
+         */
         val service: ZlafMediaSessionService
             get() {
                 check(getCallingUid() == Process.myUid()) {
@@ -114,6 +174,7 @@ class ZlafMediaSessionService : MediaLibraryService() {
                 return this@ZlafMediaSessionService
             }
 
+        /** Rejects binder transactions from non-local UIDs before delegating to [Binder.onTransact]. */
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             if (getCallingUid() != Process.myUid()) return false
             return super.onTransact(code, data, reply, flags)
@@ -141,6 +202,11 @@ class ZlafMediaSessionService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Prefetched next track whose PCM data, metadata, and ReplayGain values are ready for
+     * immediate handoff when gapless [AudioEngine] enqueueing was not possible (for example,
+     * during tail-draining).
+     */
     private data class PreparedTrack(
         val index: Int,
         val audio: DecodedAudio,
@@ -152,6 +218,12 @@ class ZlafMediaSessionService : MediaLibraryService() {
     private var session: MediaLibrarySession? = null
     private lateinit var player: ZlafPlayer
     private var listener: ((PlaybackUiState) -> Unit)? = null
+
+    /**
+     * Optional main-thread callback invoked when decoding a track fills in previously missing
+     * metadata (sample rate, duration, title, artist, album) on a queued [QueueItem], passing
+     * the 0-based queue index and updated item so callers can persist the enrichment.
+     */
     var onQueueItemEnriched: ((Int, QueueItem) -> Unit)? = null
     private var uiState = PlaybackUiState()
     private var activeNotificationArtwork: ByteArray? = null
@@ -172,6 +244,12 @@ class ZlafMediaSessionService : MediaLibraryService() {
     private var verifyV6ChunkCrcs: Boolean = true
     private var becomingNoisyReceiver: BroadcastReceiver? = null
 
+    /**
+     * Initializes the low-importance playback notification channel and Media3 notification
+     * provider, applies persisted audio/DSP preferences, hydrates the persisted queue if empty,
+     * creates the [MediaLibrarySession] backed by [ZlafPlayer], wires [AudioEngine] focus/progress/
+     * completion/error callbacks, and registers the `ACTION_AUDIO_BECOMING_NOISY` receiver.
+     */
     override fun onCreate() {
         super.onCreate()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -261,6 +339,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         becomingNoisyReceiver = receiver
     }
 
+    /**
+     * Returns [LocalBinder] for explicit, action-less bindings from the same UID; otherwise
+     * delegates to [MediaLibraryService.onBind] to serve Media3 session and browser controllers.
+     */
     override fun onBind(intent: Intent?): IBinder? {
         val mediaBinder = super.onBind(intent)
         return if (intent != null && intent.action == null && Binder.getCallingUid() == Process.myUid()) {
@@ -270,12 +352,21 @@ class ZlafMediaSessionService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Authorizes incoming Media3 controllers via [AutomotiveCallerVerifier], returning the active
+     * [MediaLibrarySession] for permitted callers or `null` to deny access.
+     */
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
         val allowed = AutomotiveCallerVerifier.isLegacyBootstrapSentinel(controllerInfo) ||
             AutomotiveCallerVerifier.isAllowedController(this, controllerInfo)
         return if (allowed) session else null
     }
 
+    /**
+     * Populates the in-memory queue from [QueueStore] (falling back to the bundled demo track)
+     * if it is currently empty. Supports cold starts initiated by Android Auto or media-button
+     * resumption before the UI activity binds.
+     */
     private fun hydrateQueueIfEmpty() {
         if (queue.isNotEmpty()) return
         val demoTrack = QueueItem(
@@ -289,11 +380,20 @@ class ZlafMediaSessionService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Invalidates the Media3 [ZlafPlayer] state and republishes the current [PlaybackUiState]
+     * snapshot to any attached UI listener.
+     */
     fun notifySessionRefresh() {
         refreshPlayer()
         publishState()
     }
 
+    /**
+     * Unregisters system broadcast receivers, cancels in-flight decode and prefetch work,
+     * releases [AudioEngine] and temporary PCM files, cancels [serviceScope], and releases the
+     * [MediaLibrarySession].
+     */
     override fun onDestroy() {
         becomingNoisyReceiver?.let { unregisterReceiver(it) }
         becomingNoisyReceiver = null
@@ -307,11 +407,20 @@ class ZlafMediaSessionService : MediaLibraryService() {
         super.onDestroy()
     }
 
+    /**
+     * Registers or clears the UI state observer. When a non-null [listener] is supplied, it is
+     * invoked synchronously on the calling (main) thread with the current [PlaybackUiState].
+     */
     fun setStateListener(listener: ((PlaybackUiState) -> Unit)?) {
         this.listener = listener
         listener?.invoke(uiState)
     }
 
+    /**
+     * Reloads all persisted playback, DSP, equalizer, ReplayGain, v6 CRC verification, and
+     * diagnostics settings from [PlayerPreferences] and applies them to [AudioEngine],
+     * [PlayOrder], and [PlaybackUiState].
+     */
     fun applyPreferences() {
         loopMode = preferences.loopMode
         shuffleEnabled = preferences.shuffle
@@ -339,6 +448,11 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /**
+     * Sets and persists the repeat mode. Switching to [LoopMode.ONE] clears and reclaims any
+     * already-enqueued gapless-next audio so playback repeats the current track instead of
+     * seamlessly advancing.
+     */
     fun setLoopMode(mode: LoopMode) {
         loopMode = mode
         preferences.loopMode = mode
@@ -359,8 +473,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /** Cycles [loopMode] to the next state defined by [LoopMode.next]. */
     fun cycleLoopMode() = setLoopMode(loopMode.next())
 
+    /** Enables or disables shuffled queue traversal, persisting the choice and resyncing [PlayOrder]. */
     fun setShuffle(enabled: Boolean) {
         shuffleEnabled = enabled
         preferences.shuffle = enabled
@@ -370,6 +486,11 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /**
+     * Sets and persists the software playback volume.
+     *
+     * @param value Linear volume gain, clamped to `[0f, 1f]`.
+     */
     fun setVolume(value: Float) {
         val v = value.coerceIn(0f, 1f)
         preferences.volume = v
@@ -379,6 +500,7 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /** Mutes or unmutes audio output without altering the persisted volume level. */
     fun setMuted(muted: Boolean) {
         preferences.muted = muted
         audioEngine.muted = muted
@@ -387,8 +509,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /** Toggles the current mute state. */
     fun toggleMute() = setMuted(!preferences.muted)
 
+    /** Enables or disables the parametric equalizer and pushes effective band gains to [AudioEngine]. */
     fun setEqEnabled(enabled: Boolean) {
         preferences.eqEnabled = enabled
         audioEngine.eqSettings = EqSettings(enabled, preferences.effectiveEqGains())
@@ -396,6 +520,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /**
+     * Selects an equalizer [preset], writes its fixed band gains (if any) to preferences, and
+     * applies the updated settings to [AudioEngine].
+     */
     fun setEqPreset(preset: EqPreset) {
         preferences.eqPreset = preset
         preset.gains()?.let { preferences.writeEqGains(it) }
@@ -403,6 +531,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /**
+     * Switches the equalizer preset to [EqPreset.CUSTOM], persists [gains] (per-band dB values),
+     * and applies them to [AudioEngine].
+     */
     fun setEqGains(gains: FloatArray) {
         preferences.eqPreset = EqPreset.CUSTOM
         preferences.writeEqGains(gains)
@@ -410,6 +542,7 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /** Enables or disables real-time FFT spectrum capture in [AudioEngine]. */
     fun setSpectrumEnabled(enabled: Boolean) {
         preferences.spectrumEnabled = enabled
         audioEngine.spectrumEnabled = enabled
@@ -417,6 +550,7 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /** Sets the ReplayGain normalization [mode] and recomputes active track gain immediately. */
     fun setReplayGainMode(mode: ReplayGainMode) {
         preferences.replayGainMode = mode
         uiState = uiState.copy(replayGainMode = mode)
@@ -424,6 +558,7 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /** Toggles ReplayGain peak-limiting clipping prevention and recomputes active track gain. */
     fun setReplayGainPreventClipping(enabled: Boolean) {
         preferences.replayGainPreventClipping = enabled
         uiState = uiState.copy(replayGainPreventClipping = enabled)
@@ -431,6 +566,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /**
+     * Toggles direct DSP bypass (skipping EQ and ReplayGain processing on the shared `AudioTrack`)
+     * and records the change in [StudioDiagnosticsLog].
+     */
     fun setDspBypass(enabled: Boolean) {
         preferences.dspBypassEnabled = enabled
         audioEngine.dspBypass = enabled
@@ -439,18 +578,30 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /**
+     * Enables or disables per-chunk CRC-32 verification for subsequent 7ZLAF v6 decodes.
+     */
     fun setVerifyV6ChunkCrcs(enabled: Boolean) {
         preferences.verifyV6ChunkCrcs = enabled
         verifyV6ChunkCrcs = enabled
         StudioDiagnosticsLog.log("V6", "Per-chunk CRC-32 verification ${if (enabled) "enabled" else "disabled"}")
     }
 
+    /** Enables or disables verbose diagnostic entries in [StudioDiagnosticsLog]. */
     fun setVerboseDiagnostics(enabled: Boolean) {
         preferences.verboseDiagnostics = enabled
         StudioDiagnosticsLog.verbose = enabled
         StudioDiagnosticsLog.log("Diag", "Verbose diagnostics ${if (enabled) "enabled" else "disabled"}")
     }
 
+    /**
+     * Resolves the ReplayGain adjustment for [item] using queue-item tags with fallback to
+     * freshly decoded container [metadata]. In auto mode, album gain is preferred for
+     * non-shuffled virtual album tracks.
+     *
+     * @return Pair of `(selectedGainDb, linearMultiplier)`, or `(null, 1f)` when ReplayGain is
+     *   disabled or no applicable tags exist.
+     */
     private fun resolveReplayGain(item: QueueItem?, metadata: Map<String, Any?>? = null): Pair<Double?, Float> {
         val mode = preferences.replayGainMode
         val preventClip = preferences.replayGainPreventClipping
@@ -466,6 +617,7 @@ class ZlafMediaSessionService : MediaLibraryService() {
         return selected.first to linear
     }
 
+    /** Recomputes ReplayGain for the active queue item and pushes it to [AudioEngine] and [uiState]. */
     private fun updateActiveReplayGain() {
         val item = queue.getOrNull(uiState.currentIndex)
         val (db, linear) = resolveReplayGain(item)
@@ -473,13 +625,26 @@ class ZlafMediaSessionService : MediaLibraryService() {
         uiState = uiState.copy(activeReplayGainDb = db)
     }
 
+    /** Returns the [SpectrumTap] fed by [AudioEngine] for real-time spectrum visualization. */
     fun spectrumTap(): SpectrumTap = audioEngine.spectrumTap
 
+    /** Returns a defensive snapshot copy of the current playback queue. */
     fun currentQueue(): List<QueueItem> = queue.toList()
 
+    /**
+     * Returns `true` if the service holds any active queue items, decoded audio, or an in-flight
+     * decode job.
+     */
     fun hasActiveSessionState(): Boolean =
         queue.isNotEmpty() || currentAudio != null || currentDecodeJob != null
 
+    /**
+     * Replaces or appends to the active playback queue.
+     *
+     * Append-only updates preserve the current track and shuffle order via [PlayOrder.sync].
+     * Full replacements rebuild [PlayOrder] and stop/clear active playback if the previous
+     * `currentIndex` is no longer in range.
+     */
     fun setQueue(items: List<QueueItem>) {
         if (items == queue) {
             return
@@ -520,6 +685,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /**
+     * Replaces the queue entry at [index] in place, evicting cached artwork for both the
+     * superseded and replacement items. No-op if [index] is out of bounds.
+     */
     fun replaceQueueItem(index: Int, item: QueueItem) {
         if (index !in queue.indices) return
         val oldItem = queue[index]
@@ -530,6 +699,15 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /**
+     * Removes the item at [index] from the queue and reconciles active playback, [PlayOrder],
+     * and prefetched/gapless indices:
+     * - Emptying the queue halts playback and resets [PlaybackUiState].
+     * - Removing before `currentIndex` shifts `currentIndex` down and refreshes prefetching.
+     * - Removing after `currentIndex` re-indexes or invalidates affected prefetch/gapless state.
+     * - Removing the active item selects the next available item (playing immediately if
+     *   `playWhenReady`, or staging its metadata paused).
+     */
     fun removeQueueItem(index: Int) {
         if (index !in queue.indices) return
         queue.removeAt(index)
@@ -625,6 +803,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /**
+     * Moves a queue item from [fromIndex] to [toIndex], remaps `currentIndex` and [PlayOrder]
+     * accordingly, and restarts next-track prefetching. No-op for invalid or equal indices.
+     */
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
         if (fromIndex !in queue.indices || toIndex !in queue.indices || fromIndex == toIndex) return
         val moved = queue.removeAt(fromIndex)
@@ -647,6 +829,11 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /**
+     * Backfills missing sample rate, frame/millisecond duration, title, artist, and album fields
+     * on the queued item at [index] using freshly decoded audio/metadata, notifying
+     * [onQueueItemEnriched] only if at least one field changed.
+     */
     private fun enrichQueueItem(index: Int, meta: TrackMeta, audio: DecodedAudio) {
         if (index !in queue.indices) return
         val existing = queue[index]
@@ -683,6 +870,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         onQueueItemEnriched?.invoke(index, updated)
     }
 
+    /**
+     * Starts or resumes playback of the queue item at [index]. If [index] is already decoded as
+     * the active track, resumes in place without re-decoding.
+     */
     fun playAt(index: Int) {
         if (index !in queue.indices) return
         if (index == uiState.currentIndex && currentAudio != null) {
@@ -692,6 +883,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         selectTrack(index, 0)
     }
 
+    /**
+     * Toggles between playing and paused states. If no audio is currently decoded, starts
+     * decoding the active queue index or the first track in [PlayOrder].
+     */
     fun togglePlayback() {
         if (playWhenReady) {
             setPlayWhenReady(false)
@@ -705,6 +900,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Seeks to [frame] (in PCM frames) within queue item [index], decoding the track first if it
+     * is not already active.
+     */
     fun seekToQueueItem(index: Int, frame: Int) {
         if (index !in queue.indices) return
         if (index == uiState.currentIndex && currentAudio != null) {
@@ -714,6 +913,11 @@ class ZlafMediaSessionService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Seeks within the currently loaded track to [frame] (in PCM frames, clamped to
+     * `[0, numFrames]`). Restarts [AudioEngine] immediately when playing; when paused, stops
+     * output while preserving the spectrum and defers the seek via `pausedSeekPending`.
+     */
     fun seekToFrame(frame: Int) {
         val audio = currentAudio ?: return
         val target = frame.coerceIn(0, audio.numFrames)
@@ -735,6 +939,11 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /**
+     * Advances to the next track in [PlayOrder] (wrapping when [loopMode] is not [LoopMode.OFF]).
+     * Restarts from frame 0 if the next index equals the active track, or pauses if the end of
+     * queue is reached with looping disabled.
+     */
     fun skipNext() {
         val next = playOrder.next(uiState.currentIndex, loopMode != LoopMode.OFF) ?: run {
             if (loopMode == LoopMode.OFF) {
@@ -754,6 +963,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         selectTrack(next, 0)
     }
 
+    /**
+     * Restarts the active track from frame 0 if playback is more than 3 seconds in; otherwise
+     * selects the previous track in [PlayOrder].
+     */
     fun skipPrevious() {
         val positionSeconds = if (uiState.sampleRate > 0) uiState.positionFrames / uiState.sampleRate else 0
         if (positionSeconds > 3) {
@@ -764,6 +977,11 @@ class ZlafMediaSessionService : MediaLibraryService() {
         selectTrack(prev, 0)
     }
 
+    /**
+     * Advances or terminates playback when [AudioEngine] finishes the active track, according to
+     * [loopMode] (`ONE` seeks to frame 0, `ALL` wraps via [skipNext], `OFF` advances or stops at
+     * end of queue).
+     */
     private fun onTrackCompleted() {
         when (loopMode) {
             LoopMode.ONE -> seekToFrame(0)
@@ -781,6 +999,11 @@ class ZlafMediaSessionService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Updates the desired playback state ([playWhenReady]) and reconciles [AudioEngine]:
+     * triggers track loading on cold start, restarts from frame 0 if resuming at end-of-track,
+     * applies any deferred paused seek, or pauses and captures the stopped frame position.
+     */
     private fun setPlayWhenReady(ready: Boolean) {
         playWhenReady = ready
         if (ready) {
@@ -820,6 +1043,20 @@ class ZlafMediaSessionService : MediaLibraryService() {
         publishState()
     }
 
+    /**
+     * Switches playback to queue item [index] starting at [startFrame] (in PCM frames).
+     *
+     * Coordination steps:
+     * 1. Adopts an already-prepared [preparedPrefetch] immediately, or claims exclusive ownership
+     *    of an in-flight [prefetchJob] for [index] so subsequent prefetch cancellation cannot
+     *    delete its backing PCM file.
+     * 2. Cancels prior decode jobs and releases previous audio buffers.
+     * 3. Launches progressive decoding on `Dispatchers.IO`, starts [AudioEngine] as soon as
+     *    initial frames are available, logs background progressive unpack completion, and starts
+     *    next-track prefetching.
+     * 4. Defers artwork extraction and [ArtworkCompactor.compact] to an asynchronous coroutine so
+     *    audio playback is never blocked on image decoding.
+     */
     private fun selectTrack(index: Int, startFrame: Int) {
         if (index !in queue.indices) return
         val item = queue[index]
@@ -1149,6 +1386,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Normalized track metadata, encoder provenance, and compacted artwork variants derived from
+     * container tags and sidecar/folder artwork.
+     */
     private data class TrackMeta(
         val title: String,
         val rawTitle: String,
@@ -1167,6 +1408,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         val taggableV5: Boolean,
     )
 
+    /**
+     * Builds the [v6ArtworkCache] key for [item], deduplicating shared artwork across virtual
+     * 7ZLAF v6 album tracks by container URI and `artId`.
+     */
     private fun artCacheKey(item: QueueItem): String =
         if (item.isVirtualAlbumTrack) {
             val artPart = item.artId?.takeIf(String::isNotBlank) ?: "track:${item.trackIndex ?: -1}"
@@ -1175,6 +1420,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
             "track\u0000${item.uri}"
         }
 
+    /**
+     * Extracts normalized [TrackMeta] from [decoded] metadata and sidecar/folder artwork for
+     * [item], compacting new artwork on `Dispatchers.Default` and caching it in [v6ArtworkCache].
+     */
     private suspend fun metadataFrom(
         decoded: DecodedAudio,
         item: QueueItem,
@@ -1233,6 +1482,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         )
     }
 
+    /**
+     * Evicts cached artwork for the active track and re-decodes it starting at [positionFrames]
+     * (in PCM frames), e.g., after in-place v5 tag or artwork edits.
+     */
     fun reloadCurrentTrack(positionFrames: Int = uiState.positionFrames) {
         if (uiState.currentIndex in queue.indices) {
             v6ArtworkCache.remove(artCacheKey(queue[uiState.currentIndex]))
@@ -1240,6 +1493,15 @@ class ZlafMediaSessionService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Starts background prefetching of the next track in [PlayOrder] on `Dispatchers.IO` when
+     * actively playing and allowed by [HardwareCapabilities].
+     *
+     * For same-container 7ZLAF tracks with matching PCM format (when not in [LoopMode.ONE]),
+     * prepares metadata and ReplayGain upon decode completion and enqueues directly into
+     * [AudioEngine.enqueueGaplessNext], falling back to [preparedPrefetch] if gapless handoff is
+     * unavailable.
+     */
     private fun startPrefetch() {
         if (!playWhenReady || queue.size < 2 || uiState.currentIndex !in queue.indices) return
         if (!HardwareCapabilities.snapshot().canBackgroundPrefetch()) return
@@ -1335,6 +1597,12 @@ class ZlafMediaSessionService : MediaLibraryService() {
         prefetchJob = job
     }
 
+    /**
+     * Invoked when [AudioEngine] seamlessly transitions into a gaplessly enqueued track. Releases
+     * the previous track's backing PCM file, promotes [slimNext] to [currentAudio], updates
+     * [uiState] and queue enrichment, refreshes Media3, and initiates prefetching for the track
+     * after [nextIndex].
+     */
     private fun handleGaplessTransition(
         nextIndex: Int,
         meta: TrackMeta,
@@ -1392,6 +1660,16 @@ class ZlafMediaSessionService : MediaLibraryService() {
         startPrefetch()
     }
 
+    /**
+     * Decodes [item] using [decodeSevenZlafUri] (for virtual v6 album tracks, `.7zlaf` files,
+     * raw demo resources, or header-sniffed 7ZLAF streams) or [StandardAudioDecoder.decodeProgressive].
+     *
+     * @param cancellation Cooperative cancellation flag checked during I/O and decode loops.
+     * @param progressive When `true`, allows returning as soon as initial frames are ready while
+     *   unpacking continues in the background.
+     * @param includeArtwork When `true`, extracts embedded artwork unless already cached in
+     *   [v6ArtworkCache].
+     */
     private suspend fun decodeAudio(
         item: QueueItem,
         cancellation: AtomicBoolean,
@@ -1423,6 +1701,14 @@ class ZlafMediaSessionService : MediaLibraryService() {
             )
         }
 
+    /**
+     * Extracts raw embedded artwork bytes for a 7ZLAF container [uri] (and optional v6
+     * [trackIndex], or `-1` for single-track files). Attempts direct `file://` access, then a
+     * positional SAF `FileChannel`, and finally falls back to staging a temporary copy in
+     * [cacheDir].
+     *
+     * @return Raw embedded artwork bytes, or `null` if cancelled, unavailable, or unreadable.
+     */
     private suspend fun extractSevenZlafArtworkUri(
         uri: Uri,
         trackIndex: Int,
@@ -1478,6 +1764,18 @@ class ZlafMediaSessionService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Decodes a 7ZLAF track (or v6 virtual album track when [trackIndex] >= 0) from [uri].
+     *
+     * Uses direct file I/O for readable `file://` URIs, a zero-copy positional SAF
+     * `ParcelFileDescriptor` `FileChannel` for `content://` URIs (transferring stream ownership
+     * so background progressive decoding never hits premature FD closure), and falls back to
+     * staging a temporary file in [cacheDir].
+     *
+     * @throws IOException if the document stream cannot be opened or read.
+     * @throws DecodeCancelled if [cancellation] is triggered while staging or decoding.
+     * @throws DecodeOutOfMemory if the decoder exceeds its memory budget.
+     */
     private suspend fun decodeSevenZlafUri(
         uri: Uri,
         cancellation: AtomicBoolean,
@@ -1599,6 +1897,12 @@ class ZlafMediaSessionService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Peeks the first 5 bytes of [uri] to determine whether it begins with the 7ZLAF magic
+     * header when the filename lacks a `.7zlaf` extension.
+     *
+     * @throws IOException if the content URI cannot be opened or read.
+     */
     private suspend fun hasSevenZlafHeader(uri: Uri): Boolean {
         val input = contentResolver.openInputStream(uri) ?: throw IOException("Cannot open selected document")
         return input.use { stream ->
@@ -1614,6 +1918,7 @@ class ZlafMediaSessionService : MediaLibraryService() {
         }
     }
 
+    /** Signals cooperative cancellation and cancels the active track decode coroutine. */
     private fun cancelCurrentDecode() {
         currentDecodeCancellation?.set(true)
         currentDecodeJob?.cancel()
@@ -1621,11 +1926,16 @@ class ZlafMediaSessionService : MediaLibraryService() {
         currentDecodeJob = null
     }
 
+    /** Releases the temporary PCM backing file of [currentAudio] and clears the reference. */
     private fun releaseCurrentAudio() {
         currentAudio?.let(::releaseAudioFile)
         currentAudio = null
     }
 
+    /**
+     * Stops any background progressive unpack associated with [audio] and deletes its temporary
+     * PCM backing file on disk.
+     */
     private fun releaseAudioFile(audio: DecodedAudio) {
         val prog = audio.progressive
         if (prog != null) {
@@ -1637,6 +1947,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Cancels any in-flight prefetch coroutine, discards [preparedPrefetch] and any gapless-next
+     * audio queued in [AudioEngine], and deletes all non-active temporary PCM files.
+     */
     private fun cancelPrefetch() {
         val oldJob = prefetchJob
         prefetchCancellation?.set(true)
@@ -1669,6 +1983,13 @@ class ZlafMediaSessionService : MediaLibraryService() {
         gaplessEnqueuedIndex = -1
     }
 
+    /**
+     * Resolves a validated `art_file` sibling document within [item]'s SAF tree, decompressing
+     * `.7zart` payloads if necessary and caching results up to [ART_SIBLING_CACHE_MAX_BYTES] in
+     * [artSiblingCache].
+     *
+     * @return Decoded artwork bytes, or `null` if invalid, missing, cancelled, or inaccessible.
+     */
     private suspend fun resolveArtFileFromTags(
         artFile: String,
         item: QueueItem,
@@ -1699,6 +2020,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Queries SAF child documents under [parentDocumentId] within [treeUri] for a case-insensitive
+     * display-name match against [basename], returning its document ID or `null`.
+     */
     private fun findChildDocumentId(treeUri: Uri, parentDocumentId: String, basename: String): String? {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocumentId)
         val cursor = contentResolver.query(
@@ -1720,11 +2045,16 @@ class ZlafMediaSessionService : MediaLibraryService() {
         return null
     }
 
+    /**
+     * Reads a sidecar artwork document at [uri] within [MAX_SIDECAR_ART_BYTES] and decodes
+     * `.7zart` payloads via [decodeArtFilePayload].
+     */
     private suspend fun readArtworkPayload(uri: Uri, cancellation: AtomicBoolean, hintName: String): ByteArray {
         val raw = readDocumentBounded(uri, MAX_SIDECAR_ART_BYTES, cancellation)
         return decodeArtFilePayload(hintName, raw)
     }
 
+    /** Decompresses [raw] via [ArtworkDecoder.decompressArtwork] if it is a `.7zart` payload; otherwise returns [raw]. */
     private fun decodeArtFilePayload(hintName: String, raw: ByteArray): ByteArray =
         if (is7zartPayload(raw) || hintName.endsWith(".7zart", ignoreCase = true)) {
             ArtworkDecoder.decompressArtwork(raw)
@@ -1732,6 +2062,7 @@ class ZlafMediaSessionService : MediaLibraryService() {
             raw
         }
 
+    /** Returns `true` if [data] starts with the 5-byte ASCII `"7ZART"` magic header. */
     private fun is7zartPayload(data: ByteArray): Boolean =
         data.size >= 5 &&
             data[0] == 0x37.toByte() &&
@@ -1740,6 +2071,13 @@ class ZlafMediaSessionService : MediaLibraryService() {
             data[3] == 0x52.toByte() &&
             data[4] == 0x54.toByte()
 
+    /**
+     * Reads [uri] on `Dispatchers.IO` into memory while enforcing a hard [maxBytes] cap and
+     * cooperative [cancellation].
+     *
+     * @throws IOException if the URI cannot be opened, [cancellation] is set, or the payload
+     *   exceeds [maxBytes].
+     */
     private suspend fun readDocumentBounded(uri: Uri, maxBytes: Int, cancellation: AtomicBoolean): ByteArray {
         val resolver = contentResolver
         return withContext(Dispatchers.IO) {
@@ -1762,6 +2100,11 @@ class ZlafMediaSessionService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Reads the full contents of a content or file [uri] via `contentResolver` on `Dispatchers.IO`.
+     *
+     * @throws IOException if [uri] cannot be opened or read.
+     */
     suspend fun readDocument(uri: Uri): ByteArray {
         val resolver = contentResolver
         return withContext(Dispatchers.IO) {
@@ -1780,14 +2123,20 @@ class ZlafMediaSessionService : MediaLibraryService() {
         }
     }
 
+    /** Invalidates Media3 [player] state if initialized so notifications and controllers stay in sync. */
     private fun refreshPlayer() {
         if (::player.isInitialized) player.refresh()
     }
 
+    /** Pushes the current [uiState] snapshot to the registered UI [listener]. */
     private fun publishState() {
         listener?.invoke(uiState)
     }
 
+    /**
+     * Builds a Media3 [MediaItem] for queue entry [item] at [index] using an opaque Android Auto
+     * track ID and cached notification-sized artwork when available.
+     */
     private fun buildOpaqueQueueMediaItem(index: Int, item: QueueItem): MediaItem {
         val art = if (index == uiState.currentIndex) {
             activeNotificationArtwork
@@ -1797,6 +2146,11 @@ class ZlafMediaSessionService : MediaLibraryService() {
         return AndroidAutoBrowseTree.buildTrackMediaItem(index, item, art)
     }
 
+    /**
+     * Returns a 0-indexed page slice of [items] for Media3 library callbacks, or an empty
+     * [ImmutableList] when [page] is negative, [pageSize] is non-positive, or the slice starts
+     * past the end of [items].
+     */
     private fun paginate(items: List<MediaItem>, page: Int, pageSize: Int): ImmutableList<MediaItem> {
         if (items.isEmpty() || page < 0 || pageSize <= 0) return ImmutableList.of()
         val start = page.toLong() * pageSize.toLong()
@@ -1805,7 +2159,19 @@ class ZlafMediaSessionService : MediaLibraryService() {
         return ImmutableList.copyOf(items.subList(start.toInt(), end))
     }
 
+    /**
+     * [MediaLibrarySession.Callback] exposing the playback queue and album hierarchy to Android
+     * Auto and verified external Media3 controllers via [AndroidAutoBrowseTree].
+     *
+     * Verifies caller authorization on connect, lazily hydrates the persisted queue before
+     * serving browse/search/resumption queries, resolves opaque `zlaf:track:...` IDs against the
+     * live queue without dropping virtual-track metadata, and attaches cached notification artwork.
+     */
     private inner class ZlafLibraryCallback : MediaLibrarySession.Callback {
+        /**
+         * Validates [controller] against [AutomotiveCallerVerifier] and grants the default
+         * Media3 session, library, and player command sets when allowed.
+         */
         override fun onConnect(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -1819,6 +2185,7 @@ class ZlafMediaSessionService : MediaLibraryService() {
                 .build()
         }
 
+        /** Returns the root browsable [MediaItem] and Android Auto root parameters. */
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
@@ -1829,6 +2196,11 @@ class ZlafMediaSessionService : MediaLibraryService() {
             return Futures.immediateFuture(LibraryResult.ofItem(rootItem, rootParams))
         }
 
+        /**
+         * Returns a paginated slice of child browse nodes under [parentId], attaching cached
+         * notification artwork to playable tracks and album containers (from their first track
+         * with cached art). Returns [SessionError.ERROR_BAD_VALUE] for unknown parent IDs.
+         */
         override fun onGetChildren(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
@@ -1875,6 +2247,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
             return Futures.immediateFuture(LibraryResult.ofItemList(paginate(items, page, pageSize), params))
         }
 
+        /**
+         * Resolves a single browsable or playable item by [mediaId], attaching cached artwork for
+         * playable tracks, or returns [SessionError.ERROR_BAD_VALUE] if unknown.
+         */
         override fun onGetItem(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
@@ -1901,6 +2277,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
             return Futures.immediateFuture(LibraryResult.ofItem(AndroidAutoBrowseTree.buildMediaItem(node, art), null))
         }
 
+        /**
+         * Searches the active queue via [AndroidAutoBrowseTree.searchTracks] and notifies
+         * [browser] of the match count via [MediaLibrarySession.notifySearchResultChanged].
+         */
         override fun onSearch(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
@@ -1913,6 +2293,7 @@ class ZlafMediaSessionService : MediaLibraryService() {
             return Futures.immediateFuture(LibraryResult.ofVoid())
         }
 
+        /** Returns a paginated list of opaque queue [MediaItem]s matching [query]. */
         override fun onGetSearchResult(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
@@ -1929,6 +2310,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
             return Futures.immediateFuture(LibraryResult.ofItemList(paginate(items, page, pageSize), params))
         }
 
+        /**
+         * Resolves incoming opaque track IDs in [mediaItems] against the active queue so Media3
+         * receives fully populated queue items.
+         */
         override fun onAddMediaItems(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -1947,6 +2332,11 @@ class ZlafMediaSessionService : MediaLibraryService() {
             return Futures.immediateFuture(resolved)
         }
 
+        /**
+         * Maps an external selection (opaque Android Auto track ID or voice `searchQuery`) onto
+         * the full live queue with the resolved start index so playback preserves queue context
+         * and 7ZLAF v6 virtual-track metadata.
+         */
         override fun onSetMediaItems(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -1985,6 +2375,11 @@ class ZlafMediaSessionService : MediaLibraryService() {
             )
         }
 
+        /**
+         * Supplies the persisted queue and last known track/position (in ms) for system media
+         * resumption (e.g., Bluetooth reconnect or Android Auto). Fails the future with
+         * [UnsupportedOperationException] if the queue is empty.
+         */
         override fun onPlaybackResumption(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -2007,6 +2402,15 @@ class ZlafMediaSessionService : MediaLibraryService() {
         }
     }
 
+    /**
+     * Media3 [SimpleBasePlayer] adapter running on the main looper that projects
+     * [ZlafMediaSessionService] and [AudioEngine] state to system notifications, lock-screen
+     * controls, and Android Auto.
+     *
+     * Caches active-track [MediaMetadata] by reference to avoid re-diffing artwork byte arrays,
+     * extrapolates playhead position via [SimpleBasePlayer.PositionSupplier.getExtrapolating]
+     * during active playback, and forwards transport commands back to the service.
+     */
     private inner class ZlafPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
         private var cachedActiveIndex = -1
         private var cachedActiveTitle = ""
@@ -2015,6 +2419,10 @@ class ZlafMediaSessionService : MediaLibraryService() {
         private var cachedActiveArtworkRef: ByteArray? = null
         private var cachedActiveMetadata: MediaMetadata? = null
 
+        /**
+         * Returns memoized [MediaMetadata] for the active track, rebuilding only when track
+         * index, text fields, or the notification artwork reference actually change.
+         */
         private fun activeTrackMetadata(): MediaMetadata {
             val sessionArt = activeNotificationArtwork
             val existing = cachedActiveMetadata
@@ -2044,6 +2452,11 @@ class ZlafMediaSessionService : MediaLibraryService() {
             return built
         }
 
+        /**
+         * Builds the immutable [SimpleBasePlayer.State] snapshot representing the full queue
+         * timeline, available commands, playback state, extrapolated content position, repeat/
+         * shuffle modes, and effective volume.
+         */
         override fun getState(): State {
             val activeMeta = if (uiState.currentIndex in queue.indices) activeTrackMetadata() else null
             val tracks = queue.mapIndexed { index, item ->
@@ -2137,11 +2550,13 @@ class ZlafMediaSessionService : MediaLibraryService() {
                 .build()
         }
 
+        /** Forwards play/pause state changes to [ZlafMediaSessionService.setPlayWhenReady]. */
         override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
             this@ZlafMediaSessionService.setPlayWhenReady(playWhenReady)
             return Futures.immediateVoidFuture()
         }
 
+        /** Prepares the active queue item if no decoded audio is currently loaded. */
         override fun handlePrepare(): ListenableFuture<*> {
             if (uiState.currentIndex in queue.indices && currentAudio == null) {
                 selectTrack(uiState.currentIndex, uiState.positionFrames)
@@ -2149,12 +2564,17 @@ class ZlafMediaSessionService : MediaLibraryService() {
             return Futures.immediateVoidFuture()
         }
 
+        /** Pauses playback intent and stops [AudioEngine] output. */
         override fun handleStop(): ListenableFuture<*> {
             this@ZlafMediaSessionService.setPlayWhenReady(false)
             audioEngine.stop()
             return Futures.immediateVoidFuture()
         }
 
+        /**
+         * Switches to [mediaItemIndex] when seeking to another track, or converts [positionMs]
+         * to PCM frames using the active sample rate and seeks within the current track.
+         */
         override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
             val safePosMs = if (positionMs == C.TIME_UNSET || positionMs < 0L) 0L else positionMs
             if (mediaItemIndex != uiState.currentIndex && mediaItemIndex in queue.indices) {
@@ -2168,21 +2588,30 @@ class ZlafMediaSessionService : MediaLibraryService() {
             return Futures.immediateVoidFuture()
         }
 
+        /** Maps Media3 repeat modes to [LoopMode] and applies them via [setLoopMode]. */
         override fun handleSetRepeatMode(repeatMode: Int): ListenableFuture<*> {
             setLoopMode(LoopMode.fromRepeatMode(repeatMode))
             return Futures.immediateVoidFuture()
         }
 
+        /** Forwards shuffle toggles to [setShuffle]. */
         override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean): ListenableFuture<*> {
             setShuffle(shuffleModeEnabled)
             return Futures.immediateVoidFuture()
         }
 
+        /** Forwards linear volume changes to [setVolume]. */
         override fun handleSetVolume(volume: Float): ListenableFuture<*> {
             setVolume(volume)
             return Futures.immediateVoidFuture()
         }
 
+        /**
+         * Handles external playlist/item selection: when an opaque Android Auto track ID is
+         * targeted, resolves and starts it directly within the existing persisted queue; otherwise
+         * replaces the queue from the supplied [MediaItem] URIs and starts at [startIndex] /
+         * [startPositionMs].
+         */
         override fun handleSetMediaItems(
             mediaItems: List<MediaItem>,
             startIndex: Int,
@@ -2236,6 +2665,7 @@ class ZlafMediaSessionService : MediaLibraryService() {
             return Futures.immediateVoidFuture()
         }
 
+        /** Exposes [SimpleBasePlayer.invalidateState] to trigger a fresh [getState] publish. */
         fun refresh() = invalidateState()
     }
 

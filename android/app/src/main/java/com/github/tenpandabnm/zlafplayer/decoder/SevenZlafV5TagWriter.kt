@@ -15,16 +15,33 @@ import java.io.OutputStream
 object SevenZlafV5TagWriter {
     private val MAGIC_V5 = byteArrayOf(0x37, 0x5A, 0x4C, 0x41, 0x46, 0x05)
     private val ART_MAGIC_LZMA = byteArrayOf(0x37, 0x5A, 0x41, 0x52, 0x54, 0x01)
+
+    /** Maximum raw cover image size accepted for embedding (4 MiB). */
     const val MAX_COVER_BYTES = 4 * 1024 * 1024
     private const val MAX_HEADER_TAG_BYTES = 2 * 1024 * 1024L
     private const val MAX_HEADER_ART_BYTES = 32 * 1024 * 1024L
 
+    /**
+     * Directive describing how to handle embedded cover art during a tag update.
+     *
+     * @property keepExisting Informational flag indicating existing artwork should be preserved when
+     *   neither [remove] nor [newBytes] is specified.
+     * @property remove If `true`, strips embedded artwork and clears `art_*` metadata tags.
+     * @property newBytes Replacement raw JPEG/PNG image bytes (`1..MAX_COVER_BYTES`), or `null` to
+     *   leave existing artwork untouched (unless [remove] is `true`).
+     */
     data class ArtworkChange(
         val keepExisting: Boolean = true,
         val remove: Boolean = false,
         val newBytes: ByteArray? = null,
     )
 
+    /**
+     * In-memory convenience wrapper around [updateStream] that returns a new `.7ZLAF` v5 byte array
+     * with merged [tagUpdates] and applied [artwork] changes.
+     *
+     * @throws IllegalArgumentException If [source] is not a valid `.7ZLAF` v5 container or inputs are invalid.
+     */
     fun update(
         source: ByteArray,
         tagUpdates: Map<String, String>,
@@ -41,6 +58,23 @@ object SevenZlafV5TagWriter {
         return out.toByteArray()
     }
 
+    /**
+     * Streams a `.7ZLAF` v5 container from [input] to [output], rewriting only the 40-byte fixed
+     * header's tag/artwork length fields (`[32..35]` and `[36..39]`, u32 LE), the UTF-8 flat JSON
+     * tag block, and the artwork block while copying the trailing compressed audio payload verbatim.
+     *
+     * Blank values in [tagUpdates] delete the corresponding tag key; V6 encoder provenance tags are
+     * preserved via [FlatTagJson.preserveV6Provenance].
+     *
+     * @param input Source `.7ZLAF` v5 byte stream positioned at offset 0.
+     * @param sourceLength Known byte length of [input], or `< 0` when streaming from an unknown-length source.
+     * @param output Destination stream receiving the rewritten `.7ZLAF` v5 container.
+     * @param tagUpdates Key-value updates merged onto existing tags (blank values remove keys).
+     * @param artwork Cover art retention, removal, or replacement directive.
+     * @param checkCancelled Optional cooperative cancellation callback invoked on every 64 KiB copy iteration.
+     * @throws IllegalArgumentException If header magic, section lengths, tag JSON, artwork, or audio tail is invalid.
+     * @throws EOFException If the stream ends unexpectedly while skipping an existing artwork block.
+     */
     fun updateStream(
         input: InputStream,
         sourceLength: Long,
@@ -130,6 +164,12 @@ object SevenZlafV5TagWriter {
         require(audioBytesCopied >= 24L) { "Truncated .7ZLAF v5 audio stream" }
     }
 
+    /**
+     * Extracts the untouched compressed audio byte slice following the 40-byte v5 header, tag block,
+     * and artwork block (primarily used by tests verifying byte-identical zero-reencode preservation).
+     *
+     * @throws IllegalArgumentException If [source] is truncated or declares out-of-bounds header lengths.
+     */
     fun compressedAudioSlice(source: ByteArray): ByteArray {
         require(source.size >= 64) { "Truncated .7ZLAF container" }
         val oldTlen = u32Long(source, 32)
@@ -139,6 +179,10 @@ object SevenZlafV5TagWriter {
         return source.copyOfRange(start.toInt(), source.size)
     }
 
+    /**
+     * Validates cover image size and MIME (JPEG/PNG), compresses with XZ if smaller (wrapped in
+     * `7ZART\x01`), and records `art_codec`, `art_mime`, and `art_orig_bytes` into [tags].
+     */
     private fun packArtwork(raw: ByteArray, tags: MutableMap<String, String>): ByteArray {
         require(raw.size in 1..MAX_COVER_BYTES) { "Cover art size out of range (max 4 MiB)" }
         require(ImageMime.isSupportedCover(raw)) { "Cover art must be JPEG or PNG" }
@@ -159,6 +203,7 @@ object SevenZlafV5TagWriter {
         return stored
     }
 
+    /** Compresses [payload] using LZMA2 preset 3 (1 MiB dictionary) to stay within low-heap ART limits. */
     private fun xzCompressLowHeap(payload: ByteArray): ByteArray {
         val bos = ByteArrayOutputStream(payload.size / 2)
         // Preset 3 uses a 1 MiB dictionary (~6 MiB encoder footprint, safe on 128 MiB ART heap devices).
@@ -167,6 +212,7 @@ object SevenZlafV5TagWriter {
         return bos.toByteArray()
     }
 
+    /** Reads exactly [count] bytes from [input], throwing [IllegalArgumentException] on premature EOF. */
     private fun readExact(input: InputStream, count: Int): ByteArray {
         val buf = ByteArray(count)
         var off = 0
@@ -178,6 +224,7 @@ object SevenZlafV5TagWriter {
         return buf
     }
 
+    /** Advances [input] by exactly [count] bytes, falling back to buffered reads when `skip` returns 0. */
     private fun skipExact(input: InputStream, count: Long) {
         var rem = count
         val scratch = ByteArray(16 * 1024)
@@ -193,12 +240,14 @@ object SevenZlafV5TagWriter {
         }
     }
 
+    /** Reads an unsigned 32-bit little-endian integer at `[pos, pos + 4)` widened to [Long]. */
     private fun u32Long(data: ByteArray, pos: Int): Long =
         ((data[pos].toLong() and 0xffL) or
             ((data[pos + 1].toLong() and 0xffL) shl 8) or
             ((data[pos + 2].toLong() and 0xffL) shl 16) or
             ((data[pos + 3].toLong() and 0xffL) shl 24)) and 0xffffffffL
 
+    /** Writes the low 32 bits of [value] in little-endian byte order at `[pos, pos + 4)`. */
     private fun putU32(out: ByteArray, pos: Int, value: Int) {
         out[pos] = (value and 0xff).toByte()
         out[pos + 1] = ((value ushr 8) and 0xff).toByte()

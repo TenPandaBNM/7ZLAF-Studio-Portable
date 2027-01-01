@@ -461,6 +461,18 @@ void test_v5_zero_reencode_merge_unpack(const std::filesystem::path &tmp) {
     CHECK(zlaf_encode_pcm_to_v5_buffer(p1.data(), p1.size(), 2, 2, sr, &eopt, &v5a, &v5a_len, nullptr) == ZLAF_OK, "encode v5 A");
     CHECK(zlaf_encode_pcm_to_v5_buffer(p2.data(), p2.size(), 2, 2, sr, &eopt, &v5b, &v5b_len, nullptr) == ZLAF_OK, "encode v5 B");
 
+    /* Phase 2 (BZMR cutover): the single-track encoder now writes 7ZLAF\x08.
+     * Synthesise the legacy v5 wire frames this test was written against by
+     * patching the version byte \x08 -> \x05 (the two containers share the
+     * 40-byte header layout; only the payload codec differs — v5 files on
+     * disk carry XZ, and the merge path is codec-agnostic, but the v5 probe
+     * path and the legacy-readability contract are what this test exercises).
+     * The v8-native merge/unpack behaviour is covered by test_lib7zlaf's
+     * test_v8_cutover_and_legacy_xz and by the v8 pack tests below. */
+    for (uint8_t *v5 : {v5a, v5b}) {
+        if (v5) v5[5] = 0x05;
+    }
+
     auto fa = tmp / "v5a.7zlaf", fb = tmp / "v5b.7zlaf";
     { std::ofstream o(fa, std::ios::binary); o.write(reinterpret_cast<char *>(v5a), v5a_len); }
     { std::ofstream o(fb, std::ios::binary); o.write(reinterpret_cast<char *>(v5b), v5b_len); }

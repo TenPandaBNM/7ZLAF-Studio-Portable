@@ -8,7 +8,8 @@
   <qresource prefix="/licenses">
     <file alias="LICENSE.txt">../../LICENSE</file>
     <file alias="NOTICE.txt">../../NOTICE</file>
-    <file alias="liblzma-COPYING.0BSD.txt">../../third_party/licenses/liblzma-COPYING.0BSD.txt</file>
+    <file alias="libbamboozmr-MIT.txt">../../third_party/licenses/libbamboozmr-MIT.txt</file>
+    <file alias="lzma-sdk-26.07-PUBLIC-DOMAIN.txt">../../third_party/licenses/lzma-sdk-26.07-PUBLIC-DOMAIN.txt</file>
     <file alias="LGPL-3.0.txt">../../third_party/licenses/LGPL-3.0.txt</file>
     <file alias="GPL-3.0.txt">../../third_party/licenses/GPL-3.0.txt</file>
     <file alias="Qt6-LGPL-NOTICE.txt">../../third_party/licenses/Qt6-LGPL-NOTICE.txt</file>

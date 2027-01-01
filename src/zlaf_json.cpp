@@ -507,9 +507,14 @@ bool validate_album_manifest(const Value &root, std::string &err_out) noexcept {
         }
         static const std::set<std::string_view> kRootKeys = {
             "schema_version", "container_mode", "encoder", "audio",
-            "album_metadata", "artwork_blobs", "tracks"
+            "album_metadata", "artwork_blobs", "tracks",
+            "pcm_sha256" /* optional v8 key: SHA-256 of concatenated track PCM */
         };
         if (!check_allowed_keys(root.object_val, kRootKeys, "manifest", err_out)) return false;
+
+        // pcm_sha256: optional; string or null when present (v8 writers include it,
+        // readers tolerate absence in any v8 file)
+        if (!check_nullable_string(root.find("pcm_sha256"), "pcm_sha256", err_out)) return false;
 
         // schema_version == 1
         uint64_t sv = 0;

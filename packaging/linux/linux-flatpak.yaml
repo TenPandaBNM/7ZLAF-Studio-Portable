@@ -61,12 +61,12 @@ modules:
 
   - name: zlaf-studio
     buildsystem: cmake-ninja
-    # Pre-stage xz, Slint and Corrosion so CMake FetchContent stays offline; Cargo still needs
+    # Pre-stage Slint and Corrosion so CMake FetchContent stays offline (libbamboozmr
+    # is vendored under third_party/pandaco-lzma - nothing to fetch); Cargo still needs
     # network to fetch Slint's crates.
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
       - -DZLAF_STUDIO_UI=slint
-      - -DZLAF_USE_SYSTEM_LZMA=OFF
       - -DFETCHCONTENT_FULLY_DISCONNECTED=ON
       - -DFETCHCONTENT_SOURCE_DIR_SLINT=/run/build/zlaf-studio/external/slint
       - -DFETCHCONTENT_SOURCE_DIR_CORROSION=/run/build/zlaf-studio/external/corrosion
@@ -96,7 +96,9 @@ modules:
         install -Dm644 "$src_root/assets/7zlaf-studio-icon-512.png" /app/share/icons/hicolor/512x512/mimetypes/com.github.TenPandaBNM.ZLAFStudio.png
         [ -f "$lic_dest/LICENSE.txt" ] || install -Dm644 "$src_root/LICENSE" "$lic_dest/LICENSE.txt"
         [ -f "$lic_dest/NOTICE.txt" ] || install -Dm644 "$src_root/NOTICE" "$lic_dest/NOTICE.txt"
-        for lic in liblzma-COPYING.0BSD.txt Slint-Royalty-Free-2.0.txt SVGRepo-Orchid-MIT.txt lfreist-hwinfo-MIT.txt; do
+        [ -f $lic_dest/libbamboozmr-MIT.txt ] || install -Dm644 $src_root/third_party/licenses/libbamboozmr-MIT.txt $lic_dest/libbamboozmr-MIT.txt
+        [ -f $lic_dest/lzma-sdk-26.07-PUBLIC-DOMAIN.txt ] || install -Dm644 $src_root/third_party/licenses/lzma-sdk-26.07-PUBLIC-DOMAIN.txt $lic_dest/lzma-sdk-26.07-PUBLIC-DOMAIN.txt
+        for lic in Slint-Royalty-Free-2.0.txt SVGRepo-Orchid-MIT.txt lfreist-hwinfo-MIT.txt; do
           [ -f "$lic_dest/$lic" ] || install -Dm644 "$src_root/third_party/licenses/$lic" "$lic_dest/$lic"
         done
         [ -f "$lic_dest/PCI-IDS-LICENSE.txt" ] || install -Dm644 "$src_root/third_party/hwinfo/PCI-IDS-LICENSE.txt" "$lic_dest/PCI-IDS-LICENSE.txt"
@@ -110,7 +112,7 @@ modules:
         test -f /app/share/metainfo/com.github.TenPandaBNM.ZLAFStudio.metainfo.xml
         test -f /app/share/mime/packages/com.github.TenPandaBNM.ZLAFStudio.xml
         test -f /app/share/icons/hicolor/512x512/apps/com.github.TenPandaBNM.ZLAFStudio.png
-        for lic in LICENSE.txt NOTICE.txt liblzma-COPYING.0BSD.txt Slint-Royalty-Free-2.0.txt SVGRepo-Orchid-MIT.txt lfreist-hwinfo-MIT.txt PCI-IDS-LICENSE.txt pci.ids-source.txt; do
+        for lic in LICENSE.txt NOTICE.txt libbamboozmr-MIT.txt lzma-sdk-26.07-PUBLIC-DOMAIN.txt Slint-Royalty-Free-2.0.txt SVGRepo-Orchid-MIT.txt lfreist-hwinfo-MIT.txt PCI-IDS-LICENSE.txt pci.ids-source.txt; do
           test -f "$lic_dest/$lic"
         done
     sources:
@@ -127,11 +129,6 @@ modules:
           - packaging/windows/build
           - packaging/windows/dist
           - android
-      - type: git
-        url: https://github.com/tukaani-project/xz.git
-        tag: v5.8.5
-        commit: 4ff438ec456af147cd881dc2e168c7d555ef5b51
-        dest: external/xz
       - type: git
         url: https://github.com/xiph/opus.git
         tag: v1.5.2

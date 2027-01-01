@@ -42,7 +42,8 @@ $defaultArtSrc = Join-Path $repoRoot 'assets\default-album-art.png'
 $licenseSrc = Join-Path $repoRoot 'LICENSE'
 $noticeSrc = Join-Path $repoRoot 'NOTICE'
 $tpLicDir = Join-Path $repoRoot 'third_party\licenses'
-$lzmaLicSrc = Join-Path $tpLicDir 'liblzma-COPYING.0BSD.txt'
+$pandacoLicSrc = Join-Path $tpLicDir 'libbamboozmr-MIT.txt'
+$sdkPubDomLicSrc = Join-Path $tpLicDir 'lzma-sdk-26.07-PUBLIC-DOMAIN.txt'
 $slintLicSrc = Join-Path $tpLicDir 'Slint-Royalty-Free-2.0.txt'
 $lgplLicSrc = Join-Path $tpLicDir 'LGPL-3.0.txt'
 $gplLicSrc = Join-Path $tpLicDir 'GPL-3.0.txt'
@@ -71,7 +72,7 @@ if (-not $pciIdsSourceSrc) {
 	}
 	$pciIdsSourceSrc = Join-Path $repoRoot 'third_party\hwinfo\prebuilt\licenses\pci.ids-source.txt'
 }
-$requiredBaseLics = @($changelogSrc, $defaultArtSrc, $licenseSrc, $noticeSrc, $lzmaLicSrc, $hwinfoMitSrc, $svgRepoMitSrc, $pciIdsLicSrc, $pciIdsSourceSrc)
+$requiredBaseLics = @($changelogSrc, $defaultArtSrc, $licenseSrc, $noticeSrc, $pandacoLicSrc, $sdkPubDomLicSrc, $hwinfoMitSrc, $svgRepoMitSrc, $pciIdsLicSrc, $pciIdsSourceSrc)
 if ($isQtBuild) {
 	$requiredBaseLics += @($lgplLicSrc, $gplLicSrc, $qtNoticeSrc)
 } else {
@@ -174,7 +175,8 @@ $licOut = Join-Path $stageDir 'licenses'
 New-Item -ItemType Directory -Path $licOut -Force | Out-Null
 Copy-Item -LiteralPath $licenseSrc -Destination (Join-Path $licOut 'LICENSE.txt')
 Copy-Item -LiteralPath $noticeSrc -Destination (Join-Path $licOut 'NOTICE.txt')
-Copy-Item -LiteralPath $lzmaLicSrc -Destination (Join-Path $licOut 'liblzma-COPYING.0BSD.txt')
+Copy-Item -LiteralPath $pandacoLicSrc -Destination (Join-Path $licOut 'libbamboozmr-MIT.txt')
+Copy-Item -LiteralPath $sdkPubDomLicSrc -Destination (Join-Path $licOut 'lzma-sdk-26.07-PUBLIC-DOMAIN.txt')
 Copy-Item -LiteralPath $hwinfoMitSrc -Destination (Join-Path $licOut 'lfreist-hwinfo-MIT.txt')
 Copy-Item -LiteralPath $svgRepoMitSrc -Destination (Join-Path $licOut 'SVGRepo-Orchid-MIT.txt')
 Copy-Item -LiteralPath $pciIdsLicSrc -Destination (Join-Path $licOut 'PCI-IDS-LICENSE.txt')
@@ -235,7 +237,7 @@ if ($isQtBuild) {
 }
 
 if (-not $OutputPath) {
-	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.7.0-b2-x64.msi'
+	$OutputPath = Join-Path $root 'dist\7ZLAF-Studio-0.0.7.0-b3-x64.msi'
 }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)
 New-Item -ItemType Directory -Path (Split-Path -Parent $OutputPath) -Force | Out-Null

@@ -158,19 +158,45 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
+/**
+ * Visibility and layout mode of the queue panel relative to [PlayerPanel].
+ *
+ * - [COLLAPSED]: Queue is hidden and the player occupies the full viewport.
+ * - [SPLIT]: Queue and player are shown simultaneously (side-by-side in two-pane or stacked vertically).
+ * - [EXPANDED]: Queue occupies the full viewport on single-pane layouts.
+ */
 private enum class QueueSheetState { COLLAPSED, SPLIT, EXPANDED }
 
+/**
+ * Returns an ordinal rank (`0`..`2`) used to determine forward versus reverse slide directions
+ * during layout transitions between [QueueSheetState] values.
+ */
 private fun QueueSheetState.rank(): Int = when (this) {
     QueueSheetState.COLLAPSED -> 0
     QueueSheetState.SPLIT -> 1
     QueueSheetState.EXPANDED -> 2
 }
 
+/**
+ * Holds a decoded [ImageBitmap] alongside a stable content/configuration [key] so crossfades
+ * trigger only when the underlying artwork or backdrop parameters actually change.
+ *
+ * @property key Non-zero hash identifying the decoded image and render configuration, or `0` when absent.
+ * @property bitmap Decoded artwork bitmap, or `null` when unavailable or disabled.
+ */
 private data class DecodedArtworkState(
     val key: Int,
     val bitmap: ImageBitmap?,
 )
 
+/**
+ * Compact header pill showing the current queue item count and toggling queue panel visibility.
+ *
+ * @param queueCount Total number of tracks currently in the queue.
+ * @param queueCollapsed Whether the queue panel is currently hidden; drives tint, border, and content description.
+ * @param expressiveEnabled When `true`, uses a full pill ([CircleShape]) instead of medium rounded corners.
+ * @param onToggleQueue Invoked when the user taps the pill to show or hide the queue.
+ */
 @Composable
 private fun QueueTogglePill(
     queueCount: Int,
@@ -204,6 +230,65 @@ private fun QueueTogglePill(
     }
 }
 
+/**
+ * Top-level playback screen hosting the adaptive [PlayerPanel] and interactive [QueuePanel].
+ *
+ * Automatically switches between a two-pane layout (tablets / wide landscape screens where
+ * `maxWidth >= 840.dp` or `maxWidth >= 700.dp && maxWidth > maxHeight`) and a single-pane
+ * layout supporting [QueueSheetState.COLLAPSED], [QueueSheetState.SPLIT], and
+ * [QueueSheetState.EXPANDED] states. Decoded foreground artwork, blurred backdrop, and
+ * visualizer dual-hue states are hoisted above the layout transition so sheet state changes
+ * neither re-decode images nor interrupt active crossfades.
+ *
+ * @param queue Current playback queue; snapshotted internally so `SnapshotStateList` mutations invalidate `remember` keys.
+ * @param title Active track display title.
+ * @param artist Active track artist metadata.
+ * @param album Active track album metadata.
+ * @param year Active track release year metadata.
+ * @param genre Active track genre metadata.
+ * @param encoderGeneration Optional 7ZLAF encoder generation label shown in the format badge.
+ * @param encoderBackend Optional 7ZLAF encoder backend label shown in the format badge.
+ * @param encoderMode Optional explicit encoder mode label taking precedence over generation/backend provenance.
+ * @param artwork Raw encoded cover artwork bytes for the active track, or `null` if none.
+ * @param position Current playback position in PCM frames within the active track.
+ * @param duration Total length of the active track in PCM frames.
+ * @param sampleRate Active audio stream sample rate in Hz.
+ * @param bitDepth Active audio stream bit depth (bits per sample).
+ * @param playing Whether audio playback is currently running.
+ * @param decoding Whether the player is currently decoding/loading a track.
+ * @param currentIndex Zero-based index of the active track in [queue], or out of bounds when idle.
+ * @param loopMode Current queue/track repeat mode.
+ * @param shuffle Whether shuffle order is active.
+ * @param volume Normalized playback volume in `0f..1f`.
+ * @param muted Whether audio output is currently muted.
+ * @param spectrumEnabled Whether the live spectrum bar visualizer is enabled.
+ * @param taggableV5 Whether the active track supports in-app v5 tag editing (controls tag-editor button visibility).
+ * @param spectrumTap Optional audio tap feeding real-time samples to [SpectrumBars].
+ * @param error Optional playback or decoding error message displayed above transport controls.
+ * @param expressiveEnabled Whether Material 3 Expressive styling accents are enabled.
+ * @param isDarkTheme Whether the dark color scheme is active; tunes scrim alphas, borders, and accent surfaces.
+ * @param dspBypass When `true`, locks the volume slider at unity gain and displays a `DSP bypass` indicator.
+ * @param blurredArtBackground Whether to render a blurred, dithered backdrop derived from [artwork].
+ * @param artBlurRadiusPx Blur radius in pixels applied when generating the blurred backdrop.
+ * @param visualizerArtColors Whether to tint [SpectrumBars] using dual hues extracted from [artwork].
+ * @param onOpenSettings Invoked when the settings button is tapped.
+ * @param onOpenTagEditor Invoked when the v5 tag editor button is tapped.
+ * @param onCycleLoop Invoked to cycle [loopMode].
+ * @param onToggleShuffle Invoked to toggle [shuffle].
+ * @param onVolumeChange Invoked with the new normalized volume (`0f..1f`) as the user drags the volume slider.
+ * @param onToggleMute Invoked when the mute/unmute icon button is tapped.
+ * @param onOpenFiles Invoked to pick individual audio files to add to the queue.
+ * @param onOpenFolder Invoked to pick a folder of audio files to add to the queue.
+ * @param onClearQueue Invoked to remove all items from the queue.
+ * @param onRemoveQueueItem Invoked with the zero-based queue index of an item to remove.
+ * @param onMoveQueueItem Invoked with `(fromIndex, toIndex)` when a queue row is reordered.
+ * @param onPlayPause Invoked to toggle playback state.
+ * @param onPrevious Invoked to skip to the previous track.
+ * @param onNext Invoked to skip to the next track.
+ * @param onSeek Invoked with a target frame offset within the current track when scrubbing finishes.
+ * @param onAlbumSeek Invoked with `(targetQueueIndex, localFrame)` when album-mode scrubbing lands on another track.
+ * @param onSelect Invoked with the zero-based queue index when the user taps a queue row.
+ */
 @Composable
 fun PlayerScreen(
     queue: List<QueueItem>,
@@ -543,6 +628,35 @@ fun PlayerScreen(
     }
 }
 
+/**
+ * Main playback panel displaying the blurred artwork backdrop, header actions, scrollable hero
+ * section (artwork card, metadata, format provenance badge, optional [SpectrumBars]), and a
+ * pinned bottom transport and volume dock.
+ *
+ * When `maxHeight < 500.dp`, switches to compact metrics and overlays the top action bar above
+ * the scrollable hero area so transport controls never shrink below minimum touch targets. On
+ * API 33+, applies an AGSL triangular-PDF dither `RenderEffect` over the blurred backdrop,
+ * falling back to a tiled screen-space IGN dither brush on API 26–32.
+ *
+ * @param position Current playback position in PCM frames within the active track.
+ * @param duration Total length of the active track in PCM frames.
+ * @param sampleRate Active stream sample rate in Hz.
+ * @param bitDepth Active stream bit depth (bits per sample).
+ * @param albumSpan Non-null span metadata when the active track belongs to a multi-track virtual album, enabling Track/Album scrubber switching and boundary ticks.
+ * @param currentTrackStartSample Starting sample offset of the active track within [albumSpan], or `0L` for standalone tracks.
+ * @param foregroundArtState Pre-decoded foreground cover art state hoisted from [PlayerScreen].
+ * @param blurredBackdropState Pre-rendered blurred backdrop state hoisted from [PlayerScreen].
+ * @param artDualHues Optional artwork-extracted low/high frequency band colors for [SpectrumBars].
+ * @param onSeek Invoked with the resolved local PCM frame offset when seeking within the active track.
+ * @param onAlbumSeek Invoked with `(targetQueueIndex, localFrame)` when album-mode seeking jumps across tracks.
+ * @param fullScreen Whether the panel occupies the full screen height (enables bottom navigation-bar padding and larger max artwork size).
+ * @param queueCollapsed Whether the queue is currently hidden; forwarded to [QueueTogglePill].
+ * @param queueCount Current number of items in the queue for the top toggle badge.
+ * @param showTopQueueToggle Whether to display [QueueTogglePill] in the top-left corner.
+ * @param onToggleQueue Invoked when [QueueTogglePill] is tapped.
+ * @param dspBypass When `true`, disables the volume slider at `1f` and renders a `DSP bypass` badge.
+ * @param visualizerArtColors When `true`, passes [artDualHues] to [SpectrumBars].
+ */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun PlayerPanel(
@@ -1207,6 +1321,14 @@ private fun PlayerPanel(
     }
 }
 
+/**
+ * Decodes encoded image [bytes] into an [ImageBitmap], subsampling by powers of two so neither
+ * decoded dimension exceeds roughly `2 * maxDimPx`.
+ *
+ * @param bytes Encoded image bytes (such as JPEG, PNG, or WebP).
+ * @param maxDimPx Target maximum edge length in pixels used to compute `BitmapFactory.Options.inSampleSize`.
+ * @return The decoded [ImageBitmap], or `null` if dimensions are invalid or decoding fails.
+ */
 private fun decodeDownsampledArtwork(bytes: ByteArray, maxDimPx: Int): androidx.compose.ui.graphics.ImageBitmap? {
     return try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -1223,6 +1345,19 @@ private fun decodeDownsampledArtwork(bytes: ByteArray, maxDimPx: Int): androidx.
     }
 }
 
+/**
+ * Frame-synchronized multi-band audio spectrum visualizer rendered on a Compose [Canvas].
+ *
+ * Polls [SpectrumAnalyzer] on every display frame while [playing] is `true`, and continues
+ * decaying bars smoothly after pause until all bands settle to `<= 0.002f`, at which point the
+ * frame loop terminates and only subtle baseline ticks remain.
+ *
+ * @param playing Whether playback is active; controls analyzer attack versus release decay.
+ * @param sampleRate Active audio stream sample rate in Hz.
+ * @param tap Shared PCM tap providing audio frames to [SpectrumAnalyzer].
+ * @param dualHues Optional low-to-high frequency band gradient colors extracted from album artwork; falls back to theme `primary` when `null`.
+ * @param modifier Layout modifier defining the visualizer canvas dimensions.
+ */
 @Composable
 private fun SpectrumBars(
     playing: Boolean,
@@ -1309,6 +1444,14 @@ private fun SpectrumBars(
     }
 }
 
+/**
+ * Formats PCM stream parameters into a concise badge string (e.g., `"44.1 kHz • 16-bit"` or
+ * `"96 kHz • 24-bit"`).
+ *
+ * @param sampleRate Sample rate in Hz; must be positive.
+ * @param bitDepth Bits per sample; must be positive.
+ * @return Formatted audio info label, or `null` when [sampleRate] or [bitDepth] is non-positive.
+ */
 internal fun formatAudioInfo(sampleRate: Int, bitDepth: Int): String? {
     if (sampleRate <= 0 || bitDepth <= 0) return null
     val whole = sampleRate / 1000
@@ -1317,6 +1460,13 @@ internal fun formatAudioInfo(sampleRate: Int, bitDepth: Int): String? {
     return "$rate kHz • $bitDepth-bit"
 }
 
+/**
+ * Formats a PCM frame offset or length at [sampleRate] Hz as `M:SS` or `H:MM:SS`.
+ *
+ * @param frames Non-negative frame count (negative values are clamped to `0`).
+ * @param sampleRate Stream sample rate in Hz; non-positive values format as `"0:00"`.
+ * @return Formatted timestamp string.
+ */
 private fun formatTimeLong(frames: Long, sampleRate: Int): String {
     val totalSeconds = if (sampleRate > 0) frames.coerceAtLeast(0L) / sampleRate.toLong() else 0L
     val hours = totalSeconds / 3600L
@@ -1326,11 +1476,22 @@ private fun formatTimeLong(frames: Long, sampleRate: Int): String {
     else "%d:%02d".format(minutes, seconds)
 }
 
+/** Lowercase audio file extensions stripped from display titles and recognized as fallback format labels. */
 private val KNOWN_AUDIO_EXTENSIONS = setOf(
     "7zlaf", "flac", "wav", "mp3", "ogg", "opus", "m4a", "aac",
 )
+
+/** Matches leading track-number prefixes (e.g., `"01 - "`, `"2. "`, `"03_"`) in album track names. */
 private val ALBUM_TRACK_PREFIX_REGEX = Regex("^0*(\\d+)(?:\\s*[-–—.]\\s*|_+)([^\\s].*)$")
 
+/**
+ * Sanitizes a raw track or file name for queue display by stripping known audio extensions and,
+ * when [albumTrackNumber] matches a leading numeric prefix, removing the redundant number.
+ *
+ * @param rawName Raw track title or filename.
+ * @param albumTrackNumber Optional 1-based album track number; if positive and matched at the start of [rawName], the prefix is removed.
+ * @return Cleaned display title, or `"Untitled track"` if the result is blank.
+ */
 internal fun cleanQueueTrackTitle(rawName: String, albumTrackNumber: Int? = null): String {
     var s = rawName.trim()
     if (s.isEmpty()) return "Untitled track"
@@ -1351,6 +1512,19 @@ internal fun cleanQueueTrackTitle(rawName: String, albumTrackNumber: Int? = null
     return s.ifBlank { "Untitled track" }
 }
 
+/**
+ * Formats a concise secondary subtitle for a queue row.
+ *
+ * Resolution order: non-blank [artist], non-blank [album], `"Gapless album track"` when
+ * [isVirtualAlbumTrack] is `true`, uppercase known audio extension parsed from [rawName],
+ * or `"Audio"`.
+ *
+ * @param isVirtualAlbumTrack Whether the item represents a track inside a multi-track `.7zlaf` album container.
+ * @param rawName Raw filename used for extension fallback.
+ * @param artist Track artist metadata.
+ * @param album Track album metadata.
+ * @return Non-blank subtitle string for display.
+ */
 internal fun formatQueueTrackSubtitle(
     isVirtualAlbumTrack: Boolean,
     rawName: String,
@@ -1366,6 +1540,15 @@ internal fun formatQueueTrackSubtitle(
     }
 }
 
+/**
+ * Sectioned partition of queue indices produced by [partitionQueueSections] for rendering in [QueuePanel].
+ *
+ * @property showNowPlayingCard Whether to render [NowPlayingQueueCard] above the list for the active track.
+ * @property primaryHeader Heading label for [primaryIndices] (`"UP NEXT"`, `"EARLIER"`, or `"IN QUEUE"`).
+ * @property primaryIndices Zero-based queue indices shown in the primary section.
+ * @property secondaryHeader Optional heading label for [secondaryIndices] (typically `"EARLIER"`), or `null` when omitted.
+ * @property secondaryIndices Zero-based queue indices shown in the secondary section.
+ */
 internal data class QueueSectionPartition(
     val showNowPlayingCard: Boolean,
     val primaryHeader: String,
@@ -1374,6 +1557,19 @@ internal data class QueueSectionPartition(
     val secondaryIndices: List<Int>,
 )
 
+/**
+ * Partitions queue indices `0 until queueSize` into `"UP NEXT"`, `"EARLIER"`, or `"IN QUEUE"`
+ * sections relative to [currentIndex].
+ *
+ * When [showHeroNowPlaying] is `true` (expanded sheet or two-pane mode), the active track is
+ * displayed in [NowPlayingQueueCard] and omitted from the section lists. In split mode without
+ * upcoming tracks, all indices are shown together under `"IN QUEUE"`.
+ *
+ * @param queueSize Total number of tracks in the queue.
+ * @param currentIndex Zero-based index of the active track, or out of range when nothing is active.
+ * @param showHeroNowPlaying Whether the active layout displays a dedicated hero now-playing card.
+ * @return A [QueueSectionPartition] describing section visibility, headers, and index lists.
+ */
 internal fun partitionQueueSections(
     queueSize: Int,
     currentIndex: Int,
@@ -1438,15 +1634,26 @@ internal fun partitionQueueSections(
     }
 }
 
+/** In-memory LRU cache holding up to 48 decoded queue row thumbnail bitmaps keyed by [queueThumbKey]. */
 private val queueThumbCache = LruCache<String, ImageBitmap>(48)
+
+/** Caps concurrent background queue thumbnail extraction and decoding jobs at 2 to avoid I/O spikes while scrolling. */
 private val queueThumbSemaphore = Semaphore(2)
 
+/**
+ * Builds a unique cache key for [item]'s thumbnail, distinguishing v6 virtual album tracks
+ * (container URI + art ID), explicit external artwork URIs, and standalone track URIs.
+ */
 private fun queueThumbKey(item: QueueItem): String = when {
     item.isVirtualAlbumTrack -> "v6\u0000${item.effectiveContainerUriString()}\u0000${item.artId.orEmpty()}"
     item.artworkUri != null -> "art\u0000${item.artworkUri}"
     else -> "trk\u0000${item.uri}"
 }
 
+/**
+ * Returns `true` when [data] starts with the 5-byte ASCII `"7ZART"` magic header
+ * (`0x37 0x5A 0x41 0x52 0x54`) indicating compressed 7ZLAF artwork.
+ */
 private fun is7zartBytes(data: ByteArray): Boolean =
     data.size >= 5 &&
         data[0] == 0x37.toByte() &&
@@ -1455,6 +1662,18 @@ private fun is7zartBytes(data: ByteArray): Boolean =
         data[3] == 0x52.toByte() &&
         data[4] == 0x54.toByte()
 
+/**
+ * Resolves raw encoded image bytes for a queue row thumbnail.
+ *
+ * Attempts three sources in order:
+ * 1. Explicit [QueueItem.artworkUri] (bounded to 16 MiB and decompressed via [ArtworkDecoder] if `7ZART`-wrapped).
+ * 2. Embedded `.7zlaf` container artwork via [SevenZlafDecoder] (supporting `file://` and `content://` URIs).
+ * 3. `MediaMetadataRetriever.embeddedPicture` for non-`.7zlaf` audio files.
+ *
+ * @param context Android context used to open `content://` streams and configure [MediaMetadataRetriever].
+ * @param item Queue entry whose artwork should be fetched.
+ * @return Encoded image bytes suitable for [decodeDownsampledArtwork], or `null` if unavailable.
+ */
 private fun loadQueueThumbBytes(context: android.content.Context, item: QueueItem): ByteArray? {
     val artUri = item.artworkUri
     if (artUri != null) {
@@ -1532,6 +1751,15 @@ private fun loadQueueThumbBytes(context: android.content.Context, item: QueueIte
     return null
 }
 
+/**
+ * Asynchronously loads, downsamples (max 96 px), caches in [queueThumbCache], and renders a
+ * clipped artwork thumbnail for [item], falling back to the 7ZLAF logo when no artwork exists.
+ *
+ * @param item Queue entry whose cover art should be displayed.
+ * @param fallbackLogoTint Reserved tint color parameter for fallback branding.
+ * @param modifier Layout modifier specifying thumbnail bounds.
+ * @param shape Clip shape applied to the thumbnail box.
+ */
 @Composable
 private fun QueueArtworkThumb(
     item: QueueItem,
@@ -1582,12 +1810,27 @@ private fun QueueArtworkThumb(
     }
 }
 
+/**
+ * Binds a [QueueItem] to its current [queueIndex] and occurrence-disambiguated [stableKey] so
+ * duplicate URIs in the queue maintain distinct `LazyColumn` item identities.
+ *
+ * @property stableKey Unique key formatted as `"occ:<count>:<uri>"`.
+ * @property queueIndex Current zero-based position of [item] in the queue.
+ * @property item Underlying queue item metadata.
+ */
 private data class QueueCardEntry(
     val stableKey: String,
     val queueIndex: Int,
     val item: QueueItem,
 )
 
+/**
+ * Section divider row displaying an uppercase section [label], a horizontal rule, and a count pill.
+ *
+ * @param label Section heading text (e.g., `"UP NEXT"` or `"EARLIER"`).
+ * @param count Number of tracks in the section.
+ * @param modifier Optional modifier applied to the divider row.
+ */
 @Composable
 private fun QueueSectionDivider(
     label: String,
@@ -1627,6 +1870,25 @@ private fun QueueSectionDivider(
     }
 }
 
+/**
+ * Accent-colored hero card pinned above the queue list in expanded and two-pane layouts to
+ * highlight the currently active track.
+ *
+ * Displays a 52 dp artwork thumbnail (or logo fallback), `NOW PLAYING`/`PAUSED` eyebrow label,
+ * track title and artist/album subtitle, a quick play/pause button, and an indeterminate progress
+ * bar while [decoding] is `true`.
+ *
+ * @param title Cleaned display title of the active track.
+ * @param artist Active track artist metadata.
+ * @param album Active track album metadata.
+ * @param artwork Raw cover artwork bytes for the active track, or `null` if none.
+ * @param playing Whether playback is currently active.
+ * @param decoding Whether the active track is currently decoding.
+ * @param isDarkTheme Whether the dark theme is active; adjusts container/content color contrast.
+ * @param onCardClick Invoked when the card surface is tapped.
+ * @param onPlayPause Invoked when the trailing play/pause icon button is tapped.
+ * @param modifier Optional modifier applied to the card surface.
+ */
 @Composable
 private fun NowPlayingQueueCard(
     title: String,
@@ -1733,6 +1995,38 @@ private fun NowPlayingQueueCard(
     }
 }
 
+/**
+ * Interactive queue sheet and tablet side-pane displaying queue controls, track summary,
+ * optional [NowPlayingQueueCard], empty state, and sectioned reorderable [QueueTrackRow] items.
+ *
+ * Seeds [queueThumbCache] with the active track's decoded artwork so the currently playing row
+ * never flickers, computes aggregate known duration across all items, and disambiguates duplicate
+ * URIs with per-occurrence keys.
+ *
+ * @param queue Snapshot list of items currently in the playback queue.
+ * @param currentIndex Zero-based index of the active track, or out of bounds when idle.
+ * @param activeTitle Active track display title (overrides [QueueItem.name] when non-blank).
+ * @param activeArtist Active track artist metadata.
+ * @param activeAlbum Active track album metadata.
+ * @param activeArtwork Active track raw artwork bytes used for the hero card and thumbnail cache seeding.
+ * @param activePlaying Whether the active track is currently playing.
+ * @param activeDecoding Whether the active track is currently decoding.
+ * @param activeDurationFrames Active track duration in PCM frames; supplements item metadata in total queue duration.
+ * @param activeSampleRate Active track sample rate in Hz; paired with [activeDurationFrames].
+ * @param isDarkTheme Whether the dark color scheme is active.
+ * @param twoPane When `true`, renders as a left side-pane with a trailing divider instead of a bottom sheet.
+ * @param expanded When `true`, fills the viewport with full header styling and the hero now-playing card.
+ * @param onPlayPause Invoked to toggle playback from [NowPlayingQueueCard].
+ * @param onToggleExpand Optional callback toggling between split and expanded sheet states (`null` in two-pane mode).
+ * @param onCollapseQueue Optional callback collapsing the queue panel completely.
+ * @param onSelect Invoked with the zero-based queue index when a track row is tapped.
+ * @param onOpenFiles Invoked when the user chooses "Add files".
+ * @param onOpenFolder Invoked when the user chooses "Add folder".
+ * @param onClearQueue Invoked when the clear-queue action is tapped.
+ * @param onRemoveItem Invoked with the zero-based queue index when a row's remove button is tapped.
+ * @param onMoveItem Invoked with `(fromIndex, toIndex)` when a row is reordered via drag or accessibility actions.
+ * @param modifier Layout modifier applied to the outer container.
+ */
 @Composable
 private fun QueuePanel(
     queue: List<QueueItem>,
@@ -2261,6 +2555,27 @@ private fun QueuePanel(
     }
 }
 
+/**
+ * Individual queue item card featuring a 1-based track number badge, [QueueArtworkThumb], cleaned
+ * title and subtitle, a vertical drag-to-reorder handle, and a remove button.
+ *
+ * Dragging the handle vertically swaps the row with its neighbor every [rowStepPx] pixels while
+ * elevating the dragged card; equivalent `"Move up"` and `"Move down"` custom accessibility
+ * actions are exposed on the row semantics for screen-reader users.
+ *
+ * @param stableKey Occurrence-unique key preserving drag state across reorders and duplicate URIs.
+ * @param index Current zero-based index of this item in the queue.
+ * @param queueSize Total number of items in the queue, used to bound drag and accessibility moves.
+ * @param item Underlying [QueueItem] represented by this row.
+ * @param displayTitle Sanitized track title from [cleanQueueTrackTitle].
+ * @param subtitle Secondary line from [formatQueueTrackSubtitle].
+ * @param isCurrent Whether this row is the currently active track (highlights card border).
+ * @param isDarkTheme Whether the dark color scheme is active.
+ * @param rowStepPx Vertical drag threshold in pixels per single-position swap.
+ * @param onSelect Invoked when the row surface is tapped to play this track.
+ * @param onMoveItem Invoked with `(fromIndex, toIndex)` to move the item up or down by one slot.
+ * @param onRemove Invoked when the circular remove button is tapped.
+ */
 @Composable
 private fun QueueTrackRow(
     stableKey: String,

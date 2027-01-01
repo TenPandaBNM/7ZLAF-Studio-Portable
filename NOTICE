@@ -17,8 +17,9 @@ Studio contributors; see root `LICENSE`, packaged as `licenses/LICENSE.txt`).
    summarized below (including **Slint Royalty-Free Desktop 2.0** for the
    sole default ship desktop UI with mandatory AboutSlint attribution —
    first-party code stays MIT and is not relicensed as Slint — **MIT** for
-   Orchid Line Interface Icons from SVG Repo, **0BSD** for `liblzma` / XZ for
-   Java, **MIT** for `lfreist/hwinfo`, **BSD-3-Clause** for the PCI ID database,
+   Orchid Line Interface Icons from SVG Repo, **MIT** for `libbamboozmr`
+   (PandaCo) / **0BSD** for XZ for Java, **MIT** for `lfreist/hwinfo`,
+   **BSD-3-Clause** for the PCI ID database,
    **Apache-2.0** for AndroidX / Jetpack Compose / Media3 / Kotlin libraries,
    and **GNU LGPL v3.0** dynamic-linking terms only when optional
    `-DZLAF_STUDIO_UI=qt` builds distribute Qt 6 shared libraries). Where Qt 6
@@ -74,9 +75,12 @@ bundled alongside each release package (`licenses/` on Windows,
 
 1. Desktop Native Core & CLI (`7zlaf_core`, `7ZLAF-Studio`, `7zlaf-cli`)
 ------------------------------------------------------------------------
-- **Tukaani `liblzma` (`v5.8.5`)** — Zero-Clause BSD (`0BSD`).
-  Statically compiled into `lib7zlaf` for `.7ZLAF` v1–v6 (`ZCK\x06`) and `7ZART` LZMA2
-  streams. Full text: `licenses/liblzma-COPYING.0BSD.txt`.
+- **`libbamboozmr` (PandaCo, vendored `v0.1.0`)** — `MIT`.
+  Vendored at `third_party/pandaco-lzma/` (compression core based on the
+  public-domain LZMA SDK 26.07). Statically compiled into `lib7zlaf` for
+  `.7ZLAF` v8 native BZMR encode and legacy v1–v7 XZ decode-only.
+  Full text: `licenses/libbamboozmr-MIT.txt` and
+  `licenses/lzma-sdk-26.07-PUBLIC-DOMAIN.txt` (vendored SDK core).
 - **`lfreist/hwinfo` (`2.0.0`) & PCI ID Database** — `MIT` and `BSD-3-Clause`
   (elected under the upstream `BSD-3-Clause OR GPL-2.0-or-later` dual licence).
   Statically linked into `lib7zlaf` for local hardware inventory and V6 worker
@@ -118,6 +122,10 @@ bundled alongside each release package (`licenses/` on Windows,
 -----------------------------------------------------------------------
 - **First-party Kotlin/Compose code & vector artwork** — `MIT` (`LICENSE`).
 - **XZ for Java (`org.tukaani:xz:1.12`)** — Zero-Clause BSD (`0BSD`) / Public Domain.
+  Legacy Kotlin decode paths only (7ZLAF v1–v6 and 7ZART LZMA2).
+- **`libbamboozmr` (PandaCo, vendored `v0.1.0`)** — `MIT`. Statically linked
+  into `lib7zlaf_v7_jni.so` for native v7/v8 chunked decode (BZMR + XZ
+  decode-only). Full text: `licenses/libbamboozmr-MIT.txt`.
 - **AndroidX, Jetpack Compose, AndroidX Media3, and Kotlin Libraries** —
   Apache License, Version 2.0 (`Apache-2.0`).
 - **JUnit 4 (`junit:junit:4.13.2`)** — Eclipse Public License 1.0 (`EPL-1.0`),

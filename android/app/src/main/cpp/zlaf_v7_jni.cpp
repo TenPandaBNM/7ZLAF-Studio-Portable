@@ -23,17 +23,37 @@
 
 namespace {
 
+/**
+ * @brief Thread-local diagnostic string holding the most recent JNI failure on the calling thread.
+ *
+ * Cleared on successful open and queried via `NativeV7Bridge.nativeGetLastError()`.
+ */
 thread_local std::string g_last_error;
 
+/**
+ * @brief Records the calling thread's last native error message.
+ * @param msg Nullable NUL-terminated UTF-8 message; `nullptr` clears the error string.
+ */
 void set_last_error(const char *msg) {
     g_last_error = msg ? msg : "";
 }
 
+/**
+ * @brief Opaque heap-allocated session wrapper passed across JNI as a `jlong` handle.
+ *
+ * Thread safety & lifetime:
+ * - Every JNI operation checks @ref closed (acquire) before locking @ref mtx to serialize access
+ *   to @ref reader.
+ * - `nativeClose` atomically exchanges @ref closed to `true`, closes @ref reader under @ref mtx,
+ *   and deletes the `V7Handle` instance (callers in Kotlin enforce locking so no JNI call races
+ *   with deletion).
+ */
 struct V7Handle {
     std::mutex mtx;
     zlaf_v7_reader_t *reader = nullptr;
     std::atomic<bool> closed{false};
 
+    /** @brief Closes any still-open native reader on destruction as a safety fallback. */
     ~V7Handle() {
         if (reader) {
             zlaf_v7_close(reader);
@@ -42,15 +62,24 @@ struct V7Handle {
     }
 };
 
+/**
+ * @brief Converts an opaque JNI `jlong` handle back to a `V7Handle*` (`0` maps to `nullptr`).
+ */
 V7Handle *as_handle(jlong raw) noexcept {
     if (raw == 0) return nullptr;
     return reinterpret_cast<V7Handle *>(static_cast<uintptr_t>(raw));
 }
 
+/**
+ * @brief Allocates a JNI `jstring` from a nullable UTF-8 C string (returning `""` for `nullptr`).
+ */
 jstring to_jstring(JNIEnv *env, const char *utf8) {
     return env->NewStringUTF(utf8 ? utf8 : "");
 }
 
+/**
+ * @brief Copies up to `cap - 1` bytes of @p src into @p dst and always NUL-terminates when `cap > 0`.
+ */
 void copy_cstr_buf(char *dst, size_t cap, const char *src) {
     if (!dst || cap == 0) return;
     if (!src) {
@@ -62,6 +91,9 @@ void copy_cstr_buf(char *dst, size_t cap, const char *src) {
     dst[n] = '\0';
 }
 
+/**
+ * @brief Reads an unaligned 32-bit unsigned big-endian integer from @p p.
+ */
 uint32_t read_be32(const uint8_t *p) noexcept {
     return (static_cast<uint32_t>(p[0]) << 24) |
            (static_cast<uint32_t>(p[1]) << 16) |
@@ -78,11 +110,21 @@ uint32_t read_be32(const uint8_t *p) noexcept {
 // =========================================================================
 extern "C" {
 
+/**
+ * @brief Desktop `hwinfo` CPU-detection stub for Android builds.
+ * @return Always `0`, instructing `budget.cpp` to fall back to OS logical CPU count.
+ */
 ZLAF_API int32_t zlaf_detect_hwi_logical_cpus(void) {
     // hwinfo is desktop-only; return 0 so budget.cpp falls back to OS CPU count.
     return 0;
 }
 
+/**
+ * @brief Computes standard IEEE 802.3 CRC-32 (reflected polynomial `0xEDB88320`).
+ * @param data Pointer to input bytes (may be `nullptr` when @p len is `0`).
+ * @param len Number of bytes to checksum.
+ * @return 32-bit CRC checksum, or `0` for null/empty input.
+ */
 ZLAF_API uint32_t zlaf_crc32_ieee(const uint8_t *data, size_t len) {
     if (!data || len == 0) return 0u;
     static const struct Crc32Table {
@@ -104,6 +146,10 @@ ZLAF_API uint32_t zlaf_crc32_ieee(const uint8_t *data, size_t len) {
     return c ^ 0xFFFFFFFFu;
 }
 
+/**
+ * @brief Stub for v6 album probing; v6 containers are decoded in Kotlin on Android.
+ * @return Always `ZLAF_ERR_UNSUPPORTED` after zeroing @p out_probe and populating @p err_out.
+ */
 ZLAF_API int zlaf_album_probe_buffer(
     const uint8_t *,
     size_t,
@@ -116,10 +162,17 @@ ZLAF_API int zlaf_album_probe_buffer(
     return ZLAF_ERR_UNSUPPORTED;
 }
 
+/**
+ * @brief Stub for releasing v6 probe structs; zeros @p probe if non-null.
+ */
 ZLAF_API void zlaf_album_free_probe(zlaf_album_probe_t *probe) {
     if (probe) std::memset(probe, 0, sizeof(*probe));
 }
 
+/**
+ * @brief Stub for v6 chunk decoding; v6 chunks are decoded in Kotlin (`ZckV6ChunkDecoder.kt`).
+ * @return Always `ZLAF_ERR_UNSUPPORTED` with `@p out_pcm` cleared to `nullptr`.
+ */
 ZLAF_API int zlaf_v6_chunk_decode(
     const uint8_t *,
     size_t,
@@ -134,6 +187,19 @@ ZLAF_API int zlaf_v6_chunk_decode(
     return ZLAF_ERR_UNSUPPORTED;
 }
 
+/**
+ * @brief Sniffs MIME type (and dimensions for PNG) from embedded artwork bytes.
+ *
+ * Recognizes PNG (extracting IHDR width/height from bytes 16..23), JPEG, RIFF/WEBP, and GIF87a/GIF89a.
+ *
+ * @param data Encoded image buffer (at least 12 bytes required).
+ * @param len Buffer length in bytes.
+ * @param mime_out Optional output buffer receiving the NUL-terminated MIME string.
+ * @param mime_cap Capacity of @p mime_out in bytes.
+ * @param out_width Optional output receiving pixel width (populated for PNG; `0` otherwise).
+ * @param out_height Optional output receiving pixel height (populated for PNG; `0` otherwise).
+ * @return `ZLAF_OK` on recognized format, `ZLAF_ERR_INVALID_ARG` if null/short, or `ZLAF_ERR_UNSUPPORTED`.
+ */
 ZLAF_API int zlaf_sniff_image_info(
     const uint8_t *data,
     size_t len,
@@ -180,6 +246,10 @@ ZLAF_API int zlaf_sniff_image_info(
 // =========================================================================
 extern "C" {
 
+/**
+ * @brief JNI entry point returning the active SIMD ISA string reported by `zlaf_v7_simd_isa()`.
+ * @return Java `String` (falls back to `"scalar"` if an unexpected C++ exception occurs).
+ */
 JNIEXPORT jstring JNICALL
 Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeGetSimdIsa(
     JNIEnv *env,
@@ -192,6 +262,9 @@ Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeGetSimdIsa(
     }
 }
 
+/**
+ * @brief JNI entry point returning the calling thread's last error message from @ref g_last_error.
+ */
 JNIEXPORT jstring JNICALL
 Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeGetLastError(
     JNIEnv *env,
@@ -204,6 +277,18 @@ Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeGetLastError
     }
 }
 
+/**
+ * @brief JNI entry point opening a 7ZLAF v7 container from a POSIX file descriptor.
+ *
+ * Duplicates @p fd inside `zlaf_v7_open_fd` (caller retains fd ownership) and clamps @p maxWorkers
+ * to `[1, 4]`. On failure, stores diagnostics in @ref g_last_error and returns `0`.
+ *
+ * @param fd Readable POSIX file descriptor (`>= 0`).
+ * @param offset Byte offset where the container starts (`>= 0`).
+ * @param length Container length in bytes, or `<= 0` to read through EOF.
+ * @param maxWorkers Requested decoder worker thread count (clamped to `1..4`).
+ * @return Opaque `V7Handle*` cast to `jlong` (caller must release via `nativeClose`), or `0` on failure.
+ */
 JNIEXPORT jlong JNICALL
 Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeOpenFd(
     JNIEnv *,
@@ -250,6 +335,15 @@ Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeOpenFd(
     }
 }
 
+/**
+ * @brief JNI entry point returning an 11-element `jlongArray` of container probe metadata.
+ *
+ * Layout: `[version, flags, is_album, sample_rate, channels, bit_depth, total_samples,
+ * chunk_count, chunk_duration_ms, track_count, artwork_count]`.
+ *
+ * @param handleRaw Opaque `V7Handle*` from `nativeOpenFd`.
+ * @return New `jlongArray` of length 11, or `nullptr` if the handle is invalid/closed or probe fails.
+ */
 JNIEXPORT jlongArray JNICALL
 Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeGetProbeInfo(
     JNIEnv *env,
@@ -286,6 +380,11 @@ Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeGetProbeInfo
     }
 }
 
+/**
+ * @brief JNI entry point returning a copy of the container's UTF-8 album manifest JSON string.
+ * @param handleRaw Opaque `V7Handle*` from `nativeOpenFd`.
+ * @return Java `String` (empty if absent), or `nullptr` if the handle is invalid/closed.
+ */
 JNIEXPORT jstring JNICALL
 Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeGetManifestJson(
     JNIEnv *env,
@@ -306,6 +405,15 @@ Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeGetManifestJ
     }
 }
 
+/**
+ * @brief JNI entry point returning a 6-element `jlongArray` of numeric metadata for a single track.
+ *
+ * Layout: `[index, start_sample, end_sample, sample_rate, channels, bit_depth]`.
+ *
+ * @param handleRaw Opaque `V7Handle*` from `nativeOpenFd`.
+ * @param trackIndex 0-based track index.
+ * @return New `jlongArray` of length 6, or `nullptr` if invalid/closed or out of range.
+ */
 JNIEXPORT jlongArray JNICALL
 Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeGetTrackInfo(
     JNIEnv *env,
@@ -341,6 +449,12 @@ Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeGetTrackInfo
     }
 }
 
+/**
+ * @brief JNI entry point returning a 4-element `String[]` (`[title, artist, isrc, art_id]`) for a track.
+ * @param handleRaw Opaque `V7Handle*` from `nativeOpenFd`.
+ * @param trackIndex 0-based track index.
+ * @return New `String[4]`, or `nullptr` if invalid/closed or out of range.
+ */
 JNIEXPORT jobjectArray JNICALL
 Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeGetTrackStrings(
     JNIEnv *env,
@@ -373,6 +487,11 @@ Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeGetTrackStri
     }
 }
 
+/**
+ * @brief JNI entry point returning all embedded artwork ID strings in container order.
+ * @param handleRaw Opaque `V7Handle*` from `nativeOpenFd`.
+ * @return New `String[]` of artwork IDs, or `nullptr` if invalid/closed or query fails.
+ */
 JNIEXPORT jobjectArray JNICALL
 Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeGetArtworkIds(
     JNIEnv *env,
@@ -400,6 +519,16 @@ Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeGetArtworkId
     }
 }
 
+/**
+ * @brief JNI entry point extracting raw encoded artwork bytes for @p artIdJava into a new `jbyteArray`.
+ *
+ * Frees the native buffer returned by `zlaf_v7_reader_extract_artwork` via `zlaf_free_buffer`
+ * before returning to Java.
+ *
+ * @param handleRaw Opaque `V7Handle*` from `nativeOpenFd`.
+ * @param artIdJava Non-null artwork identifier string.
+ * @return Newly allocated `jbyteArray` containing the image payload, or `nullptr` if not found/error.
+ */
 JNIEXPORT jbyteArray JNICALL
 Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeExtractArtwork(
     JNIEnv *env,
@@ -436,6 +565,12 @@ Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeExtractArtwo
     }
 }
 
+/**
+ * @brief JNI entry point seeking the native v7 reader to a 0-based sample frame index.
+ * @param handleRaw Opaque `V7Handle*` from `nativeOpenFd`.
+ * @param sampleIndex Target non-negative sample frame offset.
+ * @return `ZLAF_OK` (`0`) on success, or a negative `ZLAF_ERR_*` status code.
+ */
 JNIEXPORT jint JNICALL
 Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeSeek(
     JNIEnv *,
@@ -455,6 +590,11 @@ Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeSeek(
     }
 }
 
+/**
+ * @brief JNI entry point returning `[sample_rate, channels, bit_depth]` at the current read position.
+ * @param handleRaw Opaque `V7Handle*` from `nativeOpenFd`.
+ * @return New `jintArray` of length 3, or `nullptr` if invalid/closed or query fails.
+ */
 JNIEXPORT jintArray JNICALL
 Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeCurrentFormat(
     JNIEnv *env,
@@ -480,6 +620,17 @@ Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeCurrentForma
     }
 }
 
+/**
+ * @brief JNI entry point decoding interleaved little-endian PCM frames directly into a `ByteBuffer`.
+ *
+ * Clamps @p maxFrames to the number of whole frames that fit in @p directOut's direct capacity
+ * based on `zlaf_v7_reader_current_format`. Updates @ref g_last_error on read or exception failure.
+ *
+ * @param handleRaw Opaque `V7Handle*` from `nativeOpenFd`.
+ * @param directOut Direct `java.nio.ByteBuffer` receiving interleaved PCM bytes starting at offset 0.
+ * @param maxFrames Maximum number of frames requested (`<= 0` returns `0`).
+ * @return Number of frames read (`>= 0`, `0` on EOF), or a negative `ZLAF_ERR_*` code.
+ */
 JNIEXPORT jint JNICALL
 Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeReadInto(
     JNIEnv *env,
@@ -530,6 +681,14 @@ Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeReadInto(
     }
 }
 
+/**
+ * @brief JNI entry point closing the underlying `zlaf_v7_reader_t` and deleting the `V7Handle`.
+ *
+ * Uses an atomic exchange on `V7Handle::closed` and locks `V7Handle::mtx` before closing the
+ * reader; never allows C++ exceptions to cross the JNI boundary.
+ *
+ * @param handleRaw Opaque `V7Handle*` from `nativeOpenFd` (`0` is a no-op).
+ */
 JNIEXPORT void JNICALL
 Java_com_github_tenpandabnm_zlafplayer_decoder_NativeV7Bridge_nativeClose(
     JNIEnv *,

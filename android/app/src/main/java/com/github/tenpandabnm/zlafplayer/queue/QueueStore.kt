@@ -6,6 +6,32 @@ import com.github.tenpandabnm.zlafplayer.decoder.AlbumManifestParser
 import org.json.JSONArray
 import org.json.JSONObject
 
+/**
+ * Single playable entry in the player's canonical queue, representing either a standalone audio
+ * file or a virtual track slice inside a `7ZLAF\x06` multi-track album container.
+ *
+ * @property uri Unique track [Uri] (includes a trailing `#track=N` fragment for virtual album tracks).
+ * @property name Fallback display name (typically the filename or manifest-derived track label).
+ * @property artworkUri Optional SAF [Uri] for companion folder artwork.
+ * @property treeUri Optional SAF tree [Uri] when the track was imported from a folder scan.
+ * @property parentDocumentId Optional SAF document ID of the containing folder within [treeUri].
+ * @property containerUri Unencoded container URI string for virtual `7ZLAF\x06` album tracks, or `null` for standalone files.
+ * @property trackIndex Manifest track index for virtual album tracks, or `null` for standalone files.
+ * @property startSample Inclusive starting PCM sample frame offset within the album container.
+ * @property endSample Exclusive ending PCM sample frame offset within the album container (`0` when unspecified).
+ * @property artId Optional embedded artwork identifier inside a `7ZLAF\x06` container.
+ * @property replaygainTrackDb Track ReplayGain adjustment in dB, or `null` if unavailable.
+ * @property replaygainTrackPeak Track ReplayGain linear peak amplitude, or `null` if unavailable.
+ * @property replaygainAlbumDb Album ReplayGain adjustment in dB, or `null` if unavailable.
+ * @property replaygainAlbumPeak Album ReplayGain linear peak amplitude, or `null` if unavailable.
+ * @property albumTotalSamples Total PCM sample frames across the enclosing album container, or `0`.
+ * @property albumTitle Optional cached album title.
+ * @property trackArtist Optional cached track or album artist.
+ * @property sampleRate Cached audio sample rate in Hz, or `0` if unknown.
+ * @property durationFrames Cached track duration in PCM sample frames, or `0` if unknown.
+ * @property trackTitle Optional explicit track title tag (preferred over [name] by [displayTitle]).
+ * @property durationMs Cached track duration in milliseconds, or `0` if unknown.
+ */
 data class QueueItem(
     val uri: Uri,
     val name: String,
@@ -29,8 +55,13 @@ data class QueueItem(
     val trackTitle: String? = null,
     val durationMs: Long = 0L,
 ) {
+    /** `true` when this entry addresses a virtual track inside a `7ZLAF\x06` album container. */
     val isVirtualAlbumTrack: Boolean get() = trackIndex != null && containerUri != null
+
+    /** Preferred display title: non-blank [trackTitle] if present, otherwise [name]. */
     val displayTitle: String get() = trackTitle?.takeIf(String::isNotBlank) ?: name
+
+    /** Best-effort track duration in milliseconds, derived from [durationMs] or [durationFrames] / [sampleRate]. */
     val effectiveDurationMs: Long
         get() = when {
             durationMs > 0L -> durationMs
@@ -38,16 +69,47 @@ data class QueueItem(
             else -> 0L
         }
 
-    /** Returns the container URI string suitable for SAF `openFileDescriptor` calls. */
+    /**
+     * Returns the underlying container URI string suitable for SAF `openFileDescriptor` calls.
+     *
+     * @return [containerUri] if set, otherwise [uri] with any trailing virtual track suffix stripped.
+     */
     fun effectiveContainerUriString(): String =
         containerUri ?: VirtualTrackUri.stripVirtualSuffix(uri.toString())
 
-    /** True when [other] belongs to the exact same `7ZLAF\x06` container. */
+    /**
+     * Checks whether [other] belongs to the exact same `7ZLAF\x06` album container.
+     *
+     * @param other Another queue entry to compare against.
+     * @return `true` if both items are virtual album tracks sharing the same [containerUri].
+     */
     fun sameContainerAs(other: QueueItem): Boolean =
         isVirtualAlbumTrack && other.isVirtualAlbumTrack && containerUri == other.containerUri
 }
 
-/** Pure-Kotlin virtual track expansion record (unit-testable without `android.net.Uri`). */
+/**
+ * Pure-Kotlin virtual track expansion record produced by [AlbumQueueExpander.expand], decoupled
+ * from `android.net.Uri` so manifest expansion can be unit-tested on the JVM.
+ *
+ * @property virtualUriString Virtual URI formatted as `<containerUriString>#track=<trackIndex>`.
+ * @property containerUriString Underlying container URI without any virtual track suffix.
+ * @property displayName Resolved display title (falls back to filename stem / track number).
+ * @property trackIndex Manifest track index.
+ * @property startSample Inclusive start offset in PCM sample frames.
+ * @property endSample Exclusive end offset in PCM sample frames.
+ * @property artId Resolved embedded artwork ID (track-specific or album primary fallback), or `null`.
+ * @property replaygainTrackDb Track ReplayGain in dB, or `null`.
+ * @property replaygainTrackPeak Track ReplayGain linear peak, or `null`.
+ * @property replaygainAlbumDb Album ReplayGain in dB, or `null`.
+ * @property replaygainAlbumPeak Album ReplayGain linear peak, or `null`.
+ * @property albumTotalSamples Total PCM sample frames in the container stream.
+ * @property albumTitle Album title from manifest metadata, or `null`.
+ * @property trackArtist Track artist, falling back to album artist, or `null`.
+ * @property sampleRate Track or container sample rate in Hz.
+ * @property durationFrames Clamped non-negative track length in PCM sample frames.
+ * @property trackTitle Non-blank explicit manifest track title, or `null`.
+ * @property durationMs Derived track duration in milliseconds, or `0` if sample rate/frames are zero.
+ */
 data class ExpandedTrackRecord(
     val virtualUriString: String,
     val containerUriString: String,
@@ -69,10 +131,17 @@ data class ExpandedTrackRecord(
     val durationMs: Long = 0L,
 )
 
+/** Expands parsed `7ZLAF\x06` album container manifests into per-track queue records and [QueueItem]s. */
 object AlbumQueueExpander {
     /**
      * Expands a parsed `7ZLAF\x06` manifest into virtual `#track=N` entries.
+     *
      * Preserves literal `#` characters in [containerUriString] via [VirtualTrackUri].
+     *
+     * @param containerUriString Container URI string (any existing `#track=` suffix is stripped).
+     * @param fallbackName Display filename used to synthesize track titles when tags are absent.
+     * @param manifest Parsed v6 album manifest describing tracks, audio stream, and artwork.
+     * @return Ordered list of [ExpandedTrackRecord]s matching [manifest]'s track table.
      */
     fun expand(
         containerUriString: String,
@@ -116,6 +185,20 @@ object AlbumQueueExpander {
         }
     }
 
+    /**
+     * Converts a parsed `7ZLAF\x06` manifest into Android [QueueItem]s ready for playback.
+     *
+     * Encodes literal `#` characters in the container path for [Uri.parse] while storing the raw
+     * container URI in [QueueItem.containerUri] for SAF descriptor lookups.
+     *
+     * @param containerUri SAF or file [Uri] pointing to the `7ZLAF\x06` album container.
+     * @param fallbackName Display filename used when track title metadata is missing.
+     * @param manifest Parsed v6 album manifest.
+     * @param artworkUri Optional sibling folder artwork [Uri].
+     * @param treeUri Optional SAF folder tree [Uri].
+     * @param parentDocumentId Optional SAF document ID of the parent folder.
+     * @return Expanded [QueueItem] list, one per manifest track.
+     */
     fun toQueueItems(
         containerUri: Uri,
         fallbackName: String,
@@ -157,9 +240,26 @@ object AlbumQueueExpander {
         }
 }
 
+/**
+ * JSON-backed [android.content.SharedPreferences] persistence layer for the playback queue.
+ *
+ * Stores serialized [QueueItem] entries under the private `"queue"` preferences file and tracks
+ * first-run initialization so default demo items are only seeded once.
+ *
+ * @param context Android context used to open the private `"queue"` `SharedPreferences`.
+ */
 class QueueStore(context: Context) {
     private val prefs = context.getSharedPreferences("queue", Context.MODE_PRIVATE)
 
+    /**
+     * Loads the persisted playback queue, seeding [defaultItems] on first initialization.
+     *
+     * If the stored JSON payload is corrupt, clears the `"items"` entry and recovers with an empty
+     * list (or [defaultItems] if the queue was never marked initialized).
+     *
+     * @param defaultItems Fallback items saved and returned only before the queue has been initialized.
+     * @return Restored or newly seeded list of [QueueItem]s.
+     */
     fun load(defaultItems: List<QueueItem> = emptyList()): List<QueueItem> {
         val raw = prefs.getString("items", null)
         val savedItems = if (raw != null) {
@@ -179,6 +279,13 @@ class QueueStore(context: Context) {
         return initialItems
     }
 
+    /**
+     * Parses a serialized JSON array of queue entries, supporting both structured [JSONObject]
+     * records and legacy plain URI strings.
+     *
+     * @throws org.json.JSONException if [raw] is not valid JSON.
+     * @throws IllegalStateException if an array element is neither a [JSONObject] nor a [String].
+     */
     private fun parse(raw: String): List<QueueItem> {
         val array = JSONArray(raw)
         return buildList {
@@ -246,6 +353,15 @@ class QueueStore(context: Context) {
         }
     }
 
+    /**
+     * Serializes [items] to JSON and asynchronously persists them in `SharedPreferences`, marking
+     * the queue as initialized.
+     *
+     * Non-finite ReplayGain floats and default zero/blank optional fields are omitted to keep the
+     * stored payload compact.
+     *
+     * @param items Ordered canonical queue snapshot to persist.
+     */
     fun save(items: List<QueueItem>) {
         val array = JSONArray()
         items.forEach { item ->

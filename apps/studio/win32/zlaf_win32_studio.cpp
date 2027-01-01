@@ -47,11 +47,11 @@
 
 namespace {
 
-constexpr wchar_t kAppVersion[] = L"0.0.7.0-b2";
+constexpr wchar_t kAppVersion[] = L"0.0.7.0-b3";
 
 constexpr const wchar_t *kAboutDisclosure =
-    L"7ZLAF Studio — Native C11/C++23 Edition (0.0.7.0-b2)\r\n"
-    L"Zero-Python, Zero-Mutagen, Zero-NumPy native build linking lib7zlaf (0BSD liblzma) "
+    L"7ZLAF Studio — Native C11/C++23 Edition (0.0.7.0-b3)\r\n"
+    L"Zero-Python, Zero-Mutagen, Zero-NumPy native build linking lib7zlaf (MIT libbamboozmr) "
     L"and in-process lfreist/hwinfo (MIT).\r\n\r\n"
     L"AI Assistance Disclosure:\r\n"
     L"7ZLAF Studio was developed with assistance from AI development and research tools "
@@ -2971,7 +2971,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
     SendMessageW(g_app.hwnd_nav, LB_SETCURSEL, 0, 0);
     CreateWindowExW(
         0, L"STATIC",
-        L"Native C11/C++23 Build\r\n\r\n\u2022 Zero Python / Zero GIL\r\n\u2022 Bit-Perfect WASAPI\r\n\u2022 0BSD liblzma + MIT hwinfo\r\n\u2022 SHA-256 Verified V6\r\n\u2022 First-Party Multi-Tagger",
+        L"Native C11/C++23 Build\r\n\r\n\u2022 Zero Python / Zero GIL\r\n\u2022 Bit-Perfect WASAPI\r\n\u2022 MIT libbamboozmr + MIT hwinfo\r\n\u2022 SHA-256 Verified V6\r\n\u2022 First-Party Multi-Tagger",
         WS_CHILD | WS_VISIBLE, 8, 236, 176, 200, g_app.hwnd_sidebar, reinterpret_cast<HMENU>(2009), hInstance, nullptr
     );
 

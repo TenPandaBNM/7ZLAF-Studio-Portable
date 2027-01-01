@@ -1,6 +1,6 @@
 #include "zlaf/zlaf_core.h"
 
-#include <lzma.h>
+#include <pandaco/pandaco.h>
 
 #include <algorithm>
 #include <bit>
@@ -131,11 +131,14 @@ void detect_os_memory(uint64_t &avail_out, uint64_t &total_out) {
 extern "C" {
 
 ZLAF_API const char *zlaf_version_string(void) {
-    return "0.0.7.0-b2";
+    return "0.0.7.0-b3";
 }
 
+/* Exported API name kept (UI apps display via zlaf_lzma_version_string);
+ * the implementation is now libbamboozmr's version string (Phase 2 swap).
+ * Lane C updates the display label text only. */
 ZLAF_API const char *zlaf_lzma_version_string(void) {
-    const char *v = lzma_version_string();
+    const char *v = pandaco_version_string();
     return v ? v : "";
 }
 

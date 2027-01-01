@@ -13,12 +13,25 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
 
-/** Dark / Light / System mode selector working across every Android design scheme. */
+/**
+ * Dark / Light / System mode selector working across every [AndroidDesignScheme].
+ *
+ * @property label Human-readable mode label shown in Settings chips and previews.
+ */
 enum class AndroidThemeMode(val label: String) {
+    /** Follow the device's system-wide night mode setting. */
     SYSTEM("System"),
+    /** Force the light palette regardless of system night mode. */
     LIGHT("Light"),
+    /** Force the dark palette regardless of system night mode. */
     DARK("Dark");
 
+    /**
+     * Resolves whether the UI should render in dark mode for the current system state.
+     *
+     * @param systemInDarkTheme `true` when the host OS is currently in dark theme.
+     * @return `true` for dark appearance, `false` for light appearance.
+     */
     fun resolveIsDark(systemInDarkTheme: Boolean): Boolean = when (this) {
         SYSTEM -> systemInDarkTheme
         LIGHT -> false
@@ -26,6 +39,12 @@ enum class AndroidThemeMode(val label: String) {
     }
 
     companion object {
+        /**
+         * Parses a persisted enum [name] case-insensitively, defaulting to [SYSTEM] when unrecognized.
+         *
+         * @param name Stored mode name, or `null`.
+         * @return Matching [AndroidThemeMode], or [SYSTEM] if [name] is null or unknown.
+         */
         fun fromName(name: String?): AndroidThemeMode =
             entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: SYSTEM
     }
@@ -34,6 +53,10 @@ enum class AndroidThemeMode(val label: String) {
 /**
  * Historical and modern Android design schemes supported across Android 8.0+ (minSdk 26 .. API 36+),
  * each providing authentic Dark and Light colour schemes and era-accurate corner geometry.
+ *
+ * @property title Display name shown in the Appearance selector.
+ * @property eraBadge Compact OS era tag (for example `"Android 16+"`, `"Android 4.x"`).
+ * @property description Short summary of the visual language and fallback behavior.
  */
 enum class AndroidDesignScheme(
     val title: String,
@@ -81,16 +104,33 @@ enum class AndroidDesignScheme(
         description = "Iconic sharp 2 dp rectangular panels with signature #33B5E5 / #0099CC Holo Blue highlights.",
     );
 
-    /** Resolves [AUTO] to the concrete design scheme matching [sdkInt] (Android 8.0 API 26 through Android 16+ API 36+). */
+    /**
+     * Resolves [AUTO] to the concrete design scheme matching [sdkInt] (Android 8.0 API 26 through Android 16+ API 36+).
+     *
+     * @param sdkInt Android API level (typically [Build.VERSION.SDK_INT]).
+     * @return Concrete non-[AUTO] [AndroidDesignScheme].
+     */
     fun resolve(sdkInt: Int): AndroidDesignScheme = when (this) {
         AUTO -> defaultSchemeForSdk(sdkInt)
         else -> this
     }
 
     companion object {
+        /**
+         * Parses a persisted scheme [name] case-insensitively, defaulting to [AUTO] when unrecognized.
+         *
+         * @param name Stored enum name, or `null`.
+         * @return Matching [AndroidDesignScheme], or [AUTO] if [name] is null or unknown.
+         */
         fun fromName(name: String?): AndroidDesignScheme =
             entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: AUTO
 
+        /**
+         * Maps an Android API level to the native design language of that OS era.
+         *
+         * @param sdkInt Android API level (26+).
+         * @return Era-matched concrete [AndroidDesignScheme].
+         */
         fun defaultSchemeForSdk(sdkInt: Int): AndroidDesignScheme = when {
             sdkInt >= Build.VERSION_CODES.BAKLAVA -> ANDROID_16_EXPRESSIVE // API 36+ (Android 16+)
             sdkInt >= Build.VERSION_CODES.S -> ANDROID_12_MATERIAL_YOU     // API 31..35 (Android 12–15)
@@ -101,7 +141,21 @@ enum class AndroidDesignScheme(
     }
 }
 
-/** Era-accurate corner & layout tokens applied consistently across Player, Queue, Settings, and previews. */
+/**
+ * Era-accurate corner and layout tokens applied consistently across Player, Queue, Settings, and previews.
+ *
+ * @property useExpressiveMotion Whether Material 3 Expressive spring transitions are preferred.
+ * @property useSegmentedGroups Whether stacked list cards use small inner corner radii instead of flush joins.
+ * @property groupOuterRadiusDp Outer corner radius in dp for grouped cards and containers.
+ * @property groupInnerRadiusDp Inner corner radius in dp between adjacent rows when [useSegmentedGroups] is `true`.
+ * @property pillRadiusDp Corner radius in dp for search bars, chips, and pill controls.
+ * @property buttonRadiusDp Corner radius in dp for standard buttons and medium surfaces.
+ * @property artworkRadiusDp Corner radius in dp for album artwork surfaces.
+ * @property hasColoredTopBarPreview Whether theme preview cards render a saturated top app bar (Material 1 style).
+ * @property hasSharpHoloRule Whether theme preview cards draw the classic Holo accent divider rule.
+ * @property cardBorderAlphaLight Outline alpha (`0f..1f`) applied to card borders in light mode.
+ * @property cardBorderAlphaDark Outline alpha (`0f..1f`) applied to card borders in dark mode.
+ */
 data class DesignStyleMetrics(
     val useExpressiveMotion: Boolean,
     val useSegmentedGroups: Boolean,
@@ -115,6 +169,13 @@ data class DesignStyleMetrics(
     val cardBorderAlphaLight: Float,
     val cardBorderAlphaDark: Float,
 ) {
+    /**
+     * Computes the corner [Shape] for a row at [index] inside a vertical card group of [count] items.
+     *
+     * @param index Zero-based position of the item within the group.
+     * @param count Total number of items in the group.
+     * @return Rounded shape with outer corners on group ends and inner (or sharp `0.dp`) corners between rows.
+     */
     fun groupItemShape(index: Int, count: Int): Shape {
         val outer = groupOuterRadiusDp.dp
         if (!useSegmentedGroups) {
@@ -135,9 +196,26 @@ data class DesignStyleMetrics(
     }
 }
 
+/**
+ * Factory for era-accurate [DesignStyleMetrics], Material 3 [Shapes], and Light/Dark/OLED [ColorScheme]
+ * palettes across all supported [AndroidDesignScheme] eras.
+ */
 object AndroidDesignPalettes {
+    /**
+     * Returns whether the given [sdkInt] supports system dynamic wallpaper color extraction (Monet).
+     *
+     * @param sdkInt Android API level to check.
+     * @return `true` on Android 12 (API 31) and higher.
+     */
     fun supportsDynamicWallpaperColors(sdkInt: Int): Boolean = sdkInt >= Build.VERSION_CODES.S
 
+    /**
+     * Returns the layout and corner geometry metrics for [scheme] after resolving [AndroidDesignScheme.AUTO].
+     *
+     * @param scheme Selected design scheme.
+     * @param sdkInt Android API level used when resolving [AndroidDesignScheme.AUTO].
+     * @return Era-matched [DesignStyleMetrics].
+     */
     fun metricsFor(scheme: AndroidDesignScheme, sdkInt: Int = Build.VERSION.SDK_INT): DesignStyleMetrics =
         when (scheme.resolve(sdkInt)) {
             AndroidDesignScheme.ANDROID_16_EXPRESSIVE -> DesignStyleMetrics(
@@ -234,6 +312,13 @@ object AndroidDesignPalettes {
             )
         }
 
+    /**
+     * Derives Material 3 [Shapes] from the era-accurate corner radii of [metricsFor].
+     *
+     * @param scheme Selected design scheme.
+     * @param sdkInt Android API level used when resolving [AndroidDesignScheme.AUTO].
+     * @return Material 3 [Shapes] scale aligned with [scheme].
+     */
     fun shapesFor(scheme: AndroidDesignScheme, sdkInt: Int = Build.VERSION.SDK_INT): Shapes {
         val m = metricsFor(scheme, sdkInt)
         return Shapes(
@@ -246,10 +331,12 @@ object AndroidDesignPalettes {
     }
 
     /**
-     * Resolves the exact [ColorScheme] for [scheme] and [isDark].
-     * Dynamic wallpaper extraction is used on Android 12+ (API 31+) for [ANDROID_16_EXPRESSIVE]
-     * and [ANDROID_12_MATERIAL_YOU], falling back cleanly to their authentic static tonal palettes
-     * on Android 8.0–11 (API 26–30) or in unit tests where [context] is null.
+     * Overrides the background, base surface, scrim, and tonal surface container slots of a dark
+     * [ColorScheme] with pure `#000000` pixel-off black and subtle stepped near-black elevations
+     * while preserving accent and foreground roles.
+     *
+     * @param base Dark [ColorScheme] to transform.
+     * @return OLED-black copy of [base].
      */
     fun applyOledBlack(base: ColorScheme): ColorScheme = base.copy(
         background = Color.Black,
@@ -265,6 +352,20 @@ object AndroidDesignPalettes {
         scrim = Color.Black,
     )
 
+    /**
+     * Resolves the exact [ColorScheme] for [scheme] and [isDark].
+     * Dynamic wallpaper extraction is used on Android 12+ (API 31+) for
+     * [AndroidDesignScheme.ANDROID_16_EXPRESSIVE] and [AndroidDesignScheme.ANDROID_12_MATERIAL_YOU],
+     * falling back cleanly to their authentic static tonal palettes on Android 8.0–11 (API 26–30)
+     * or in unit tests where [context] is `null`.
+     *
+     * @param scheme Selected design scheme (may be [AndroidDesignScheme.AUTO]).
+     * @param isDark `true` to resolve the dark palette, `false` for light.
+     * @param context Android context used for dynamic Monet extraction on API 31+, or `null` to force static palettes.
+     * @param sdkInt Android API level used for [AndroidDesignScheme.AUTO] and dynamic color gating.
+     * @param oledBlack When `true` and [isDark] is `true`, applies [applyOledBlack] to the resolved palette.
+     * @return Resolved Material 3 [ColorScheme].
+     */
     fun colorSchemeFor(
         scheme: AndroidDesignScheme,
         isDark: Boolean,

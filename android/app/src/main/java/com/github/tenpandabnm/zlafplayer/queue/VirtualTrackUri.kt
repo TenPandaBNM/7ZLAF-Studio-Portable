@@ -9,12 +9,27 @@ package com.github.tenpandabnm.zlafplayer.queue
 object VirtualTrackUri {
     private const val MARKER = "#track="
 
+    /**
+     * Parsed components of a virtual track URI (`<containerUri>#track=<trackIndex>`).
+     *
+     * @property containerUri Underlying container URI with the trailing `#track=` suffix stripped.
+     * @property trackIndex Non-negative track index extracted from the trailing `#track=` fragment.
+     */
     data class Parsed(
         val containerUri: String,
         val trackIndex: Int,
     )
 
-    /** Builds a virtual track URI string for [containerUri] and zero/one-based [trackIndex]. */
+    /**
+     * Builds a virtual track URI string for [containerUri] and [trackIndex].
+     *
+     * Any existing trailing `#track=<digits>` suffix on [containerUri] is stripped first.
+     *
+     * @param containerUri Container URI string (may contain literal `#` characters in the filename).
+     * @param trackIndex Non-negative track index (zero- or one-based per manifest convention).
+     * @return Virtual track URI formatted as `<baseUri>#track=<trackIndex>`.
+     * @throws IllegalArgumentException if [trackIndex] is negative.
+     */
     fun format(containerUri: String, trackIndex: Int): String {
         require(trackIndex >= 0) { "trackIndex must be non-negative: $trackIndex" }
         val base = stripVirtualSuffix(containerUri)
@@ -23,7 +38,10 @@ object VirtualTrackUri {
 
     /**
      * Parses a trailing `#track=<digits>` suffix if present.
-     * Returns null for ordinary URIs, including URIs whose filename contains `#` (e.g. `Song #2.7zlaf`).
+     *
+     * @param uriString Candidate URI string to inspect.
+     * @return [Parsed] container URI and track index, or `null` for ordinary URIs including ones
+     *   whose filename contains literal `#` characters (e.g. `Song #2.7zlaf`).
      */
     fun parse(uriString: String): Parsed? {
         val markerPos = uriString.lastIndexOf(MARKER)
@@ -38,13 +56,21 @@ object VirtualTrackUri {
         )
     }
 
-    /** Removes a trailing `#track=<digits>` suffix if present, preserving any other `#` characters. */
+    /**
+     * Removes a trailing `#track=<digits>` suffix if present, preserving any other `#` characters.
+     *
+     * @param uriString Virtual or plain URI string.
+     * @return The underlying container URI string without the virtual track suffix.
+     */
     fun stripVirtualSuffix(uriString: String): String =
         parse(uriString)?.containerUri ?: uriString
 
     /**
-     * Encodes literal `#` characters inside a URI path/query (excluding a trailing `#track=<digits>`
-     * virtual fragment) so `android.net.Uri.parse` preserves the full container URI in its path/query.
+     * Percent-encodes literal `#` characters inside [containerUri] so `android.net.Uri.parse`
+     * preserves the full container path/query before appending a `#track=<digits>` fragment.
+     *
+     * @param containerUri Container URI string (without a trailing virtual track fragment).
+     * @return URI string with every `#` replaced by `%23`.
      */
     fun encodeHashesForAndroidUri(containerUri: String): String =
         containerUri.replace("#", "%23")

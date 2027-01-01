@@ -15,11 +15,19 @@ import java.security.MessageDigest
  * packages verified by SHA-256 signing certificate digests.
  */
 object AutomotiveCallerVerifier {
+    /** Sentinel package name reported by Android's legacy `MediaBrowserService` bootstrap path. */
     const val LEGACY_BOOTSTRAP_PACKAGE = "android.media.session.MediaController"
 
+    /** Android Auto (Gearhead) companion package name. */
     const val PKG_ANDROID_AUTO = "com.google.android.projection.gearhead"
+
+    /** Google Play Services package name. */
     const val PKG_GMS = "com.google.android.gms"
+
+    /** Google App (search / voice assistant) package name. */
     const val PKG_GOOGLE_APP = "com.google.android.googlequicksearchbox"
+
+    /** Android Automotive / Car Assistant package name. */
     const val PKG_CAR_ASSISTANT = "com.google.android.carassistant"
 
     // Official Google release signing certificate SHA-256 digests (uppercase hex, no separators).
@@ -30,6 +38,7 @@ object AutomotiveCallerVerifier {
     private const val DIGEST_GOOGLE_ROTATED_RELEASE =
         "1CA8DCC0BED3CBD872D2CB791200C0292CA9975768A82D676B8B424FB65B5295"
 
+    /** Allowlist mapping trusted Google automotive package names to their accepted SHA-256 signing certificate digests. */
     internal val ALLOWED_PACKAGE_DIGESTS: Map<String, Set<String>> = mapOf(
         PKG_ANDROID_AUTO to setOf(
             DIGEST_ANDROID_AUTO_RELEASE,
@@ -52,9 +61,30 @@ object AutomotiveCallerVerifier {
         ),
     )
 
+    /**
+     * Returns `true` when [controllerInfo] represents Android's unauthenticated legacy
+     * `MediaController` bootstrap sentinel (`uid < 0` and [LEGACY_BOOTSTRAP_PACKAGE]).
+     *
+     * @param controllerInfo Incoming Media3 controller metadata.
+     * @return `true` if this is the legacy bootstrap sentinel rather than a real UID-backed caller.
+     */
     fun isLegacyBootstrapSentinel(controllerInfo: MediaSession.ControllerInfo): Boolean =
         controllerInfo.uid < 0 && controllerInfo.packageName == LEGACY_BOOTSTRAP_PACKAGE
 
+    /**
+     * Determines whether an incoming Media3 controller is authorized to bind and browse.
+     *
+     * Grants access to:
+     * 1. Same-UID callers, [Process.SYSTEM_UID], and Media3-trusted controllers (`isTrusted`).
+     * 2. Debuggable caller packages whose UID owns [MediaSession.ControllerInfo.packageName],
+     *    only when this app build is itself debuggable.
+     * 3. Allowlisted Google automotive packages whose UID matches and whose signing certificate
+     *    SHA-256 digest appears in [ALLOWED_PACKAGE_DIGESTS].
+     *
+     * @param context Context used to query [PackageManager] and this app's debuggable flag.
+     * @param controllerInfo Incoming controller identity to verify.
+     * @return `true` if the controller is permitted to connect, `false` otherwise.
+     */
     fun isAllowedController(
         context: Context,
         controllerInfo: MediaSession.ControllerInfo,
@@ -80,12 +110,26 @@ object AutomotiveCallerVerifier {
         return isAllowedDigest(packageName, actualDigests)
     }
 
+    /**
+     * Checks whether any digest in [actualDigests] matches the allowlisted SHA-256 signing
+     * certificate digests for [packageName] (case-insensitive).
+     *
+     * @param packageName Caller package name.
+     * @param actualDigests Hex-encoded SHA-256 digests extracted from the caller's APK signatures.
+     * @return `true` if [packageName] is allowlisted and at least one digest matches.
+     */
     internal fun isAllowedDigest(packageName: String, actualDigests: Set<String>): Boolean {
         val expected = ALLOWED_PACKAGE_DIGESTS[packageName] ?: return false
         if (actualDigests.isEmpty()) return false
         return actualDigests.any { it.uppercase() in expected }
     }
 
+    /**
+     * Computes the uppercase, separator-free SHA-256 hex digest of [bytes].
+     *
+     * @param bytes Raw input bytes (typically an X.509 signing certificate encoding).
+     * @return 64-character uppercase hexadecimal SHA-256 string.
+     */
     internal fun sha256Hex(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
         val hex = CharArray(digest.size * 2)
@@ -106,6 +150,11 @@ object AutomotiveCallerVerifier {
             false
         }
 
+    /**
+     * Extracts uppercase SHA-256 digests for [packageName]'s signing certificates, using
+     * `GET_SIGNING_CERTIFICATES` (including certificate rotation history on single-signer APKs) on
+     * API 28+ and falling back to legacy `GET_SIGNATURES` on API 26–27.
+     */
     @Suppress("DEPRECATION")
     private fun getSigningCertSha256Digests(pm: PackageManager, packageName: String): Set<String> =
         try {

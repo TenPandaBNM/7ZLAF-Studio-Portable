@@ -134,7 +134,13 @@ typedef struct {
     int32_t          worker_threads;    /* <= 0 -> auto */
     int32_t          compression_level; /* 0..9 (default 6) */
     int32_t          use_lms;           /* 0 or 1 (default 1) */
-    int32_t          use_xz;            /* 0 or 1 (default 1) */
+    int32_t          use_xz;            /* 0 or 1 (default 1). Phase 2: selects
+                                           compressed vs raw ZCK chunk payloads
+                                           (comp_flags); the payload codec is
+                                           now native BZMR via pandaco_encode
+                                           (v8) or legacy XZ (v6 read path).
+                                           Field name kept for ABI/caller
+                                           stability; "xz" = "compressed". */
     int32_t          keep_htoa;         /* 0 or 1 (keep track 1 INDEX 00 HTOA) */
     int32_t          compute_replaygain;/* 0 or 1 */
     int32_t          overwrite;         /* 0 or 1 */

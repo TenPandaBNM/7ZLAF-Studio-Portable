@@ -173,110 +173,6 @@ def ensure_hwinfo(source_dir: Path, build_dir: Path, env: dict[str, str]) -> Pat
     return hw_prebuilt
 
 
-# Must match CMakeLists.txt FetchContent GIT_TAG for xz_liblzma.
-ZLAF_REQUIRED_XZ_TAG = "v5.8.5"
-
-
-def _xz_src_candidates(build_dir: Path) -> list[Path]:
-    deps = build_dir / "_deps"
-    return [
-        deps / "xz_liblzma-src",
-        deps / "xz-src",
-    ]
-
-
-def _read_lzma_version_h(src_dir: Path) -> tuple[int, int, int] | None:
-    version_h = src_dir / "src" / "liblzma" / "api" / "lzma" / "version.h"
-    if not version_h.is_file():
-        return None
-    majors: dict[str, int] = {}
-    text = version_h.read_text(encoding="utf-8", errors="replace")
-    for key in ("LZMA_VERSION_MAJOR", "LZMA_VERSION_MINOR", "LZMA_VERSION_PATCH"):
-        for line in text.splitlines():
-            line = line.strip()
-            if line.startswith("#define") and key in line:
-                parts = line.split()
-                if len(parts) >= 3 and parts[1] == key:
-                    try:
-                        majors[key] = int(parts[2])
-                    except ValueError:
-                        return None
-                    break
-    if len(majors) != 3:
-        return None
-    return majors["LZMA_VERSION_MAJOR"], majors["LZMA_VERSION_MINOR"], majors["LZMA_VERSION_PATCH"]
-
-
-def _xz_cache_matches_required(src_dir: Path) -> bool:
-    if not (src_dir / "CMakeLists.txt").is_file():
-        return False
-    try:
-        describe = subprocess.run(
-            ["git", "-C", str(src_dir), "describe", "--tags", "--exact-match"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if describe.returncode == 0 and describe.stdout.strip() == ZLAF_REQUIRED_XZ_TAG:
-            return True
-    except OSError:
-        pass
-    ver = _read_lzma_version_h(src_dir)
-    if ver is None:
-        return False
-    major, minor, patch = ver
-    # Required tag v5.8.5 → (5, 8, 5)
-    return (major, minor, patch) == (5, 8, 5)
-
-
-def _purge_xz_fetchcontent(build_dir: Path) -> None:
-    """Remove FetchContent xz trees and related CMakeCache FETCHCONTENT_*_XZ entries."""
-    deps = build_dir / "_deps"
-    for name in (
-        "xz_liblzma-src",
-        "xz_liblzma-build",
-        "xz_liblzma-subbuild",
-        "xz-src",
-        "xz-build",
-        "xz-subbuild",
-    ):
-        path = deps / name
-        if path.exists():
-            shutil.rmtree(path, ignore_errors=True)
-    cache = build_dir / "CMakeCache.txt"
-    if cache.is_file():
-        # Drop only complete CACHE entries that mention xz FetchContent; never emit partial lines.
-        import re
-
-        text = cache.read_text(encoding="utf-8", errors="replace")
-        cleaned = re.sub(
-            r"(?im)^[^\n]*FETCHCONTENT[^\n]*XZ[^\n]*\n?",
-            "",
-            text,
-        )
-        if cleaned != text:
-            cache.write_text(cleaned, encoding="utf-8")
-
-
-def ensure_xz_fetchcontent(build_dir: Path, refresh: bool) -> None:
-    """Purge stale xz FetchContent trees when tag/version != v5.8.5 or --refresh-deps."""
-    if refresh:
-        print(f"[build.py] --refresh-deps: purging xz FetchContent under {build_dir / '_deps'}")
-        _purge_xz_fetchcontent(build_dir)
-        return
-    for src in _xz_src_candidates(build_dir):
-        if not src.is_dir():
-            continue
-        if _xz_cache_matches_required(src):
-            continue
-        print(
-            f"[build.py] stale xz cache at {src} (need {ZLAF_REQUIRED_XZ_TAG}); "
-            "purging xz FetchContent trees"
-        )
-        _purge_xz_fetchcontent(build_dir)
-        return
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     source_dir = Path(__file__).resolve().parent.parent
@@ -288,11 +184,6 @@ def main() -> None:
         help="Select desktop Studio GUI toolkit (-DZLAF_STUDIO_UI). Default 'auto' resolves to Slint (requires Rust or installed Slint). Optional dual-track: qt, win32.",
     )
     parser.add_argument("--test", action="store_true", help="Run CTest verification suite after building.")
-    parser.add_argument(
-        "--refresh-deps",
-        action="store_true",
-        help="Force purge FetchContent xz trees before configure (rebuild liblzma from GIT_TAG).",
-    )
     args = parser.parse_args()
 
     env = os.environ.copy()
@@ -319,7 +210,6 @@ def main() -> None:
     ninja = _find_tool("ninja", env)
     build_dir = args.build_dir.resolve()
     hwinfo_prebuilt = ensure_hwinfo(source_dir, build_dir, env)
-    ensure_xz_fetchcontent(build_dir, refresh=args.refresh_deps)
 
     cfg_cmd = [
         cmake,
@@ -330,14 +220,6 @@ def main() -> None:
         "-DCMAKE_BUILD_TYPE=Release",
         f"-DZLAF_STUDIO_UI={args.ui}",
     ]
-    cached_xz = None
-    for cand in _xz_src_candidates(build_dir):
-        if (cand / "CMakeLists.txt").is_file() and _xz_cache_matches_required(cand):
-            cached_xz = cand
-            break
-    subbuild = build_dir / "_deps" / "xz_liblzma-subbuild"
-    if cached_xz is not None and not subbuild.is_dir():
-        cfg_cmd.append(f"-DFETCHCONTENT_SOURCE_DIR_XZ_LIBLZMA={cached_xz.as_posix()}")
     if qt_prefix is not None:
         cfg_cmd.append(f"-DCMAKE_PREFIX_PATH={qt_prefix.as_posix()}")
     elif env.get("CMAKE_PREFIX_PATH"):
