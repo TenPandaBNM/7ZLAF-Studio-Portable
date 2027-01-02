@@ -1,4 +1,4 @@
-# Project licence compatibility matrix (`0.0.7.0-b3` / Android `0.0.0.8-a`)
+# Project licence compatibility matrix (`0.0.7.0-b4` / Android `0.0.0.8-a`)
 
 **Updated:** 2026-12-23. Sole default ship UI is **Slint Royalty-Free Desktop 2.0** (AboutSlint required; app stays MIT — [ADR-002](../adr/ADR-002-slint-desktop-ui.md)). Ultimate++ is retired/removed; optional Qt/`win32` dual-track remains ([ADR-001](../adr/ADR-001-desktop-ui-toolkit.md) historical). Earlier removals of GPL Mutagen, Qt6VirtualKeyboard, nonfree `ffmpeg.bin`, and Android `ffmpeg-kit-min` still apply. The active third-party dependency stack consists of:
 - **Windows Desktop (`7ZLAF-Studio.exe` & `7zlaf-cli.exe`):** Slint RF Desktop 2.0 runtime (AboutSlint + `licenses/Slint-Royalty-Free-2.0.txt`; may ship `slint*.dll`) plus `MIT` (`libbamboozmr`), `MIT` (`lfreist/hwinfo`), `BSD-3-Clause` (PCI IDs) — **zero LGPL/GPL runtime DLLs** on the default Slint ship path.

@@ -2780,8 +2780,8 @@ void test_shim_encode_cancel() {
 
 int main() {
     std::printf("=== Running native lib7zlaf C++23 verification suite (%s) ===\n", zlaf_version_string());
-    if (std::strcmp(zlaf_version_string(), "0.0.7.0-b3") != 0) {
-        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.7.0-b3, got %s\n", zlaf_version_string());
+    if (std::strcmp(zlaf_version_string(), "0.0.7.0-b4") != 0) {
+        std::fprintf(stderr, "[FAIL] Expected zlaf_version_string() == 0.0.7.0-b4, got %s\n", zlaf_version_string());
         return 1;
     }
     if (std::strstr(zlaf_license_notice(), "AceHercules1196") == nullptr) {

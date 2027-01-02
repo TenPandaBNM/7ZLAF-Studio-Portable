@@ -71,6 +71,26 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.0.7.0~b4" date="2027-01-02" type="development">
+      <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.7.0-b4</url>
+      <description>
+        <p>
+          0.0.7.0-b4 fix-stack release: the b3 failure-hunt defect batch
+          (DEF-02..DEF-13), CLI warn-on-decode for v5/v8 singles without a
+          stored integrity checksum, an optional 40-byte 7ZLAFSHA PCM
+          SHA-256 trailer for v8 single-track files, subtraction-form u64
+          bounds checks and artwork DoS guards in the album merge_fast path,
+          the Linux portability fix for the unique-tmp fallback, and the v6
+          decorr signed-overflow fix found by the CI fuzzer (crafted extreme
+          residuals are now rejected as corrupt), with DEF-01 remaining
+          investigated-not-fixed and crash dumps armed; synchronised desktop
+          packaging identity (Windows MSI ProductVersion 0.7.3, Linux
+          AppStream 0.0.7.0~b4, Flatpak-only Linux releases, companion
+          Android Player 0.0.0.8-a, versionCode 10,
+          7ZLAF-Player-V0.0.0.8-a.apk).
+        </p>
+      </description>
+    </release>
     <release version="0.0.7.0~b3" date="2027-01-01" type="development">
       <url type="details">https://github.com/TenPandaBNM/7ZLAF-Studio-Portable/releases/tag/v0.0.7.0-b3</url>
       <description>

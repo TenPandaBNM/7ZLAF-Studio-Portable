@@ -1,4 +1,4 @@
-param([string]$MsiPath = (Join-Path $PSScriptRoot 'dist\7ZLAF-Studio-0.0.7.0-b3-x64.msi'))
+param([string]$MsiPath = (Join-Path $PSScriptRoot 'dist\7ZLAF-Studio-0.0.7.0-b4-x64.msi'))
 $ErrorActionPreference = 'Stop'
 $installer = New-Object -ComObject WindowsInstaller.Installer
 $msi = [System.IO.Path]::GetFullPath($MsiPath)
@@ -100,8 +100,8 @@ function SimulateOptions([hashtable]$presetProps, [hashtable]$expectedProps) {
 
 $properties = @{}
 Rows 'SELECT `Property`, `Value` FROM `Property`' 2 | ForEach-Object { $properties[$_[0]] = $_[1] }
-Check ($properties['ProductName'] -eq '7ZLAF Studio 0.0.7.0-b3') 'Incorrect installer product name'
-Check ($properties['ProductVersion'] -eq '0.7.2') 'Incorrect numeric MSI product version'
+Check ($properties['ProductName'] -eq '7ZLAF Studio 0.0.7.0-b4') 'Incorrect installer product name'
+Check ($properties['ProductVersion'] -eq '0.7.3') 'Incorrect numeric MSI product version'
 Check ($properties['UpgradeCode'] -eq '{6C9F0F19-76AF-4B10-8AE5-14654E2CB56C}') 'Incorrect MSI UpgradeCode'
 Check ($properties['WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT'] -eq 'Launch 7ZLAF Studio') 'Missing ExitDialog Launch checkbox text'
 foreach ($secureProp in @(
@@ -151,7 +151,7 @@ Check ([bool]($launchConditions -match 'VCREDIST_X64_OK')) 'Missing VC++ 14.44+ 
 # Verify MajorUpgrade table & RemoveExistingProducts action so upgrading from older Qt 6 MSIs removes all legacy Qt6*.dll / platforms\ components cleanly
 $upgradeRows = @(Rows 'SELECT `UpgradeCode`, `VersionMin`, `VersionMax`, `Attributes` FROM `Upgrade`' 4)
 Check ($upgradeRows.Count -ge 1) 'Missing Upgrade table rows for MajorUpgrade cleanup of prior Qt6 MSI components'
-Check ([bool]($upgradeRows | Where-Object { $_[0] -eq '{6C9F0F19-76AF-4B10-8AE5-14654E2CB56C}' -and $_[2] -eq '0.7.2' })) 'Missing MajorUpgrade rule targeting prior < 0.7.2 installations'
+Check ([bool]($upgradeRows | Where-Object { $_[0] -eq '{6C9F0F19-76AF-4B10-8AE5-14654E2CB56C}' -and $_[2] -eq '0.7.3' })) 'Missing MajorUpgrade rule targeting prior < 0.7.3 installations'
 $execActions = @(Rows 'SELECT `Action` FROM `InstallExecuteSequence`' 1 | ForEach-Object { $_[0] })
 Check ($execActions -contains 'FindRelatedProducts') 'Missing FindRelatedProducts in InstallExecuteSequence'
 Check ($execActions -contains 'RemoveExistingProducts') 'Missing RemoveExistingProducts in InstallExecuteSequence (required to purge old Qt6*.dll on upgrade)'
