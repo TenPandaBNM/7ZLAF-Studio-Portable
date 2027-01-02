@@ -1499,23 +1499,24 @@ void test_v6_decorr_overflow() {
 
     /* The fuzzer's crash input verbatim (CI run 53304217552, base64
      * WkNLBoMAAAACCAEAEgAAAAAAAAAyCQAAgAAABAAAAAATAA==, 34 bytes):
-     * 131 frames, 2ch, 8-bit, decorr LEFT_SIDE, two CONSTANT channels.
-     * Must complete cleanly (decode succeeds; no UB). */
+     * 131 frames, 2ch, 8-bit, decorr LEFT_SIDE, RAW, two CONSTANT channels
+     * with L = 0x8000000932000000 = -9223371997361209344 and
+     * S = 0x0013000000000400 = 5348024557503488. L - S underflows int64 —
+     * exactly the CI UBSan operands at the old zlaf_v6_chunk.cpp:455.
+     * The fixed decoder must reject it with ZLAF_ERR_CORRUPT. (First
+     * transcription of this array was garbled — two 0x00 bytes inserted,
+     * shifting the payload; corrected per the fuzz-input-test-fix brief.) */
     {
         const uint8_t crash[] = {
             0x5A, 0x43, 0x4B, 0x06, 0x83, 0x00, 0x00, 0x00, 0x02, 0x08,
             0x01, 0x00, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x32, 0x09, 0x00, 0x00, 0x80, 0x00, 0x00, 0x04,
-            0x00, 0x00, 0x00, 0x00
+            0x32, 0x09, 0x00, 0x00, 0x80, 0x00, 0x00, 0x04, 0x00, 0x00,
+            0x00, 0x00, 0x13, 0x00
         };
         uint8_t *pcm = nullptr;
         size_t pcm_len = 0;
-        uint32_t frames = 0;
-        uint8_t ch = 0, bd = 0;
-        const int rc = zlaf_v6_chunk_decode(crash, sizeof(crash), &frames, &ch, &bd, &pcm, &pcm_len);
-        CHECK(rc == ZLAF_OK, "fuzz crash input: completes cleanly");
-        CHECK(frames == 131 && ch == 2 && bd == 8 && pcm_len == 131 * 2,
-              "fuzz crash input: dims 131x2x1");
+        const int rc = zlaf_v6_chunk_decode(crash, sizeof(crash), nullptr, nullptr, nullptr, &pcm, &pcm_len);
+        CHECK(rc == ZLAF_ERR_CORRUPT, "fuzz crash input: rejected as corrupt (real operands)");
         zlaf_free_buffer(pcm);
     }
 }
