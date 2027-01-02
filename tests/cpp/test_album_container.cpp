@@ -1160,6 +1160,144 @@ void test_v7_pcm_roundtrip_and_events(const std::filesystem::path &tmp) {
     CHECK(saw_track_prog, "zlaf_v7_unpack_fast emitted per-track progress line");
 }
 
+/* Regression guards for the 2027-01-02 merge_fast OOB fix (handover
+ * docs/handoffs/2027-01-02-merge-fast-oob-fix-strata.md):
+ *  A. zlaf_album_merge_fast chunk-entry + artwork-span checks use the
+ *     subtraction form (the addition form wrapped in u64 for offsets near
+ *     2^64 and admitted out-of-bounds iterators);
+ *  B/C. zlaf_album_edit_inplace and zlaf_album_unpack_fast validate the
+ *     manifest artwork span before allocating and gcount-check the read. */
+void test_merge_fast_bounds_and_artwork_guards(const std::filesystem::path &tmp) {
+    const uint32_t sr = 44100;
+    auto pcm = make_sine_pcm(sr, 2, 16, 22050, 440.0, 0.5);
+    auto png = make_test_png(16, 16, 40, 140, 220);
+
+    auto wav = tmp / "mg_in.wav";
+    zlaf::write_riff_wav_pcm(wav, 2, 2, sr, pcm.data(), pcm.size());
+    zlaf_media_tags_t mt{};
+    mt.artwork_data = png.data();
+    mt.artwork_len = png.size();
+    zlaf_write_media_tags(wav.string().c_str(), &mt, 0, 1, 0);
+
+    auto alb = tmp / "mg_album.7zlaf";
+    zlaf_album_pack_options_t o{};
+    o.chunk_frames = 8192;
+    o.worker_threads = 1;
+    o.compression_level = 5;
+    o.use_lms = 1;
+    o.use_xz = 1;
+    o.force_comp_flags = -1;
+    o.force_submode = -1;
+    o.overwrite = 1;
+    char err[256]{};
+    const std::string s_in = wav.string();
+    const char *in1 = s_in.c_str();
+    CHECK(zlaf_album_pack_files(&in1, 1, alb.string().c_str(), nullptr, nullptr, &o, err, sizeof(err)) == ZLAF_OK,
+          std::string("bounds-regression: pack base album: ") + err);
+
+    auto base = read_all(alb);
+    CHECK(base.size() >= 64, "bounds-regression: base album has header");
+    const uint64_t tbl_off = load_u64_unaligned(base.data() + 16);
+    const uint64_t man_off = load_u64_unaligned(base.data() + 32);
+    const uint64_t man_len = load_u64_unaligned(base.data() + 40);
+    const uint32_t chunk_cnt = base.size() >= 52
+        ? static_cast<uint32_t>(base[48]) | (static_cast<uint32_t>(base[49]) << 8) |
+          (static_cast<uint32_t>(base[50]) << 16) | (static_cast<uint32_t>(base[51]) << 24)
+        : 0;
+    CHECK(chunk_cnt >= 1 && tbl_off > 64 && man_off > tbl_off && man_len > 0,
+          "bounds-regression: base album layout sane");
+    std::string man(base.begin() + static_cast<std::ptrdiff_t>(man_off),
+                    base.begin() + static_cast<std::ptrdiff_t>(man_off + man_len));
+    CHECK(man.find("\"byte_offset\"") != std::string::npos, "bounds-regression: manifest has artwork blob");
+
+    auto replace_json_uint = [](const std::string &m, const std::string &key, uint64_t val) {
+        const std::string k = "\"" + key + "\":";
+        const size_t p0 = m.find(k);
+        if (p0 == std::string::npos) return m;
+        size_t p = p0 + k.size();
+        while (p < m.size() && (m[p] == ' ' || m[p] == '\t' || m[p] == '\n' || m[p] == '\r')) ++p;
+        size_t q = p;
+        while (q < m.size() && q >= p && m[q] >= '0' && m[q] <= '9') ++q;
+        return m.substr(0, p) + std::to_string(val) + m.substr(q);
+    };
+    auto rebuild_with_manifest = [&](const std::string &new_man) {
+        std::vector<uint8_t> out(base.begin(), base.begin() + static_cast<std::ptrdiff_t>(man_off));
+        out.insert(out.end(), new_man.begin(), new_man.end());
+        const uint64_t ml = new_man.size();
+        for (int i = 0; i < 8; ++i) out[40 + static_cast<size_t>(i)] = static_cast<uint8_t>((ml >> (8 * i)) & 0xFF);
+        const uint32_t crc = zlaf_crc32_ieee(out.data(), 60);
+        for (int i = 0; i < 4; ++i) out[60 + static_cast<size_t>(i)] = static_cast<uint8_t>((crc >> (8 * i)) & 0xFF);
+        return out;
+    };
+    auto write_bin = [](const std::filesystem::path &p, const std::vector<uint8_t> &b) {
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char *>(b.data()), static_cast<std::streamsize>(b.size()));
+    };
+
+    // Control: the untouched album merges fine through the album branch.
+    auto mg_ctl = tmp / "mg_ctl.7zlaf";
+    const char *one = alb.string().c_str();
+    CHECK(zlaf_album_merge_fast(&one, 1, mg_ctl.string().c_str(), nullptr, 1, nullptr, err, sizeof(err)) == ZLAF_OK,
+          std::string("bounds-regression: control merge: ") + err);
+
+    // A1: crafted chunk entry with relative_offset near 2^64 — the old
+    // addition-form check wrapped (abs_off + cbytes under the table offset)
+    // and read out of bounds; the subtraction form must reject it.
+    auto cw = base;
+    const uint64_t wrap_rel = ~0ULL - 936ULL; /* 2^64 - 937 */
+    for (int i = 0; i < 8; ++i) cw[static_cast<size_t>(tbl_off + i)] = static_cast<uint8_t>((wrap_rel >> (8 * i)) & 0xFF);
+    auto cw_path = tmp / "mg_cw.7zlaf";
+    write_bin(cw_path, cw);
+    const char *cw_in = cw_path.string().c_str();
+    auto mg_cw = tmp / "mg_cw_out.7zlaf";
+    CHECK(zlaf_album_merge_fast(&cw_in, 1, mg_cw.string().c_str(), nullptr, 1, nullptr, err, sizeof(err)) == ZLAF_ERR_CORRUPT,
+          std::string("bounds-regression: merge rejects wrapped chunk relative_offset: ") + err);
+
+    // A2: crafted artwork span (byte_offset/byte_length near 2^64) — the old
+    // addition-form check wrapped under manifest_offset and read out of
+    // bounds; the subtraction form must skip the blob (merge stays OK).
+    // art_id is nulled in the crafted manifest so the skipped blob does not
+    // leave a dangling reference that the output's own manifest validation
+    // would (correctly) reject.
+    auto null_first_art_id = [](const std::string &m) {
+        const std::string k = "\"art_id\":";
+        size_t p = m.find(k);
+        if (p == std::string::npos) return m;
+        p += k.size();
+        while (p < m.size() && (m[p] == ' ' || m[p] == '\t' || m[p] == '\n' || m[p] == '\r')) ++p;
+        if (p < m.size() && m[p] == '"') {
+            const size_t q = m.find('"', p + 1);
+            if (q != std::string::npos) return m.substr(0, p) + "null" + m.substr(q + 1);
+        }
+        return m;
+    };
+    auto aw_man = null_first_art_id(replace_json_uint(replace_json_uint(man, "byte_offset", ~0ULL - 499ULL),
+                                                      "byte_length", ~0ULL - 99ULL));
+    auto aw_path = tmp / "mg_aw.7zlaf";
+    write_bin(aw_path, rebuild_with_manifest(aw_man));
+    const char *aw_in = aw_path.string().c_str();
+    auto mg_aw = tmp / "mg_aw_out.7zlaf";
+    CHECK(zlaf_album_merge_fast(&aw_in, 1, mg_aw.string().c_str(), nullptr, 1, nullptr, err, sizeof(err)) == ZLAF_OK,
+          std::string("bounds-regression: merge skips wrapped artwork span: ") + err);
+    zlaf_album_probe_t ap{};
+    CHECK(zlaf_album_probe_file(mg_aw.string().c_str(), &ap, err, sizeof(err)) == ZLAF_OK && ap.artwork_count == 0,
+          "bounds-regression: merged output has no artwork blob");
+    zlaf_album_free_probe(&ap);
+
+    // B/C: crafted huge byte_length (2^40) with an in-range offset — edit and
+    // unpack must fail with CORRUPT from the span check, not allocate 1 TiB.
+    auto ah_man = replace_json_uint(man, "byte_length", 1ULL << 40);
+    auto ah_path = tmp / "mg_ah.7zlaf";
+    write_bin(ah_path, rebuild_with_manifest(ah_man));
+    zlaf_album_edit_options_t eo{};
+    CHECK(zlaf_album_edit_inplace(ah_path.string().c_str(), &eo, err, sizeof(err)) == ZLAF_ERR_CORRUPT,
+          std::string("bounds-regression: edit rejects huge artwork byte_length: ") + err);
+    uint32_t unw = 0;
+    auto ah_dir = tmp / "mg_ah_unpacked";
+    CHECK(zlaf_album_unpack_fast(ah_path.string().c_str(), ah_dir.string().c_str(), nullptr, &unw, err, sizeof(err)) == ZLAF_ERR_CORRUPT,
+          std::string("bounds-regression: unpack rejects huge artwork byte_length: ") + err);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1182,6 +1320,7 @@ int main(int argc, char **argv) {
     test_replaygain_and_limiter();
     test_rfc9639_flac_synthetic(tmp);
     test_v7_pcm_roundtrip_and_events(tmp);
+    test_merge_fast_bounds_and_artwork_guards(tmp);
 
     std::filesystem::remove_all(tmp, ec);
     if (g_failures > 0) {

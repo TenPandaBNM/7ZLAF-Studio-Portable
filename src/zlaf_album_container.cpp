@@ -2339,7 +2339,9 @@ ZLAF_API int zlaf_album_merge_fast(
             std::map<std::string, std::string> art_remap;
             for (const auto &a : in_arts) {
                 const uint64_t abs_off = hdr.artwork_offset + a.byte_offset;
-                if (abs_off + a.byte_length <= hdr.manifest_offset) {
+                /* Subtraction form (skip-on-fail preserved): the addition form
+                 * wrapped in u64 for a crafted manifest byte_offset near 2^64. */
+                if (abs_off <= hdr.manifest_offset && a.byte_length <= hdr.manifest_offset - abs_off) {
                     art_remap[a.id] = art_dedup.add_or_reuse(
                         raw.data() + abs_off, static_cast<size_t>(a.byte_length), a.mime, a.role);
                 }
@@ -2349,7 +2351,10 @@ ZLAF_API int zlaf_album_merge_fast(
             for (uint32_t c = 0; c < hdr.chunk_count; ++c) {
                 ChunkTableEntry e = decode_chunk_entry(raw.data() + hdr.chunk_table_offset + static_cast<size_t>(c) * ZLAF_V6_CHUNK_ENTRY_SIZE);
                 const uint64_t abs_off = hdr.audio_offset + e.relative_offset;
-                if (abs_off + e.compressed_bytes > hdr.chunk_table_offset) {
+                /* Subtraction form (as at zlaf_album_get_chunks_file / verify_file /
+                 * zlaf_decode_to_pcm_buffer): the addition form wraps in u64 for a
+                 * crafted relative_offset near 2^64 and admitted OOB iterators. */
+                if (abs_off > hdr.chunk_table_offset || e.compressed_bytes > hdr.chunk_table_offset - abs_off) {
                     copy_cstr(err_out, err_cap, "Input V6 chunk out of bounds");
                     return ZLAF_ERR_CORRUPT;
                 }
@@ -2594,11 +2599,23 @@ ZLAF_API int zlaf_album_unpack_fast(
         ot.first_chunk_index = 0;
         ot.chunk_sample_offset = 0;
         if (t.art_id[0]) {
+            const uint64_t art_span = hdr.manifest_offset - hdr.artwork_offset;
             for (const auto &a : arts) {
                 if (std::strcmp(a.id, t.art_id) == 0) {
+                    /* Section-bounds check (subtraction form) BEFORE the allocation:
+                     * a crafted byte_length must fail as CORRUPT, not force a huge
+                     * allocation; short read is an error, not a zero-filled blob. */
+                    if (a.byte_offset > art_span || a.byte_length > art_span - a.byte_offset) {
+                        copy_cstr(err_out, err_cap, "Artwork blob out of bounds");
+                        return ZLAF_ERR_CORRUPT;
+                    }
                     std::vector<uint8_t> ab(static_cast<size_t>(a.byte_length));
                     f.seekg(static_cast<std::streamoff>(hdr.artwork_offset + a.byte_offset), std::ios::beg);
                     f.read(reinterpret_cast<char *>(ab.data()), static_cast<std::streamsize>(ab.size()));
+                    if (!f || static_cast<uint64_t>(f.gcount()) != a.byte_length) {
+                        copy_cstr(err_out, err_cap, "Failed reading artwork blob");
+                        return ZLAF_ERR_IO;
+                    }
                     std::string nid = ad.add_or_reuse(ab.data(), ab.size(), a.mime, a.role, a.id);
                     copy_cstr(ot.art_id, sizeof(ot.art_id), nid);
                     break;
@@ -2838,7 +2855,15 @@ ZLAF_API int zlaf_album_edit_inplace(
         std::vector<zlaf_album_track_info_t> dummy_t;
         std::vector<zlaf_album_artwork_info_t> ai;
         populate_tracks_and_art_from_json(root, dummy_t, ai);
+        const uint64_t art_span = hdr.manifest_offset - hdr.artwork_offset;
         for (const auto &a : ai) {
+            /* Section-bounds check (subtraction form, as zlaf_album_extract_artwork_file)
+             * BEFORE the resize: a crafted byte_length must fail as CORRUPT, not force a
+             * huge allocation. */
+            if (a.byte_offset > art_span || a.byte_length > art_span - a.byte_offset) {
+                copy_cstr(err_out, err_cap, "Artwork blob out of bounds");
+                return ZLAF_ERR_CORRUPT;
+            }
             ArtBlobRecord rec;
             rec.id = a.id;
             rec.mime = a.mime;
@@ -2850,6 +2875,10 @@ ZLAF_API int zlaf_album_edit_inplace(
             rec.bytes.resize(static_cast<size_t>(a.byte_length));
             f.seekg(static_cast<std::streamoff>(hdr.artwork_offset + a.byte_offset), std::ios::beg);
             f.read(reinterpret_cast<char *>(rec.bytes.data()), static_cast<std::streamsize>(rec.bytes.size()));
+            if (!f || static_cast<uint64_t>(f.gcount()) != a.byte_length) {
+                copy_cstr(err_out, err_cap, "Failed reading artwork blob");
+                return ZLAF_ERR_IO;
+            }
             arts.push_back(std::move(rec));
         }
         // ifstream closed here before rewrite!
