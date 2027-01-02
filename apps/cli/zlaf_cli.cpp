@@ -336,6 +336,43 @@ int reject_reserved_device_output(const char *cmd_name, const char *out_u8) {
     return 2;
 }
 
+/* DEF-08 (option b, Benjamin 2027-01-01): legacy v5 files — and v8 single-track
+ * files, which share the v5 layout — carry no on-disk integrity check: the
+ * 40-byte header has no checksum field and no pcm_sha256 is stored, so a
+ * corrupted payload decodes with silently different PCM and verify passes.
+ * Album/v7 manifests DO store and check pcm_sha256, so they must not match.
+ * Returns the container version (5 or 8) when the file is a single-track
+ * no-checksum format, 0 otherwise. */
+int single_track_no_checksum_version(const char *path_u8) {
+    if (!path_u8) return 0;
+    std::ifstream f(zlaf::path_from_utf8(path_u8), std::ios::binary);
+    if (!f) return 0;
+    uint8_t hdr[16]{};
+    f.read(reinterpret_cast<char *>(hdr), 16);
+    if (static_cast<size_t>(f.gcount()) < 16) return 0;
+    if (std::memcmp(hdr, "7ZLAF", 5) != 0) return 0;
+    const uint8_t ver = hdr[5];
+    if (ver == 5) return 5;
+    if (ver != 8) return 0;
+    /* v8 discriminator used across the codebase: album layout iff the
+     * audio_offset u64 LE at offset 8 equals 64. */
+    uint64_t audio_off = 0;
+    for (int k = 0; k < 8; ++k) audio_off |= static_cast<uint64_t>(hdr[8 + k]) << (8 * k);
+    if (audio_off == 64u) return 0;
+    return 8;
+}
+
+/* DEF-08: the one-line stderr warning — once per decoded file, return codes
+ * unchanged (a warning, not a new failure mode). */
+void warn_single_track_no_checksum(const char *verb, int ver) {
+    if (ver == 0) return;
+    print_warning(std::string(verb) +
+                  ": '.7ZLAF v" + std::to_string(ver) +
+                  "' single-track container stores no integrity checksum "
+                  "(no pcm_sha256 on disk) — the decoded output could not be "
+                  "verified against the original.");
+}
+
 /* DEF-07: quick structural integrity — every chunk payload must carry a
  * recognisable codec magic. Full verify decodes each chunk (catching flipped
  * BZMR magics with rc=3), but `info` and `verify --quick` used to return
@@ -672,6 +709,10 @@ int verify_v6_container(const std::string &path_utf8, bool quick, bool tamper, b
 
 int verify_one(const std::string &path_utf8, const char *backend, const char *profile, bool tamper, bool json) {
     const auto path = zlaf::path_from_utf8(path_utf8.c_str());
+    /* DEF-08: single-track v5/v8 inputs carry no stored checksum — the
+     * round-trip below re-encodes and compares against the decoded PCM only,
+     * so warn that payload integrity cannot be checked for this format. */
+    const int nochecksum_ver = single_track_no_checksum_version(path_utf8.c_str());
     std::vector<uint8_t> pcm;
     uint16_t channels = 0, sample_width = 0;
     uint32_t sample_rate = 0;
@@ -793,6 +834,10 @@ int verify_one(const std::string &path_utf8, const char *backend, const char *pr
         if (tamper_trials > 0) {
             std::printf("  tamper control: %d/%d single-bit corruptions of the encoded stream were detected\n", tamper_detected, tamper_trials);
         }
+    }
+    /* DEF-08: warn once per verified single-track no-checksum file. */
+    if (bit_exact && nochecksum_ver != 0) {
+        warn_single_track_no_checksum("verify", nochecksum_ver);
     }
     return bit_exact ? 0 : 3;
 }
@@ -2863,6 +2908,9 @@ int dispatch_normalized(int argc, char **argv) {
             print_error_prefix(); std::fprintf(stderr, "Decode failed: %s (%d)\n", zlaf_status_message(rc), rc);
             return 2;
         }
+        /* DEF-08: single-track v5/v8 decode — nothing on disk to verify
+         * against, so say so once. (Album/v7 took the export branch above.) */
+        warn_single_track_no_checksum("decode", single_track_no_checksum_version(argv[2]));
         if (!g_quiet) std::printf("%sDecoded '%s' -> '%s'\n", success_mark().c_str(), argv[2], argv[3]);
         return 0;
     }
@@ -4187,6 +4235,9 @@ int dispatch_normalized(int argc, char **argv) {
             print_error_prefix(); std::fprintf(stderr, "convert failed: %s\n", err[0] ? err : zlaf_status_message(rc));
             return 2;
         }
+        /* DEF-08: convert shares the single-file decode path for .7zlaf
+         * inputs — same no-checksum warning, once per converted file. */
+        warn_single_track_no_checksum("convert", single_track_no_checksum_version(in_p));
         if (!g_quiet) std::printf(
             "%sConverted '%s' -> '%s' [%s, %d workers, %.2f%% savings, SHA-256=%s]\n", success_mark().c_str(),
             in_p, out_p, st.backend_label, st.budget.effective_workers, st.savings_pct, st.pcm_sha256
