@@ -88,6 +88,31 @@ inline int64_t zigzag_decode(uint64_t z) noexcept {
     return static_cast<int64_t>((z >> 1) ^ (~(z & 1ULL) + 1ULL));
 }
 
+/* Signed-overflow pre-checks for int64 arithmetic over DECODED values.
+ * Valid-stream values are PCM samples (|v| <= 2^31) with derived quantities
+ * bounded by ~2^46 (12 Q12 taps x 2^31 samples), so these branches are only
+ * reachable from crafted/corrupt input and callers treat them as
+ * ZLAF_ERR_CORRUPT. They never fire for valid streams, so valid decode is
+ * bit-exact. (UBSan finding: CI run on 3a2909e, zlaf_v6_chunk.cpp:455.) */
+inline bool mul64_overflows(int64_t a, int64_t b) noexcept {
+    const uint64_t ua = (a < 0) ? (uint64_t{0} - static_cast<uint64_t>(a)) : static_cast<uint64_t>(a);
+    const uint64_t ub = (b < 0) ? (uint64_t{0} - static_cast<uint64_t>(b)) : static_cast<uint64_t>(b);
+    if (ua == 0 || ub == 0) return false;
+    /* |a*b| > 2^63 for negative products, > 2^63 - 1 otherwise. */
+    const uint64_t limit = ((a < 0) != (b < 0)) ? (uint64_t{1} << 63) : ((uint64_t{1} << 63) - 1);
+    return ua > limit / ub;
+}
+inline bool add64_overflows(int64_t a, int64_t b) noexcept {
+    if (b > 0) return a > (std::numeric_limits<int64_t>::max() - b); /* max - b safe: b > 0 */
+    if (b < 0) return a < (std::numeric_limits<int64_t>::min() - b); /* min - b safe: b < 0 */
+    return false;
+}
+inline bool sub64_overflows(int64_t a, int64_t b) noexcept {
+    if (b > 0) return a < (std::numeric_limits<int64_t>::min() + b); /* min + b safe: b > 0 */
+    if (b < 0) return a > (std::numeric_limits<int64_t>::max() + b); /* max + b safe: b < 0 */
+    return false;
+}
+
 inline bool fits_signed_bytes(int64_t v, uint8_t bytes) noexcept {
     if (bytes >= 8) return true;
     const int64_t half = int64_t{1} << (bytes * 8 - 1);
@@ -165,11 +190,21 @@ std::vector<int16_t> compute_lpc_q12(const int64_t *s, size_t n, uint8_t order) 
     return qlpc;
 }
 
-inline int64_t lms_predict(const int64_t w4[4], const int64_t w8[8], const int64_t hist[8]) noexcept {
+inline bool lms_predict(const int64_t w4[4], const int64_t w8[8], const int64_t hist[8], int64_t &out) noexcept {
     int64_t acc = 0;
-    for (int m = 0; m < 4; ++m) acc += w4[m] * hist[m];
-    for (int m = 0; m < 8; ++m) acc += w8[m] * hist[m];
-    return (acc + 512) >> 10;
+    for (int m = 0; m < 4; ++m) {
+        if (mul64_overflows(w4[m], hist[m])) return false;
+        if (add64_overflows(acc, w4[m] * hist[m])) return false;
+        acc += w4[m] * hist[m];
+    }
+    for (int m = 0; m < 8; ++m) {
+        if (mul64_overflows(w8[m], hist[m])) return false;
+        if (add64_overflows(acc, w8[m] * hist[m])) return false;
+        acc += w8[m] * hist[m];
+    }
+    if (add64_overflows(acc, 512)) return false;
+    out = (acc + 512) >> 10;
+    return true;
 }
 
 inline void lms_update(int64_t w4[4], int64_t w8[8], int64_t hist[8], int64_t res, int64_t err_lpc) noexcept {
@@ -285,7 +320,10 @@ void encode_lpc_lms_channel(
         }
         int64_t res = 0;
         if (use_lms) {
-            const int64_t pred_lms = lms_predict(w4, w8, hist);
+            int64_t pred_lms = 0;
+            /* Encode-side inputs are PCM-derived (|v| <= 2^31, w clamped to
+             * +-4096): the overflow check inside cannot fire. */
+            (void)lms_predict(w4, w8, hist, pred_lms);
             const int64_t pred = pred_lpc + pred_lms;
             res = s[i] - pred;
             const int64_t err_lpc = s[i] - pred_lpc;
@@ -442,7 +480,7 @@ void apply_decorr_encode(
     }
 }
 
-void apply_decorr_decode(
+int apply_decorr_decode(
     std::vector<int64_t> &c0,
     std::vector<int64_t> &c1,
     uint8_t decorr_mode
@@ -452,24 +490,29 @@ void apply_decorr_decode(
         for (size_t i = 0; i < n; ++i) {
             const int64_t L = c0[i];
             const int64_t S = c1[i];
+            if (sub64_overflows(L, S)) return ZLAF_ERR_CORRUPT;
             c1[i] = L - S;
         }
     } else if (decorr_mode == ZLAF_V6_DECORR_RIGHT_SIDE) {
         for (size_t i = 0; i < n; ++i) {
             const int64_t S = c0[i];
             const int64_t R = c1[i];
+            if (add64_overflows(R, S)) return ZLAF_ERR_CORRUPT;
             c0[i] = R + S;
         }
     } else if (decorr_mode == ZLAF_V6_DECORR_MID_SIDE) {
         for (size_t i = 0; i < n; ++i) {
             const int64_t M = c0[i];
             const int64_t S = c1[i];
+            if (sub64_overflows(M, S >> 1)) return ZLAF_ERR_CORRUPT;
             const int64_t R = M - (S >> 1);
+            if (add64_overflows(R, S)) return ZLAF_ERR_CORRUPT;
             const int64_t L = R + S;
             c0[i] = L;
             c1[i] = R;
         }
     }
+    return ZLAF_OK;
 }
 
 uint8_t pick_best_decorr(const std::vector<int64_t> &L, const std::vector<int64_t> &R) {
@@ -629,17 +672,28 @@ int decode_channel(
             if (lpc_order > 0) {
                 int64_t sum = 0;
                 for (uint8_t j = 0; j < lpc_order; ++j) {
-                    sum += static_cast<int64_t>(qlpc[j]) * s_out[i - 1 - j];
+                    /* Overflow here means crafted warm-start / history values
+                     * (valid streams stay <= ~2^46): reject as corrupt. */
+                    if (mul64_overflows(static_cast<int64_t>(qlpc[j]), s_out[i - 1 - j])) return ZLAF_ERR_CORRUPT;
+                    const int64_t prod = static_cast<int64_t>(qlpc[j]) * s_out[i - 1 - j];
+                    if (add64_overflows(sum, prod)) return ZLAF_ERR_CORRUPT;
+                    sum += prod;
                 }
+                if (add64_overflows(sum, 2048)) return ZLAF_ERR_CORRUPT;
                 pred_lpc = (sum + 2048) >> 12;
             }
             if (use_lms) {
-                const int64_t pred_lms = lms_predict(w4, w8, hist);
+                int64_t pred_lms = 0;
+                if (!lms_predict(w4, w8, hist, pred_lms)) return ZLAF_ERR_CORRUPT;
+                if (add64_overflows(pred_lpc, pred_lms)) return ZLAF_ERR_CORRUPT;
                 const int64_t pred = pred_lpc + pred_lms;
+                if (add64_overflows(pred, res)) return ZLAF_ERR_CORRUPT;
                 s_out[i] = pred + res;
+                if (sub64_overflows(s_out[i], pred_lpc)) return ZLAF_ERR_CORRUPT;
                 const int64_t err_lpc = s_out[i] - pred_lpc;
                 lms_update(w4, w8, hist, res, err_lpc);
             } else {
+                if (add64_overflows(pred_lpc, res)) return ZLAF_ERR_CORRUPT;
                 s_out[i] = pred_lpc + res;
             }
         }
@@ -795,7 +849,8 @@ int decode_chunk(
     if (pos != inner_len) return ZLAF_ERR_CORRUPT;
 
     if (channels == 2 && decorr != 0) {
-        apply_decorr_decode(ch_buf[0], ch_buf[1], decorr);
+        const int decorr_rc = apply_decorr_decode(ch_buf[0], ch_buf[1], decorr);
+        if (decorr_rc != ZLAF_OK) return decorr_rc;
     }
 
     const int sw = bit_depth / 8;

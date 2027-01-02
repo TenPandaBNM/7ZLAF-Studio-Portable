@@ -70,7 +70,9 @@ inline void write_one_pcm_sample(uint8_t *dst, int64_t val, int sw) noexcept {
         dst[1] = static_cast<uint8_t>((u >> 8) & 0xFFu);
         dst[2] = static_cast<uint8_t>((u >> 16) & 0xFFu);
     } else if (sw == 1) {
-        dst[0] = static_cast<uint8_t>(val + 128);
+        /* Unsigned-domain add: identical low byte for every int64 value,
+         * without the UB of (val + 128) for crafted near-extreme inputs. */
+        dst[0] = static_cast<uint8_t>(static_cast<uint64_t>(val) + 128u);
     } else if (sw == 4) {
         uint32_t u = static_cast<uint32_t>(static_cast<int32_t>(val));
         dst[0] = static_cast<uint8_t>(u & 0xFFu);

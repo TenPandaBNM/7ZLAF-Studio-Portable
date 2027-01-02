@@ -1304,6 +1304,222 @@ void test_merge_fast_bounds_and_artwork_guards(const std::filesystem::path &tmp)
           std::string("bounds-regression: unpack rejects huge artwork byte_length: ") + err);
 }
 
+/* v6 decorr/LPC overflow regression (UBSan, CI on 3a2909e:
+ * zlaf_v6_chunk.cpp:455 signed overflow in apply_decorr_decode). Crafted
+ * ZCK\x06 chunks with near-INT64_MIN/MAX residuals must be rejected cleanly
+ * with ZLAF_ERR_CORRUPT — no UB, no crash. Valid streams are bit-exact
+ * regardless (the checks cannot fire below ~2^46); test_v6_chunk_codec_matrix
+ * above is the round-trip guard for that. */
+void test_v6_decorr_overflow() {
+    auto push_u32 = [](std::vector<uint8_t> &b, uint32_t v) {
+        for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>((v >> (8 * i)) & 0xFFu));
+    };
+    auto push_i64 = [](std::vector<uint8_t> &b, int64_t v) {
+        const uint64_t u = static_cast<uint64_t>(v);
+        for (int i = 0; i < 8; ++i) b.push_back(static_cast<uint8_t>((u >> (8 * i)) & 0xFFu));
+    };
+    auto write_uleb = [](std::vector<uint8_t> &b, uint64_t v) {
+        do {
+            uint8_t byte = static_cast<uint8_t>(v & 0x7Fu);
+            v >>= 7u;
+            if (v != 0) byte |= 0x80u;
+            b.push_back(byte);
+        } while (v != 0);
+    };
+    auto const_channel = [&](std::vector<uint8_t> &payload, int64_t v, uint32_t /*frames*/) {
+        /* CONSTANT sub-mode carries ONE i64 that fills every frame. */
+        payload.push_back(ZLAF_V6_SUBMODE_CONSTANT);
+        push_i64(payload, v);
+    };
+    auto craft_chunk = [&](uint8_t decorr, const std::vector<uint8_t> &payload) {
+        std::vector<uint8_t> c;
+        c.push_back('Z'); c.push_back('C'); c.push_back('K'); c.push_back(0x06);
+        push_u32(c, 2);           /* frame_count */
+        c.push_back(2);           /* channels */
+        c.push_back(16);          /* bit_depth */
+        c.push_back(decorr);
+        c.push_back(0);           /* comp = RAW */
+        push_u32(c, static_cast<uint32_t>(payload.size()));
+        c.insert(c.end(), payload.begin(), payload.end());
+        return c;
+    };
+    auto run_decode = [](const std::vector<uint8_t> &c) {
+        uint8_t *pcm = nullptr;
+        size_t pcm_len = 0;
+        const int rc = zlaf_v6_chunk_decode(c.data(), c.size(), nullptr, nullptr, nullptr, &pcm, &pcm_len);
+        if (pcm) zlaf_free_buffer(pcm);
+        return rc;
+    };
+
+    /* Decorr modes: one overflow-capable residual pair per mode. */
+    {   /* LEFT_SIDE: L - S with L = 1, S = INT64_MIN. */
+        std::vector<uint8_t> p;
+        const_channel(p, 1, 2);
+        const_channel(p, INT64_MIN, 2);
+        CHECK(run_decode(craft_chunk(ZLAF_V6_DECORR_LEFT_SIDE, p)) == ZLAF_ERR_CORRUPT,
+              "decorr overflow: LEFT_SIDE L - S rejects (corrupt)");
+    }
+    {   /* RIGHT_SIDE: R + S with S = INT64_MAX, R = 1. */
+        std::vector<uint8_t> p;
+        const_channel(p, INT64_MAX, 2);
+        const_channel(p, 1, 2);
+        CHECK(run_decode(craft_chunk(ZLAF_V6_DECORR_RIGHT_SIDE, p)) == ZLAF_ERR_CORRUPT,
+              "decorr overflow: RIGHT_SIDE R + S rejects (corrupt)");
+    }
+    {   /* MID_SIDE subtraction: M - (S >> 1) with M = INT64_MAX, S = INT64_MIN. */
+        std::vector<uint8_t> p;
+        const_channel(p, INT64_MAX, 2);
+        const_channel(p, INT64_MIN, 2);
+        CHECK(run_decode(craft_chunk(ZLAF_V6_DECORR_MID_SIDE, p)) == ZLAF_ERR_CORRUPT,
+              "decorr overflow: MID_SIDE M - (S>>1) rejects (corrupt)");
+    }
+    {   /* MID_SIDE addition: R + S with M = INT64_MAX, S = 1 (R = INT64_MAX). */
+        std::vector<uint8_t> p;
+        const_channel(p, INT64_MAX, 2);
+        const_channel(p, 1, 2);
+        CHECK(run_decode(craft_chunk(ZLAF_V6_DECORR_MID_SIDE, p)) == ZLAF_ERR_CORRUPT,
+              "decorr overflow: MID_SIDE R + S rejects (corrupt)");
+    }
+    {   /* In-range MID_SIDE control (encode L = 1000, R = -500): S = 1500,
+         * M = 250; must decode OK (guard against over-rejection). */
+        std::vector<uint8_t> p;
+        const_channel(p, 250, 2);
+        const_channel(p, 1500, 2);
+        const auto ctl = craft_chunk(ZLAF_V6_DECORR_MID_SIDE, p);
+        CHECK(run_decode(ctl) == ZLAF_OK,
+              "decorr overflow: in-range MID_SIDE control decodes OK");
+    }
+
+    /* LPC path: qlpc x warm-start product overflow (use_lms = 0).
+     * order = 1, qlpc = 32767, warm[0] = INT64_MAX -> product > INT64_MAX. */
+    {
+        std::vector<uint8_t> ch0, ch1;
+        ch0.push_back(ZLAF_V6_SUBMODE_LPC_LMS);
+        ch0.push_back(1);                 /* lpc_order */
+        ch0.push_back(0);                 /* use_lms */
+        ch0.push_back(16); ch0.push_back(0); /* part_size = 16 */
+        ch0.push_back(0xFF); ch0.push_back(0x7F); /* qlpc[0] = 32767 (i16 LE) */
+        push_i64(ch0, INT64_MAX);         /* warm-start sample */
+        ch0.push_back(0);                 /* rice_k[0] = 0 (P = 1) */
+        push_u32(ch0, 1); ch0.push_back(0x00); /* q_len = 1, nibble 0 */
+        push_u32(ch0, 0);                 /* esc_len */
+        push_u32(ch0, 0);                 /* rem_len */
+        const_channel(ch1, 0, 3);
+        std::vector<uint8_t> c;
+        c.push_back('Z'); c.push_back('C'); c.push_back('K'); c.push_back(0x06);
+        push_u32(c, 3);           /* frame_count */
+        c.push_back(2);           /* channels */
+        c.push_back(16);          /* bit_depth */
+        c.push_back(0);           /* decorr = none */
+        c.push_back(0);           /* RAW */
+        const uint32_t inner_sz = static_cast<uint32_t>(ch0.size() + ch1.size());
+        push_u32(c, inner_sz);
+        c.insert(c.end(), ch0.begin(), ch0.end());
+        c.insert(c.end(), ch1.begin(), ch1.end());
+        CHECK(run_decode(c) == ZLAF_ERR_CORRUPT,
+              "decorr overflow: LPC qlpc x warm-start product rejects (corrupt)");
+        /* Positive control: identical layout, qlpc = 0 and warm = 0 must
+         * decode OK — proves the rejection above is the overflow check,
+         * not a parse error. */
+        std::vector<uint8_t> ch0b;
+        ch0b.push_back(ZLAF_V6_SUBMODE_LPC_LMS);
+        ch0b.push_back(1); ch0b.push_back(0);
+        ch0b.push_back(16); ch0b.push_back(0);
+        ch0b.push_back(0x00); ch0b.push_back(0x00); /* qlpc[0] = 0 */
+        push_i64(ch0b, 0);                          /* warm[0] = 0 */
+        ch0b.push_back(0);                          /* rice_k[0] = 0 */
+        push_u32(ch0b, 1); ch0b.push_back(0x00);
+        push_u32(ch0b, 0);
+        push_u32(ch0b, 0);
+        std::vector<uint8_t> cb;
+        cb.push_back('Z'); cb.push_back('C'); cb.push_back('K'); cb.push_back(0x06);
+        push_u32(cb, 3); cb.push_back(2); cb.push_back(16); cb.push_back(0); cb.push_back(0);
+        push_u32(cb, static_cast<uint32_t>(ch0b.size() + ch1.size()));
+        cb.insert(cb.end(), ch0b.begin(), ch0b.end());
+        cb.insert(cb.end(), ch1.begin(), ch1.end());
+        CHECK(run_decode(cb) == ZLAF_OK,
+              "decorr overflow: LPC zeroed control decodes OK");
+    }
+
+    /* LMS path: hist[0] = extreme residual x w4[0] = 4 at sample 2 ->
+     * lms_predict product overflow. order = 0, use_lms = 1, frames = 3,
+     * residuals for idx0/idx1 = INT64_MAX via q-escape (q = 2^64 - 2). */
+    {
+        std::vector<uint8_t> ch0, ch1;
+        ch0.push_back(ZLAF_V6_SUBMODE_LPC_LMS);
+        ch0.push_back(0);                 /* lpc_order = 0 */
+        ch0.push_back(1);                 /* use_lms */
+        ch0.push_back(16); ch0.push_back(0); /* part_size = 16 */
+        ch0.push_back(0);                 /* rice_k[0] = 0 (P = 1) */
+        push_u32(ch0, 2);                 /* q_len = 2 nibbles */
+        ch0.push_back(0xFF);              /* idx0 = 15 (escape), idx1 = 15 (escape) */
+        ch0.push_back(0x00);              /* idx2 = 0 */
+        std::vector<uint8_t> esc;
+        const uint64_t extra = 0xFFFFFFFFFFFFFFEFULL; /* q - 15 for res = INT64_MAX */
+        write_uleb(esc, extra);
+        write_uleb(esc, extra);
+        push_u32(ch0, static_cast<uint32_t>(esc.size()));
+        ch0.insert(ch0.end(), esc.begin(), esc.end());
+        push_u32(ch0, 0);                 /* rem_len */
+        const_channel(ch1, 0, 3);
+        std::vector<uint8_t> c;
+        c.push_back('Z'); c.push_back('C'); c.push_back('K'); c.push_back(0x06);
+        push_u32(c, 3);           /* frame_count */
+        c.push_back(2);           /* channels */
+        c.push_back(16);          /* bit_depth */
+        c.push_back(0);           /* decorr = none */
+        c.push_back(0);           /* RAW */
+        const uint32_t inner_sz = static_cast<uint32_t>(ch0.size() + ch1.size());
+        push_u32(c, inner_sz);
+        c.insert(c.end(), ch0.begin(), ch0.end());
+        c.insert(c.end(), ch1.begin(), ch1.end());
+        CHECK(run_decode(c) == ZLAF_ERR_CORRUPT,
+              "decorr overflow: LMS w x hist product rejects (corrupt)");
+        /* Positive control: identical layout, zero residuals and no escapes
+         * must decode OK. */
+        std::vector<uint8_t> ch0b;
+        ch0b.push_back(ZLAF_V6_SUBMODE_LPC_LMS);
+        ch0b.push_back(0);                 /* lpc_order = 0 */
+        ch0b.push_back(1);                 /* use_lms */
+        ch0b.push_back(16); ch0b.push_back(0);
+        ch0b.push_back(0);                 /* rice_k[0] = 0 */
+        push_u32(ch0b, 2);
+        ch0b.push_back(0x00); ch0b.push_back(0x00); /* idx0 = 0, idx1 = 0, idx2 = 0 */
+        push_u32(ch0b, 0);                 /* esc_len = 0 */
+        push_u32(ch0b, 0);                 /* rem_len = 0 */
+        std::vector<uint8_t> cb;
+        cb.push_back('Z'); cb.push_back('C'); cb.push_back('K'); cb.push_back(0x06);
+        push_u32(cb, 3); cb.push_back(2); cb.push_back(16); cb.push_back(0); cb.push_back(0);
+        push_u32(cb, static_cast<uint32_t>(ch0b.size() + ch1.size()));
+        cb.insert(cb.end(), ch0b.begin(), ch0b.end());
+        cb.insert(cb.end(), ch1.begin(), ch1.end());
+        CHECK(run_decode(cb) == ZLAF_OK,
+              "decorr overflow: LMS zeroed control decodes OK");
+    }
+
+    /* The fuzzer's crash input verbatim (CI run 53304217552, base64
+     * WkNLBoMAAAACCAEAEgAAAAAAAAAyCQAAgAAABAAAAAATAA==, 34 bytes):
+     * 131 frames, 2ch, 8-bit, decorr LEFT_SIDE, two CONSTANT channels.
+     * Must complete cleanly (decode succeeds; no UB). */
+    {
+        const uint8_t crash[] = {
+            0x5A, 0x43, 0x4B, 0x06, 0x83, 0x00, 0x00, 0x00, 0x02, 0x08,
+            0x01, 0x00, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x32, 0x09, 0x00, 0x00, 0x80, 0x00, 0x00, 0x04,
+            0x00, 0x00, 0x00, 0x00
+        };
+        uint8_t *pcm = nullptr;
+        size_t pcm_len = 0;
+        uint32_t frames = 0;
+        uint8_t ch = 0, bd = 0;
+        const int rc = zlaf_v6_chunk_decode(crash, sizeof(crash), &frames, &ch, &bd, &pcm, &pcm_len);
+        CHECK(rc == ZLAF_OK, "fuzz crash input: completes cleanly");
+        CHECK(frames == 131 && ch == 2 && bd == 8 && pcm_len == 131 * 2,
+              "fuzz crash input: dims 131x2x1");
+        zlaf_free_buffer(pcm);
+    }
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1319,6 +1535,7 @@ int main(int argc, char **argv) {
     test_crc32();
     test_json_schema();
     test_v6_chunk_codec_matrix();
+    test_v6_decorr_overflow();
     test_pack_determinism_dedup_verify_edit(tmp);
     test_v5_zero_reencode_merge_unpack(tmp);
     test_heterogeneous_compilation(tmp);
