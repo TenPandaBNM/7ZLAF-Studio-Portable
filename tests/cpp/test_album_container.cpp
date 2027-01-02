@@ -1236,7 +1236,11 @@ void test_merge_fast_bounds_and_artwork_guards(const std::filesystem::path &tmp)
 
     // Control: the untouched album merges fine through the album branch.
     auto mg_ctl = tmp / "mg_ctl.7zlaf";
-    const char *one = alb.string().c_str();
+    /* The .string() temporaries must outlive the calls: a bare
+     * path.string().c_str() stored in a const char * dangles at the end of
+     * the statement (UB; passed on MSVC only by stack-reuse luck). */
+    const std::string alb_s = alb.string();
+    const char *one = alb_s.c_str();
     CHECK(zlaf_album_merge_fast(&one, 1, mg_ctl.string().c_str(), nullptr, 1, nullptr, err, sizeof(err)) == ZLAF_OK,
           std::string("bounds-regression: control merge: ") + err);
 
@@ -1248,7 +1252,8 @@ void test_merge_fast_bounds_and_artwork_guards(const std::filesystem::path &tmp)
     for (int i = 0; i < 8; ++i) cw[static_cast<size_t>(tbl_off + i)] = static_cast<uint8_t>((wrap_rel >> (8 * i)) & 0xFF);
     auto cw_path = tmp / "mg_cw.7zlaf";
     write_bin(cw_path, cw);
-    const char *cw_in = cw_path.string().c_str();
+    const std::string cw_path_s = cw_path.string();
+    const char *cw_in = cw_path_s.c_str();
     auto mg_cw = tmp / "mg_cw_out.7zlaf";
     CHECK(zlaf_album_merge_fast(&cw_in, 1, mg_cw.string().c_str(), nullptr, 1, nullptr, err, sizeof(err)) == ZLAF_ERR_CORRUPT,
           std::string("bounds-regression: merge rejects wrapped chunk relative_offset: ") + err);
@@ -1275,7 +1280,8 @@ void test_merge_fast_bounds_and_artwork_guards(const std::filesystem::path &tmp)
                                                       "byte_length", ~0ULL - 99ULL));
     auto aw_path = tmp / "mg_aw.7zlaf";
     write_bin(aw_path, rebuild_with_manifest(aw_man));
-    const char *aw_in = aw_path.string().c_str();
+    const std::string aw_path_s = aw_path.string();
+    const char *aw_in = aw_path_s.c_str();
     auto mg_aw = tmp / "mg_aw_out.7zlaf";
     CHECK(zlaf_album_merge_fast(&aw_in, 1, mg_aw.string().c_str(), nullptr, 1, nullptr, err, sizeof(err)) == ZLAF_OK,
           std::string("bounds-regression: merge skips wrapped artwork span: ") + err);
