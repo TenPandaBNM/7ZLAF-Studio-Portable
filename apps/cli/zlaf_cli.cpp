@@ -347,9 +347,9 @@ int single_track_no_checksum_version(const char *path_u8) {
     if (!path_u8) return 0;
     std::ifstream f(zlaf::path_from_utf8(path_u8), std::ios::binary);
     if (!f) return 0;
-    uint8_t hdr[16]{};
-    f.read(reinterpret_cast<char *>(hdr), 16);
-    if (static_cast<size_t>(f.gcount()) < 16) return 0;
+    uint8_t hdr[40]{};
+    f.read(reinterpret_cast<char *>(hdr), 40);
+    if (static_cast<size_t>(f.gcount()) < 40) return 0;
     if (std::memcmp(hdr, "7ZLAF", 5) != 0) return 0;
     const uint8_t ver = hdr[5];
     if (ver == 5) return 5;
@@ -359,6 +359,10 @@ int single_track_no_checksum_version(const char *path_u8) {
     uint64_t audio_off = 0;
     for (int k = 0; k < 8; ++k) audio_off |= static_cast<uint64_t>(hdr[8 + k]) << (8 * k);
     if (audio_off == 64u) return 0;
+    /* DEF-08 option (c): header byte 31 (reserved) == 1 means the file
+     * carries the SHA-256 integrity trailer — a real check exists, so no
+     * warning. Pre-change v8 singles and all v5 files keep the warning. */
+    if (hdr[31] == 1) return 0;
     return 8;
 }
 
@@ -732,6 +736,15 @@ int verify_one(const std::string &path_utf8, const char *backend, const char *pr
         char err[256]{};
         int rc = zlaf_decode_any_audio_file(path_utf8.c_str(), 0, nullptr, &src, err, sizeof(err));
         if (rc != ZLAF_OK) {
+            /* DEF-08 option (c): VERIFY_FAILED here can only come from the
+             * v8 single-track stored-sha trailer comparison — report it as
+             * an integrity failure (rc=3), like the album path does. */
+            if (rc == ZLAF_ERR_VERIFY_FAILED) {
+                print_error_prefix();
+                std::fprintf(stderr, "verify: '%s' failed the stored SHA-256 integrity check (v8 single-track trailer): %s\n",
+                             path_utf8.c_str(), err[0] ? err : zlaf_status_message(rc));
+                return 3;
+            }
             print_error_prefix(); std::fprintf(stderr, "verify: cannot decode '%s': %s\n", path_utf8.c_str(), err[0] ? err : zlaf_status_message(rc));
             return 2;
         }
@@ -2906,7 +2919,9 @@ int dispatch_normalized(int argc, char **argv) {
         int rc = zlaf_decode_file_to_wav(argv[2], argv[3], threads, nullptr);
         if (rc != ZLAF_OK) {
             print_error_prefix(); std::fprintf(stderr, "Decode failed: %s (%d)\n", zlaf_status_message(rc), rc);
-            return 2;
+            /* DEF-08 option (c): a stored-trailer SHA-256 mismatch is an
+             * integrity failure — rc=3, consistent with album decode. */
+            return rc == ZLAF_ERR_VERIFY_FAILED ? 3 : 2;
         }
         /* DEF-08: single-track v5/v8 decode — nothing on disk to verify
          * against, so say so once. (Album/v7 took the export branch above.) */

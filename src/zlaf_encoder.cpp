@@ -2197,7 +2197,12 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
     container.push_back(chosen_emode);
     container.push_back(static_cast<uint8_t>(cross_rad));
     container.push_back(chosen_fbyte);
-    container.push_back(0); /* reserved */
+    /* DEF-08 option (c): header byte 31 was reserved (always 0 before); v8
+     * singles now flag it 1 = "SHA-256 integrity trailer present at EOF".
+     * decode_v5 (C++) and decodeV5 (Android/Kotlin) are blob-driven and never
+     * read byte 31 or the bytes past the sixth blob, so pre-change readers
+     * ignore the flag and the trailer entirely. */
+    container.push_back(1);
     wr_u32_le(container, static_cast<uint32_t>(tag_json_bytes));
     wr_u32_le(container, static_cast<uint32_t>(stored_art_bytes));
     if (!tag_json.empty()) {
@@ -2217,6 +2222,29 @@ ZLAF_API int zlaf_encode_pcm_to_v5_buffer(
             b->clear();
             b->shrink_to_fit();
         }
+    }
+
+    /* DEF-08 option (c): append the v8 single-track integrity trailer —
+     * magic "7ZLAFSHA" + raw 32-byte SHA-256 of the source PCM — after the
+     * payload, matching the reserved-byte flag written in the header above.
+     * Appended BEFORE the encode-time verify below so that verify decodes the
+     * final file exactly as written (trailer stripped, hash compared). */
+    {
+        static constexpr uint8_t kTrailerMagic[8] = {'7', 'Z', 'L', 'A', 'F', 'S', 'H', 'A'};
+        auto hex_digit = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return 0;
+        };
+        uint8_t sha_raw[32]{};
+        for (int k = 0; k < 32; ++k) {
+            sha_raw[static_cast<size_t>(k)] = static_cast<uint8_t>(
+                (hex_digit(orig_sha256[static_cast<size_t>(2 * k)]) << 4) |
+                hex_digit(orig_sha256[static_cast<size_t>(2 * k + 1)]));
+        }
+        container.insert(container.end(), kTrailerMagic, kTrailerMagic + sizeof(kTrailerMagic));
+        container.insert(container.end(), sha_raw, sha_raw + sizeof(sha_raw));
     }
 
     /* VERIFY */

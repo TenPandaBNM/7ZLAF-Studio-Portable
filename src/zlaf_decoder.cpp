@@ -2381,14 +2381,39 @@ ZLAF_API int zlaf_decode_to_pcm_buffer(
         return ZLAF_OK;
     }
 
+    const uint8_t *trailer_sha = nullptr; /* DEF-08 option (c): set below when the v8 single trailer is present */
+    size_t decode_len = len;
     try {
+        /* DEF-08 option (c): v8 single-track integrity trailer. The encoder
+         * flags header byte 31 (reserved, never read by the v5 layout
+         * parsers) with 1 and appends a 40-byte trailer — magic "7ZLAFSHA" +
+         * raw 32-byte SHA-256 of the source PCM — after the payload. When the
+         * flag is set the trailer must be there and must match: a corrupt
+         * trailer magic fails as an integrity failure, and a decoded-PCM
+         * mismatch returns ZLAF_ERR_VERIFY_FAILED (rc=3, like albums).
+         * Flag absent (every pre-change v8 single, all v5) falls back to the
+         * CLI warn-on-decode path. decode_v5 is blob-driven, so the trailer
+         * bytes are invisible to it either way. */
+        if (out_decoded->info.version == 8 && !is_v8_album_layout(data, len) && len >= 80) {
+            if (data[31] == 1) {
+                if (std::memcmp(data + len - 40, "7ZLAFSHA", 8) == 0) {
+                    trailer_sha = data + len - 32;
+                    decode_len = len - 40;
+                } else {
+                    /* Flag set but the trailer magic is missing — the trailer
+                     * itself was corrupted; nothing left to trust. */
+                    zlaf_free_decoded_audio(out_decoded);
+                    return ZLAF_ERR_VERIFY_FAILED;
+                }
+            }
+        }
         switch (out_decoded->info.version) {
             case 1: rc = decode_v1(data, len, cancel_flag, out_decoded); break;
             case 2: rc = decode_v2(data, len, cancel_flag, out_decoded); break;
             case 3: rc = decode_v3_v4(3, data, len, cancel_flag, out_decoded); break;
             case 4: rc = decode_v3_v4(4, data, len, cancel_flag, out_decoded); break;
             case 5: rc = decode_v5(data, len, n_threads, cancel_flag, out_decoded); break;
-            case 8: rc = decode_v5(data, len, n_threads, cancel_flag, out_decoded); break; /* v8 = v5 layout, BZMR payloads */
+            case 8: rc = decode_v5(data, decode_len, n_threads, cancel_flag, out_decoded); break; /* v8 = v5 layout, BZMR payloads */
             default: rc = ZLAF_ERR_UNSUPPORTED; break;
         }
     } catch (const std::bad_alloc &) {
@@ -2397,6 +2422,22 @@ ZLAF_API int zlaf_decode_to_pcm_buffer(
     if (rc != ZLAF_OK) {
         zlaf_free_decoded_audio(out_decoded);
         return rc;
+    }
+
+    if (trailer_sha != nullptr) {
+        /* Compare the decoded PCM against the stored trailer hash. */
+        auto computed = zlaf::Sha256::hex_of(out_decoded->pcm_data, out_decoded->pcm_len);
+        char stored_hex[65]{};
+        for (int k = 0; k < 32; ++k) {
+            const uint8_t b = trailer_sha[k];
+            stored_hex[static_cast<size_t>(2 * k)] = "0123456789abcdef"[b >> 4];
+            stored_hex[static_cast<size_t>(2 * k + 1)] = "0123456789abcdef"[b & 0xF];
+        }
+        stored_hex[64] = '\0';
+        if (std::strcmp(computed.c_str(), stored_hex) != 0) {
+            zlaf_free_decoded_audio(out_decoded);
+            return ZLAF_ERR_VERIFY_FAILED;
+        }
     }
 
     auto hex = zlaf::Sha256::hex_of(out_decoded->pcm_data, out_decoded->pcm_len);
