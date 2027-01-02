@@ -505,6 +505,45 @@ std::string trim_ascii(std::string_view s) {
     return std::string(s.substr(b, e - b));
 }
 
+std::string sanitize_display_text(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if ((c & 0xC0u) == 0x80u) { ++i; continue; } /* stray continuation byte */
+        size_t len = 1;
+        uint32_t cp = c;
+        if (c >= 0xF0u) { len = 4; cp = c & 0x07u; }
+        else if (c >= 0xE0u) { len = 3; cp = c & 0x0Fu; }
+        else if (c >= 0xC0u) { len = 2; cp = c & 0x1Fu; }
+        if (i + len > s.size()) {
+            /* Truncated sequence: keep what decoded, drop the rest. */
+            len = s.size() - i;
+        }
+        for (size_t k = 1; k < len; ++k) {
+            const unsigned char cc = static_cast<unsigned char>(s[i + k]);
+            if ((cc & 0xC0u) != 0x80u) { len = k; break; }
+            cp = (cp << 6) | (cc & 0x3Fu);
+        }
+        i += len;
+        /* C0/C1 controls (incl. \n \r \t) become a single space. */
+        if (cp < 0x20u || (cp >= 0x7Fu && cp <= 0x9Fu)) {
+            if (!out.empty() && out.back() != ' ') out += ' ';
+            continue;
+        }
+        /* BiDi embedding/override/isolate/marks: strip entirely. */
+        if (cp == 0x061Cu || cp == 0x200Eu || cp == 0x200Fu ||
+            (cp >= 0x202Au && cp <= 0x202Eu) ||
+            (cp >= 0x2066u && cp <= 0x2069u)) {
+            continue;
+        }
+        out.append(s.data() + (i - len), len);
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
 bool ascii_iequals(std::string_view a, std::string_view b) noexcept {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i) {

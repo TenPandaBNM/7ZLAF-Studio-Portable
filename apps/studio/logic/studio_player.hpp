@@ -250,6 +250,10 @@ private:
 
     bool has_current_ = false;
     int current_index_ = -1;
+    /* DEF-11(a): queue index of the last track whose state was cleared
+     * (failed load / unresolvable). Next after a failure advances past the
+     * failed track instead of restarting at index 0. */
+    int last_failed_index_ = -1;
     QueueItem current_item_{};
     TrackMetadataInfo current_meta_{};
 

@@ -58,6 +58,13 @@ std::string url_encode_component(std::string_view raw);
 std::string ascii_to_lower(std::string_view s);
 std::string ascii_to_upper(std::string_view s);
 std::string trim_ascii(std::string_view s);
+/** DEF-13(a): display-time sanitizer for hostile tag text. Replaces C0/C1
+ *  control characters (incl. \n \r \t that overflow single-height queue
+ *  rows) with spaces and strips BiDi embedding/override/isolate/format
+ *  characters (U+202E extension spoofing et al). UTF-8 aware; all other
+ *  code points (CJK, emoji) pass through unchanged — font fallback for
+ *  exotic scripts is best-effort at the render layer. */
+std::string sanitize_display_text(std::string_view s);
 bool ascii_iequals(std::string_view a, std::string_view b) noexcept;
 bool ascii_istarts_with(std::string_view s, std::string_view prefix) noexcept;
 bool ascii_iends_with(std::string_view s, std::string_view suffix) noexcept;

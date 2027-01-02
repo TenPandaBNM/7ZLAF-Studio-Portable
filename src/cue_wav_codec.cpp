@@ -70,11 +70,28 @@ std::string to_lower_ascii(std::string_view sv) {
 }
 
 bool parse_cue_timestamp_frames(std::string_view ts, uint32_t sample_rate, uint64_t &out_samples) {
-    // MM:SS:FF where FF is 0..74 (75 CD frames per second)
+    // MM:SS:FF where FF is 0..74 (75 CD frames per second). Strict form
+    // required (DEF-09): lenient sscanf prefix matching used to accept
+    // 'abc', '-01:00:00' and '99:99:99' by parsing them as 0.
+    const std::string s = trim_ws(ts);
+    if (s.size() != 8 || s[2] != ':' || s[5] != ':') return false;
     int mm = 0, ss = 0, ff = 0;
-    std::string s(trim_ws(ts));
-    if (std::sscanf(s.c_str(), "%d:%d:%d", &mm, &ss, &ff) != 3) return false;
-    if (mm < 0 || ss < 0 || ss >= 60 || ff < 0 || ff >= 75) return false;
+    for (int k = 0; k < 8; ++k) {
+        if (k == 2 || k == 5) continue; /* colons, already position-checked */
+        const char c = s[static_cast<size_t>(k)];
+        if (c < '0' || c > '9') return false;
+        const int d = c - '0';
+        switch (k) {
+            case 0: mm = d; break;
+            case 1: mm = mm * 10 + d; break;
+            case 3: ss = d; break;
+            case 4: ss = ss * 10 + d; break;
+            case 6: ff = d; break;
+            case 7: ff = ff * 10 + d; break;
+            default: break;
+        }
+    }
+    if (mm > 99 || ss >= 60 || ff >= 75) return false;
     const uint64_t cd_frames = static_cast<uint64_t>(mm) * 60ULL * 75ULL +
                                static_cast<uint64_t>(ss) * 75ULL +
                                static_cast<uint64_t>(ff);
@@ -310,6 +327,11 @@ ZLAF_API int zlaf_cue_parse_file(
         static_cast<unsigned char>(content[2]) == 0xBFu) {
         content.erase(0, 3);
     }
+    // DEF-13(b): CUE sheets are text; NUL bytes are never legitimate.
+    if (content.find('\0') != std::string::npos) {
+        copy_cstr(err_out, err_cap, "CUE sheet contains NUL bytes.");
+        return ZLAF_ERR_CORRUPT;
+    }
 
     // Pass 1: extract metadata & referenced FILE name
     std::string ref_file;
@@ -419,38 +441,80 @@ ZLAF_API int zlaf_cue_parse_file(
         } else if (cmd == "TRACK") {
             int tnum = 0;
             char ttype[32]{};
-            if (std::sscanf(rest.c_str(), "%d %31s", &tnum, ttype) >= 1 && tnum > 0) {
+            if (std::sscanf(rest.c_str(), "%d %31s", &tnum, ttype) < 1) {
+                copy_cstr(err_out, err_cap, "CUE sheet contains a malformed TRACK line.");
+                return ZLAF_ERR_CORRUPT;
+            }
+            /* DEF-13(b): TRACK numbers are 01..99 and unique. */
+            if (tnum < 1 || tnum > 99) {
+                copy_cstr(err_out, err_cap, "CUE TRACK number out of range (01..99).");
+                return ZLAF_ERR_CORRUPT;
+            }
+            for (const auto &pt : tracks) {
+                if (pt.index == static_cast<uint32_t>(tnum)) {
+                    copy_cstr(err_out, err_cap, "CUE sheet contains duplicate TRACK numbers.");
+                    return ZLAF_ERR_CORRUPT;
+                }
+            }
+            {
                 CueTrackTemp t;
                 t.index = static_cast<uint32_t>(tnum);
                 tracks.push_back(std::move(t));
                 cur = static_cast<int>(tracks.size()) - 1;
             }
-        } else if (cmd == "PREGAP" && cur >= 0) {
+        } else if (cmd == "PREGAP") {
             uint64_t pg = 0;
-            if (parse_cue_timestamp_frames(rest, sample_rate, pg)) {
-                tracks[cur].pregap_cmd_samples = pg;
+            if (cur < 0 || !parse_cue_timestamp_frames(rest, sample_rate, pg)) {
+                copy_cstr(err_out, err_cap, "CUE sheet contains a malformed PREGAP line.");
+                return ZLAF_ERR_CORRUPT;
             }
+            tracks[static_cast<size_t>(cur)].pregap_cmd_samples = pg;
         } else if (cmd == "INDEX" && cur >= 0) {
             int idx_num = -1;
             char ts[32]{};
-            if (std::sscanf(rest.c_str(), "%d %31s", &idx_num, ts) == 2) {
-                uint64_t samp = 0;
-                if (parse_cue_timestamp_frames(ts, sample_rate, samp)) {
-                    if (idx_num == 0) {
-                        tracks[cur].has_idx00 = true;
-                        tracks[cur].idx00_samples = samp;
-                    } else if (idx_num == 1) {
-                        tracks[cur].has_idx01 = true;
-                        tracks[cur].idx01_samples = samp;
-                    }
-                }
+            if (std::sscanf(rest.c_str(), "%d %31s", &idx_num, ts) != 2 ||
+                (idx_num != 0 && idx_num != 1)) {
+                copy_cstr(err_out, err_cap, "CUE sheet contains a malformed INDEX line.");
+                return ZLAF_ERR_CORRUPT;
             }
+            /* DEF-09: an unparseable INDEX timestamp is a corrupt sheet, not
+             * a silent zero (which used to duplicate the previous track). */
+            uint64_t samp = 0;
+            if (!parse_cue_timestamp_frames(ts, sample_rate, samp)) {
+                char msg[160];
+                std::snprintf(msg, sizeof(msg),
+                              "CUE sheet contains a malformed INDEX 0%d timestamp ('%s').",
+                              idx_num, ts);
+                copy_cstr(err_out, err_cap, msg);
+                return ZLAF_ERR_CORRUPT;
+            }
+            if (idx_num == 0) {
+                tracks[static_cast<size_t>(cur)].has_idx00 = true;
+                tracks[static_cast<size_t>(cur)].idx00_samples = samp;
+            } else {
+                tracks[static_cast<size_t>(cur)].has_idx01 = true;
+                tracks[static_cast<size_t>(cur)].idx01_samples = samp;
+            }
+        } else if (cmd == "INDEX") {
+            /* DEF-13(b): INDEX before the first TRACK. */
+            copy_cstr(err_out, err_cap, "CUE sheet contains an INDEX before the first TRACK.");
+            return ZLAF_ERR_CORRUPT;
         }
     }
 
     if (tracks.empty()) {
         copy_cstr(err_out, err_cap, "CUE sheet contains no TRACK entries.");
         return ZLAF_ERR_CORRUPT;
+    }
+    /* DEF-13(b): every TRACK must carry an INDEX 01. */
+    for (const auto &t : tracks) {
+        if (!t.has_idx01) {
+            char msg[128];
+            std::snprintf(msg, sizeof(msg),
+                          "CUE TRACK %u has no INDEX 01 entry.", t.index);
+            copy_cstr(err_out, err_cap, msg);
+            return ZLAF_ERR_CORRUPT;
+        }
     }
 
     std::vector<zlaf_album_track_info_t> out_tracks;

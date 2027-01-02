@@ -1760,10 +1760,14 @@ V6AlbumGroup make_concept_album_group(const ConceptAlbumSpec &spec) {
 } // namespace
 
 std::string normalize_library_label(std::string_view raw) {
+    /* DEF-13(a): hostile tag text is sanitised before whitespace collapsing —
+     * control characters become spaces, BiDi override/isolate characters are
+     * stripped, so tiles/rows/search keys all render clean text. */
+    const std::string cleaned = zlaf::studio::sanitize_display_text(raw);
     std::string out;
-    out.reserve(raw.size());
+    out.reserve(cleaned.size());
     bool in_ws = true; // skip leading whitespace
-    for (unsigned char c : raw) {
+    for (unsigned char c : cleaned) {
         if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v') {
             if (!in_ws) {
                 out.push_back(' ');

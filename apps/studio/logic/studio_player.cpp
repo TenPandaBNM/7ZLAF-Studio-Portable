@@ -580,6 +580,9 @@ void PlayerController::join_pending_handback(std::string_view only_if_hw_id) {
 
 void PlayerController::clear_current_track_state() noexcept {
     has_current_ = false;
+    /* DEF-11(a): remember which track we just lost so Next can advance past
+     * it (current_index_ alone would reset to -1 and restart at index 0). */
+    if (current_index_ >= 0) last_failed_index_ = current_index_;
     current_index_ = -1;
     current_item_ = QueueItem{};
     current_meta_ = TrackMetadataInfo{};
@@ -673,6 +676,9 @@ void PlayerController::play_index(int index) {
     if (!queue_ || index < 0 || index >= static_cast<int>(queue_->items.size())) {
         return;
     }
+    last_failed_index_ = -1; /* DEF-11(a): a fresh play attempt clears the
+                              * failure anchor; clear_current_track_state()
+                              * re-anchors it if this track fails. */
     sync_queue_snapshot();
     const QueueItem item = queue_->items[static_cast<size_t>(index)];
     if (item.unresolved) {
@@ -2381,7 +2387,12 @@ int PlayerController::choose_next_index(int delta, bool auto_advance) const {
         shuf = shuffle_;
         lmode = loop_mode_;
     }
-    return choose_next_index_from_snapshot(queue_->items, current_index_, delta, auto_advance, shuf, lmode);
+    return choose_next_index_from_snapshot(
+        queue_->items,
+        /* DEF-11(a): after a failed track current_index_ is -1; advance from
+         * the failed track's index so later tracks stay reachable. */
+        (current_index_ >= 0) ? current_index_ : last_failed_index_,
+        delta, auto_advance, shuf, lmode);
 }
 
 void PlayerController::skip(int delta) {

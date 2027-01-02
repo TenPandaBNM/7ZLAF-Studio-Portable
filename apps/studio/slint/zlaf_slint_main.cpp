@@ -1188,8 +1188,8 @@ zlaf::slint_ui::LibraryAlbumTile make_album_tile_from_group(
     std::map<std::pair<size_t, uint64_t>, slint::Image> &decoded_cache
 ) {
     zlaf::slint_ui::LibraryAlbumTile tile{};
-    tile.title = slint::SharedString(g.title);
-    tile.artist = slint::SharedString(g.artist);
+    tile.title = slint::SharedString(zlaf::studio::sanitize_display_text(g.title));
+    tile.artist = slint::SharedString(zlaf::studio::sanitize_display_text(g.artist));
     tile.year = slint::SharedString(g.year);
     tile.genre = slint::SharedString(g.genre);
     tile.count_label = slint::SharedString(g.count_label);
@@ -1363,8 +1363,8 @@ void push_v6_library_to_ui(
             zlaf::slint_ui::LibraryMusicTrackRow row{};
             row.queue_index = tr.queue_index;
             row.track_label = slint::SharedString(tr.track_label);
-            row.title = slint::SharedString(tr.title);
-            row.artist = slint::SharedString(tr.artist);
+            row.title = slint::SharedString(zlaf::studio::sanitize_display_text(tr.title));
+            row.artist = slint::SharedString(zlaf::studio::sanitize_display_text(tr.artist));
             row.length = slint::SharedString(tr.length_label);
             row.badge_text = slint::SharedString(tr.badge_text);
             row.is_album_track = tr.is_album_track;
@@ -1532,6 +1532,12 @@ void push_queue_to_ui(
         std::string resolved_title = zlaf::studio::trim_ascii(item.title);
         std::string resolved_artist = zlaf::studio::trim_ascii(item.artist);
         std::string resolved_album = zlaf::studio::trim_ascii(item.album);
+        /* DEF-13(a): queue rows render tag text directly (not via
+         * display_name), so sanitise hostile control/BiDi characters here —
+         * this is the single choke point for queue row title/artist/album. */
+        resolved_title = zlaf::studio::trim_ascii(zlaf::studio::sanitize_display_text(resolved_title));
+        resolved_artist = zlaf::studio::trim_ascii(zlaf::studio::sanitize_display_text(resolved_artist));
+        resolved_album = zlaf::studio::trim_ascii(zlaf::studio::sanitize_display_text(resolved_album));
         double resolved_duration = item.duration_sec;
 
         if (!(resolved_duration > 0.0) && item.album_container != nullptr) {
@@ -1576,9 +1582,11 @@ void push_queue_to_ui(
             file = item.display_name();
         }
 
-        row.file_name = slint::SharedString(file);
-        row.artist = slint::SharedString(resolved_artist.empty() ? std::string("\xE2\x80\x94") : resolved_artist);
-        row.album_label = slint::SharedString(resolved_album);
+        row.file_name = slint::SharedString(zlaf::studio::sanitize_display_text(file));
+        row.artist = slint::SharedString(resolved_artist.empty()
+            ? std::string("\xE2\x80\x94")
+            : zlaf::studio::sanitize_display_text(resolved_artist));
+        row.album_label = slint::SharedString(zlaf::studio::sanitize_display_text(resolved_album));
         row.length = slint::SharedString(
             resolved_duration > 0.0 ? format_mm_ss_padded(resolved_duration) : std::string("\xE2\x80\x94")
         );
@@ -4632,8 +4640,8 @@ struct AlbumMetaEditorState {
             std::snprintf(nbuf, sizeof(nbuf), "%02u", tr.track_number);
             row.track_label = slint::SharedString(nbuf);
             row.duration_label = slint::SharedString(format_mm_ss_padded(tr.duration_sec));
-            row.title = slint::SharedString(tr.title);
-            row.artist = slint::SharedString(tr.artist);
+            row.title = slint::SharedString(zlaf::studio::sanitize_display_text(tr.title));
+            row.artist = slint::SharedString(zlaf::studio::sanitize_display_text(tr.artist));
             row.isrc = slint::SharedString(tr.isrc);
             row.has_override_art = tr.has_override_art;
             row.art_status = slint::SharedString(tr.has_override_art ? "Custom cover" : "Album cover");
@@ -13788,7 +13796,12 @@ int run_interactive(int argc, char **argv) {
     ui->window().on_close_requested([&]() {
         begin_app_exit();
         if (mini_window) {
+            /* DEF-10: the mini player used to be merely hidden at exit,
+             * leaving its window handle alive while the loop wound down.
+             * Destroy it outright so no second window can outlive (or be
+             * mistaken for a duplicate of) the studio window. */
             (*mini_window)->hide();
+            mini_window.reset();
         }
         ui->set_mini_player_active(false);
         slint::quit_event_loop();
@@ -14754,7 +14767,9 @@ int run_interactive(int argc, char **argv) {
         diagnostics.export_to(path, err);
     }
     if (mini_window) {
+        /* DEF-10: destroy (not just hide) any surviving mini window at exit. */
         (*mini_window)->hide();
+        mini_window.reset();
     }
     viz.set_visualizer_wanted(false);
     win_platform_bridge.close();

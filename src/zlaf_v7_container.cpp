@@ -1144,6 +1144,16 @@ int assemble_v7_container_impl(
         }
         tmp_p = out_p;
         tmp_p += ".tmp";
+        /* DEF-11(b): clear a stale/locked tmp; fall back to a unique name
+         * rather than failing the whole encode at publish time. */
+        {
+            std::error_code rm_ec;
+            std::filesystem::remove(tmp_p, rm_ec);
+            if (std::filesystem::exists(tmp_p, rm_ec)) {
+                tmp_p += "." + std::to_string(::GetCurrentProcessId()) +
+                         "." + std::to_string(::GetTickCount64());
+            }
+        }
         out_file.open(tmp_p, std::ios::binary | std::ios::trunc);
         if (!out_file) {
             copy_cstr(err_out, err_cap, "Failed opening temporary output file");
@@ -1550,12 +1560,30 @@ int assemble_v7_container_impl(
         if (overwrite && std::filesystem::exists(out_p, ec)) {
             std::filesystem::remove(out_p, ec);
         }
+#ifdef _WIN32
+        /* DEF-13(c): keep the replaced target's read-only attribute across commit. */
+        bool target_was_readonly = false;
+        {
+            const DWORD attrs = GetFileAttributesW(out_p.c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY)) {
+                target_was_readonly = true;
+            }
+        }
+#endif
         std::filesystem::rename(tmp_p, out_p, ec);
         if (ec) {
             std::filesystem::remove(tmp_p, ec);
             copy_cstr(err_out, err_cap, "Failed committing V7 container");
             return ZLAF_ERR_IO;
         }
+#ifdef _WIN32
+        if (target_was_readonly) {
+            DWORD attrs = GetFileAttributesW(out_p.c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES) {
+                SetFileAttributesW(out_p.c_str(), attrs | FILE_ATTRIBUTE_READONLY);
+            }
+        }
+#endif
     }
 
     const double total_elapsed_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

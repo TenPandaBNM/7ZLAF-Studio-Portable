@@ -985,10 +985,16 @@ std::string QueueItem::playlist_uri() const {
 }
 
 std::string QueueItem::display_name() const {
+    /* DEF-13(a): hostile tag text is sanitised for display — control
+     * characters (queue-row overflow) become spaces and BiDi override /
+     * isolate characters (U+202E extension spoofing) are stripped. */
+    const auto safe_title = [](std::string_view raw) {
+        return trim_ascii(sanitize_display_text(raw));
+    };
     if (is_cd_track) {
         char num_buf[16]{};
         std::snprintf(num_buf, sizeof(num_buf), "%02d", track_number);
-        const std::string t = trim_ascii(title).empty() ? ("Track " + std::string(num_buf)) : trim_ascii(title);
+        const std::string t = safe_title(title).empty() ? ("Track " + std::string(num_buf)) : safe_title(title);
         return "[CD " + cd_device + "] " + num_buf + " - " + t;
     }
     if (unresolved) {
@@ -998,20 +1004,20 @@ std::string QueueItem::display_name() const {
         if (is_album_track && track_number > 0) {
             char num_buf[16]{};
             std::snprintf(num_buf, sizeof(num_buf), "%02d", track_number);
-            const std::string t = trim_ascii(title).empty()
+            const std::string t = safe_title(title).empty()
                                       ? (path_to_u8(u8_to_path(file_path).filename()) + "#track=" + std::to_string(track_number))
-                                      : (std::string(num_buf) + " - " + trim_ascii(title));
+                                      : (std::string(num_buf) + " - " + safe_title(title));
             return std::string(tag) + t;
         }
-        const std::string t = trim_ascii(title).empty()
+        const std::string t = safe_title(title).empty()
                                   ? path_to_u8(u8_to_path(file_path).filename())
-                                  : trim_ascii(title);
+                                  : safe_title(title);
         return std::string(tag) + t;
     }
     if (is_album_track) {
         char num_buf[16]{};
         std::snprintf(num_buf, sizeof(num_buf), "%02d", std::max(1, track_number));
-        const std::string t = trim_ascii(title).empty() ? ("Track " + std::string(num_buf)) : trim_ascii(title);
+        const std::string t = safe_title(title).empty() ? ("Track " + std::string(num_buf)) : safe_title(title);
         return std::string(num_buf) + " - " + t;
     }
     return path_to_u8(u8_to_path(file_path).filename());

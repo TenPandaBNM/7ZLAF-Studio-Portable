@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
@@ -23,6 +24,7 @@
 #include <conio.h>
 #include <io.h>
 #include <windows.h>
+#include <shellapi.h>
 #else
 #include <csignal>
 #include <poll.h>
@@ -258,6 +260,164 @@ void print_warning(const std::string &message) {
     else std::fprintf(stderr, "Warning: %s\n", message.c_str());
 }
 
+/* DEF-02: true when two user-supplied path strings resolve to the same file.
+ * Canonical form is compared first (handles symlinks, '.', '..', and the
+ * on-disk case of existing files); when the output does not exist yet we fall
+ * back to absolute + lexically normal. Comparison is case-insensitive on
+ * Windows so alias spellings ('A.WAV' vs '.\\a.wav') are caught too. */
+bool same_file_path(const char *a_u8, const char *b_u8) {
+    if (!a_u8 || !b_u8) return false;
+    const auto a = zlaf::path_from_utf8(a_u8);
+    const auto b = zlaf::path_from_utf8(b_u8);
+    std::error_code ec;
+    const auto ca = std::filesystem::canonical(a, ec);
+    if (ec) {
+        const auto na = std::filesystem::absolute(a).lexically_normal();
+        const auto nb = std::filesystem::absolute(b).lexically_normal();
+#ifdef _WIN32
+        return _wcsicmp(na.c_str(), nb.c_str()) == 0;
+#else
+        return na == nb;
+#endif
+    }
+    const auto cb = std::filesystem::canonical(b, ec);
+    if (ec) {
+        const auto nb = std::filesystem::absolute(b).lexically_normal();
+#ifdef _WIN32
+        return _wcsicmp(ca.c_str(), nb.c_str()) == 0;
+#else
+        return ca == nb;
+#endif
+    }
+#ifdef _WIN32
+    return _wcsicmp(ca.c_str(), cb.c_str()) == 0;
+#else
+    return ca == cb;
+#endif
+}
+
+/* Refuses a verb whose input and output are the same file (DEF-02: '-f' with
+ * input == output used to destroy the source in place). Returns 2 (the caller's
+ * error exit) when they collide, 0 otherwise. */
+int reject_same_file(const char *cmd_name, const char *in_u8, const char *out_u8) {
+    if (!same_file_path(in_u8, out_u8)) return 0;
+    print_error_prefix();
+    std::fprintf(stderr, "%s: input and output are the same file ('%s') — "
+                         "pass a different output path (or drop -f)\n",
+                 cmd_name, in_u8);
+    return 2;
+}
+
+/* DEF-13(c): DOS device names (CON, NUL, COM1, ...) with any extension used to
+ * create real, hard-to-delete files or hit the device. Returns true when the
+ * path's stem (trailing spaces/dots trimmed, uppercased) is a reserved name. */
+bool is_reserved_device_path(const char *out_u8) {
+    if (!out_u8) return false;
+    const auto p = zlaf::path_from_utf8(out_u8);
+    std::string stem = zlaf::path_to_utf8(p.stem());
+    while (!stem.empty() && (stem.back() == ' ' || stem.back() == '.')) stem.pop_back();
+    std::transform(stem.begin(), stem.end(), stem.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL") return true;
+    if (stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT"))) {
+        return stem[3] >= '1' && stem[3] <= '9';
+    }
+    return false;
+}
+
+/* Refuses an output path whose stem is a reserved DOS device name. Returns 2
+ * on collision, 0 otherwise. */
+int reject_reserved_device_output(const char *cmd_name, const char *out_u8) {
+    if (!is_reserved_device_path(out_u8)) return 0;
+    print_error_prefix();
+    std::fprintf(stderr, "%s: output '%s' is a reserved device name "
+                         "(CON/NUL/PRN/AUX/COM1-9/LPT1-9) — pick a different name\n",
+                 cmd_name, out_u8);
+    return 2;
+}
+
+/* DEF-07: quick structural integrity — every chunk payload must carry a
+ * recognisable codec magic. Full verify decodes each chunk (catching flipped
+ * BZMR magics with rc=3), but `info` and `verify --quick` used to return
+ * rc=0 on the same files. Chunk layouts: bare BZMR/XZ payload, a wrapped
+ * 7ZLAF track frame, or a ZCK container chunk whose compressed payload
+ * carries a BZMR (v8/v7) or legacy XZ stream inside its first bytes.
+ * Returns "" when everything checks out, else a description of the first
+ * bad chunk. */
+std::string quick_chunk_magic_check(const std::string &path_utf8) {
+    auto has_codec_magic = [](const uint8_t *b, size_t n) {
+        for (size_t k = 0; k + 4 <= n; ++k) {
+            if (std::memcmp(b + k, "BZMR", 4) == 0) return true;
+            if (b[k] == 0xFD && b[k + 1] == '7' && b[k + 2] == 'z' && b[k + 3] == 'X') return true;
+        }
+        return false;
+    };
+    zlaf_album_probe_t probe{};
+    char perr[256]{};
+    if (zlaf_album_probe_file(path_utf8.c_str(), &probe, perr, sizeof(perr)) != ZLAF_OK) {
+        return ""; /* probe failure is reported by the caller's own path */
+    }
+    zlaf_album_chunk_info_t *chunks = nullptr;
+    uint32_t cnt = 0;
+    char cerr[256]{};
+    if (zlaf_album_get_chunks_file(path_utf8.c_str(), &chunks, &cnt, cerr, sizeof(cerr)) != ZLAF_OK) {
+        zlaf_album_free_probe(&probe);
+        return cerr[0] ? cerr : "chunk table unreadable";
+    }
+    std::string result;
+    if (cnt > 0 && chunks) {
+        std::ifstream f(zlaf::path_from_utf8(path_utf8.c_str()), std::ios::binary);
+        for (uint32_t i = 0; i < cnt && result.empty(); ++i) {
+            if (chunks[i].byte_length == 0) continue;
+            const uint64_t abs_off = probe.audio_section_offset + chunks[i].relative_offset;
+            uint8_t head[64]{};
+            const size_t want = static_cast<size_t>(std::min<uint64_t>(64, chunks[i].byte_length));
+            f.clear();
+            f.seekg(static_cast<std::streamoff>(abs_off), std::ios::beg);
+            f.read(reinterpret_cast<char *>(head), static_cast<std::streamsize>(want));
+            const size_t got = static_cast<size_t>(f.gcount());
+            if (got < 4) {
+                char msg[128];
+                std::snprintf(msg, sizeof(msg), "chunk %u is truncated (header unreadable)", i);
+                result = msg;
+                break;
+            }
+            const bool wrapped_frame = chunks[i].is_v5_frame != 0 ||
+                                       std::memcmp(head, "7ZLA", 4) == 0;
+            if (wrapped_frame) continue;
+            const bool bare_payload =
+                std::memcmp(head, "BZMR", 4) == 0 ||
+                (head[0] == 0xFD && head[1] == '7' && head[2] == 'z' && head[3] == 'X');
+            if (bare_payload) continue;
+            if (std::memcmp(head, "ZCK", 3) != 0) {
+                char msg[160];
+                std::snprintf(msg, sizeof(msg),
+                              "chunk %u starts with unrecognised magic "
+                              "%02X %02X %02X %02X (expected BZMR/XZ/ZCK/7ZLAF)",
+                              i, head[0], head[1], head[2], head[3]);
+                result = msg;
+                break;
+            }
+            /* ZCK container chunk: a compressed payload must carry BZMR/XZ
+             * inside; comp_flags==0 (raw ZCK) legitimately has no codec
+             * magic. ZCK\x07 (v7) chunks are always compressed. */
+            const bool zck_v6 = head[3] == 6;
+            const bool raw_zck = zck_v6 && head[11] == 0;
+            if (raw_zck) continue;
+            if (!has_codec_magic(head, got)) {
+                char msg[160];
+                std::snprintf(msg, sizeof(msg),
+                              "chunk %u carries no BZMR/XZ payload magic in its first %u bytes "
+                              "(flipped or corrupt chunk header)", i, static_cast<unsigned>(got));
+                result = msg;
+            }
+        }
+    }
+    std::free(chunks); /* zlaf_free_buffer is a free() wrapper; std::free matches the core's malloc */
+    zlaf_album_free_probe(&probe);
+    return result;
+}
+
 /* Independent bit-exact round-trip check: source PCM -> .7ZLAF v8 -> PCM, compared byte-for-byte and by SHA-256.
  * Optional tamper trials flip single bits inside the encoded stream and confirm the check notices. */
 void copy_cstr_cli(char *dst, size_t cap, std::string_view src) {
@@ -309,6 +469,14 @@ int verify_v6_container(const std::string &path_utf8, bool quick, bool tamper, b
     bool ok = (vrc == ZLAF_OK && rep.ok != 0 && prc == ZLAF_OK);
     std::string err_msg = rep.error_message[0] ? rep.error_message : (perr[0] ? perr : "");
     std::string decoded_sha;
+    /* DEF-07: quick verify also validates the chunk magics it can see without
+     * decoding (full verify keeps catching everything via chunk decode). */
+    if (ok && quick) {
+        if (const std::string bad = quick_chunk_magic_check(path_utf8); !bad.empty()) {
+            ok = false;
+            err_msg = "Quick chunk magic check: " + bad;
+        }
+    }
     uint64_t exact_pcm_bytes = probe.total_samples * probe.channels * (probe.bit_depth / 8u);
     double exact_duration = probe.sample_rate
         ? (static_cast<double>(probe.total_samples) / probe.sample_rate)
@@ -1395,10 +1563,14 @@ PreparedArgs prepare_args(const std::vector<std::string> &raw) {
     size_t i = 0;
 
     /* Global flags and top-level help/version may precede the command. */
+    std::vector<std::string> pre_flags; /* DEF-13(c): -f/--force/--overwrite
+                                         * spelled before the verb; re-appended
+                                         * after the positionals if accepted. */
     while (i < raw.size()) {
         const std::string &a = raw[i];
         if (a == "--quiet" || a == "-q") { g_quiet = true; g_verbose = false; ++i; }
         else if (a == "--verbose" || a == "-v") { g_verbose = true; g_quiet = false; ++i; }
+        else if (a == "-f" || a == "--force" || a == "--overwrite") { pre_flags.push_back(a); ++i; }
         else break;
     }
     if (i >= raw.size()) {
@@ -1626,6 +1798,17 @@ PreparedArgs prepare_args(const std::vector<std::string> &raw) {
 
     result.args.push_back(cmd);
     result.args.insert(result.args.end(), positional.begin(), positional.end());
+    /* DEF-13(c): hoisted pre-verb flags, kept only when the command accepts
+     * the corresponding flag (otherwise they degrade to the old behaviour of
+     * being ignored rather than erroring as "unknown command"). */
+    for (const std::string &pf : pre_flags) {
+        const std::string name = (pf == "-f") ? "f" : (pf == "--force") ? "force" : "overwrite";
+        bool allowed = false;
+        for (const FlagSpec &f : spec->flags) {
+            if (name == f.name) allowed = true;
+        }
+        if (allowed) flags.push_back(pf);
+    }
     result.args.insert(result.args.end(), flags.begin(), flags.end());
     return result;
 }
@@ -2263,6 +2446,18 @@ int dispatch_normalized(int argc, char **argv) {
                 return 2;
             }
 
+            /* DEF-07: info also validates the chunk magics it reads without
+             * decoding (a flipped BZMR magic used to report rc=0 here while
+             * full verify caught it). */
+            if (const std::string bad = quick_chunk_magic_check(argv[2]); !bad.empty()) {
+                zlaf_album_free_probe(&probe);
+                std::free(tracks);
+                std::free(arts);
+                print_error_prefix();
+                std::fprintf(stderr, "info: '%s' failed chunk magic check: %s\n", argv[2], bad.c_str());
+                return 2;
+            }
+
             const bool is_v7 = (probe.version == 7);
             const bool is_mixed = is_v7
                 ? ((probe.flags & ZLAF_V7_FLAG_HETEROGENEOUS_TRACKS) != 0)
@@ -2478,6 +2673,9 @@ int dispatch_normalized(int argc, char **argv) {
             }
         }
 
+        if (int grc = reject_same_file("encode", in_wav, out_7z); grc) return grc;
+        if (int grc = reject_reserved_device_output("encode", out_7z); grc) return grc;
+
         if (use_v7 && !single_file) {
             std::string tags_json = zlaf::serialize_flat_json_object(tags);
             zlaf_v7_encode_options_t vopts{};
@@ -2572,7 +2770,9 @@ int dispatch_normalized(int argc, char **argv) {
         bool want_cue = false;
         bool want_split = false;
         bool no_art = false;
-        bool overwrite = true;
+        /* DEF-03: was hardcoded `true`, silently overwriting existing outputs
+         * without -f. Honour the documented -f/--overwrite flag instead. */
+        bool overwrite = false;
         for (int i = 4; i < argc; ++i) {
             std::string a = argv[i];
             if (a == "--threads" && i + 1 < argc) threads = std::atoi(argv[++i]);
@@ -2584,6 +2784,24 @@ int dispatch_normalized(int argc, char **argv) {
         if (g_verbose) {
             std::fprintf(stderr, "verbose: decode threads=%d (0 = automatic) cue=%s split=%s no_art=%s\n",
                          threads, want_cue ? "yes" : "no", want_split ? "yes" : "no", no_art ? "yes" : "no");
+        }
+        int guard_rc = reject_same_file("decode", argv[2], argv[3]);
+        if (guard_rc) return guard_rc;
+        guard_rc = reject_reserved_device_output("decode", argv[3]);
+        if (guard_rc) return guard_rc;
+        /* DEF-03: honour the documented -f/--overwrite behaviour — an existing
+         * output destination is refused unless -f is given (single-file and
+         * album paths alike; --split into an existing directory is fine, the
+         * per-track overwrite check lives in the exporter). */
+        if (!overwrite) {
+            const auto out_fs = zlaf::path_from_utf8(argv[3]);
+            std::error_code ec;
+            if (std::filesystem::exists(out_fs, ec) &&
+                !(want_split && std::filesystem::is_directory(out_fs, ec))) {
+                print_error_prefix();
+                std::fprintf(stderr, "decode: destination '%s' already exists (use -f/--overwrite)\n", argv[3]);
+                return 2;
+            }
         }
         if (want_cue || want_split || zlaf_album_is_v6_file(argv[2]) || zlaf_v7_is_file(argv[2])) {
             zlaf_album_export_options_t eopts{};
@@ -2670,6 +2888,8 @@ int dispatch_normalized(int argc, char **argv) {
             else if (a == "--album" && i + 1 < argc) opt_album = argv[++i];
             else if (a == "--artist" && i + 1 < argc) opt_artist = argv[++i];
         }
+        if (int grc = reject_same_file("pack", in_dir_u8, out_u8); grc) return grc;
+        if (int grc = reject_reserved_device_output("pack", out_u8); grc) return grc;
 
         if (use_v7) {
             const auto in_dir = zlaf::path_from_utf8(in_dir_u8);
@@ -3944,6 +4164,8 @@ int dispatch_normalized(int argc, char **argv) {
                 }
             }
         }
+        if (int grc = reject_same_file("convert", in_p, out_p); grc) return grc;
+        if (int grc = reject_reserved_device_output("convert", out_p); grc) return grc;
         if (single_file) {
             return pack_single_file_album_cmd(
                 "convert", in_p, out_p, backend, overwrite, keep_htoa,
@@ -5684,12 +5906,46 @@ int run_shell() {
 
 } // namespace
 
+#ifdef _WIN32
+/* DEF-04: take the command line in as wide UTF-16 (GetCommandLineW) and convert
+ * every argument to UTF-8. Narrow main(argc, argv) went through the ANSI code
+ * page, mangling non-ASCII paths and tag text (garbled filenames, literal '?'
+ * bytes for CJK/emoji). The rest of the CLI already treats paths and tag text
+ * as UTF-8 (zlaf::path_from_utf8 et al), so this fixes all of it at the entry. */
+std::vector<std::string> win32_command_line_utf8() {
+    std::vector<std::string> out;
+    int argc_w = 0;
+    LPWSTR *raw = CommandLineToArgvW(GetCommandLineW(), &argc_w);
+    if (!raw || argc_w <= 0) {
+        if (raw) LocalFree(raw);
+        return out; /* caller falls back to narrow argv */
+    }
+    for (int i = 0; i < argc_w; ++i) {
+        const int n = WideCharToMultiByte(CP_UTF8, 0, raw[i], -1, nullptr, 0, nullptr, nullptr);
+        std::string s;
+        if (n > 0) {
+            s.resize(static_cast<size_t>(n - 1));
+            WideCharToMultiByte(CP_UTF8, 0, raw[i], -1, s.data(), n, nullptr, nullptr);
+        }
+        out.push_back(std::move(s)); /* out[0] is the program name, as in argv */
+    }
+    LocalFree(raw);
+    return out;
+}
+#endif
+
 int main(int argc, char **argv) {
     /* Validate and normalise the command line first: unknown commands/flags
      * and invalid values are usage errors, per-command --help is handled,
      * and the result is "command, positionals..., flags..." for dispatch.
      * No arguments in an interactive terminal normalises to "shell". */
-    PreparedArgs prepared = prepare_args(std::vector<std::string>(argv + 1, argv + argc));
+    std::vector<std::string> raw_args;
+#ifdef _WIN32
+    raw_args = win32_command_line_utf8();
+    if (!raw_args.empty()) raw_args.erase(raw_args.begin()); /* drop program name, as with argv+1 */
+#endif
+    if (raw_args.empty()) raw_args.assign(argv + 1, argv + argc);
+    PreparedArgs prepared = prepare_args(raw_args);
     if (prepared.handled) {
         return prepared.exit_code;
     }

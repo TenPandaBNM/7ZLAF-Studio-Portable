@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -479,6 +480,24 @@ bool write_file_bytes_atomic(
     std::filesystem::path tmp_path = path;
     tmp_path += ".zlaf-tmp";
     {
+        /* DEF-11(b): a stale or externally locked "<out>.zlaf-tmp" used to
+         * make the publish fail at the very end of an encode (after all
+         * compression was done) with File I/O failure (-3). Clear the stale
+         * tmp first; if it cannot be removed (locked/foreign handle), fall
+         * back to a unique per-call tmp name instead of failing. */
+        std::error_code rm_ec;
+        std::filesystem::remove(tmp_path, rm_ec);
+        if (std::filesystem::exists(tmp_path, rm_ec)) {
+#ifdef _WIN32
+            tmp_path += "." + std::to_string(::GetCurrentProcessId()) +
+                      "." + std::to_string(::GetTickCount64());
+#else
+            tmp_path += "." + std::to_string(static_cast<long long>(
+                std::chrono::steady_clock::now().time_since_epoch().count()));
+#endif
+        }
+    }
+    {
         std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
         if (!ofs) {
             err_code = ZLAF_ERR_IO;
@@ -503,6 +522,18 @@ bool write_file_bytes_atomic(
         err_code = ZLAF_ERR_FILE_EXISTS;
         return false;
     }
+#ifdef _WIN32
+    /* DEF-13(c): publishing over a read-only target used to silently strip its
+     * +R attribute (the rename installs the tmp file's attributes). Remember
+     * the target's attribute and restore it after a successful publish. */
+    bool target_was_readonly = false;
+    {
+        const DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY)) {
+            target_was_readonly = true;
+        }
+    }
+#endif
     std::filesystem::rename(tmp_path, path, ec);
     if (ec) {
         if (overwrite) {
@@ -516,6 +547,14 @@ bool write_file_bytes_atomic(
             return false;
         }
     }
+#ifdef _WIN32
+    if (target_was_readonly) {
+        DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES) {
+            SetFileAttributesW(path.c_str(), attrs | FILE_ATTRIBUTE_READONLY);
+        }
+    }
+#endif
     err_code = ZLAF_OK;
     return true;
 }

@@ -30,6 +30,13 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace {
 
 constexpr uint8_t kV6Magic[6] = {'7', 'Z', 'L', 'A', 'F', 0x06};
@@ -819,6 +826,16 @@ int write_v6_container_file(
     }
     std::filesystem::path tmp = out_path;
     tmp += ".tmp";
+    /* DEF-11(b): clear a stale/locked tmp; fall back to a unique name rather
+     * than failing the whole pack at publish time. */
+    {
+        std::error_code rm_ec;
+        std::filesystem::remove(tmp, rm_ec);
+        if (std::filesystem::exists(tmp, rm_ec)) {
+            tmp += "." + std::to_string(::GetCurrentProcessId()) +
+                   "." + std::to_string(::GetTickCount64());
+        }
+    }
 
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     if (!out) {
@@ -878,12 +895,30 @@ int write_v6_container_file(
     if (overwrite && std::filesystem::exists(out_path, ec)) {
         std::filesystem::remove(out_path, ec);
     }
+#ifdef _WIN32
+    /* DEF-13(c): keep the replaced target's read-only attribute across commit. */
+    bool target_was_readonly = false;
+    {
+        const DWORD attrs = GetFileAttributesW(out_path.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY)) {
+            target_was_readonly = true;
+        }
+    }
+#endif
     std::filesystem::rename(tmp, out_path, ec);
     if (ec) {
         std::filesystem::remove(tmp, ec);
         err = "Failed to commit 7ZLAF v6 container file";
         return ZLAF_ERR_IO;
     }
+#ifdef _WIN32
+    if (target_was_readonly) {
+        DWORD attrs = GetFileAttributesW(out_path.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES) {
+            SetFileAttributesW(out_path.c_str(), attrs | FILE_ATTRIBUTE_READONLY);
+        }
+    }
+#endif
     return ZLAF_OK;
 }
 
@@ -2621,6 +2656,7 @@ ZLAF_API int zlaf_album_export_wav(
 
     if (opts.split_tracks) {
         std::filesystem::create_directories(out_base, ec);
+        std::filesystem::path last_dst; /* DEF-06: partial-track cleanup target */
         for (uint32_t i = 0; i < tcnt; ++i) {
             if (opts.cancel_flag && *opts.cancel_flag) { rc = ZLAF_ERR_CANCELLED; break; }
             const auto &t = tracks[i];
@@ -2635,6 +2671,18 @@ ZLAF_API int zlaf_album_export_wav(
             char fname[320];
             std::snprintf(fname, sizeof(fname), "%02u - %s.wav", t.index, safe_title[0] ? safe_title : "Track");
             const auto dst = out_base / zlaf::path_from_utf8(fname);
+            last_dst = dst;
+            /* DEF-03: honour opts.overwrite for each split-track destination. */
+            if (!opts.overwrite && std::filesystem::exists(dst, ec)) {
+                char msg[384];
+                std::snprintf(msg, sizeof(msg),
+                              "Destination file '%s' already exists (use -f/--overwrite)",
+                              zlaf::path_to_utf8(dst.filename()).c_str());
+                copy_cstr(err_out, err_cap, msg);
+                zlaf_album_close(reader);
+                std::free(tracks);
+                return ZLAF_ERR_FILE_EXISTS;
+            }
 
             std::vector<uint8_t> pcm(static_cast<size_t>(dur) * tfb);
             zlaf_album_reader_seek(reader, t.start_sample);
@@ -2652,7 +2700,18 @@ ZLAF_API int zlaf_album_export_wav(
             rc = zlaf::write_riff_wav_pcm(dst, tch, tsw, tsr, pcm.data(), static_cast<size_t>(off) * tfb, opts.force_rf64 != 0);
             if (rc != ZLAF_OK) break;
         }
+        /* DEF-06: remove the partial track file left by a failed split export. */
+        if (rc != ZLAF_OK && !last_dst.empty()) {
+            std::filesystem::remove(last_dst, ec);
+        }
     } else {
+        /* DEF-03: honour opts.overwrite for the monolithic WAV destination. */
+        if (!opts.overwrite && std::filesystem::exists(out_base, ec)) {
+            copy_cstr(err_out, err_cap, "Destination file already exists (use -f/--overwrite)");
+            zlaf_album_close(reader);
+            std::free(tracks);
+            return ZLAF_ERR_FILE_EXISTS;
+        }
         for (uint32_t i = 0; i < tcnt; ++i) {
             const auto &t = tracks[i];
             uint32_t tsr = 0;
@@ -2705,6 +2764,12 @@ ZLAF_API int zlaf_album_export_wav(
                 ofs.flush();
                 if (!ofs.good() && rc == ZLAF_OK) rc = ZLAF_ERR_IO;
             }
+        }
+        /* DEF-06: a failed monolithic decode (e.g. rc=3 SHA-256 verification
+         * failure mid-stream) used to leave a 44-byte header-only WAV behind;
+         * clean it up to match the single-file v8 behaviour. */
+        if (rc != ZLAF_OK) {
+            std::filesystem::remove(out_base, ec);
         }
         if (rc == ZLAF_OK && opts.write_cue) {
             auto cue_path = out_base;

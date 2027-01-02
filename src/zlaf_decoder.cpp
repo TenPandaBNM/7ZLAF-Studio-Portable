@@ -2070,7 +2070,11 @@ ZLAF_API int zlaf_probe_buffer(
     out_info->sample_width = rd_u16(data + 8);
     out_info->sample_rate = rd_u32(data + 10);
     out_info->num_frames = rd_u64(data + 14);
-    if (out_info->channels == 0 || out_info->sample_width < 1 || out_info->sample_width > 4 || out_info->sample_rate == 0) {
+    if (out_info->channels == 0 || out_info->sample_width < 1 || out_info->sample_width > 4 ||
+        /* DEF-05: bound the header sample rate (was only != 0, so 0xFFFFFFFF
+         * = 4.29 GHz was accepted and emitted into the output WAV). Bounds
+         * match the manifest validator's 1..768000. */
+        out_info->sample_rate < 1u || out_info->sample_rate > 768000u) {
         return ZLAF_ERR_CORRUPT;
     }
     out_info->duration_sec = static_cast<double>(out_info->num_frames) / static_cast<double>(out_info->sample_rate);

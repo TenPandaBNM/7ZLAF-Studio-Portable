@@ -132,7 +132,7 @@ int parse_wav_or_rf64_headers(std::ifstream &f, uint64_t file_sz, WavDataLocatio
             have_fmt = true;
         } else if (std::memcmp(chdr, "data", 4) == 0) {
             if (!have_fmt) return ZLAF_ERR_CORRUPT;
-            if (eff_tag != 1 || ch == 0 || ch > 64 || sr == 0 ||
+            if (eff_tag != 1 || ch == 0 || ch > 64 || sr == 0 || sr > 768000u ||
                 (bits != 8 && bits != 16 && bits != 24 && bits != 32)) {
                 return ZLAF_ERR_UNSUPPORTED;
             }

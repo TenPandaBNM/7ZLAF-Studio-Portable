@@ -394,9 +394,32 @@ bool SettingsStore::save_to_disk_unlocked() {
     }
     std::filesystem::rename(tmp_path, path_, ec);
     if (ec) {
-        std::filesystem::remove(path_, ec);
-        ec.clear();
-        std::filesystem::rename(tmp_path, path_, ec);
+        /* DEF-12: the unconditional remove()+rename() fallback clobbered a
+         * read-only settings.json and stripped its +R attribute (94 -> 624 B
+         * silent overwrite). Only fall back when the destination is NOT
+         * read-only; a read-only destination refuses the save and the
+         * original file plus its attributes stay intact. save() returns
+         * false so the failure is surfaced instead of swallowed. */
+        bool dst_readonly = false;
+#ifdef _WIN32
+        {
+            const DWORD attrs = ::GetFileAttributesW(path_.c_str());
+            dst_readonly = (attrs != INVALID_FILE_ATTRIBUTES) &&
+                           (attrs & FILE_ATTRIBUTE_READONLY) != 0;
+        }
+#else
+        {
+            std::error_code sec;
+            const auto perms = std::filesystem::status(path_, sec).permissions();
+            if (!sec) dst_readonly = (perms & std::filesystem::perms::owner_write) ==
+                                     std::filesystem::perms::none;
+        }
+#endif
+        if (!dst_readonly) {
+            std::filesystem::remove(path_, ec);
+            ec.clear();
+            std::filesystem::rename(tmp_path, path_, ec);
+        }
         if (ec) {
             std::filesystem::remove(tmp_path, ec);
             return false;

@@ -216,7 +216,8 @@ int probe_file(const std::filesystem::path &path, AiffInfo &out_info, std::strin
         set_err(err_out, "AIFF file is missing COMM chunk.");
         return ZLAF_ERR_CORRUPT;
     }
-    if (out_info.channels == 0 || out_info.sample_rate == 0 || out_info.bits_per_sample == 0) {
+    if (out_info.channels == 0 || out_info.sample_rate == 0 || out_info.sample_rate > 768000u ||
+        out_info.bits_per_sample == 0) {
         set_err(err_out, "Invalid AIFF channel count, sample rate, or bit depth.");
         return ZLAF_ERR_CORRUPT;
     }
