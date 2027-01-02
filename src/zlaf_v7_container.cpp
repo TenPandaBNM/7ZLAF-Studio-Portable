@@ -1150,8 +1150,17 @@ int assemble_v7_container_impl(
             std::error_code rm_ec;
             std::filesystem::remove(tmp_p, rm_ec);
             if (std::filesystem::exists(tmp_p, rm_ec)) {
-                tmp_p += "." + std::to_string(::GetCurrentProcessId()) +
-                         "." + std::to_string(::GetTickCount64());
+                /* Portable unique-name fallback: pid (Win32 / unistd) ×
+                 * monotonic steady_clock. Entropy unit does not matter;
+                 * only per-process uniqueness × time variance. */
+                tmp_p += "." + std::to_string(
+#ifdef _WIN32
+                    ::GetCurrentProcessId()
+#else
+                    ::getpid()
+#endif
+                ) + "." + std::to_string(static_cast<long long>(
+                    std::chrono::steady_clock::now().time_since_epoch().count()));
             }
         }
         out_file.open(tmp_p, std::ios::binary | std::ios::trunc);

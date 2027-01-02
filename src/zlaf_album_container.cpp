@@ -35,6 +35,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace {
@@ -832,8 +834,17 @@ int write_v6_container_file(
         std::error_code rm_ec;
         std::filesystem::remove(tmp, rm_ec);
         if (std::filesystem::exists(tmp, rm_ec)) {
-            tmp += "." + std::to_string(::GetCurrentProcessId()) +
-                   "." + std::to_string(::GetTickCount64());
+            /* Portable unique-name fallback: pid (Win32 / unistd) ×
+             * monotonic steady_clock. Entropy unit does not matter;
+             * only per-process uniqueness × time variance. */
+            tmp += "." + std::to_string(
+#ifdef _WIN32
+                ::GetCurrentProcessId()
+#else
+                ::getpid()
+#endif
+            ) + "." + std::to_string(static_cast<long long>(
+                std::chrono::steady_clock::now().time_since_epoch().count()));
         }
     }
 
